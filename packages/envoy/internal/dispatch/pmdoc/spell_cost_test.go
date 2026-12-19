@@ -1,0 +1,208 @@
+package pmdoc
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// manyCandidateTrees are textblocks holding many candidates each, from a fixed seed: titles that
+// misread at their first choice, code spans and HTML values whose lines conflict (a fence one
+// opens runs into the next, a raw delimiter row inside a code span, a backtick fence run an HTML
+// value's last line opens), each beside text, in a paragraph, a list item, a quote, a level-two
+// heading and a heading's code spans that want different forms; and a list of code blocks whose
+// languages misread.
+func manyCandidateTrees() []seededTree {
+	source := seededSource{state: 11}
+	titles := []string{"a\n<span>\n+ b", "a\n# b", "a\n10. b", "a\n```\nb", "a\n|-|-|\nb", "a\n- b"}
+	codes := []string{"&\n``", "a\n```\nb", "x\n|-|-|\ny", "a``b", "a\n~~~", "```", "x\n|-|\ny\nz", "a | b\n|-|-|\nc"}
+	htmls := []string{"<span>", "<b>\n</b>", "<pre title=\"a\n```\">", "<x\n# b>", "<a\n|-|-|\nb=\"c\">", "#\n", "<br>", "~~~"}
+	texts := []string{" w ", " a | b ", " ", "x", " \\` ", "!", " *a* "}
+	candidate := func() *Node {
+		switch source.intn(3) {
+		case 0:
+			return seededLink("x", seededPick(&source, titles))
+		case 1:
+			return seededCodeSpan(seededPick(&source, codes))
+		}
+		return seededHTML(seededPick(&source, htmls))
+	}
+	inline := func(count int) []*Node {
+		var nodes []*Node
+		for range count {
+			nodes = append(nodes, seededText(seededPick(&source, texts)), candidate())
+		}
+		return append(nodes, seededText(" end"))
+	}
+	var trees []seededTree
+	for variant := range 8 {
+		count := 12 + source.intn(28)
+		trees = append(trees,
+			seededTree{name: fmt.Sprintf("paragraph/%d", variant), tree: roundTripDoc(seededParagraph(inline(count)...), seededParagraph(seededText("after")))},
+			seededTree{name: fmt.Sprintf("list item/%d", variant), tree: roundTripDoc(seededBulletList(seededItem(seededParagraph(inline(count)...))))},
+			seededTree{name: fmt.Sprintf("quote/%d", variant), tree: roundTripDoc(seededQuote(seededParagraph(inline(count)...)), seededParagraph(seededText("after")))},
+			seededTree{name: fmt.Sprintf("heading/%d", variant), tree: roundTripDoc(seededHeading(2, inline(count/3)...), seededParagraph(seededText("after")))},
+		)
+		forms := []*Node{seededText("h "), seededCodeSpan("a``b"), seededText(" and "), seededCodeSpan("```"), seededText(" "), seededHTML("<b>")}
+		trees = append(trees, seededTree{name: fmt.Sprintf("heading forms/%d", variant), tree: roundTripDoc(seededHeading(1+variant%2, forms...))})
+		var items []*Node
+		for range count {
+			items = append(items, seededItem(seededParagraph(seededText("x")), seededCodeBlock(seededPick(&source, []string{"a b", "~note", "a\nb", "a\\b", "a&b"}), "x")))
+		}
+		trees = append(trees, seededTree{name: fmt.Sprintf("languages/%d", variant), tree: roundTripDoc(seededBulletList(items...))})
+	}
+	return trees
+}
+
+// requireSpelledWithinBudget checks both parses, the block/document boundary and every lossy
+// node's earlier rungs. Byte work is measured separately in an isolated process.
+func requireSpelledWithinBudget(t *testing.T, tree *Node) (DocumentSpelling, *documentSpeller) {
+	t.Helper()
+	EnsureBlockIDs(tree)
+	spelling, s, missed := spelledWith(t, tree, 0)
+	stored, _ := seededStored(t, tree, spelling)
+	requireReadsBack(t, stored, spelling.Tree)
+	if len(missed) != 0 {
+		t.Fatalf("Spell() read the top-level blocks %v back on their own but otherwise in %q", missed, stored)
+	}
+	requireNoListedSpellingReadsBack(t, s)
+	return spelling, s
+}
+
+// Many candidates in one block keep every node whose listed spelling reads back in place.
+func TestManyCandidatesInOneBlockAreSpelledWithinTheRestoresBudget(t *testing.T) {
+	t.Parallel()
+	for _, row := range manyCandidateTrees() {
+		t.Run(row.name, func(t *testing.T) {
+			requireSpelledWithinBudget(t, row.tree)
+		})
+	}
+}
+
+// The review's rows: an HTML value beside emphasis and beside a link's text, at the mark's edge and
+// between two runs of it (an HTML node carries no mark); an HTML value holding a line break before
+// a later candidate's backtick on its line, where the restore of either changes the other's info
+// string; and a heading whose two code spans want different forms.
+func TestTheRestoreReadsMarksInfoStringsAndHeadingForms(t *testing.T) {
+	t.Parallel()
+	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://u.test"), Title: Null[string]()}}}
+	marked := func(node *Node, marks ...Mark) *Node {
+		node.Marks = marks
+		return node
+	}
+	rows := map[string]*Node{
+		"an HTML value at the edge of emphasis":  roundTripDoc(seededParagraph(seededText("a "), seededHTML("<b>\n</b>"), marked(seededText("x"), emphasis), seededText(" "), seededLink("x", "a\n# b"))),
+		"an HTML value between runs of emphasis": roundTripDoc(seededParagraph(marked(seededText("a "), emphasis), seededHTML("<b>\n# x</b>"), marked(seededText(" b"), emphasis), seededText(" "), seededCodeSpan("&\n``"))),
+		"an HTML value at the edge of a link":    roundTripDoc(seededParagraph(seededText("see "), seededHTML("<b>\n</b>"), marked(seededText("x"), link), seededText(" "), seededCodeSpan("a\n```\nb"))),
+		"an HTML value between runs of a link":   roundTripDoc(seededParagraph(seededText("see "), marked(seededText("a "), link), seededHTML("<x\n# b>"), marked(seededText(" b"), link), seededText(" "), seededLink("y", "a\n- b"))),
+		"an HTML value's fence run before a later code span on its line": roundTripDoc(seededParagraph(
+			seededText("a "), seededHTML("<pre title=\"\n```\">"), seededText(" b "), seededCodeSpan("c\n~~~"), seededText(" "), seededHTML("<b>\n</b>"))),
+		"an HTML value's fence run before a later HTML value on its line": roundTripDoc(seededParagraph(
+			seededText("a "), seededHTML("<x\n```y>"), seededText(" "), seededHTML("<b>\n</b>"), seededText(" "), seededCodeSpan("`"))),
+		"a heading whose two code spans want different forms": roundTripDoc(seededHeading(2, seededText("h "), seededCodeSpan("a``b"), seededText(" "), seededCodeSpan("```"), seededText(" "), seededHTML("<b>"))),
+		"a heading's code spans beside a hard break":          roundTripDoc(seededHeading(1, seededText("h"), seededHardBreak(), seededCodeSpan("a``b"), seededText(" "), seededHTML("<x\n# b>"))),
+	}
+	names := make([]string, 0, len(rows))
+	for name := range rows {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireSpelledWithinBudget(t, rows[name])
+		})
+	}
+}
+
+// A paragraph of a thousand links whose titles misread at their first choice, and one of two
+// thousand HTML values whose last lines open a fence, which every other one's code span after it on
+// its line keeps from opening, so that the fence each of the others opens swallows the rest of the
+// paragraph, each beside two thousand paragraphs of filler, are spelled within the restore's
+// budget, through Spell and through a room's edit in the splice; each time is logged beside the same
+// work on a tree holding no candidate.
+func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
+	t.Parallel()
+	filler := roundTripParagraph(roundTripText(strings.TrimSpace(strings.Repeat("filler text ", 30))))
+	rows := []struct {
+		name             string
+		candidate, plain []*Node
+	}{
+		{"a thousand links titled a, <span>, + b", []*Node{roundTripLink("x", "a\n<span>\n+ b")}, []*Node{roundTripLink("x", "a span b")}},
+		{"two thousand HTML values opening a fence, every other one before a code span", []*Node{
+			roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripCode("c")}, []*Node{
+			roundTripText("pre title a"), roundTripText(" a "), roundTripText("pre title a"), roundTripText(" a "), roundTripCode("c")}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			build := func(nodes []*Node) *Node {
+				var inline []*Node
+				for range 1000 {
+					inline = append(append(inline, roundTripText(" a ")), nodes...)
+				}
+				blocks := []*Node{roundTripParagraph(inline...)}
+				for range 2000 {
+					blocks = append(blocks, filler)
+				}
+				doc := roundTripDoc(blocks...)
+				EnsureBlockIDs(doc)
+				return doc
+			}
+			doc := build(row.candidate)
+			started := time.Now()
+			_, s := requireSpelledWithinBudgetOnce(t, doc)
+			took := time.Since(started)
+			plainStarted := time.Now()
+			if _, err := Render(build(row.plain)); err != nil {
+				t.Fatal(err)
+			}
+			plain := time.Since(plainStarted)
+			first := s.blocks[0]
+			t.Logf("Spell of %d bytes: %v, %d readings of the paragraph; Render of the same with no candidate: %v",
+				s.r.b.Len(), took, first.spent.readings, plain)
+			candidate, none := spliceEdit(t, doc), spliceEdit(t, build(row.plain))
+			t.Logf("a room edit of the paragraph splices in %v, and in %v holding no candidate", candidate, none)
+		})
+	}
+}
+
+// requireSpelledWithinBudgetOnce is requireSpelledWithinBudget with no brute-force reading, which a
+// thousand nodes in a document near the byte bound cannot afford.
+func requireSpelledWithinBudgetOnce(t *testing.T, tree *Node) (DocumentSpelling, *documentSpeller) {
+	t.Helper()
+	spelling, s, missed := spelledWith(t, tree, 0)
+	requireReadsBack(t, spelling.Markdown, spelling.Tree)
+	if len(missed) != 0 {
+		t.Fatalf("Spell() missed blocks %v", missed)
+	}
+	return spelling, s
+}
+
+// spliceEdit is how long a splice of an edit of doc's first block takes, which writes what the
+// whole render writes.
+func spliceEdit(t *testing.T, doc *Node) time.Duration {
+	t.Helper()
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := &Node{Type: "doc", Children: slices.Clone(doc.Children)}
+	changed := *doc.Children[0]
+	changed.Children = append(slices.Clone(changed.Children), roundTripText(" edited"))
+	after.Children[0] = &changed
+	runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: len(doc.Children) - 1}}
+	started := time.Now()
+	got, _, _, ok := layout.Splice(markdown, offsets, runs, func(at int) (*Node, error) { return after.Children[at], nil })
+	took := time.Since(started)
+	if !ok {
+		t.Fatal("the edit did not splice")
+	}
+	if want, err := Render(after); err != nil || got != want {
+		t.Fatalf("the splice writes otherwise than the whole render (%v)", err)
+	}
+	return took
+}

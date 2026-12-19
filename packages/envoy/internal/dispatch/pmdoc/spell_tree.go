@@ -5,10 +5,9 @@ import (
 	"strings"
 )
 
-// spelledTree is doc with each shape of the five writers that no markdown spells replaced by the
-// tree its nearest spelling reads back as, and a Loss, CauseNearestSpelling, for each node so
-// replaced. Every other node, and every block's id, is doc's own; only the nodes on
-// the way to a replaced one are copied, and doc itself is returned where nothing is. The shapes:
+// spellWalk writes each shape of the five writers that no markdown spells in the tree its nearest
+// spelling reads back as. Every other node, and every block's id, is the tree's own; only the nodes
+// on the way to a replaced one are copied. The shapes:
 //
 //   - Front matter that is not the document's first block is a code block with no language and the
 //     same text. The first block's front matter whose text the front-matter reader does not read
@@ -27,17 +26,7 @@ import (
 // This is the line judgement's prediction, never the proof: Spell takes each replacement as a
 // node's nearest spelling (rungNearest) only where the node as written misreads where it stands,
 // and reads every spelling back (blockSpeller.check).
-func spelledTree(doc *Node) (*Node, []Loss) {
-	w := spellWalk{}
-	children := w.blocks(doc.Children, blockContext{topLevel: true})
-	if children == nil {
-		return doc, w.losses
-	}
-	return &Node{Type: doc.Type, Attrs: doc.Attrs, Text: doc.Text, Marks: doc.Marks, Children: children}, w.losses
-}
-
 type spellWalk struct {
-	losses []Loss
 	// html is each HTML value's verdict (htmlReadsBack), by htmlKey, so a document repeating one
 	// tag parses it once.
 	html map[htmlKey]bool
@@ -93,10 +82,6 @@ type blockContext struct {
 	blockID                                       string
 	inList, inQuote, inTyped, inTable, inFootnote bool
 	checkbox, afterCheckbox                       bool
-}
-
-func (w *spellWalk) lose(blockID, writer, shape string) {
-	w.losses = append(w.losses, Loss{BlockID: blockID, Writer: writer, Shape: shape, Cause: CauseNearestSpelling})
 }
 
 // blocks is nodes spelled, or nil where none changed.
@@ -163,6 +148,7 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 	for _, child := range node.Children {
 		text.WriteString(child.Text)
 	}
+	spellCopyWork.Add(uint64(text.Len()))
 	if !context.topLevel || !context.first {
 		attrs := Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}
 		if id := node.ID(); id != "" {
@@ -172,16 +158,12 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 		if text.Len() > 0 {
 			code.Children = []*Node{{Type: "text", Text: text.String()}}
 		}
-		w.lose(context.blockID, WriterFrontmatter, "not-first")
 		w.spelled(node, code, []string{"not-first"})
 		return code
 	}
 	spelled, shapes := nearestFrontmatter(text.String())
 	if len(shapes) == 0 {
 		return node
-	}
-	for _, shape := range shapes {
-		w.lose(context.blockID, WriterFrontmatter, shape)
 	}
 	written := &Node{Type: node.Type, Attrs: node.Attrs, Children: []*Node{{Type: "text", Text: spelled}}}
 	w.spelled(node, written, shapes)
@@ -206,9 +188,10 @@ func (w *spellWalk) spelled(node, written *Node, shapes []string) {
 // line and joins the lines between plain fences (parseFrontmatterBlock), reads text, as the render
 // writes it, as that very text.
 func canonicalFrontmatter(text string) bool {
-	if strings.IndexByte(text, '\r') >= 0 {
+	if spellIndexByte(text, '\r') >= 0 {
 		return false
 	}
+	spellCopyWork.Add(2 * uint64(len(text)+1))
 	front, rest, _ := parseFrontmatterBlock([]byte(text + "\n"))
 	return front != nil && rest == len(text)+1 && len(front.Children) == 1 && front.Children[0].Text == text
 }
@@ -225,8 +208,12 @@ func nearestFrontmatter(text string) (string, []string) {
 	if written != text {
 		shapes = append(shapes, "carriage-return")
 	}
-	fence := func(line string) bool { return strings.TrimRight(line, " \t") == "---" }
+	fence := func(line string) bool {
+		spellScanWork.Add(uint64(len(line)))
+		return strings.TrimRight(line, " \t") == "---"
+	}
 	lines := strings.Split(written, "\n")
+	spellScanWork.Add(2 * uint64(len(written)))
 	start, end, missing := 0, len(lines), false
 	if fence(lines[0]) {
 		start = 1
@@ -246,14 +233,20 @@ func nearestFrontmatter(text string) (string, []string) {
 	for index, line := range body {
 		if fence(line) {
 			body[index], inner = " "+line, true
+			spellCopyWork.Add(uint64(1 + len(line)))
 		}
 	}
 	if inner {
 		shapes = append(shapes, "fence-line")
 	}
 	spelled := "---\n---"
-	if joined := strings.Join(body, "\n"); joined != "" {
+	joined := strings.Join(body, "\n")
+	if len(body) > 1 {
+		spellCopyWork.Add(uint64(len(joined)))
+	}
+	if joined != "" {
 		spelled = "---\n" + joined + "\n---"
+		spellCopyWork.Add(uint64(len(spelled)))
 	}
 	if len(shapes) == 0 {
 		shapes = append(shapes, "empty-text")
@@ -350,9 +343,6 @@ func (w *spellWalk) codeLines(node *Node, children []*Node, context blockContext
 		if lost[index] {
 			shapes = append(shapes, "line-feed")
 		}
-		for _, shape := range shapes {
-			w.lose(context.blockID, WriterCode, shape)
-		}
 		if len(shapes) > 0 {
 			w.spelled(children[span.from], nil, shapes)
 			for at := span.from; at < span.to; at++ {
@@ -380,9 +370,10 @@ func codeSpans(children []*Node) []codeSpan {
 		span.to = index
 		for at := span.from; at < span.to; at++ {
 			text := children[at].Text
-			if strings.IndexByte(text, '\r') >= 0 {
+			if spellIndexByte(text, '\r') >= 0 {
 				span.returns = true
 				var written strings.Builder
+				scanned := len(text)
 				for offset := range len(text) {
 					if text[offset] != '\r' {
 						written.WriteByte(text[offset])
@@ -390,14 +381,18 @@ func codeSpans(children []*Node) []codeSpan {
 					}
 					next := byte(0)
 					if offset+1 < len(text) {
+						scanned++
 						next = text[offset+1]
 					} else if at+1 < span.to && children[at+1].Text != "" {
+						scanned++
 						next = children[at+1].Text[0]
 					}
 					if next != '\n' {
 						written.WriteByte('\n')
 					}
 				}
+				spellScanWork.Add(uint64(scanned))
+				spellCopyWork.Add(uint64(written.Len()))
 				text = written.String()
 			}
 			span.texts = append(span.texts, text)
@@ -421,8 +416,10 @@ func writtenCodeSpans(children []*Node, spans []codeSpan, flat bool, context blo
 		}
 		feed := 0
 		for at, text := range span.texts {
-			if strings.IndexByte(text, '\n') >= 0 {
+			if spellIndexByte(text, '\n') >= 0 {
 				written := []byte(text)
+				spellCopyWork.Add(uint64(len(written)))
+				spellScanWork.Add(uint64(len(written)))
 				for offset := range written {
 					if written[offset] != '\n' {
 						continue
@@ -435,6 +432,7 @@ func writtenCodeSpans(children []*Node, spans []codeSpan, flat bool, context blo
 					feed++
 				}
 				text = string(written)
+				spellCopyWork.Add(uint64(len(written)))
 			}
 			if text == children[span.from+at].Text {
 				continue
@@ -458,12 +456,21 @@ func writtenCodeSpans(children []*Node, spans []codeSpan, flat bool, context blo
 // a kept line feed opens runs to the next one kept, so a line feed not kept judges again the line
 // the last kept one opened with the line it joins to that one (`**` and `*` make a rule).
 func codeFeedsKept(children []*Node, span codeSpan, context blockContext) []bool {
-	lines := strings.Split(strings.Join(span.texts, ""), "\n")
+	text := strings.Join(span.texts, "")
+	if len(span.texts) > 1 {
+		spellCopyWork.Add(uint64(len(text)))
+	}
+	lines := strings.Split(text, "\n")
+	spellScanWork.Add(2 * uint64(len(text)))
 	last := len(lines) - 1
 	fence, padded := inlineCodeFence(children, span.from)
 	closer := fence + followingText(children, span.to)
+	if len(closer) > len(fence) {
+		spellCopyWork.Add(uint64(len(closer)))
+	}
 	if padded {
 		fence, closer = fence+" ", " "+closer
+		spellCopyWork.Add(uint64(len(fence) + len(closer)))
 	}
 	head, headWritten := "", false
 	// join is lines from through to joined by spaces, at most lineBeforeBytes of them: behind the
@@ -529,6 +536,9 @@ func appendToLine(line string, more ...string) string {
 			break
 		}
 		line += part
+		if len(line) > len(part) && len(part) > 0 {
+			spellCopyWork.Add(uint64(len(line)))
+		}
 	}
 	return line[:min(len(line), lineBeforeBytes)]
 }
@@ -560,8 +570,15 @@ func lineNodesBefore(children []*Node, index int) []*Node {
 			length++
 			continue
 		}
-		if newline := strings.LastIndexByte(node.Text, '\n'); newline >= 0 {
+		newline := strings.LastIndexByte(node.Text, '\n')
+		if newline < 0 {
+			spellScanWork.Add(uint64(len(node.Text)))
+		} else {
+			spellScanWork.Add(uint64(len(node.Text) - newline))
+		}
+		if newline >= 0 {
 			nodes = append(nodes, &Node{Type: "text", Text: "x" + node.Text[newline:], Marks: node.Marks})
+			spellCopyWork.Add(uint64(1 + len(node.Text) - newline))
 			break
 		}
 		nodes = append(nodes, node)
@@ -582,8 +599,16 @@ func renderedLineBefore(children []*Node, index int) string {
 	if err != nil {
 		return ""
 	}
+	spellCopyWork.Add(uint64(r.b.Len()))
+	spellScanWork.Add(uint64(min(r.b.Len(), len("`x`\n"))))
 	written := strings.TrimSuffix(r.b.String(), "`x`\n")
-	return written[strings.LastIndexByte(written, '\n')+1:]
+	newline := strings.LastIndexByte(written, '\n')
+	if newline < 0 {
+		spellScanWork.Add(uint64(len(written)))
+	} else {
+		spellScanWork.Add(uint64(len(written) - newline))
+	}
+	return written[newline+1:]
 }
 
 // followingText is the text the inline node at index writes on its own line, up to its first
@@ -593,6 +618,7 @@ func followingText(children []*Node, index int) string {
 		return ""
 	}
 	text, _, _ := strings.Cut(children[index].Text, "\n")
+	spellScanWork.Add(uint64(len(children[index].Text)))
 	return text
 }
 
@@ -612,11 +638,14 @@ func writesOnItsLine(children []*Node, index int) bool {
 			return true
 		case node.Type == "text":
 			line, _, ends = strings.Cut(node.Text, "\n")
+			spellScanWork.Add(uint64(len(node.Text)))
 		case node.Type == "html":
 			line, _, ends = strings.Cut(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+			spellScanWork.Add(uint64(len(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())))
 		default:
 			return true
 		}
+		spellScanWork.Add(uint64(len(line)))
 		if strings.TrimSpace(line) != "" {
 			return true
 		}
@@ -654,11 +683,11 @@ func (w *spellWalk) htmlNodes(node *Node, children []*Node, context blockContext
 		switch {
 		case !startsLines && holdsLineBreak(value):
 			written = lineBreaksAsSpaces(LineFeeds(value))
-			if strings.Contains(value, "\r") {
+			if spellContains(value, "\r") {
 				shapes = append(shapes, "carriage-return")
 			}
 			shapes = append(shapes, "line-break")
-		case context.inTable && strings.IndexByte(value, '|') >= 0:
+		case context.inTable && spellIndexByte(value, '|') >= 0:
 			written, kept, shapes = w.nearestHTML(escapeTableHTMLPipes(value, true), place, htmlLine{})
 			if kept {
 				shapes = append([]string{"table-pipe"}, shapes...)
@@ -674,9 +703,6 @@ func (w *spellWalk) htmlNodes(node *Node, children []*Node, context blockContext
 		}
 		if kept && written == value {
 			continue
-		}
-		for _, shape := range shapes {
-			w.lose(context.blockID, WriterHTML, shape)
 		}
 		if sameNodes(out, children) {
 			out = slices.Clone(children)
@@ -717,6 +743,7 @@ func lineStartAt(children []*Node, index int) (start, later, afterBreak bool) {
 			opens := !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value()
 			return opens, true, opens
 		case node.Type == "text" && !isCodeText(node):
+			spellScanWork.Add(uint64(min(len(node.Text), 1)))
 			return strings.HasSuffix(node.Text, "\n"), true, false
 		default:
 			return false, false, false
@@ -731,7 +758,7 @@ func lineStartAt(children []*Node, index int) (start, later, afterBreak bool) {
 // paragraph's later line drops (paragraphLinesAsRead); and otherwise its text with each carriage
 // return a line feed, written as text (kept false). It names the shapes lost.
 func (w *spellWalk) nearestHTML(value string, place htmlPlace, line htmlLine) (written string, kept bool, shapes []string) {
-	if !strings.Contains(value, "\r") && w.htmlReadsBack(value, place, line) {
+	if !spellContains(value, "\r") && w.htmlReadsBack(value, place, line) {
 		return value, true, nil
 	}
 	written = LineFeeds(value)
@@ -801,6 +828,7 @@ func htmlProbeReadsBack(value string, place htmlPlace, before []*Node, container
 	if err != nil {
 		return false
 	}
+	spellCopyWork.Add(uint64(r.b.Len()))
 	read, err := parseMarkdown(renderingReader, r.b.String(), fromStart, dropLeadingMark, false, "", readBackBudget(), nil)
 	if err != nil {
 		return false
@@ -879,14 +907,20 @@ func probeFiller() *Node {
 // paragraphLinesAsRead is text with each line after its first without the spaces and tabs it opens
 // with, as a paragraph's later line reads.
 func paragraphLinesAsRead(text string) string {
-	if strings.IndexByte(text, '\n') < 0 {
+	if spellIndexByte(text, '\n') < 0 {
 		return text
 	}
 	lines := strings.Split(text, "\n")
+	spellScanWork.Add(2 * uint64(len(text)))
 	for index := 1; index < len(lines); index++ {
+		spellScanWork.Add(uint64(len(lines[index])))
 		lines[index] = strings.TrimLeft(lines[index], " \t")
 	}
-	return strings.Join(lines, "\n")
+	written := strings.Join(lines, "\n")
+	if len(lines) > 1 {
+		spellCopyWork.Add(uint64(len(written)))
+	}
+	return written
 }
 
 // codeLineReadsOn reports whether a code span's line, written raw after a line feed as the render
@@ -895,9 +929,11 @@ func paragraphLinesAsRead(text string) string {
 // (paragraphLineOpens).
 func codeLineReadsOn(before func() string, line string, context blockContext) bool {
 	trimmed := strings.TrimLeft(line, " \t")
+	spellScanWork.Add(uint64(len(line)))
 	if trimmed == "" {
 		return false
 	}
+	spellCopyWork.Add(uint64(len(line) - len(trimmed)))
 	if columnOf([]byte(line[:len(line)-len(trimmed)])) >= 4 {
 		return true
 	}
@@ -921,6 +957,9 @@ func paragraphLineOpens(before func() string, line string, inContainer bool) boo
 		return false
 	case line[0] == '>':
 		return true
+	}
+	spellScanWork.Add(uint64(min(len(line), len(":::"))))
+	switch {
 	case strings.HasPrefix(line, ":::"):
 		return true
 	case inContainer && opensListItem(line):
@@ -929,8 +968,13 @@ func paragraphLineOpens(before func() string, line string, inContainer bool) boo
 		return true
 	}
 	written := before()
+	spellCopyWork.Add(uint64(len(written) + len("\nx")))
 	want := blockKinds(written + "\nx")
-	return want == nil || !slices.Equal(want, blockKinds(written+"\n"+line))
+	if want == nil {
+		return true
+	}
+	spellCopyWork.Add(uint64(len(written) + 1 + len(line)))
+	return !slices.Equal(want, blockKinds(written+"\n"+line))
 }
 
 // opensListItem reports whether line opens with a list item's marker: a bullet, or one to nine
@@ -943,6 +987,10 @@ func opensListItem(line string) bool {
 	default:
 		for marker < len(line) && marker < 9 && line[marker] >= '0' && line[marker] <= '9' {
 			marker++
+			spellScanWork.Add(1)
+		}
+		if marker < len(line) && marker < 9 {
+			spellScanWork.Add(1)
 		}
 		if marker == 0 || marker >= len(line) || line[marker] != '.' && line[marker] != ')' {
 			return false

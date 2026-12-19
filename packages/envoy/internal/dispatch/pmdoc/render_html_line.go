@@ -97,7 +97,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 		aboveTo := r.b.Len()
 		r.writeSyntax("\n")
 		r.htmlLine = r.b.Len()
-		above := r.b.Bytes()[aboveFrom:aboveTo]
+		above := r.heldEscaped(aboveFrom, aboveTo)
 		bare := strings.TrimLeft(line, " \t")
 		switch {
 		case held || bare == "":
@@ -201,16 +201,19 @@ func (r *renderer) indentHTMLLine() {
 	}
 	r.htmlLineAt = 0
 	line := r.b.Bytes()[at:]
+	spellScanWork.Add(uint64(len(line)))
 	if end := bytes.IndexByte(line, '\n'); end >= 0 {
 		line = line[:end]
 	}
 	const before = "x\\\n"
 	probe := make([]byte, 0, len(before)+len(line))
+	spellCopyWork.Add(uint64(len(before) + len(line)))
 	if !refusesBlockHTML(append(append(probe, before...), line...)) {
 		return
 	}
-	r.b.WriteString(pastAnyBlock)
+	r.writeSyntax(pastAnyBlock)
 	written := r.b.Bytes()
+	spellCopyWork.Add(uint64(len(written) - at))
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
 	// The offsets on the line are the last ones recorded.

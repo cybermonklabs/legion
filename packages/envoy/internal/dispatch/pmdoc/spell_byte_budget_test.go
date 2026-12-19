@@ -1,0 +1,199 @@
+package pmdoc
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/alonetest"
+)
+
+func firstChoiceSize(t testing.TB, tree *Node) int {
+	t.Helper()
+	r, err := writeDocument(tree, maxSpanCells, false, renderSpelled, &spellRungs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.b.Len()
+}
+
+// requireSpellByteBudget fails unless work is at most 40 times the larger of the first choice's
+// and the final rendering's bytes, plus 256 KiB for the fixed number of whole passes a spelling
+// makes.
+func requireSpellByteBudget(t testing.TB, name string, first, final int, work spellWork) {
+	t.Helper()
+	limit := uint64(40*max(first, final) + 256*1024)
+	if work.total() > limit {
+		t.Errorf("%s: first=%d final=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, limit=%d",
+			name, first, final, work.rendered, work.parsed, work.scanned, work.copied, work.total(), limit)
+	}
+}
+
+// workPerByte is work per byte of the larger of the first choice and the final rendering.
+func workPerByte(first, final int, work spellWork) float64 {
+	return float64(work.total()) / float64(max(first, final))
+}
+
+// requireWorkGrowsLinearly fails unless a cost row's work per byte at four times the candidates,
+// large, is at most a tenth above its work per byte at the smaller count, small.
+func requireWorkGrowsLinearly(t testing.TB, name string, small, large float64) {
+	t.Helper()
+	if large > small*1.1 {
+		t.Errorf("%s: %.2f bytes of work per byte at four times the candidates, %.2f at the smaller count", name, large, small)
+	}
+}
+
+func TestGeneratedSpellingsKeepTheirByteWorkBudget(t *testing.T) {
+	const child = "PMDOC_GENERATED_BYTE_WORK_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 1)
+		return
+	}
+	trees := seededTrees(t)
+	trees = append(trees, manyCandidateTrees()...)
+	attempts := 0
+	var total uint64
+	for _, row := range trees {
+		EnsureBlockIDs(row.tree)
+		first := firstChoiceSize(t, row.tree)
+		for _, room := range []int{0, max(1, first-1)} {
+			before := spellWorkSnapshot()
+			spelling, _, missed := spelledWith(t, row.tree, room)
+			work := spellWorkSnapshot().minus(before)
+			requireSpellByteBudget(t, fmt.Sprintf("%s/room=%d", row.name, room), first, len(spelling.Markdown), work)
+			stored, _ := seededStored(t, row.tree, spelling)
+			requireReadsBack(t, stored, spelling.Tree)
+			if len(missed) != 0 {
+				t.Fatalf("%s/room=%d: whole reading misread blocks %v", row.name, room, missed)
+			}
+			total += work.total()
+			attempts++
+		}
+	}
+	alonetest.Measured(t, "%d generated trees, %d ordinary/near-bound spells, %d byte visits", len(trees), attempts, total)
+}
+
+func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
+	const child = "PMDOC_SPELL_SPLICE_BYTE_WORK_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 12)
+		return
+	}
+	for _, kind := range []string{"titles", "code"} {
+		perByte := map[string][]float64{}
+		for _, count := range []int{250, 1_000} {
+			var candidate, plain []*Node
+			for range count {
+				candidate = append(candidate, roundTripText(" a "))
+				plain = append(plain, roundTripText(" a "))
+				if kind == "titles" {
+					candidate = append(candidate, roundTripLink("x", "a\n<span>\n+ b"))
+					plain = append(plain, roundTripLink("x", "a span b"))
+				} else {
+					candidate = append(candidate, roundTripCode("&\n``"))
+					plain = append(plain, roundTripCode("code"))
+				}
+			}
+			build := func(inline []*Node) *Node {
+				blocks := []*Node{roundTripParagraph(inline...)}
+				// The filler scales with the candidates, so a row whose work grows linearly reads
+				// the same work per byte at both counts.
+				filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
+				for range (MaxDocumentBytes - 64*1024) / (len(filler) + 2) * count / 1_000 {
+					blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
+				}
+				tree := roundTripDoc(blocks...)
+				EnsureBlockIDs(tree)
+				return tree
+			}
+			tree, innocent := build(candidate), build(plain)
+			first := firstChoiceSize(t, tree)
+			before, started := spellWorkSnapshot(), time.Now()
+			spelling, _, missed := spelledWith(t, tree, 0)
+			work, took := spellWorkSnapshot().minus(before), time.Since(started)
+			name := fmt.Sprintf("%s Spell", kind)
+			requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(spelling.Markdown), work)
+			perByte[name] = append(perByte[name], workPerByte(first, len(spelling.Markdown), work))
+			requireReadsBack(t, spelling.Markdown, spelling.Tree)
+			if len(missed) != 0 {
+				t.Fatalf("%s: whole reading misread blocks %v", kind, missed)
+			}
+			alonetest.Measured(t, "%s, %d candidates: first=%d final=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+				name, count, first, len(spelling.Markdown), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+			for _, row := range []struct {
+				name string
+				tree *Node
+			}{{"candidate", tree}, {"no candidate", innocent}} {
+				markdown, offsets, layout, err := RenderWithLayout(row.tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after := *row.tree
+				after.Children = append([]*Node(nil), row.tree.Children...)
+				changed := *row.tree.Children[0]
+				changed.Children = append(append([]*Node(nil), changed.Children...), roundTripText(" edited"))
+				after.Children[0] = &changed
+				first := firstChoiceSize(t, &after)
+				runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: len(after.Children) - 1}}
+				before, started := spellWorkSnapshot(), time.Now()
+				got, _, _, ok := layout.Splice(markdown, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
+				work, took := spellWorkSnapshot().minus(before), time.Since(started)
+				if !ok {
+					t.Fatalf("%s/%s: the edit did not splice", kind, row.name)
+				}
+				name := fmt.Sprintf("%s/%s splice", kind, row.name)
+				requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(got), work)
+				// A splice reads the block it writes, so its work is per byte of that block.
+				block := firstChoiceSize(t, roundTripDoc(&changed))
+				perByte[name] = append(perByte[name], float64(work.total())/float64(block))
+				want, err := Render(&after)
+				if err != nil || got != want {
+					t.Fatalf("%s/%s: splice differs from the whole rendering: %v", kind, row.name, err)
+				}
+				alonetest.Measured(t, "%s, %d candidates: block=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+					name, count, block, work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+			}
+		}
+		for name, rates := range perByte {
+			requireWorkGrowsLinearly(t, name, rates[0], rates[1])
+		}
+	}
+}
+
+// A paragraph of nodes that no faithful rung writes in any place (holdsUnkeptLine) is spelled with
+// no restore trial of theirs, so its work grows with the paragraph, not with its square.
+func TestUntriedNodesKeepTheirByteWorkBudget(t *testing.T) {
+	const child = "PMDOC_UNTRIED_BYTE_WORK_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 4)
+		return
+	}
+	for writer, node := range map[string]func() *Node{
+		"html": func() *Node { return roundTripHTML("<b>\n\n</b>") },
+		"code": func() *Node { return roundTripCode("a\n:::x{#a}\nb") },
+	} {
+		var perByte []float64
+		for _, count := range []int{250, 1_000} {
+			var inline []*Node
+			for range count {
+				inline = append(inline, roundTripText("x "), node())
+			}
+			tree := roundTripDoc(roundTripParagraph(inline...))
+			first := firstChoiceSize(t, tree)
+			before, started := spellWorkSnapshot(), time.Now()
+			spelling, _, missed := spelledWith(t, tree, 0)
+			work, took := spellWorkSnapshot().minus(before), time.Since(started)
+			requireReadsBack(t, spelling.Markdown, spelling.Tree)
+			if len(missed) != 0 || len(spelling.Losses) < count {
+				t.Fatalf("%s: Spell() lost %d nodes and misread blocks %v, want a loss of each of %d", writer, len(spelling.Losses), missed, count)
+			}
+			name := fmt.Sprintf("untried %s", writer)
+			requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(spelling.Markdown), work)
+			perByte = append(perByte, workPerByte(first, len(spelling.Markdown), work))
+			alonetest.Measured(t, "%s, %d candidates: first=%d final=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+				name, count, first, len(spelling.Markdown), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+		}
+		requireWorkGrowsLinearly(t, "untried "+writer, perByte[0], perByte[1])
+	}
+}

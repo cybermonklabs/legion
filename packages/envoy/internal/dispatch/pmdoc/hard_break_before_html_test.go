@@ -165,11 +165,11 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 // and Go writes it back as it is. Then the text `x`, a soft line break or a line feed in text, and
 // HTML whose later line opens with two spaces stand in each container: Go writes the soft break as
 // a space and the line feed as a backslash break, and the HTML in its nearest spelling, that later
-// line without the spaces it opens with, which a paragraph's later line drops (spelledTree). The
+// line without the spaces it opens with, which a paragraph's later line drops. The
 // text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
 // HTML whose later line is `-- ` are written as they are in a bullet list item and in a quote,
 // whose later lines are lazy; at the top level `-- ` would underline a setext heading, so no reader
-// reads that HTML back, and Go writes it in its nearest spelling, as text (spelledTree).
+// reads that HTML back, and Go writes it in its nearest spelling, as text.
 func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIsOrInItsNearestSpelling(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -282,7 +282,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 // level 3 at the top level and in a quote, and in a table's body cell. HTML holding a line feed has
 // no spelling there, since the line feed ends the heading or the row: written as it is it reads
 // back as a heading, a list and a paragraph. Go writes its nearest spelling, the value as text with
-// each line feed a space (spelledTree), which reads back as one heading or one cell.
+// each line feed a space, which reads back as one heading or one cell.
 // tests/hard-break-before-html.test.ts in packages/proof-editor holds the browser editor's writers
 // to the rule for HTML on one line.
 func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {

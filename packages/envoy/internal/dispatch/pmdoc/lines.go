@@ -53,6 +53,7 @@ type origin struct{ line, server int }
 var fromStart = origin{line: 1}
 
 func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin) (ast.Node, error) {
+	spellParseWork.Add(uint64(len(source)))
 	root, count, pc, err := reader.read(source, unclosedFrontmatter, budget, at.server)
 	if err != nil {
 		return nil, err
@@ -917,6 +918,9 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 // codeSpanPadded reports whether a code span's text is one the parser takes a character off each
 // end of: both ends a space or a line feed, and something else between.
 func codeSpanPadded(text string) bool {
+	if len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) {
+		spellScanWork.Add(uint64(len(text)))
+	}
 	return len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) && strings.Trim(text, " \n") != ""
 }
 
@@ -967,10 +971,14 @@ func parseFrontmatterBlock(source []byte) (front *Node, rest int, unclosed bool)
 	var content []string
 	for start, index := 0, 0; start < len(source); index++ {
 		end := len(source)
-		if next := bytes.IndexByte(source[start:], '\n'); next >= 0 {
+		next := bytes.IndexByte(source[start:], '\n')
+		spellScanWork.Add(indexByteWork(len(source)-start, next))
+		if next >= 0 {
 			end = start + next + 1
 		}
 		line := strings.TrimRight(string(bytes.TrimSuffix(source[start:end], []byte("\n"))), " \t")
+		spellScanWork.Add(uint64(end - start))
+		spellCopyWork.Add(uint64(end - start))
 		switch {
 		case index == 0 && line != "---":
 			return nil, 0, false
@@ -978,10 +986,12 @@ func parseFrontmatterBlock(source []byte) (front *Node, rest int, unclosed bool)
 			text := "---\n---"
 			if joined := strings.Join(content, "\n"); joined != "" {
 				text = "---\n" + joined + "\n---"
+				spellCopyWork.Add(uint64(2*len(joined) + 8))
 			}
 			return &Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: text}}}, end, false
 		case index > 0:
 			content = append(content, string(bytes.TrimSuffix(source[start:end], []byte("\n"))))
+			spellCopyWork.Add(uint64(end - start))
 		}
 		start = end
 	}

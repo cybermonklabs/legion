@@ -1,10 +1,18 @@
 package pmdoc
 
-import "sync/atomic"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 var parseWork atomic.Uint64
 var renderWork atomic.Uint64
 var updateWork atomic.Uint64
+
+var spellRenderWork atomic.Uint64
+var spellParseWork atomic.Uint64
+var spellScanWork atomic.Uint64
+var spellCopyWork atomic.Uint64
 
 // scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
 var scanWork atomic.Uint64
@@ -47,4 +55,21 @@ func indexWork(length, found, matchLength int) uint64 {
 		return uint64(length)
 	}
 	return uint64(found + matchLength)
+}
+
+func spellIndexByte(value string, char byte) int {
+	found := strings.IndexByte(value, char)
+	spellScanWork.Add(indexByteWork(len(value), found))
+	return found
+}
+
+func spellContains(value, part string) bool {
+	found := strings.Index(value, part)
+	spellScanWork.Add(indexWork(len(value), found, len(part)))
+	return found >= 0
+}
+
+func spellContainsAny(value, chars string) bool {
+	spellScanWork.Add(uint64(len(value)))
+	return strings.ContainsAny(value, chars)
 }

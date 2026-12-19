@@ -196,6 +196,12 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 		t.Fatalf("parse the corpus repeated to %d bytes: %v", size, err)
 	}
 	addWrittenBranches(doc)
+	// The old pipeline builds its nodes anew (StripAnchorMarks), which start at their first choice as
+	// no parse's nodes do: the comparison is of asWritten, not of the rungs a parse records.
+	Walk(doc, func(node *Node) bool {
+		node.source = sourceRungs{}
+		return true
+	})
 	if err := doc.Validate(); err != nil {
 		t.Fatalf("the corpus repeated to %d bytes with anchors: %v", size, err)
 	}

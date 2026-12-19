@@ -21,6 +21,9 @@ type Node struct {
 	Text     string
 	Marks    []Mark
 	Children []*Node
+	// source is the rung each ladder the node stands on starts it at: the one its markdown writes
+	// it at, where a parse read it (sourceRungs). No comparison, JSON or output reads it.
+	source sourceRungs
 }
 
 var ErrSchema = errors.New("outside Proof schema")

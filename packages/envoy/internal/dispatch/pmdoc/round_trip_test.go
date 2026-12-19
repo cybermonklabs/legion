@@ -507,24 +507,18 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		t.Parallel()
 		spell := func(t *testing.T, tree *Node, room int) DocumentSpelling {
 			t.Helper()
-			valid, err := ValidateDocument(tree, "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			spelling, err := Spell(valid, room)
-			if err != nil {
-				t.Fatal(err)
-			}
+			spelling, s, missed := spelledWith(t, tree, room)
 			markdown := spelling.Markdown
 			if !spelling.Rendered {
+				var err error
 				if markdown, err = Render(tree); err != nil {
 					t.Fatal(err)
 				}
 			}
 			requireReadsBack(t, markdown, spelling.Tree)
-			requireNoListedSpellingReadsBack(t, tree, spelling)
-			if len(spelling.missed) != 0 {
-				t.Fatalf("Spell() missed blocks %v: they read back on their own, not in the document", spelling.missed)
+			requireNoListedSpellingReadsBack(t, s)
+			if len(missed) != 0 {
+				t.Fatalf("Spell() missed blocks %v: they read back on their own, not in the document", missed)
 			}
 			if room == 0 {
 				if rendered, err := Render(tree); err != nil || rendered != markdown {
@@ -685,8 +679,8 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				if verdict.readsBack || verdict.crossing != row.crossing {
 					t.Fatalf("the paragraph's reading of %q reads back %v, runs past its bytes %v, want it read otherwise, running past them %v", row.text, verdict.readsBack, verdict.crossing, row.crossing)
 				}
-				if b.step(verdict) || !b.done || b.parsed != row.parsed {
-					t.Fatalf("the paragraph is done %v, takes the parse's block %v, want done and taking it %v", b.done, b.parsed, row.parsed)
+				if b.step(verdict) || !b.reading.done || b.reading.parsed != row.parsed {
+					t.Fatalf("the paragraph is done %v, takes the parse's block %v, want done and taking it %v", b.reading.done, b.reading.parsed, row.parsed)
 				}
 				if row.parsed && (len(verdict.parsed) != 1 || verdict.parsed[0].Type != "code_block") {
 					t.Fatalf("the parse gives %d blocks for the paragraph's bytes, want the one code block", len(verdict.parsed))
@@ -726,26 +720,22 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			t.Fatalf("Spell() = %d bytes, fits %v, %v, want within %d", len(spelling.Markdown), spelling.Fits, err, MaxDocumentBytes)
 		}
 		requireReadsBack(t, spelling.Markdown, spelling.Tree)
-		_, mainOffsets, err := BaseBytesWithOffsets(tree)
+		_, baseOffsets, err := BaseBytesWithOffsets(tree)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mainBytes := map[string]int{}
-		for _, offset := range mainOffsets {
-			mainBytes[offset.ID] = offset.To - offset.From
+		baseBytes := map[string]int{}
+		for _, offset := range baseOffsets {
+			baseBytes[offset.ID] = offset.To - offset.From
 		}
 		for _, offset := range spelling.Offsets {
-			if main, held := mainBytes[offset.ID]; held && offset.To-offset.From > main {
-				t.Fatalf("block %s is %d bytes, past the base's %d for it", offset.ID, offset.To-offset.From, main)
+			if base, held := baseBytes[offset.ID]; held && offset.To-offset.From > base {
+				t.Fatalf("block %s is %d bytes, past the base's %d for it", offset.ID, offset.To-offset.From, base)
 			}
 		}
 	})
 
-	// The time of the check: a document near the bound of two thousand paragraphs, each holding a
-	// title whose first choice misreads and an HTML value no markdown spells, takes at most ten
-	// rounds, and both parses read its bytes back as its tree. So does a chain of two thousand
-	// paragraphs, each holding a code span whose first choice opens a fence that runs into the
-	// paragraph after it.
+	// Both parses read the check's large mixed documents back as their stored trees.
 	t.Run("the time of the check", func(t *testing.T) {
 		t.Parallel()
 		filler := " " + strings.Repeat("words ", 75)
@@ -765,24 +755,17 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				for range 2000 {
 					blocks = append(blocks, row.paragraph())
 				}
-				valid, err := ValidateDocument(roundTripDoc(blocks...), "test")
-				if err != nil {
-					t.Fatal(err)
-				}
 				started := time.Now()
-				spelling, err := Spell(valid, 0)
+				spelling, _, missed := spelledWith(t, roundTripDoc(blocks...), 0)
 				took := time.Since(started)
-				if err != nil {
-					t.Fatal(err)
-				}
 				if len(spelling.Markdown) > MaxDocumentBytes || len(spelling.Markdown) < MaxDocumentBytes*9/10 {
 					t.Fatalf("Spell() wrote %d bytes, want near %d", len(spelling.Markdown), MaxDocumentBytes)
 				}
-				if spelling.rounds > 10 || len(spelling.missed) != 0 {
-					t.Fatalf("Spell() took %d rounds, missed %v, want at most 10 and none", spelling.rounds, spelling.missed)
+				if len(missed) != 0 {
+					t.Fatalf("Spell() missed blocks %v, want none", missed)
 				}
 				requireReadsBack(t, spelling.Markdown, spelling.Tree)
-				t.Logf("Spell of %d bytes in 2,000 paragraphs: %d rounds, %v", len(spelling.Markdown), spelling.rounds, took)
+				t.Logf("Spell of %d bytes in 2,000 paragraphs: %v", len(spelling.Markdown), took)
 			})
 		}
 	})

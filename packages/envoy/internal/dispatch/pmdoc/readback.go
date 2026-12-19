@@ -305,86 +305,87 @@ type misread struct {
 }
 
 // misreads lists the blocks under want, a block as written, that read back otherwise in got, in
-// document order, each as far down as the two still pair: children pair one to one when both hold
-// as many, and otherwise as alignChildren pairs them, a child it cannot pair naming itself.
+// document order (walkMisreads).
 func misreads(want, got *Node, ignore skip) []misread {
 	var found []misread
-	collectMisreads(want, got, ignore, &found)
-	return found
-}
-
-func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	add := func(id, differs, kind, reason string) {
-		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
+		found = append(found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
-	own := selfDifference(want, got, ignore)
-	switch {
-	case own.kind != "":
-		kind := want.Type + " as " + got.Type
-		add(want.ID(), kind, kind, own.kind)
-		return
-	case own.attribute != "":
-		*found = append(*found, misread{
-			id:          want.ID(),
-			differs:     want.Type + " " + own.attribute,
-			kind:        want.Type + " " + own.attributeKey,
-			reason:      own.attribute,
-			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
-		})
-	}
-	if isTextblock(want.Type) {
+	walkMisreads(want, got, ignore, func(_ []int, want, got *Node, own ownDifference, unpaired string) {
+		switch {
+		case got == nil:
+			kind := want.Type + " unpaired"
+			add(want.ID(), kind, kind, unpaired)
+			return
+		case own.kind != "":
+			kind := want.Type + " as " + got.Type
+			add(want.ID(), kind, kind, own.kind)
+			return
+		case own.attribute != "":
+			found = append(found, misread{
+				id:          want.ID(),
+				differs:     want.Type + " " + own.attribute,
+				kind:        want.Type + " " + own.attributeKey,
+				reason:      own.attribute,
+				spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
+			})
+		}
 		if own.text != "" {
 			add(want.ID(), want.Type+" text "+own.textDiffers, want.Type+" text", own.text)
 		}
-		return
-	}
-	written := writtenChildren(want)
-	pairs, unpaired := pairChildren(want.Type, written, got.Children, ignore)
-	for _, pair := range pairs {
-		collectMisreads(written[pair[0]], got.Children[pair[1]], ignore, found)
-	}
-	indexes := make([]int, 0, len(unpaired))
-	for index := range unpaired {
-		indexes = append(indexes, index)
-	}
-	sort.Ints(indexes)
-	for _, index := range indexes {
-		child := written[index]
-		kind := child.Type + " unpaired"
-		add(child.ID(), kind, kind, unpaired[index])
-	}
+	})
+	return found
 }
 
-// misreadPaths calls visit with each block under want, a block as written, that collectMisreads
-// names, paired as it pairs them: by the block's path of child indexes from want, beside path, and
-// with the block it reads back as, or nil for one that pairs with nothing. Spell steps the nodes
-// under each down their ladders (blockSpeller.culprits).
-func misreadPaths(want, got *Node, path []int, visit func(path []int, got *Node)) {
-	own := selfDifference(want, got, skip{})
-	switch {
-	case own.kind != "":
-		visit(path, got)
-		return
-	case own.attribute != "":
-		visit(path, got)
-	}
-	if isTextblock(want.Type) {
-		if own.text != "" && own.attribute == "" {
-			visit(path, got)
+// walkMisreads calls visit with each block under want, a block as written, that reads back
+// otherwise in got, in document order and each as far down as the two still pair: children pair
+// one to one when both hold as many, and otherwise as alignChildren pairs them. It gives the
+// block's path of child indexes from want, which visit copies to keep, the block as written, the
+// block it reads back as with how the two differ (selfDifference), or nil and why for a child
+// pairChildren pairs with nothing. Under a block whose kind differs, and inside a textblock, it
+// looks no further.
+func walkMisreads(want, got *Node, ignore skip, visit func(path []int, want, got *Node, own ownDifference, unpaired string)) {
+	var path []int
+	var walk func(want, got *Node)
+	walk = func(want, got *Node) {
+		own := selfDifference(want, got, ignore)
+		textblock := isTextblock(want.Type)
+		if own.kind != "" || own.attribute != "" || textblock && own.text != "" {
+			visit(path, want, got, own, "")
 		}
-		return
+		if own.kind != "" || textblock {
+			return
+		}
+		written := writtenChildren(want)
+		pairs, unpaired := pairChildren(want.Type, written, got.Children, ignore)
+		var positions []int
+		if len(written) != len(want.Children) {
+			positions = make([]int, len(written))
+			for at, original := 0, 0; at < len(written); original++ {
+				if want.Children[original] == written[at] {
+					positions[at] = original
+					at++
+				}
+			}
+		}
+		position := func(index int) int {
+			if positions != nil {
+				return positions[index]
+			}
+			return index
+		}
+		for _, pair := range pairs {
+			path = append(path, position(pair[0]))
+			walk(written[pair[0]], got.Children[pair[1]])
+			path = path[:len(path)-1]
+		}
+		for _, index := range slices.Sorted(maps.Keys(unpaired)) {
+			path = append(path, position(index))
+			visit(path, written[index], nil, ownDifference{}, unpaired[index])
+			path = path[:len(path)-1]
+		}
 	}
-	written := writtenChildren(want)
-	at := func(index int) []int {
-		return append(slices.Clone(path), slices.Index(want.Children, written[index]))
-	}
-	pairs, unpaired := pairChildren(want.Type, written, got.Children, skip{})
-	for _, pair := range pairs {
-		misreadPaths(written[pair[0]], got.Children[pair[1]], at(pair[0]), visit)
-	}
-	for index := range unpaired {
-		visit(at(index), nil)
-	}
+	walk(want, got)
 }
 
 // pairChildren pairs written, a parent's children as written, with back's: one to one when both

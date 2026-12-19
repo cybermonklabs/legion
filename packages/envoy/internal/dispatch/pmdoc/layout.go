@@ -327,7 +327,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     writes in its new place;
 //   - G10 no kept front-matter block moves into the first place or out of it: the renderer writes
 //     front matter as front matter in the first place and as a code block anywhere else
-//     (spelledTree), so such a block's kept bytes are not what a whole render writes in its new
+//     (spellWalk), so such a block's kept bytes are not what a whole render writes in its new
 //     place.
 //
 // Why the rest of what a renderer carries across blocks is exact:
@@ -430,7 +430,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, memo: newSpellMemo()},
 		next:     next,
 		blocks:   blocks,
 		notes:    footnoteContext{defined: labels},
@@ -627,10 +627,9 @@ func (s *splicer) keep(from, to int) bool {
 // render reads and renders the new document's next block, which changes old block old, or stands
 // for no old block where old is -1 (G3, G4, G5, G6, G7, G8). The renderer records the offsets of
 // the blocks it identifies as it writes them. A block holding a ladder node (holdsCandidate) is
-// spelled in place as the whole render spells it, each rung a function of the block alone: it is
-// written, read back on its own and stepped down until it reads back (blockSpeller); one whose
-// reading runs past its bytes, that takes its last rung or that is taken out declines, and the
-// document is rendered whole.
+// spelled in place as the whole render spells it (blockSpeller.spellAt), each rung a function of
+// the block alone; one whose reading runs past its bytes, that takes its last rung, that is taken
+// out or that changes its list marker class declines, and the document is rendered whole.
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -642,14 +641,16 @@ func (s *splicer) render(old int) bool {
 		return false
 	}
 	var spelled *blockSpeller
-	tree := node
+	var written *Node
 	if holdsCandidate(node) {
 		if spelled = newBlockSpeller(node, index == 0); spelled.removed {
 			return false
 		}
-		tree = spelled.tree
+		written = spelled.want
+	} else {
+		written = asWritten(node)
 	}
-	class := markerClass(asWritten(tree))
+	class := markerClass(written)
 	other := s.markers.next(class)
 	if old >= 0 {
 		flags := s.l.flags[old]
@@ -661,38 +662,21 @@ func (s *splicer) render(old int) bool {
 		}
 	}
 	r := s.r
-	start, offsets, spans := r.b.Len(), len(r.blockOffsets), r.spanBudget
-	for {
-		r.otherListMarker = other
+	start := r.mark()
+	r.otherListMarker = other
+	if spelled == nil {
 		r.topBlock, r.rungs = index, nil
-		if spelled != nil {
-			r.rungs = &spellRungs{}
-			spelled.addRungs(r.rungs, index, false)
-		}
-		written := asWritten(tree)
-		r.breakLineHTML = htmlOnBreakLines(tree, written)
-		r.block(written, "")
-		if r.err != nil || spelled == nil || spelled.done {
-			break
-		}
-		verdict, err := spelled.check(string(r.b.Bytes()[start:]), index == 0, index == s.blocks-1, s.notes)
-		if err != nil {
+		r.topLevel(node, written)
+	} else {
+		if err := spelled.spellAt(r, blockPlace{index: index, first: index == 0, last: index == s.blocks-1, notes: s.notes, start: start}); err != nil {
 			return false
 		}
-		if !spelled.step(verdict) {
-			if !spelled.readsBack || spelled.removed {
-				return false
-			}
-			break
-		}
-		if spelled.removed || markerClass(asWritten(spelled.tree)) != class {
+		if spelled.removed || !spelled.reading.readsBack || markerClass(spelled.want) != class {
 			return false
 		}
-		tree = spelled.tree
-		r.b.Truncate(start)
-		r.blockOffsets, r.spanBudget = r.blockOffsets[:offsets], spans
 	}
 	r.rungs = nil
+	spans := start.spans
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}

@@ -141,7 +141,7 @@ func (e hardBreakGridEnding) underline() string {
 // container, and heldUnquoted one whose line no text holds where no quote's marker opens it, at the
 // top level and in a bullet list item: no reader reads the value back as it is, so the browser
 // editor writes that line, and every one after it, as the value holds it, and Go writes the value
-// in its nearest spelling, as text (spelledTree).
+// in its nearest spelling, as text.
 type hardBreakGridValue struct {
 	html                 string
 	ending               hardBreakGridEnding
@@ -581,7 +581,8 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 				continue
 			}
 			if heldHere {
-				spelled, _ := spelledTree(tree)
+				spelling, _, _ := spelledWith(t, tree, 0)
+				spelled := spelling.Tree
 				if spelled == tree {
 					t.Errorf("%s: no nearest spelling replaces the HTML, which no reader reads back", name)
 				}

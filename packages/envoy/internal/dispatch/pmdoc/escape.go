@@ -93,7 +93,7 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 }
 
 // needsInlineEscape decides one character from the text alone.
-func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
+func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
@@ -235,7 +235,7 @@ func delimitersInText(nodes []*Node) (held, lastHeld delimiterEscapes) {
 			}
 			continue
 		}
-		if strings.ContainsRune(node.Text, '~') {
+		if spellIndexByte(node.Text, '~') >= 0 {
 			return delimitersTildes, delimitersTildes
 		}
 		stars += freeDelimiterRuns(node.Text, '*')
@@ -258,6 +258,7 @@ func delimitersPairing(stars, underscores int) delimiterEscapes {
 // could still open or close emphasis: no letter or digit beside them, which the rules escape,
 // and not whitespace on both sides, which can do neither. A text's edge may be anything.
 func freeDelimiterRuns(text string, delimiter byte) int {
+	spellScanWork.Add(uint64(len(text)))
 	runs := 0
 	for start := 0; start < len(text); start++ {
 		if text[start] != delimiter {
@@ -299,6 +300,7 @@ func inlineSignature(nodes []*Node) []string {
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			link, linkTitle, _ := imageLink(node)
+			spellCopyWork.Add(uint64(len(node.Type) + len(value) + len(src) + len(label) + len(link) + len(linkTitle) + 5))
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label+"|"+link+"|"+linkTitle)
 			lastMarks = "\x00"
 			continue
@@ -308,13 +310,17 @@ func inlineSignature(nodes []*Node) []string {
 			link := attrsOf[LinkAttrs](mark.Attrs.Core)
 			href, title := link.Href.Value(), link.Title.Value()
 			marks = append(marks, mark.Type+"|"+href+"|"+title)
+			spellCopyWork.Add(uint64(len(mark.Type) + len(href) + len(title) + 2))
 		}
 		key := strings.Join(marks, ",")
+		spellCopyWork.Add(uint64(len(key)))
 		if len(signature) > 0 && key == lastMarks {
 			signature[len(signature)-1] += node.Text
+			spellCopyWork.Add(uint64(len(signature[len(signature)-1])))
 			continue
 		}
 		signature = append(signature, key+"\x00"+node.Text)
+		spellCopyWork.Add(uint64(len(key) + len(node.Text) + 1))
 		lastMarks = key
 	}
 	return signature
@@ -388,6 +394,7 @@ func taskCheckboxText(value string, offset int) bool {
 // tabs and line feeds around the colons. Other whitespace, a no-break space among it, leaves
 // the line as text.
 func closesTypedBlock(line, prefix string) bool {
+	spellScanWork.Add(uint64(min(len(line), len(prefix))))
 	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
@@ -395,7 +402,11 @@ func closesTypedBlock(line, prefix string) bool {
 // typed block's lines, written at typed, with no quote marker between, where both parsers read a
 // fence as closing the typed block whatever block inside it the line would otherwise continue.
 func typedFenceReach(typed, prefix string) bool {
+	spellScanWork.Add(uint64(min(len(prefix), len(typed))))
 	rest, ok := strings.CutPrefix(prefix, typed)
+	if ok && len(rest) < 4 {
+		spellScanWork.Add(uint64(len(rest)))
+	}
 	return ok && len(rest) < 4 && strings.Trim(rest, " ") == ""
 }
 
@@ -415,14 +426,20 @@ func typedFenceReach(typed, prefix string) bool {
 func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
+		spellCopyWork.Add(uint64(len(opener)))
 		if before != "" {
 			before = definitionIndent + strings.TrimPrefix(before, opener)
+			spellScanWork.Add(uint64(min(len(before), len(opener))))
+			spellCopyWork.Add(uint64(len(before)))
 		} else {
 			line = definitionIndent + strings.TrimPrefix(line, opener)
 			rewrittenLine = definitionIndent + strings.TrimPrefix(rewrittenLine, opener)
+			spellScanWork.Add(uint64(min(len(line), len(opener)) + min(len(rewrittenLine), len(opener))))
+			spellCopyWork.Add(uint64(len(line) + len(rewrittenLine)))
 		}
 	}
 	quote, indentation := splitPrefix(prefix)
+	spellCopyWork.Add(uint64(2*len(before) + len(line) + len(rewrittenLine)))
 	written := dedent(unquote(before+line, quote), indentation)
 	rewritten := dedent(unquote(before+rewrittenLine, quote), indentation)
 	return slices.Equal(blockKinds(written), blockKinds(rewritten))
@@ -431,12 +448,14 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool 
 const definitionIndent = "    "
 
 func splitPrefix(prefix string) (quote string, indentation int) {
+	spellScanWork.Add(uint64(len(prefix)))
 	if last := strings.LastIndexByte(prefix, '>'); last >= 0 {
 		quote, prefix = prefix[:last+1], prefix[last+1:]
 		if strings.HasPrefix(prefix, " ") {
 			quote, prefix = quote+" ", prefix[1:]
 		}
 	}
+	spellScanWork.Add(uint64(len(prefix)))
 	return quote, len(prefix) - len(strings.TrimLeft(prefix, " "))
 }
 
@@ -448,6 +467,7 @@ func unquote(lines, quote string) string {
 		return lines
 	}
 	blank := strings.TrimRight(quote, " ")
+	spellScanWork.Add(uint64(len(quote) + len(lines)))
 	parts := strings.Split(lines, "\n")
 	for index, line := range parts {
 		if quotedBy(line, quote) {
@@ -456,13 +476,16 @@ func unquote(lines, quote string) string {
 			parts[index] = line[len(blank):]
 		}
 	}
-	return strings.Join(parts, "\n")
+	written := strings.Join(parts, "\n")
+	spellCopyWork.Add(uint64(len(written)))
+	return written
 }
 
 func quotedBy(line, quote string) bool {
 	if len(line) < len(quote) {
 		return false
 	}
+	spellScanWork.Add(uint64(len(quote)))
 	for index := range len(quote) {
 		if quote[index] != line[index] && (quote[index] != ' ' || !strings.ContainsRune("-+*.)0123456789", rune(line[index]))) {
 			return false
@@ -479,12 +502,14 @@ func quotedBy(line, quote string) bool {
 // carriage returns ended lines is read as it was then.
 func blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
+	spellCopyWork.Add(uint64(len(markdown)))
 	if !loneCRsAsLineFeeds(source) {
 		return sourceBlockKinds(source)
 	}
 	if kinds := sourceBlockKinds(source); kinds != nil {
 		return kinds
 	}
+	spellCopyWork.Add(uint64(len(markdown)))
 	return sourceBlockKinds([]byte(markdown))
 }
 
@@ -507,10 +532,13 @@ func sourceBlockKinds(source []byte) []ast.NodeKind {
 func dedent(lines string, limit int) string {
 	shared := limit
 	parts := strings.Split(lines, "\n")
+	spellScanWork.Add(uint64(len(lines)))
 	for _, line := range parts {
+		spellScanWork.Add(uint64(len(line)))
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		spellScanWork.Add(uint64(len(line)))
 		if spaces := len(line) - len(strings.TrimLeft(line, " ")); spaces < shared {
 			shared = spaces
 		}
@@ -523,15 +551,19 @@ func dedent(lines string, limit int) string {
 			parts[index] = line[shared:]
 		} else {
 			parts[index] = strings.TrimLeft(line, " ")
+			spellScanWork.Add(uint64(len(line)))
 		}
 	}
-	return strings.Join(parts, "\n")
+	written := strings.Join(parts, "\n")
+	spellCopyWork.Add(uint64(len(written)))
+	return written
 }
 
 func blockStart(value string, lineStart, offset int) bool {
 	if lineStart < 0 || lineStart > offset {
 		return false
 	}
+	spellScanWork.Add(uint64(offset - lineStart))
 	spaces := 0
 	for index := lineStart; index < offset; index++ {
 		switch value[index] {
@@ -565,7 +597,9 @@ func closingSequence(value string, offset int) bool {
 	if offset > 0 && value[offset-1] != ' ' && value[offset-1] != '\t' {
 		return false
 	}
-	return strings.Trim(value[offset+markerRun(value, offset):], " \t") == ""
+	rest := value[offset+markerRun(value, offset):]
+	spellScanWork.Add(uint64(len(rest)))
+	return strings.Trim(rest, " \t") == ""
 }
 
 func markerRun(value string, offset int) int {
@@ -574,6 +608,7 @@ func markerRun(value string, offset int) int {
 	for end < len(value) && value[end] == marker {
 		end++
 	}
+	spellScanWork.Add(uint64(min(end-offset+1, len(value)-offset)))
 	return end - offset
 }
 
@@ -612,6 +647,7 @@ func numericEntity(char rune) string {
 // and every other as it stands. A language that reads back as written keeps its bytes, an inner
 // tab among them (Go reads it back; the browser's engine reads the word before it).
 func spelledLanguage(language string, fence byte) string {
+	spellScanWork.Add(uint64(len(language)))
 	var written strings.Builder
 	from := 0
 	for index := range len(language) {
@@ -630,6 +666,7 @@ func spelledLanguage(language string, fence byte) string {
 		return language
 	}
 	written.WriteString(language[from:])
+	spellCopyWork.Add(uint64(written.Len()))
 	return written.String()
 }
 
@@ -661,7 +698,7 @@ func languageCharacterSpelling(language string, index int, fence byte) string {
 
 // besideDelimiter reports whether the run of delimiter holding offset touches a mark's run of the
 // same character, which it would join.
-func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
+func besideDelimiter(value string, offset int, delimiter byte, context *escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
 }
@@ -684,7 +721,7 @@ func footnoteReferenceText(value string, offset int, labels footnoteLabelSet, sc
 		return false
 	}
 	label := value[offset+2 : closing]
-	if len(label) > 4*labels.longestRuneCount || strings.Contains(label, "[") && !labels.hasBracket {
+	if len(label) > 4*labels.longestRuneCount || spellContains(label, "[") && !labels.hasBracket {
 		return false
 	}
 	return labels.refersTo(label)
@@ -769,6 +806,7 @@ func (s *forwardScan) delimiterBounds(offset int, b byte) (int, int) {
 		for run.end < len(s.value) && s.value[run.end] == b {
 			run.end++
 		}
+		spellScanWork.Add(uint64(min(offset-run.start+1, offset) + min(run.end-offset, len(s.value)-offset)))
 	}
 	return run.start, run.end
 }
@@ -817,10 +855,12 @@ func bracketsBalance(value string, paragraphRule bool) bool {
 		case ']':
 			depth--
 			if depth < 0 {
+				spellScanWork.Add(uint64(offset + 1))
 				return false
 			}
 		}
 	}
+	spellScanWork.Add(uint64(len(value)))
 	return depth == 0
 }
 
@@ -844,6 +884,7 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 		if HasMark(node, "inlineCode") {
 			continue
 		}
+		spellScanWork.Add(uint64(len(node.Text)))
 		scan := newForwardScan(node.Text)
 		for offset := 0; offset < len(node.Text); offset++ {
 			if node.Text[offset] == '[' && linkOpener(node.Text, offset, scan) {
@@ -853,6 +894,7 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 			label.WriteByte(node.Text[offset])
 		}
 	}
+	spellCopyWork.Add(uint64(label.Len()))
 	return label.String()
 }
 
@@ -880,6 +922,7 @@ func entityReference(value string, offset int) bool {
 	for end < len(value) && (isASCIIAlphaNumeric(value[end]) || value[end] == '#') {
 		end++
 	}
+	spellScanWork.Add(uint64(min(end-offset, len(value)-offset)))
 	return end < len(value) && value[end] == ';'
 }
 
@@ -908,6 +951,7 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 	for start > 0 && value[start-1] >= '0' && value[start-1] <= '9' {
 		start--
 	}
+	spellScanWork.Add(uint64(min(offset-start+1, offset)))
 	return start < offset && blockStart(value, lineStart, start)
 }
 
@@ -956,6 +1000,7 @@ func imageAlt(alt string, context inlineContext) string {
 }
 
 func plainAlt(alt string) bool {
+	spellScanWork.Add(uint64(len(alt)))
 	for index := range len(alt) {
 		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' {
 			return false
@@ -1019,11 +1064,13 @@ func isAlt(nodes []*Node, alt string) bool {
 // escapedByBackslashes reports whether the character at index stands after an odd run of
 // backslashes. The browser editor's parser pairs backslashes before a pipe, so in a table row a
 // `|` after an odd run is the cell's text and one after an even run, none included, ends the cell;
-// goldmark takes any backslash right before a pipe as escaping it.
+// goldmark's own split takes any backslash right before a pipe as escaping it, and the reader
+// splits its cells again where the two differ (splitAtEvenEscapedPipes), so both parses pair them.
 func escapedByBackslashes[T string | []byte](value T, index int) bool {
 	run := 0
 	for run < index && value[index-1-run] == '\\' {
 		run++
 	}
+	spellScanWork.Add(uint64(min(run+1, index)))
 	return run%2 == 1
 }

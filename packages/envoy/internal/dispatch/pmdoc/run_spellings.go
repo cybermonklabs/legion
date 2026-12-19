@@ -96,7 +96,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	firstReads := r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	if firstReads == readBackReaderCount {
 		return
 	}
@@ -106,7 +106,9 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// (spellBySegment), and only its search reads groups of segments.
 	var segments *runSegments
 	if firstReads == 0 {
-		segments = newRunSegments(nodes, prefix)
+		if segments = newRunSegments(nodes, prefix); segments != nil {
+			segments.memo = r.memo
+		}
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
@@ -137,7 +139,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+					count = r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
 					return true
@@ -165,7 +167,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.Truncate(from)
-	r.b.WriteString(written)
+	r.writeSyntax(written)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a

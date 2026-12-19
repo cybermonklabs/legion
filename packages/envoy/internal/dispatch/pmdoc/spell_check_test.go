@@ -7,51 +7,73 @@ import (
 	"time"
 )
 
-// requireNoListedSpellingReadsBack fails where a node spelling stores lossy, not for the bound,
-// has a faithful rung on its ladder that, rendered in place in spelling's document, every other
-// node at its rung, reads back in both whole parses: Spell stores a node lossy only where no
-// faithful spelling of it reads back.
-func requireNoListedSpellingReadsBack(t testing.TB, tree *Node, spelling DocumentSpelling) {
+// spelledWith is Spell of tree within room, with the speller that spelled it and the top-level
+// blocks that read back on their own but not in the document's whole reading; the speller is nil
+// where tree holds no candidate, which Spell renders nothing for.
+func spelledWith(t testing.TB, tree *Node, room int) (DocumentSpelling, *documentSpeller, []int) {
 	t.Helper()
-	if !spelling.Rendered {
+	valid, err := ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holdsCandidate(tree) {
+		spelling, err := Spell(valid, room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spelling, nil, nil
+	}
+	s, err := spellWithinRoom(valid.Node(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spelling, missed, err := s.spelling(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelling, s, missed
+}
+
+// requireNoListedSpellingReadsBack checks each lossy node's earlier rungs with the other nodes as
+// stored. Faithful reference titles need not return to raw spelling outside the byte bound.
+func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
+	t.Helper()
+	if s == nil {
 		return
 	}
-	s := newDocumentSpeller(tree, maxSpanCells, false)
-	for index, b := range spelling.blocks {
-		if b == nil {
-			continue
-		}
-		for node, n := range b.nodes {
-			s.blocks[index].nodes[node].at, s.blocks[index].nodes[node].bound = n.at, n.bound
-		}
-		s.blocks[index].build()
-	}
 	for index, b := range s.blocks {
-		if b == nil {
+		if b == nil || b.removed || !b.reading.readsBack {
 			continue
 		}
+		r, _, err := s.write(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		top := r.tops[s.rendered[index]]
+		stored := r.b.String()[top.from:top.to]
 		for _, n := range b.nodes {
-			final, lost := n.at, n.shapes()
-			if n.bound || len(lost) == 0 {
+			final := n.at
+			if n.bound || n.faithful() {
 				continue
 			}
-			for at, faithful := range n.ladder[:final] {
-				if faithful >= rungNearest {
-					continue
-				}
+			for at := range final {
 				n.at = at
 				b.build()
 				if !b.removed {
-					if err := s.render(); err != nil {
-						t.Fatal(err)
-					}
-					markdown := s.r.b.String()
-					reading, err := s.readWhole(markdown)
+					r, _, err := s.write(false)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if readsBack, _, _ := reading.block(s.rendered[index]); readsBack {
-						t.Fatalf("block %d: the %s node stored lost as %v reads back at its faithful rung %d, written %q", index, n.kind.writer(), lost, faithful, markdown)
+					top := r.tops[s.rendered[index]]
+					if r.b.String()[top.from:top.to] == stored {
+						continue
+					}
+					verdict, err := b.check(r.b.String()[top.from:top.to], s.rendered[index] == 0, index == len(s.blocks)-1, s.notes)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if verdict.readsBack {
+						t.Fatalf("block %d: the %s node stored at rung %v reads back at its rung %v, written %q", index, n.kind.writer(), n.ladder[final], n.ladder[at], r.b.String()[top.from:top.to])
 					}
 				}
 			}
@@ -128,9 +150,9 @@ func TestASplicedBlockIsSpelledAsTheWholeRenderSpellsIt(t *testing.T) {
 	}
 }
 
-// A room's edit in a block holding a candidate splices it in place, near the byte bound, and costs
-// a few renders and readings of that block alone; the same edit in a block holding none is timed
-// beside it.
+// A room's edit in a block holding a candidate splices it in place, near the byte bound, and writes
+// what a whole render writes; the same edit in a block holding none is timed beside it. The splice's
+// work is bounded in TestSpellAndSpliceKeepTheirByteWorkBudget.
 func TestARoomEditInABlockHoldingACandidateSplices(t *testing.T) {
 	t.Parallel()
 	edit := func(code string) time.Duration {
@@ -170,4 +192,33 @@ func TestARoomEditInABlockHoldingACandidateSplices(t *testing.T) {
 	}
 	candidate, plain := edit("a``b"), edit("ab")
 	t.Logf("a room edit of a list item opening with a code span holding a candidate splices in %v, and in %v holding none", candidate, plain)
+}
+
+// A node a line between its line feeds of which no paragraph keeps - spaces and tabs alone, or a
+// typed block's opening - takes its lossy rung untried, and a node whose later line opens a block
+// only where written bare is still tried: an HTML value on the line a hard break opens has such a
+// line written four columns in (writeInlineHTML), so it is stored as written. In each row no lossy
+// node has a listed spelling that reads back.
+func TestOnlyALineNoParagraphKeepsLeavesANodeUntried(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		line      string
+		spellable bool
+	}{{"# x", true}, {"- x", true}, {"```", true}, {"<div>", true}, {":::x{#a}", false}, {" \t", false}, {"", false}} {
+		for writer, node := range map[string]*Node{"html": roundTripHTML("<span title=\"a\n" + row.line + "\n\">"), "code": roundTripCode("a\n" + row.line + "\nb")} {
+			tree := roundTripDoc(roundTripParagraph(roundTripText("see"), seededHardBreak(), node, roundTripText(" after")))
+			t.Run(writer+"/"+row.line, func(t *testing.T) {
+				t.Parallel()
+				spelling, s, missed := spelledWith(t, tree, 0)
+				requireReadsBack(t, spelling.Markdown, spelling.Tree)
+				if len(missed) != 0 {
+					t.Fatalf("Spell() read the blocks %v back on their own but otherwise in %q", missed, spelling.Markdown)
+				}
+				requireNoListedSpellingReadsBack(t, s)
+				if writer == "html" && row.spellable && len(spelling.Losses) != 0 {
+					t.Fatalf("Spell() lost %v of an HTML value whose later line a paragraph keeps four columns in, writing %q", spelling.Losses, spelling.Markdown)
+				}
+			})
+		}
+	}
 }

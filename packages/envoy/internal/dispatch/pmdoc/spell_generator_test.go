@@ -43,19 +43,12 @@ func TestEachSeededTreeIsStoredAsItReadsBackWithinTheReleaseBeforesBytes(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			valid, err := ValidateDocument(tree, "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			spelling, err := Spell(valid, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			spelling, s, missed := spelledWith(t, tree, 0)
 			stored, _ := seededStored(t, tree, spelling)
 			t.Run("both parses read it back", func(t *testing.T) {
 				requireReadsBack(t, stored, spelling.Tree)
-				if len(spelling.missed) != 0 {
-					t.Fatalf("Spell() read the top-level blocks %v back on their own but otherwise in %q", spelling.missed, stored)
+				if len(missed) != 0 {
+					t.Fatalf("Spell() read the top-level blocks %v back on their own but otherwise in %q", missed, stored)
 				}
 			})
 			t.Run("spelled again it loses nothing", func(t *testing.T) {
@@ -75,7 +68,7 @@ func TestEachSeededTreeIsStoredAsItReadsBackWithinTheReleaseBeforesBytes(t *test
 				}
 			})
 			t.Run("no listed spelling reads back", func(t *testing.T) {
-				requireNoListedSpellingReadsBack(t, tree, spelling)
+				requireNoListedSpellingReadsBack(t, s)
 			})
 			t.Run("within the release before's bytes", func(t *testing.T) {
 				requireWithinTheReleaseBeforesBytes(t, tree, golden)

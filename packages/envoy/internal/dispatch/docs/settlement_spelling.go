@@ -26,7 +26,7 @@ const settlementSpellingRounds = 2
 // nothing, and the settlement versions the read's spelling within the byte bound, the tree
 // unchanged (capped, cappedSpelling).
 // A round that finds a commit landed after the state it read writes nothing and starts again from a
-// read (restart). After settlementSpellingRounds rounds whose following read still holds a loss, the
+// read. After settlementSpellingRounds rounds whose following read still holds a loss, the
 // settlement defers: it versions nothing, commits the repairs it wrote, leaves the document owing a
 // settlement and arms one once it has committed (commitVersion).
 func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) (settlementRead, error) {
@@ -95,12 +95,10 @@ func cappedSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 
 // spellingRepair is what one round of a settlement's spelling repair (repairSpelling) did: wrote
 // the repair (written, its losses), skipped it because the room's encode with it would pass the
-// decode cap (capped), found a commit after the log opened and so wrote nothing and starts again
-// (restart), or found nothing to repair.
+// decode cap (capped), or wrote nothing, for a commit after the log opened or for nothing to repair.
 type spellingRepair struct {
 	written []pmdoc.Loss
 	capped  bool
-	restart bool
 }
 
 // repairSpelling writes the spelling of doc's tree as it stands into doc (settlementSpelling), where
@@ -117,7 +115,7 @@ type spellingRepair struct {
 // was, its log untouched. A spelling that records no loss ends the round there. Otherwise the
 // room's transaction drains the log, which takes no lock: an update there is a commit or a parked
 // arrival that landed after the log opened, and the round writes nothing and the settlement starts
-// again from its read (restart), a round of its two (repairSpellings). An empty drain says the
+// again from its read, a round of its two (repairSpellings). An empty drain says the
 // room holds the state the count was taken on, so the counted spelling is the repair: it is written
 // where the count is within the cap and skipped (capped) where it passes it.
 func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spellingRepair, err error) {
@@ -162,7 +160,6 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spelling
 	}
 	err = doc.TransactE(func(txn *crdt.Transaction) error {
 		if _, updates := log.Drain(); len(updates) > 0 {
-			repair.restart = true
 			return nil
 		}
 		repair.capped = structs > maxUpdateItems

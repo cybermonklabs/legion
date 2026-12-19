@@ -55,12 +55,6 @@ type DocumentSpelling struct {
 	Layout   *Layout
 	Fits     bool
 	ReadBack WrittenReadBack
-	// rounds is how many times Spell rendered the document; missed each top-level block, by its
-	// index in the tree as written, that read back on its own but not in its document's reading;
-	// blocks the ladders Spell stepped, which requireNoListedSpellingReadsBack walks.
-	rounds int
-	missed []int
-	blocks []*blockSpeller
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
@@ -68,10 +62,10 @@ type DocumentSpelling struct {
 // shape goes down its ladder (rung) until its block reads back in both parses, each block on its
 // own, and the tree returned is the parse of the bytes stored (documentSpeller.spelling). Where
 // the rendering is longer than room (room > 0), the nodes take, from the document's end, each its
-// own fallback, each block that took one no longer than main's bytes for it where a later rung
-// makes it so, until the rendering fits (documentSpeller.fit); each node that took one is lost
-// with CauseBound. Where every fallback still does not fit, it returns the spelling with no
-// fallback, and Fits false.
+// own fallback, each block that took one no longer than the release before's bytes for it
+// (BaseBytes) where a later rung makes it so, until the rendering fits (documentSpeller.fit); each
+// node that took one is lost with CauseBound. Where every fallback still does not fit, it returns
+// the spelling with no fallback, and Fits false.
 func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	tree := doc.Node()
 	if tree == nil || !holdsCandidate(tree) {
@@ -83,28 +77,34 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 // spellWithin is tree spelled within room, as Spell spells it.
 func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
 	defer recoverPanic(&spelling, &err, "spelling a document")
+	s, err := spellWithinRoom(tree, room)
+	if err != nil {
+		return DocumentSpelling{}, err
+	}
+	spelling, _, err = s.spelling(true)
+	return spelling, err
+}
+
+// spellWithinRoom is the documentSpeller of tree spelled within room, with fits set on its
+// spelling's speller: where every fallback still does not fit, its nodes stand where they did
+// before the bound took any.
+func spellWithinRoom(tree *Node, room int) (*documentSpeller, error) {
 	s := newDocumentSpeller(tree, maxSpanCells, true)
 	if err := s.settle(); err != nil {
-		return DocumentSpelling{}, err
+		return nil, err
 	}
-	fits := room <= 0 || s.r.b.Len() <= room
-	if !fits {
+	s.fits = room <= 0 || s.r.b.Len() <= room
+	if !s.fits {
 		faithful := s.save()
-		if fits, err = s.fit(room); err != nil {
-			return DocumentSpelling{}, err
+		fits, err := s.fit(room)
+		if err != nil {
+			return nil, err
 		}
-		if !fits {
+		if s.fits = fits; !fits {
 			s.restore(faithful)
-			if err := s.render(); err != nil {
-				return DocumentSpelling{}, err
-			}
 		}
 	}
-	if spelling, err = s.spelling(true); err != nil {
-		return DocumentSpelling{}, err
-	}
-	spelling.Fits, spelling.blocks = fits, s.blocks
-	return spelling, nil
+	return s, nil
 }
 
 // NearestLosses is what a render of doc writes otherwise than doc holds (Spell's losses): a tree a
@@ -186,11 +186,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 // of an edit), never stored: a write that leaves a node no markdown spells is refused where, and in
 // the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	rungs, err := asGivenRungs(tree, maxSpanCells)
-	if err != nil {
-		return "", err
-	}
-	r, err := renderWithRungs(tree, maxSpanCells, true, false, renderAsGiven, rungs)
+	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven)
 	if err != nil {
 		return "", err
 	}
