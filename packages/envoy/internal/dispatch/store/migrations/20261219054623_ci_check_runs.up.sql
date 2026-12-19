@@ -153,6 +153,9 @@ create index ci_event_parked_due on ci_event_parked (kind, not_before, stream_ep
     where reason = 'no_handler';
 create index ci_event_parked_retried on ci_event_parked (kind, attempts)
     where reason = 'no_handler' and attempts > 0;
+-- The intake's duplicate check for a kind this build parks (cievents.alreadyApplied): a copy of a
+-- parked delivery under a newer stream sequence finds its row here and is not parked twice.
+create index ci_event_parked_delivery on ci_event_parked (delivery);
 
 create table ci_event_gaps (
     stream_epoch bigint not null,

@@ -9,9 +9,11 @@ body: |-
   `ci_event_projections`, `ci_event_parked` and `ci_event_gaps`), the record's one writer. A message
   of a kind this build has no handler for is parked with its payload and replayed by the kind's first
   handler; an undecodable or poison message is parked and acknowledged; `workflow_job` is
-  acknowledged unread. A JetStream API answer that lands on the lane, a direct get's (its
-  `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` or `Nats-Time-Stamp` header) or one whose body's
-  `type` begins `io.nats.jetstream.api.v1.`, is acknowledged and refused, never applied or parked.
+  acknowledged unread. A message under a subject outside `dispatch-ci`'s filters, a JetStream API
+  answer (a direct get's `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` or `Nats-Time-Stamp`
+  header, or a body whose `type` begins `io.nats.jetstream.api.v1.`), and a message whose dedupe
+  key is applied already, as a stored lane message a pull request copies back onto the lane is,
+  are acknowledged and refused, never applied or parked.
   Every stored stream sequence is kept with the stream's epoch, its created time in microseconds.
   At each bind and after each fetch, never on a timer, the intake checks the stream for messages
   that left it before Dispatch committed them whole (applied, or parked with their payload), one

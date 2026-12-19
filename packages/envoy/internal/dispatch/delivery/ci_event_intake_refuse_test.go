@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -96,5 +97,62 @@ func TestTheIntakeRefusesADirectGetAnswerAndAnAPIWrapper(t *testing.T) {
 		if !logged {
 			t.Errorf("no ERROR line names the refusal of sequence %d for %s: %+v", seq, reason, r.logged(ciRefused))
 		}
+	}
+}
+
+// A genuine lane message a NATS user copies back onto the lane, through a pull request of a
+// consumer of ENVOY_CI_EVENTS whose reply subject is a lane subject, lands under a newer stream
+// sequence with the original body and none of a direct get's headers (plan v11.6; the control reads
+// the copy). Its dedupe key is applied already, so the intake acknowledges it, counts it
+// envoy_dispatch_ci_intake_refused_total{reason="duplicate"}, and runs no handler: check run 970,
+// completed failure by its delivery and then settled success by a repair read whose boundary is
+// that delivery, keeps success and is not unresolved, though by D3's order the older delivery at a
+// sequence past the read's boundary would make it unresolved. Mutants: the duplicate check removed
+// (no count; fails); the duplicate check and the claim removed (the run reads unresolved; fails).
+func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{duplicates: time.Second})
+	lane := contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCheckRun)
+	older := r.publishDelivery(contracts.GithubCheckRun, "delivery-older", checkRunBody(970, "failure"))
+	read := r.publish(runRepair(970, "success", time.Now().UTC().Truncate(time.Microsecond), r.streamEpoch(), older))
+	r.start()
+	r.awaitAckFloor(read)
+	before := r.readRun(970)
+	if before.conclusion != "success" || before.unresolved {
+		t.Fatalf("after the delivery and the read the run is %+v, want success and resolved", before)
+	}
+	// Past the stream's one-second duplicate window, the copy's original Nats-Msg-Id no longer drops it.
+	testwait.Span(t, 1500*time.Millisecond, "the stream's duplicate window to pass")
+	if _, err := r.js.AddConsumer(topology.CIEventsStream, &natsgo.ConsumerConfig{
+		Durable: "replayer", AckPolicy: natsgo.AckNonePolicy, DeliverPolicy: natsgo.DeliverByStartSequencePolicy,
+		OptStartSeq: older, FilterSubject: lane,
+	}); err != nil {
+		t.Fatalf("make the pull consumer a NATS user replays the lane with: %v", err)
+	}
+	copied := r.answerOnTheLane("$JS.API.CONSUMER.MSG.NEXT."+topology.CIEventsStream+".replayer", lane, `{"batch":1}`)
+	original, err := r.js.GetMsg(topology.CIEventsStream, older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.js.GetMsg(topology.CIEventsStream, copied)
+	if err != nil || stored.Subject != lane || string(stored.Data) != string(original.Data) {
+		t.Fatalf("the lane's message %d is %+v (%v), want the older delivery's envelope copied under %s", copied, stored, err, lane)
+	}
+	for _, header := range []string{"Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"} {
+		if stored.Header.Get(header) != "" {
+			t.Fatalf("the copy carries %s: %q, so the direct-get refusal, not the duplicate check, would see it", header, stored.Header.Get(header))
+		}
+	}
+	t.Logf("the pull request copied sequence %d onto the lane at %d with headers %v", older, copied, stored.Header)
+	r.awaitAckFloor(copied)
+	if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "1" {
+		t.Errorf("envoy_dispatch_ci_intake_refused_total{reason=duplicate} = %q, want 1", got)
+	}
+	after := r.readRun(970)
+	if after.conclusion != "success" || after.unresolved || after.streamSeq != before.streamSeq || after.delivery != before.delivery {
+		t.Errorf("after the copy the run is %+v, want it as before the copy, %+v", after, before)
+	}
+	if parked := r.parkedCount(""); parked != 0 {
+		t.Errorf("%d parked rows, want none", parked)
 	}
 }

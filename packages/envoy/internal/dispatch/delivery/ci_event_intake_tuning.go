@@ -115,7 +115,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
-			"JetStream API answers on the CI lane the CI intake acknowledged and refused, by reason (direct_get, api_response)"),
+			"CI-lane messages the CI intake acknowledged and refused, by reason (subject, direct_get, api_response, duplicate)"),
 	}
 }
 

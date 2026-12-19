@@ -19,11 +19,12 @@ import (
 )
 
 // The apply's and the replay's tests: each on a database of its own (storetest.Open), with handlers
-// of the test's own on a kind no build handles (fakeKind), so they run before any kind's real
+// of the test's own (fakeKind) in registries of their own, so they run before any kind's real
 // handler exists and never through Default.
 
-// fakeKind is the kind these tests register their handlers on.
-const fakeKind = "fake"
+// fakeKind is the kind these tests register their handlers on: check_suite, a kind on dispatch-ci's
+// filters (so the intake does not refuse its subject) that the build's own registry does not handle.
+const fakeKind = "check_suite"
 
 // applyEpoch is the stream epoch of every message these tests apply unless a row names another.
 const applyEpoch int64 = 1_797_000_000_000_001
@@ -129,6 +130,29 @@ func readParked(t *testing.T, pool *store.Pool, epoch int64, seq uint64) (parked
 		t.Fatalf("read the parked row at %d:%d: %v", epoch, seq, err)
 	}
 	return row, true
+}
+
+// A message under a subject none of dispatch-ci's six filters names is refused before its envelope
+// decodes (plan v11.6), so it is neither parked nor applied; the same message under its lane subject
+// decodes (the control). Mutant: the subject check removed (it decodes; fails).
+func TestAMessageUnderASubjectOutsideTheLaneFiltersIsRefused(t *testing.T) {
+	t.Parallel()
+	lane := deliveryRaw(t, contracts.GithubCheckRun, applyEpoch, 1, "delivery-1", `{}`)
+	if _, err := Decode(lane); err != nil {
+		t.Fatalf("the message under its lane subject %s: %v, want it decoded", lane.Subject, err)
+	}
+	for _, subject := range []string{
+		"notifications.ci.octo-org.octo-repo.cancel_cause", "notifications.ci.octo-org.check_run",
+		"notifications.other.octo-org.octo-repo.check_run", "notifications.ci..octo-repo.check_run",
+	} {
+		raw := lane
+		raw.Subject = subject
+		_, err := Decode(raw)
+		var refused *Refusal
+		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
+			t.Errorf("the message under %s: %v, want refused for its subject", subject, err)
+		}
+	}
 }
 
 // An envelope that does not decode, and a repair payload that is no repair message, are parked as

@@ -41,12 +41,13 @@ var ciDurableFilters = []string{
 }
 
 // ciRigOptions shape the rig's stream copy and its durable: the durable's ack wait (2 minutes, the
-// row's, by default) and MaxAckPending (1,000 by default), the stream's MaxAge (none by default),
-// and whether the durable is made at all.
+// row's, by default) and MaxAckPending (1,000 by default), the stream's MaxAge (none by default) and
+// duplicate window (2 minutes, the row's, by default), and whether the durable is made at all.
 type ciRigOptions struct {
 	ackWait       time.Duration
 	maxAckPending int
 	maxAge        time.Duration
+	duplicates    time.Duration
 	noDurable     bool
 }
 
@@ -95,11 +96,15 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 	return r
 }
 
-// makeStream makes the stream copy: CIEventsSubjects, one copy on file storage, the row's
-// two-minute duplicate window, and options.maxAge, which NATS holds the window to.
+// makeStream makes the stream copy: CIEventsSubjects, one copy on file storage, options.duplicates
+// (the row's two minutes by default) as its duplicate window, and options.maxAge, which NATS holds
+// the window to.
 func (r *ciRig) makeStream() {
 	r.t.Helper()
 	duplicates := 2 * time.Minute
+	if r.options.duplicates > 0 {
+		duplicates = r.options.duplicates
+	}
 	if r.options.maxAge > 0 {
 		duplicates = min(duplicates, r.options.maxAge)
 	}

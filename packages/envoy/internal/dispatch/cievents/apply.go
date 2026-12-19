@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,15 +59,25 @@ const (
 	HandBackLater
 )
 
-// The reasons a message on the lane is refused (D6, plan v11.4): acknowledged, never applied and
-// never parked. Any NATS user with a JetStream API request can name a lane subject as its reply and
-// so put the server's answer on the lane: a direct get's answer, which carries the server's headers
-// whatever body it holds (RefusedDirectGet), and another API answer, such as a STREAM.MSG.GET
-// wrapper, whose top-level type names the API (RefusedAPIResponse).
+// The reasons a message on the lane is refused (D6, plans v11.4 and v11.6): acknowledged, never
+// applied and never parked. Any NATS user with a JetStream API request can name a lane subject as its
+// reply and so put the server's answer on the lane: under a subject dispatch-ci's filters do not name
+// (RefusedSubject); a direct get's answer, which carries the server's headers whatever body it holds
+// (RefusedDirectGet); another API answer, such as a STREAM.MSG.GET wrapper, whose top-level type names
+// the API (RefusedAPIResponse); and a stored lane message a pull request copied back onto the lane
+// under a newer stream sequence, whose dedupe key is applied already (RefusedDuplicate).
 const (
+	RefusedSubject     = "subject"
 	RefusedDirectGet   = "direct_get"
 	RefusedAPIResponse = "api_response"
+	RefusedDuplicate   = "duplicate"
 )
+
+// laneKinds are the kinds of dispatch-ci's six filters, notifications.ci.*.*.<kind> (D19).
+var laneKinds = []string{
+	contracts.GithubCheckRun, "check_suite", contracts.GithubStatusKind, contracts.GithubWorkflowRun,
+	contracts.GithubWorkflowJob, contracts.GithubCIRepair,
+}
 
 // directGetHeaders are the headers the server sets on a direct get's answer, none of which a lane
 // publisher sets.
@@ -75,8 +86,7 @@ var directGetHeaders = []string{"Nats-Stream", "Nats-Sequence", "Nats-Subject", 
 // apiResponseType begins the top-level type of every JetStream API answer.
 const apiResponseType = "io.nats.jetstream.api.v1."
 
-// Refusal is Decode's error for a message on the lane that is a JetStream API answer, with the
-// reason (Refused*).
+// Refusal is the error of a message on the lane that is refused, with the reason (Refused*).
 type Refusal struct {
 	Reason string
 	Err    error
@@ -86,9 +96,14 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// refusal is raw's Refusal, nil for a message that is no JetStream API answer: checked before the
-// envelope decodes and before any claim.
+// refusal is raw's Refusal, nil for a message under a lane subject that is no JetStream API answer:
+// checked before the envelope decodes and before any claim.
 func refusal(raw Raw) *Refusal {
+	tokens := strings.Split(raw.Subject, ".")
+	if len(tokens) != 5 || tokens[0] != "notifications" || tokens[1] != "ci" || tokens[2] == "" || tokens[3] == "" ||
+		!slices.Contains(laneKinds, tokens[4]) {
+		return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is under none of dispatch-ci's filters", raw.Subject)}
+	}
 	for name := range raw.Header {
 		for _, direct := range directGetHeaders {
 			if strings.EqualFold(name, direct) {
@@ -105,6 +120,30 @@ func refusal(raw Raw) *Refusal {
 	return nil
 }
 
+// errApplied is the error of a RefusedDuplicate refusal.
+var errApplied = errors.New("its dedupe key is applied already")
+
+// alreadyApplied reports whether the message id has been applied: it holds a claim in
+// applied_deliveries for every effect handlers name, or, for a kind with no handler in this build, a
+// ci_event_parked row holds it. The id is the GitHub delivery, or the repair message's id, or for a
+// replay message the delivery it stands for. applied_deliveries keeps a claim for
+// delivery.AppliedDeliveriesKept (7 days), over the 72 hours the stream keeps a message.
+func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handler) (bool, error) {
+	if len(handlers) == 0 {
+		var parked bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_parked where delivery = $1)`, id).Scan(&parked)
+		return parked, err
+	}
+	effects := make([]string, len(handlers))
+	for i, handler := range handlers {
+		effects[i] = handler.Effect
+	}
+	var claimed int
+	err := tx.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = $1 and effect = any($2)`, id, effects).
+		Scan(&claimed)
+	return claimed == len(effects), err
+}
+
 // Result is what applying one message did: the kind it was applied or parked under, what the
 // intake does with it after the commit, the reason it was parked or refused ("" where it was not)
 // with the error that parked, refused or handed it back, whether it was a replay message
@@ -119,13 +158,14 @@ type Result struct {
 	Applied []Applied
 }
 
-// Decode reads raw as the message its handlers apply (Message). A JetStream API answer on the lane
-// is refused (a *Refusal): one with a direct get's headers, and one whose top-level type names the
-// API. The kind is the subject's last token, or a repair's payload kind. A replay message
-// (contracts.RepairReplay) is decoded as the delivery it stands for: its original delivery's id as
-// its claim, its parked message's pair and publish time, its original body as the envelope's
-// payload, and Replayed true. A message whose envelope or repair payload does not decode, or that
-// names no message id, is an error, which parks it as undecodable.
+// Decode reads raw as the message its handlers apply (Message). A message under a subject outside
+// dispatch-ci's filters, or that is a JetStream API answer (a direct get's headers, or a top-level
+// type that names the API), is refused (a *Refusal); applyOne then refuses a message whose dedupe
+// key is applied already. The kind is the subject's last token, or a repair's payload kind. A
+// replay message (contracts.RepairReplay) is decoded as the delivery it stands for: its original
+// delivery's id as its claim, its parked message's pair and publish time, its original body as the
+// envelope's payload, and Replayed true. A message whose envelope or repair payload does not decode,
+// or that names no message id, is an error, which parks it as undecodable.
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
@@ -233,6 +273,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed}
 	handlers := registry.Handlers(msg.Kind)
+	duplicate, err := alreadyApplied(ctx, tx, msg.ID, handlers)
+	if err != nil {
+		return result, err
+	}
+	if duplicate {
+		result.Refused, result.Err = RefusedDuplicate, &Refusal{Reason: RefusedDuplicate, Err: errApplied}
+		return result, nil
+	}
 	if len(handlers) == 0 {
 		result.Parked, result.Err = ParkedNoHandler, ErrNoHandler
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedNoHandler, nil)

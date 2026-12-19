@@ -108,7 +108,6 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	t.Run("b: a message held in memory", func(t *testing.T) {
 		t.Parallel()
 		release := make(chan struct{})
-		t.Cleanup(func() { close(release) })
 		counts := &heldCalls{}
 		r := newCIRig(t, holdingRegistry("held-1", counts, func(h cievents.HeldMessage) {
 			<-release
@@ -117,6 +116,8 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		r.rowsTable()
 		seq := r.publishDelivery(ciTestKind, "held-1", `{}`)
 		r.start()
+		// Registered after the start, so it runs before the intake's stop, which waits for held work.
+		t.Cleanup(func() { close(release) })
 		lostOnce(t, r, seq)
 	})
 	t.Run("c: a purge of 1,000 merged with the row beside it", func(t *testing.T) {
