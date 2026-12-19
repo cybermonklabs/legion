@@ -548,7 +548,9 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Its newest eligible observation decides, including fail after pass. " +
 		"Keep earlier valid observations: supersession needs no retraction. Correct false evidence with a retraction. " +
 		"A new deployment or changed observation input needs a new live observation. " +
-		"A failed live result for missing deploy evidence reads not known. The look can still be pending. " +
+		"Record missing deploy evidence as a failed live result only for a production or graph check. Dispatch reads it as not known. " +
+		"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed. " +
+		"The look can still be pending. " +
 		"Do not invent a behaviour failure that nobody observed. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
@@ -565,13 +567,13 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved. " +
-			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
 			"Before reporting it, write on the pull request why the check did not run within the bound.")
 	} else {
 		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
 			"Name what is missing in the summary. " +
-			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +

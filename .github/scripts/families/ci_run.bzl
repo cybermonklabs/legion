@@ -111,8 +111,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -230,7 +230,8 @@ def ci_run_targets():
 
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
-    # remote).
+    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
     harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
@@ -240,22 +241,37 @@ def ci_run_targets():
             "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
+            "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
+            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/dispatch/mergebot:ready.go",
         ],
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
-    # with each test job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
+    # step and composite-action step a merge group runs that the merge bot's staging push runs too,
+    # each step that push runs, the runner's own included, placed as setup (mergebot's
+    # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
+    # through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
+            "gh-read.sh",
             "workflow_expressions.py",
+            "//.github/actions:tree",
             "//:github_workflows",
+            "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
     )
 
@@ -273,6 +289,24 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
+        ],
+    )
+
+    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
+    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
+    # and label runs crossed with a change of head among them.
+    harness_test(
+        name = "ci_gate_test",
+        src = "ci-targets/gate.test.sh",
+        data = [
+            "ci-targets/cancel-runs.sh",
+            "ci-targets/fake-gh.py",
+            "ci-targets/gate.py",
+            "ci-targets/gate.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
+            "gh-read.sh",
         ],
     )
 
