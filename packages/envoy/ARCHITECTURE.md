@@ -22,6 +22,9 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
 
+- The server installs the block schema's typed blocks from the store's type nodes, which only a migration writes, and reads each element of the schema from its `since` and creates it from its `creatable_since` (`cmd/dispatch/README.md`, "Two builds at once").
+  A wider content rule of a type (`content_versions`) is read from its own `since` and created by no build while its `creatable_since` is null, whatever the schema's version: a raise of the version for another element never makes it creatable, and every type migration that rewrites a block type's whole attributes carries the entry forward ("The type migrations of the block schema").
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

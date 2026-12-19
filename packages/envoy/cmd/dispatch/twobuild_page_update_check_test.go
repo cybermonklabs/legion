@@ -98,10 +98,12 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 	return start(), start()
 }
 
-// A page on the earlier build's process sends an update that puts a list in a requirement, which
-// that build applies and stores. This tree's process applies it, unchecked, as the catch-up brings
-// it: no refusal, no page closed, and its room equals its real stored load, which equals what the
-// update leaves; the API of both builds reads the document as outside the schema.
+// A page on the earlier build's process sends an update that puts a bare list item in a
+// requirement, which that build applies and stores. This tree's process applies it, unchecked, as
+// the catch-up brings it: no refusal, no page closed, and its room equals its real stored load,
+// which equals what the update leaves; the API of both builds reads the document as outside the
+// schema. The list item stands outside every rule of a requirement, its wider content rule
+// (content_versions) included, so neither build reads it.
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
 	b := newTwoBuilds(t)
 	b.startPrevious(t, checkedPageSettleEnv)
@@ -117,7 +119,7 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	page := checkedPageRoom(t, b.current(), id)
 	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, earlierPage), nil)
 	rows := logCheckedPageRows(t, b.database, id, "before the update")
-	update := checkedPageChild(t, checkedPageCopy(t, state, checkedPageInvalidClient), "requirement", "bullet_list")
+	update := checkedPageChild(t, checkedPageCopy(t, state, checkedPageInvalidClient), "requirement", "list_item")
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	checkedPageApply(t, want, update)
 	t.Logf("the earlier build's page sends (%d bytes): %x", len(update), update)

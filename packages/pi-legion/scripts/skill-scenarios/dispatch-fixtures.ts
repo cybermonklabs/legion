@@ -317,14 +317,20 @@ let nestingParser: DispatchParser | undefined;
 /** A fixture text stored by the real test parser under its embedded block schema with
  *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
  *  container or another task among them, would declare it. Every schema Dispatch served a case
- *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
+ *  declares `paragraph+` and creates no wider content (pmdoc/schema/blocks.json), so storedText
+ *  refuses such a text. The type's `content_versions` goes with the change: an entry keyed by
+ *  `block+` would name the type's own rule, which the parser refuses in a schema. */
 export function storedNestingText(markdown: string): ParsedText {
   if (nestingParser === undefined) {
     const build = repositoryParser();
-    const schema: { types: { name: string; content: string }[] } = JSON.parse(
-      build.embeddedSchema()
-    );
-    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
+    const schema: {
+      types: { name: string; content: string; content_versions?: unknown }[];
+    } = JSON.parse(build.embeddedSchema());
+    for (const type of schema.types) {
+      if (type.name !== "plan_task") continue;
+      type.content = "block+";
+      delete type.content_versions;
+    }
     nestingParser = build.under(caseBlockSchema(schema).staged);
   }
   const parsed = nestingParser.seed(markdown);

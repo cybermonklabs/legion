@@ -134,6 +134,22 @@ func TestEveryContentElementHasItsCorpus(t *testing.T) {
 		t.Errorf("schema/blocks.json gives content_versions to a node type whose corpus in %s is incomplete:\n%s",
 			contentVersionsCorpus, strings.Join(gaps, "\n"))
 	}
+	var shipped struct {
+		Types []contentCorpusElement `json:"types"`
+	}
+	if err := json.Unmarshal(blockSchemaJSON, &shipped); err != nil {
+		t.Fatalf("decode schema/blocks.json: %v", err)
+	}
+	for _, name := range widenedTypes {
+		index := slices.IndexFunc(shipped.Types, func(typ contentCorpusElement) bool { return typ.Name == name })
+		if index < 0 {
+			t.Errorf("schema/blocks.json declares no typed block %s", name)
+			continue
+		}
+		if _, declared := shipped.Types[index].ContentVersions[string(BlockContentBlocks)]; !declared {
+			t.Errorf("schema/blocks.json gives %s the content_versions %s, want an entry for %s, which this release reads", name, shipped.Types[index].ContentVersions, BlockContentBlocks)
+		}
+	}
 	staged := fmt.Sprintf(`{"block+":{"since":%d,"creatable_since":null}}`, BuiltSchemaVersion()+1)
 
 	t.Run("a manifest giving the four widened types an entry finds every file of theirs", func(t *testing.T) {
@@ -160,7 +176,7 @@ func TestEveryContentElementHasItsCorpus(t *testing.T) {
 	})
 
 	t.Run("a file without the type under each parent or without a late word fails it", func(t *testing.T) {
-		manifest := withContentVersions(t, blockSchemaJSON, staged, "reading")
+		manifest := contentManifest(t, BuiltSchemaVersion(), map[string]string{"reading": staged})
 		under := map[string]string{
 			"paragraph-then-list": "::::decision{#d}\nWords.\n\n:::reading{#r}\n- late-reading-1\n:::\n::::\n",
 			"list-only":           "::::ask{#q}\nWords?\n\n:::reading{#r}\n- late-reading-2\n:::\n::::\n",
@@ -268,7 +284,7 @@ func TestAContentVersionKeepsAnExplicitNull(t *testing.T) {
 	t.Run("in a manifest", func(t *testing.T) {
 		entries := fmt.Sprintf(`{"block+":{"since":%d,"creatable_since":null}}`, since)
 		var value BlockSchema
-		if err := json.Unmarshal(withContentVersions(t, blockSchemaJSON, entries, "requirement", "list_item"), &value); err != nil {
+		if err := json.Unmarshal(contentManifest(t, BuiltSchemaVersion(), map[string]string{"requirement": entries, "list_item": entries}), &value); err != nil {
 			t.Fatal(err)
 		}
 		encoded, err := json.Marshal(value)
@@ -424,12 +440,12 @@ func mustParse(t *testing.T, markdown string) *Node {
 	return doc
 }
 
-// A manifest's content_versions entry widens what a block of its node type may hold: every corpus
-// file reads and validates. What the wider rule does not keep is still refused: a list item standing
-// bare in a requirement, which block+ refuses as no block, and a list in a typed block whose type has
-// no entry.
+// The shipped manifest's content_versions entries widen what a block of each of their node types
+// may hold: every corpus file reads and validates. What the wider rule does not keep is still
+// refused: a list item standing bare in a requirement, which block+ refuses as no block, and a list
+// in a typed block whose type has no entry.
 func TestAContentVersionWidensTheReadOfItsNodeType(t *testing.T) {
-	manifestWithEntries(t, widenedEntries())
+	// Not parallel: a subtest installs a manifest of its own.
 	for _, file := range widenedCorpus(t) {
 		t.Run(file.name, func(t *testing.T) {
 			doc, err := Parse(file.markdown)
@@ -467,7 +483,7 @@ func TestAContentVersionWidensTheReadOfItsNodeType(t *testing.T) {
 // empty paragraph ahead of the first block, Render writes it back, the Markdown reads back to the
 // same tree, and the write's read-back of that rendering (WrittenReadBack) finds no misread.
 func TestAListOnlyBodyKeepsItsExactTree(t *testing.T) {
-	manifestWithEntries(t, widenedEntries())
+	t.Parallel()
 	for _, file := range widenedCorpus(t) {
 		t.Run(file.name, func(t *testing.T) {
 			doc := mustParse(t, file.markdown)
@@ -642,7 +658,7 @@ func TestAContentVersionIsNeverCreatableAtAnyVersion(t *testing.T) {
 // ContentSince is the highest since among the content elements a document holds, and 0 where it
 // holds none: a paragraph-only requirement is no such element.
 func TestContentSinceIsTheHighestSinceOfAHeldShape(t *testing.T) {
-	manifestWithEntries(t, widenedEntries())
+	t.Parallel()
 	if got := ContentSince(mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n")); got != 0 {
 		t.Errorf("ContentSince of a paragraph-only requirement = %d, want 0", got)
 	}
@@ -659,7 +675,7 @@ func TestContentSinceIsTheHighestSinceOfAHeldShape(t *testing.T) {
 // gives the entry's since and its element, a decision whose two readings hold lists gives the
 // reading's element once, and a block holding an attribute of a later version gives that version.
 func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
-	manifestWithEntries(t, widenedEntries())
+	t.Parallel()
 	requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
 	if !declared {
 		t.Fatal("the manifest declares no requirement")
@@ -693,7 +709,8 @@ func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
 // A store the creation release migrated (version 21, the entry created from 21) installed on a build
 // of version 19 keeps the entry with its creatable_since as stored, so this build reads the shape
 // and creates none; an entry read only from a later version goes. ManifestAsOfForTest, the same
-// projection for a test, keeps the entry alike.
+// projection for a test, keeps the entry alike. The store here gives requirement and check an entry
+// and no other type one.
 func TestAStoreOfALaterReleaseKeepsTheEntryUncreatable(t *testing.T) {
 	runsAlone(t)
 	const later = widenedContentSince + 2
@@ -709,6 +726,8 @@ func TestAStoreOfALaterReleaseKeepsTheEntryUncreatable(t *testing.T) {
 			value.Types[index].ContentVersions = map[string]BlockContentVersions{"block+": {Since: widenedContentSince, CreatableSince: new(later)}}
 		case "check":
 			value.Types[index].ContentVersions = map[string]BlockContentVersions{"block+": {Since: later, CreatableSince: new(later)}}
+		default:
+			value.Types[index].ContentVersions = nil
 		}
 	}
 	held := func(t *testing.T, manifest BlockSchema) {

@@ -134,10 +134,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from %d", branches, declared, served.Version+1)
 	}
 	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created only from 19, the version that creates check's branches, so this build reads a
+	// created only from 20, the version that creates check's branches, so this build reads a
 	// task's size and refuses a write that adds one.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
-		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
+		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 20},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 		"docs":   {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 	} {
@@ -152,6 +152,16 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != served.Version+1 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from %d", issue, declared, served.Version+1)
 	}
+	// The four widened types keep their own content rule and carry a content_versions entry whose
+	// creatable_since is an explicit null, in the bytes of both schema routes: the decode above
+	// reads a null and a missing creatable_since alike.
+	requireStagedContentShapes(t, "GET /api/v1/schema/blocks", body)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/block-schema", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/block-schema status = %d, body=%s", response.Code, response.Body.String())
+	}
+	requireStagedContentShapes(t, "GET /api/v2/block-schema", response.Body.Bytes())
 
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {
@@ -188,5 +198,44 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		if source := kind.Sources[0]; source.Ref != "dispatch://constraint/"+source.ID || source.Standard == "" || source.Reference == "" {
 			t.Errorf("lens kind %s's source %+v, want its address, a standard and a reference", kind.ID, source)
 		}
+	}
+}
+
+// stagedContentShape is the content_versions entry each widened type carries, as the schema routes
+// write it: block+, read from version 19 and created by no version.
+const stagedContentShape = `{"block+":{"since":19,"creatable_since":null}}`
+
+// requireStagedContentShapes holds body, the bytes route answered, to giving requirement, plan_task,
+// check and reading their own content rule, paragraph+, and the content_versions entry
+// stagedContentShape, byte for byte, and no other type a content_versions member.
+func requireStagedContentShapes(t *testing.T, route string, body []byte) {
+	t.Helper()
+	var schema struct {
+		Types []map[string]json.RawMessage `json:"types"`
+	}
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatalf("decode %s's answer: %v", route, err)
+	}
+	widened := []string{"requirement", "plan_task", "check", "reading"}
+	var held []string
+	for _, typ := range schema.Types {
+		var name string
+		if err := json.Unmarshal(typ["name"], &name); err != nil {
+			t.Fatalf("read a type's name in %s's answer: %v", route, err)
+		}
+		entry, carries := typ["content_versions"]
+		switch {
+		case !slices.Contains(widened, name):
+			if carries {
+				t.Errorf("%s gives %s the content_versions %s, which only %v carry", route, name, entry, widened)
+			}
+		case string(entry) != stagedContentShape || string(typ["content"]) != `"paragraph+"`:
+			t.Errorf("%s gives %s the content %s and the content_versions %s, want \"paragraph+\" and %s", route, name, typ["content"], entry, stagedContentShape)
+		default:
+			held = append(held, name)
+		}
+	}
+	if !slices.Equal(held, widened) {
+		t.Errorf("%s gives the staged content_versions entry to %v, want %v", route, held, widened)
 	}
 }

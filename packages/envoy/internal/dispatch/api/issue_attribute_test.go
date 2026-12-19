@@ -89,8 +89,8 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 }
 
 // A later unrelated schema raise must defer unactivated issue writers, in stored nodes as well as
-// the file: this build's raise to 18, whose migration 20261211221433 moves issue's creatable_since
-// to 19. Install reads those real nodes, and actual document writes must keep refusing it.
+// the file: this build's raise to 19, whose migration 20261219150000 moves issue's creatable_since
+// to 20. Install reads those real nodes, and actual document writes must keep refusing it.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
@@ -105,13 +105,13 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if schema.Version != 18 {
+	if schema.Version != 19 {
 		t.Fatalf("stored schema version = %d", schema.Version)
 	}
 	if err := pmdoc.Install(schema); err != nil {
 		t.Fatal(err)
 	}
-	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 19 {
+	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 20 {
 		t.Fatalf("store installation activated issue: %+v, %t", versions, ok)
 	}
 	var own pmdoc.BlockSchema
@@ -119,8 +119,8 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// This process serves the real stored schema, which reads version 18 but creates issue only at
-	// 19, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
+	// This process serves the real stored schema, which reads version 19 but creates issue only at
+	// 20, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
 	// GET /api/v1/schema/blocks serves it too: UseManifestForTest would keep serving the capped one
 	// Install left.
 	pmdoctest.UseBlockSchema(t, schema)
@@ -130,7 +130,7 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)
 	}
-	if served.Version != 18 {
+	if served.Version != 19 {
 		t.Fatalf("served version = %d", served.Version)
 	}
 	for _, typ := range served.Types {
@@ -138,7 +138,7 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 			continue
 		}
 		attribute, ok := typ.Attributes.Lookup("issue")
-		if !ok || attribute.Kind != pmdoc.BlockAttributeIssue || attribute.Since != 17 || attribute.CreatableSince != 19 {
+		if !ok || attribute.Kind != pmdoc.BlockAttributeIssue || attribute.Since != 17 || attribute.CreatableSince != 20 {
 			t.Fatalf("unrelated raise lost staging: %+v, %t", attribute, ok)
 		}
 	}
@@ -147,4 +147,69 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	refused := dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "plan.md", "content": qualifiedIssuePlan}, "alice")
 	expectRefusal(t, "unrelated release introducing issue", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
+}
+
+// An unrelated raise of the store's schema keeps the content capability uncreatable: a store whose
+// block types a later migration raised to the version after this build's, with requirement's
+// content_versions entry still null, is read and installed, both at this build's version (Install)
+// and as the build's own at the raised version, and an API write that puts a list into a
+// requirement of a new document is refused, 400 INVALID_MARKDOWN, while a paragraph-only one is
+// written.
+func TestAnUnrelatedSchemaRaiseKeepsTheContentCapabilityUncreatable(t *testing.T) {
+	// Not parallel: it installs the schema read from a real store.
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restore)
+	ctx := context.Background()
+	raised := pmdoc.BuiltSchemaVersion() + 1
+	if tag, err := database.Pool.Exec(ctx, `
+		update graph_nodes set attributes = attributes || jsonb_build_object('version', $2::int)
+		where kind = $1 and state = 'live' and coalesce((attributes->>'block_type')::boolean, false)
+	`, schemanodes.KindSupertag, raised); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("raise every block type to version %d: %v, %v", raised, tag, err)
+	}
+	schema, err := schemanodes.Read(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema.Version != raised {
+		t.Fatalf("stored schema version = %d, want %d", schema.Version, raised)
+	}
+	element := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}
+	for _, typ := range schema.Types {
+		if typ.Name != element.Block {
+			continue
+		}
+		if entry, ok := typ.ContentVersions[element.Name]; !ok || entry.Since != 19 || entry.CreatableSince != nil {
+			t.Fatalf("the raised store holds requirement's content_versions %+v, want block+ read from 19 and created by none", typ.ContentVersions)
+		}
+	}
+	if err := pmdoc.Install(schema); err != nil {
+		t.Fatal(err)
+	}
+	if pmdoc.ContentCreatable(element) {
+		t.Fatalf("the install of the raised store at version %d makes %s creatable", pmdoc.SchemaVersion(), element)
+	}
+	var own pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &own); err != nil {
+		t.Fatal(err)
+	}
+	schema.Nodes, schema.Marks = own.Nodes, own.Marks
+	pmdoctest.UseBlockSchema(t, schema)
+	if pmdoc.SchemaVersion() != raised || pmdoc.ContentCreatable(element) {
+		t.Fatalf("the raised store installed as the build's own = version %d, %s creatable %t; want version %d and not creatable",
+			pmdoc.SchemaVersion(), element, pmdoc.ContentCreatable(element), raised)
+	}
+	handler, _ := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, handler, "ACME")
+	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	refused := dispatchRequest(t, handler, http.MethodPost, artifacts,
+		map[string]any{"name": "rules.md", "content": ":::requirement{#r1}\nThe rule.\n\n- late-requirement-1\n:::\n"}, "alice")
+	expectRefusal(t, "an unrelated raise introducing a list in a requirement", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
+		"this Dispatch build reads "+element.String()+" but cannot write it yet")
+	createIssueDocument(t, handler, issue, "plain.md", ":::requirement{#r1}\nThe rule.\n:::\n")
 }

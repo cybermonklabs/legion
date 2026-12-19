@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -113,6 +113,7 @@
     {
       "name": "requirement",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 19, "creatable_since": null } },
       "render": "host",
       "attributes": {},
       "since": 3,
@@ -121,6 +122,7 @@
     {
       "name": "plan_task",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 19, "creatable_since": null } },
       "render": "host",
       "attributes": {
         "serves": {
@@ -156,7 +158,7 @@
         "size": {
           "kind": "minutes",
           "since": 16,
-          "creatable_since": 19
+          "creatable_since": 20
         },
         "skills": {
           "kind": "string[]",
@@ -171,7 +173,7 @@
         "issue": {
           "kind": "issue",
           "since": 17,
-          "creatable_since": 19
+          "creatable_since": 20
         }
       },
       "since": 3,
@@ -180,6 +182,7 @@
     {
       "name": "check",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 19, "creatable_since": null } },
       "render": "host",
       "attributes": {
         "serves": {
@@ -220,12 +223,12 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 19
+          "creatable_since": 20
         },
         "branches": {
           "kind": "string",
           "since": 18,
-          "creatable_since": 19
+          "creatable_since": 20
         }
       },
       "since": 3,
@@ -291,6 +294,7 @@
     {
       "name": "reading",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 19, "creatable_since": null } },
       "render": "host",
       "attributes": {},
       "parents": ["decision", "ask"],
@@ -312,7 +316,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 19
+      "creatable_since": 20
     }
   ]
 }

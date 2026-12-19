@@ -255,7 +255,6 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	}
 
 	t.Run("a widened block", func(t *testing.T) {
-		manifestWithEntries(t, widenedEntries())
 		requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
 		if !declared {
 			t.Fatal("the manifest declares no requirement")
@@ -747,17 +746,23 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
 // pass that writes their nodes. It reads the plan_role block, read from version 13, check's
-// ci_repo, read from version 14, and check's branches, read from version 18, and creates none of
-// them: each is created only from the version after this build's. A raise of the version by a
-// change that is not an element's writer sets that element's creatable_since to the new version
-// plus one, so each raise that writes none of the three keeps them created from the version after
-// it. This build reads a document that holds one of them and edits beside it; it writes an element
-// of the decision group into a document that holds none, and refuses a write that puts plan_role,
-// ci_repo or branches into one, saying it cannot write it yet (api's
-// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
-// of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves a since or the decision group's
-// numbers, or makes one of the three creatable at or before this build's version.
+// ci_repo, read from version 14, check's branches, read from version 18, and plan_task's size and
+// issue, read from versions 16 and 17, and creates none of them: each is created only from the
+// version after this build's. A raise of the version by a change that is not an element's writer
+// sets that element's creatable_since to the new version plus one, so each raise that writes none
+// of them keeps them created from the version after it. It reads a requirement, check, plan task
+// or reading whose children keep block+ and break the type's own paragraph+, from version 19, and
+// creates none at any version: the entry's creatable_since is null, so no raise makes it creatable,
+// and the element carries no element versions of its own (Versions answers false for it). This
+// build reads a document that holds one of these elements and edits beside it; it writes an
+// element of the decision group into a document that holds none, and refuses a write that puts
+// plan_role, ci_repo, branches, issue or a widened block into one, saying it cannot write it yet
+// (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the
+// manifest of the build at 12, which reads the decision group and creates none of it). A size is
+// left out of the writes: until the raise that creates it, this build writes one as the release
+// before does (TestPlanTaskSizeIsReadAt16AndCreatedLater). This case reads the shipped manifest as
+// it is, so it fails when blocks.json moves a since or the decision group's numbers, or makes one
+// of the others creatable at or before this build's version.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -765,12 +770,14 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 	// want is the version from which this build reads each element and the one from which it
 	// creates it.
 	want := map[Element]BlockElementVersions{
-		{Kind: TypedBlockElement, Name: "decision"}:                decisionGroup,
-		{Kind: TypedBlockElement, Name: "reading"}:                 decisionGroup,
-		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:     decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
-		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 18, CreatableSince: version + 1},
+		{Kind: TypedBlockElement, Name: "decision"}:                 decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                  decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:      decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:                {Since: 13, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:   {Since: 14, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}:  {Since: 18, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "plan_task", Name: "size"}:  {Since: 16, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "plan_task", Name: "issue"}: {Since: 17, CreatableSince: version + 1},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -786,6 +793,18 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 	if err != nil {
 		t.Fatalf("read an ask: %v", err)
 	}
+	for _, typ := range widenedTypes {
+		element := widenedElement(typ)
+		if entry, declared := element.ContentVersions(); !declared || entry.Since != widenedContentSince || entry.CreatableSince != nil {
+			t.Errorf("%s.ContentVersions() = %+v, %t; want it read from version %d and created by none", element, entry, declared, widenedContentSince)
+		}
+		if versions, declared := element.Versions(); declared {
+			t.Errorf("%s.Versions() = %+v, true; want none, since its versions are its content_versions entry", element, versions)
+		}
+		if ContentCreatable(element) {
+			t.Errorf("ContentCreatable(%s) = true at version %d, want false", element, version)
+		}
+	}
 	for _, write := range []struct {
 		what     string
 		element  Element
@@ -797,6 +816,11 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
 		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
 		{"a check's branches", Element{Kind: AttributeElement, Block: "check", Name: "branches"}, question + "\n:::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
+		{"a plan task's issue", Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, question + "\n:::plan_task{#t1 issue=\"dispatch://CORE-2\"}\nBuild the part.\n:::\n"},
+		{"a requirement holding a list", widenedElement("requirement"), question + "\n:::requirement{#r1}\nThe rule.\n\n- late-requirement-1\n:::\n"},
+		{"a check holding a list", widenedElement("check"), question + "\n:::check{#c1}\nThe check.\n\n- late-check-1\n:::\n"},
+		{"a plan task holding a list", widenedElement("plan_task"), question + "\n:::plan_task{#t1}\nThe task.\n\n- late-plan_task-1\n:::\n"},
+		{"a reading holding a list", widenedElement("reading"), question + "\n::::decision{#d1}\nWe chose Friday.\n\n:::reading{#r1}\n- late-reading-1\n:::\n::::\n"},
 	} {
 		stored, err := Parse(write.markdown)
 		if err != nil {
@@ -804,7 +828,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 			continue
 		}
 		_, err = ParseForWrite(write.markdown, plain)
-		if want[write.element].CreatableSince <= version {
+		if wanted, versioned := want[write.element]; versioned && wanted.CreatableSince <= version {
 			if err != nil {
 				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
 			}
@@ -1181,11 +1205,11 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 
 // planTaskSizeCreatableSince is the version from which a build creates plan_task's size: the
 // version that creates check's branches, which no build of this manifest reaches.
-const planTaskSizeCreatableSince = 19
+const planTaskSizeCreatableSince = 20
 
 // plan_task's size is read from version 16, N, and created in the integer form only from
 // planTaskSizeCreatableSince: the build that raises the manifest to that version writes it as the
-// number the plan document spells. A build of 16 to 18, this one at 18 among them, reads a task that
+// number the plan document spells. A build of 16 to 19, this one at 19 among them, reads a task that
 // holds a size and writes one as the version-16 build of the release before does, its count
 // followed by one `m`, in a new document too; a build of 15 declares no size, refuses a write
 // naming one as an element it does not know and reads a stored document that holds one as such
