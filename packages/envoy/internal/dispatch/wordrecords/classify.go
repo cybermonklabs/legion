@@ -68,5 +68,6 @@ func (c Classifier) Classify(ctx context.Context, input string) (Verdict, error)
 	if !AboutWords(verdict.Verdict) {
 		verdict.Words = []string{}
 	}
+	verdict.Words = KeptWords(verdict.Words, input)
 	return verdict, nil
 }

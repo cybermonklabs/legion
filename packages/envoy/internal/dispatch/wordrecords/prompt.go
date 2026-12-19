@@ -157,3 +157,24 @@ func ParseVerdict(value json.RawMessage) (verdict string, words []string, err er
 	}
 	return reply.Verdict, reply.Words, nil
 }
+
+// MaxWordRunes is the longest word or phrase the records keep, in runes: a person asks about a
+// word or a short phrase, and a longer string is no word of theirs.
+const MaxWordRunes = 80
+
+// KeptWords is the words of a verdict that occur in the message the model read (Input, its
+// escapes undone), in any case, each at most MaxWordRunes, in the verdict's order. A word the
+// model wrote that the texts do not hold - one an agent text's injection planted - is dropped, so
+// it reaches neither a reader's words nor the written rules.
+func KeptWords(words []string, input string) []string {
+	read := strings.ToLower(messageTags.Unescape(input))
+	kept := make([]string, 0, len(words))
+	for _, word := range words {
+		trimmed := strings.TrimSpace(word)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > MaxWordRunes || !strings.Contains(read, strings.ToLower(trimmed)) {
+			continue
+		}
+		kept = append(kept, word)
+	}
+	return kept
+}
