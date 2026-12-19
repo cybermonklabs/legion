@@ -140,3 +140,22 @@ func TestEarliestNextTickBoundsDelayedMonitor(t *testing.T) {
 		})
 	}
 }
+
+func TestSelfHealthInterference(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		want    bool
+	}{
+		{"self-health monitor started", false},
+		{"self-health recovered", false},
+		{"self-health probe failed", true},
+		{"self-health rebuild started", true},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			_, got := selfHealthInterference([]logLine{{at: 1, msg: tc.message}})
+			if got != tc.want {
+				t.Fatalf("selfHealthInterference(%q) = %v, want %v", tc.message, got, tc.want)
+			}
+		})
+	}
+}

@@ -590,7 +590,7 @@ reread_phase() {
       "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl"
   fi
   poll_stop
-  if [[ -n "$completed" ]] && (($(date +%s%N) >= tick_deadline_ns)); then
+  if (($(date +%s%N) >= tick_deadline_ns)); then
     tick_crossed=1
   fi
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
@@ -708,7 +708,7 @@ run_interrupt() {
     done
   fi
   poll_stop
-  if [[ -n "$completed" ]] && (($(date +%s%N) >= tick_deadline_ns)); then
+  if (($(date +%s%N) >= tick_deadline_ns)); then
     tick_crossed=1
   fi
   result="$(judge interrupt -log "$listener_log" -offset "$offset" \
