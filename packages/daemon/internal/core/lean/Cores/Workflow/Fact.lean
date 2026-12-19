@@ -446,27 +446,40 @@ def noPlanTask (state : TaskState) («at» : Int64) (line : List LineStep) : Tas
 
 /-- G23, G25. The rows of a cleared generation: every handoff, decision, reviewed commit and history emptied
 (`runStatements`, `record/store_generation.go:333-404`; the sign-offs of the generation left are no rows,
-`load.go:504`). The completion time is not among the columns the clear empties (`:400-402`). -/
+`load.go:504`), and the completion reset to the zero time with them (LEGION 2026-12-19 09:35:20Z, (2'), in
+MergeClosedPull's after-cutover pull request: the generation clear resets the step rows' completion, the phases update
+at `:400` at 1b239bf6). -/
 def ClearedRows (rows : List Row) : Prop :=
   ∀ w ∈ rows, w.commit = "" ∧ w.verdict = "" ∧ w.summary = "" ∧ w.record = "" ∧ w.version = 0 ∧ w.report = "" ∧
-    w.session = "" ∧ w.decision = default ∧ w.reviewedHead = "" ∧ w.reviews = []
+    w.session = "" ∧ w.decision = default ∧ w.reviewedHead = "" ∧ w.reviews = [] ∧ w.completed = 0
 
 /-- G23, G25. A pull request across a clear: one not open is deleted; an open one keeps its state and head, its merge
-forward, review decision and checks emptied (`clearPullRequests`, `record/store_generation.go:247`; `:356-358`). -/
+forward, review decision and checks emptied (`clearPullRequests`, `record/store_generation.go:245-249`; `:356-358`). -/
 def PullCleared (p p' : PullRequest) : Prop :=
   p' = default ∨ p.state = PullRequestOpen ∧
     p' = { p with mergeForward := default, decision := default, checks := p'.checks, headChecks := p'.headChecks }
 
-/-- G23, G25. The issue's pull requests across a clear. -/
+/-- A task stands at its merge: it runs there (`OwnPullChange.awaitsMergeAt` with no hold, which `NoHolds` excludes). -/
+def StandsAtMerge (t : Task) : Prop := t.state = TaskRunning ∧ phaseAt t = Merging
+
+instance (t : Task) : Decidable (StandsAtMerge t) := by unfold StandsAtMerge; infer_instance
+
+/-- G23, G25. The issue's pull requests across a clear. The own pull request's row of a task standing at its merge is
+kept as an open one is (LEGION 2026-12-19 09:35:20Z, (A), in MergeClosedPull's after-cutover pull request: the
+generation clear keeps the own-pull-request row of a task standing at its merge); any other is `PullCleared`. -/
 def ClearedPulls (s s' : State) : Prop :=
-  PullCleared s.pullRequest s'.pullRequest ∧
+  ((∃ t ∈ s.tasks, StandsAtMerge t) ∧
+      s'.pullRequest = { s.pullRequest with mergeForward := default, decision := default,
+                                            checks := s'.pullRequest.checks, headChecks := s'.pullRequest.headChecks } ∨
+    ¬ (∃ t ∈ s.tasks, StandsAtMerge t) ∧ PullCleared s.pullRequest s'.pullRequest) ∧
     ∀ p' ∈ s'.linked, ∃ p ∈ s.linked, p' = { p with decision := p'.decision, mergeForward := p'.mergeForward,
                                                     checks := p'.checks, headChecks := p'.headChecks }
 
-/-- G25. A task's own pull request across a clear: emptied, or open with its merge forward emptied. -/
+/-- G25. A task's own pull request across a clear: emptied, or open (or the own pull request of a task standing at its
+merge, LEGION 2026-12-19 09:35:20Z (A)) with its merge forward emptied. -/
 def TaskPullCleared (t t' : Task) : Prop :=
   t' = { t with pullState := "", pullHead := "", pullMergeForward := default, pullMergedIntoIssueBase := false } ∨
-    t.pullState = PullRequestOpen ∧ t' = { t with pullMergeForward := default }
+    (t.pullState = PullRequestOpen ∨ StandsAtMerge t) ∧ t' = { t with pullMergeForward := default }
 
 /-- G23, G24. The open runs, of every generation, read again on the new generation's lines: each keeps its generation,
 role, claim and entry, its task and place mapped through the lines in force, and whether its retro is open
@@ -981,7 +994,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s s' (handOffs s') []
   /-- G25. A member's clear at its own generation when its root opens a new one (`ClearTreeGeneration`,
   `record/store_generation.go:56-81`, from `admit/admit.go:2500`): rows and pull requests cleared
-  (`clearGeneration`, `:245-280`), each run's entry task emptied (`:391-392`, so no run reads given, `load.go:614`). The
+  (`clearGeneration`, `:245-280`; LEGION 2026-12-19 09:35:20Z: the own pull request's row of a task standing at its
+  merge kept, the rows' completion reset, `ClearedPulls`, `ClearedRows`), each run's entry task emptied (`:391-392`,
+  so no run reads given, `load.go:614`). The
   re-admission's core event reaches the member (PR-9, the routing's PR-9 row, member scope agreed by LEGION 2026-12-18
   23:37Z: exactly the members `startMidPhaseMembers` walks, `admit/admit.go:4645-4724`): in the same event a carried
   task with no owe and no open run is owed its start (`memberStarts`), and open runs and their owes stay (the member's
