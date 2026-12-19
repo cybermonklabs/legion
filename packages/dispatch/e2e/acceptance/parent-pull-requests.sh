@@ -218,11 +218,12 @@ heads_of() {
 
 # --- the fake GitHub ----------------------------------------------------------------------------
 
-# The two repositories the fake serves, as e2e/fake-github.ts takes them, keyed by full name. fake
-# rewrites them with a jq filter and gives the fake both whole, which replaces every repository it
-# served and empties its request log and its counts (PUT /__fixture/repos).
+# The two repositories the fake serves, as e2e/fake-github.ts takes them, keyed by full name: the
+# fork, whose read names the parent as GitHub's `parent` does, and the parent. fake rewrites them
+# with a jq filter and gives the fake both whole, which replaces every repository it served and
+# empties its request log and its counts (PUT /__fixture/repos).
 jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
-  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h]},
+  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
     ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
   >"$work/fixture.json"
 

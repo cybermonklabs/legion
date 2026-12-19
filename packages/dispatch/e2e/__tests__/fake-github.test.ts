@@ -126,7 +126,9 @@ process.exit(0);`),
 
 // A fork's commit read names the parent's pull request whose head it is, answered as in the
 // parent, and the parent, which the App is not installed on, answers its pull request to the
-// fork's installation token while it is public and hides it once it is private.
+// fork's installation token while it is public and hides it once it is private. The fork's own
+// read names the parent as GitHub's `parent` does, which Dispatch reads before it takes a pull
+// request of another repository as the parent's.
 test(
   "a fork's commit names its parent's pull request, which another installation's token reads",
   async () => {
@@ -138,7 +140,7 @@ test(
 const seed = (visibility) => ({
   "acme/fork": {
     installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC",
-    commit_pulls: {[head]: ["acme-upstream/widgets#7"]}
+    commit_pulls: {[head]: ["acme-upstream/widgets#7"]}, parent: "acme-upstream/widgets"
   },
   "acme-upstream/widgets": {
     installation_id: 2, contents: "read", pull_requests: "read", installation_missing: true,
@@ -164,6 +166,9 @@ assert.equal((await fetch(origin + "/repos/acme/fork/commits/" + head, asFork)).
 const read = await fetch(origin + "/repos/acme-upstream/widgets/pulls/7", asFork);
 assert.equal(read.status, 200, "the public parent answers the fork's installation token");
 assert.deepEqual(await read.json(), pulls[0]);
+const fork = await (await fetch(origin + "/repos/acme/fork", asFork)).json();
+assert.deepEqual([fork.fork, fork.parent?.full_name], [true, "acme-upstream/widgets"],
+  "the fork's read names the repository it is a fork of");
 const answered = (await (await fetch(origin + "/__fixture/requests")).json()).log;
 assert.deepEqual(
   answered.filter((entry) => entry.route === "pull")

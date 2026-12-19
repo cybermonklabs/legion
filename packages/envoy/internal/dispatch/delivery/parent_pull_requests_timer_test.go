@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +198,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	fake.answerInstallation("elsewhere/widgets", http.StatusNotFound)
 	lookups := countLookups(t, fake, parentRepo, "acme/renamed", "elsewhere/widgets")
+	serveForkOf(t, fake, forkRepo, parentRepo)
 	reads := &parentReads{}
 	headOf := func(number int) string { return fmt.Sprintf("%040x", number) }
 	merged := parentPullJSON(9, "the work", "legion/work", headOf(9), "closed")
@@ -429,5 +432,212 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	}
 	if got := reads.of(parentRepo + "#13"); len(got) != 1 {
 		t.Fatalf("the pass read %s#13 %d times, want once: the control, read 61 minutes ago", parentRepo, len(got))
+	}
+}
+
+// The move counts only a row it moved: a row whose guard read passed and whose recheck under the
+// head locks finds it replaced (the fork's own pull request of that number written over it during
+// the read, its url its own) is no move, and the step logs no move of it.
+//
+// Mutant: the move counts every row its guard passed.
+func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	storeForkKeyedRow(t, ctx, pool, 15, parentURL(15), "open", issue, time.Now().Add(-48*time.Hour))
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	var replaced atomic.Bool
+	fake.handle("GET /repos/upstream/widgets/pulls/15", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set url = $3 where repo = $1 and number = $2`,
+			forkRepo, 15, fmt.Sprintf("https://github.com/%s/pull/15", forkRepo)); err != nil {
+			t.Errorf("replace (%s, 15) during its guard read: %v", forkRepo, err)
+		} else {
+			replaced.Store(true)
+		}
+		mustEncode(t, w, parentPullJSON(15, "the work", "legion/work", fmt.Sprintf("%040x", 15), "open"))
+	})
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+
+	moved, err := reconcile.moveParentPullRequests(ctx)
+	if !replaced.Load() {
+		t.Fatalf("control: the guard read of %s#15 never ran, so nothing replaced the row", parentRepo)
+	}
+	if err != nil || moved != 0 {
+		t.Fatalf("the move answered %d, %v; want 0 and no error: the row was replaced during its guard read", moved, err)
+	}
+	if lines := messagesOf(loggedRecords(&buffer), "dispatch delivery: a parent's pull request moved to its own repository"); len(lines) != 0 {
+		t.Fatalf("the move logged %v, want no move", lines)
+	}
+	if _, held := readParentRow(t, ctx, pool, parentRepo, 15); held {
+		t.Fatalf("(%s, 15) moved to %s, though its url names its own repository", forkRepo, parentRepo)
+	}
+}
+
+// One row whose move keeps failing holds back none of the rows after it: the step goes on to the
+// next candidate, and answers the failure beside the moves it made, which the pass records.
+//
+// Mutant: a failed move ends the step (row 17 stays under the fork).
+func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	readAt := time.Now().Add(-48 * time.Hour)
+	for _, number := range []int{16, 17} {
+		storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, readAt)
+	}
+	for _, statement := range []string{
+		`create function refuse_the_move_of_16() returns trigger language plpgsql as $$
+			begin raise exception 'the move of #16 is refused'; end $$`,
+		`create trigger refuse_the_move_of_16 before update of repo on pull_request_heads
+			for each row when (old.number = 16) execute function refuse_the_move_of_16()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the move of #16 fail: %v", err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
+		parentRepo + "#16": parentPullJSON(16, "the work", "legion/work", fmt.Sprintf("%040x", 16), "open"),
+		parentRepo + "#17": parentPullJSON(17, "the work", "legion/work", fmt.Sprintf("%040x", 17), "open"),
+	})
+
+	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
+	if moved != 1 || err == nil || !strings.Contains(err.Error(), "#16") {
+		t.Fatalf("the move answered %d, %v; want 1 and the failure of #16", moved, err)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 17); !held || row.readViaText() != forkRepo {
+		t.Fatalf("(%s, 17) = %+v (held %v), want it moved, read via %s", parentRepo, row, held, forkRepo)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 16); !held {
+		t.Fatalf("(%s, 16), whose move failed, is gone", forkRepo)
+	}
+}
+
+// The move takes a row to the repository its url names only where GitHub names that repository the
+// fork's parent: a row whose url names a pull request of another fork of the parent (a sibling),
+// whose head lives in the row's repository, is no parent's pull request. It stays, and is named at
+// WARN.
+//
+// Mutant: the guard does not read the fork's parent (the row moves under the sibling).
+func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	const sibling = "sibling/widgets"
+	storeForkKeyedRow(t, ctx, pool, 14, "https://github.com/"+sibling+"/pull/14", "open", issue, time.Now().Add(-48*time.Hour))
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(sibling, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(14, "the work", "legion/work", fmt.Sprintf("%040x", 14), "open")
+	pull["html_url"] = "https://github.com/" + sibling + "/pull/14"
+	pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": sibling}
+	reads := &parentReads{}
+	servePulls(t, fake, reads, map[string]map[string]any{sibling + "#14": pull})
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+
+	moved, err := reconcile.moveParentPullRequests(ctx)
+	if got := reads.of(sibling + "#14"); len(got) != 1 {
+		t.Fatalf("control: the guard read %s#14 %d times, want once", sibling, len(got))
+	}
+	if err != nil || moved != 0 {
+		t.Fatalf("the move answered %d, %v; want 0 and no error: %s is no parent of %s", moved, err, sibling, forkRepo)
+	}
+	if _, held := readParentRow(t, ctx, pool, sibling, 14); held {
+		t.Fatalf("(%s, 14) moved to %s", forkRepo, sibling)
+	}
+	if row, held := readParentRow(t, ctx, pool, forkRepo, 14); !held || row.readVia != nil {
+		t.Fatalf("(%s, 14) = %+v (held %v), want it as stored", forkRepo, row, held)
+	}
+	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: a row names another repository that is no parent of it")
+	if len(refused) != 1 || refused[0]["number"] != float64(14) || refused[0]["url_repo"] != sibling {
+		t.Fatalf("the refusals logged = %v, want one, of row 14", refused)
+	}
+}
+
+// A parent row whose read fails and writes no read time, a read GitHub answers 500 (31) or one whose
+// commit list it failed to return now (32), is read again an hour later, as every parent row is,
+// not at every pass: the step stamps it, so it sorts behind the rows read longest ago and holds back
+// no other row, and the head pass, which reads every unread row, does not take it either. The row
+// read 90 minutes ago (33) is the control that the step sees a read.
+//
+// Mutants: the step leaves a failed read's row unstamped (31 read again 5 minutes on); a parent
+// row's unanswered commit read leaves it unread (32 read again, and offered to the head pass).
+func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	headOf := func(number int) string { return fmt.Sprintf("%040x", number) }
+	storeParentRow(t, ctx, pool, 31, headOf(31), issue, now.Add(-2*time.Hour))
+	storeParentRow(t, ctx, pool, 32, headOf(32), issue, now.Add(-2*time.Hour))
+	storeParentRow(t, ctx, pool, 33, headOf(33), issue, now.Add(-90*time.Minute))
+	fake := newFakeGitHub(t)
+	reads := &parentReads{}
+	fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		reads.add(fmt.Sprintf("%s#%d", parentRepo, number), installationIDFromToken(r))
+		switch number {
+		case 31:
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+		case 32:
+			mustEncode(t, w, parentPullJSON(32, "the work", "fix", headOf(32), "open"))
+		default:
+			mustEncode(t, w, parentPullJSON(number, "the work", "legion/"+issue, headOf(number), "open"))
+		}
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/32/commits", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"message":"Service Unavailable"}`)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	readCounts := func() [3]int {
+		var counts [3]int
+		for index, number := range []int{31, 32, 33} {
+			counts[index] = len(reads.of(fmt.Sprintf("%s#%d", parentRepo, number)))
+		}
+		return counts
+	}
+
+	for _, pass := range []struct {
+		name  string
+		at    time.Time
+		reads [3]int
+	}{
+		{"the first pass", now, [3]int{1, 1, 1}},
+		{"a pass 5 minutes on", now.Add(5 * time.Minute), [3]int{1, 1, 1}},
+		{"a pass 61 minutes on", now.Add(61 * time.Minute), [3]int{2, 2, 2}},
+	} {
+		if err := reconcile.ReadParentPullRequests(ctx, pass.at); err != nil {
+			t.Fatalf("%s: read the parent pull requests: %v", pass.name, err)
+		}
+		if got := readCounts(); got != pass.reads {
+			t.Fatalf("after %s #31, #32 and #33 were read %v times, want %v", pass.name, got, pass.reads)
+		}
+		if pass.at != now {
+			continue
+		}
+		for _, number := range []int{31, 32} {
+			if row, _ := readParentRow(t, ctx, pool, parentRepo, number); row.checkedAt == nil || !row.checkedAt.Equal(now) {
+				t.Fatalf("after the first pass (%s, %d) is read at %v, want the pass's moment %s", parentRepo, number, row.checkedAt, now)
+			}
+		}
+		stale, err := ListStalePullRequestHeads(ctx, pool, 100)
+		if err != nil {
+			t.Fatalf("list the stale heads: %v", err)
+		}
+		for _, head := range stale {
+			if head.Repo == parentRepo && head.Number == 32 {
+				t.Fatalf("the head pass is offered (%s, 32), whose read the step stamped", parentRepo)
+			}
+		}
 	}
 }

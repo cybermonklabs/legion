@@ -1340,9 +1340,16 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	route(parityRepository, func(w http.ResponseWriter, r *http.Request) {
-		if !unread(w, r) {
-			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repoOf(r))
+		if unread(w, r) {
+			return
 		}
+		// parityRepo is a fork of parityParentRepo, as GitHub's `parent` names it, which a read of a
+		// commit's pull requests reads before it takes a parent's pull request for one.
+		parent := ""
+		if repoOf(r) == parityRepo {
+			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, parityParentRepo)
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"%s}`, repoOf(r), parent)
 	})
 	route(parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {

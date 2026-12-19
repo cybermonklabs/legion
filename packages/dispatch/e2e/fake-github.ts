@@ -45,7 +45,8 @@ import { harnessPorts } from "./harness-ports";
 //
 // A commit's pull requests can name a pull request of another seeded repository (`commit_pulls`'
 // `"owner/repo#n"`), as GitHub lists, for a fork's commit, the pull request of the fork's parent
-// whose head that commit is; every pull request answers the repository it is in as
+// whose head that commit is, and a repository's read names the repository it is a fork of
+// (`parent`); every pull request answers the repository it is in as
 // `base.repo.full_name`. A pull request and its commits of a repository seeded as one the App is
 // not installed on (`installation_missing`) answer an installation token 404 unless the repository
 // is PUBLIC: GitHub answers a public repository's pull request to any installation's token, and
@@ -248,6 +249,10 @@ interface FakeRepo {
    *  (`repository.node_id`, GraphQL `id`); each derived from the name when unset. */
   readonly database_id?: number;
   readonly node_id?: string;
+  /** The repository this one is a fork of, as GitHub's `parent` of `GET /repos/{o}/{r}` names it;
+   *  unset for a repository that is no fork. Dispatch takes a pull request of another repository
+   *  that a commit's pull requests name as the fork's parent's only where it is this one. */
+  readonly parent?: string;
 }
 
 /** The numeric id GitHub gives `fullName`, or the one its fixture names: what a webhook names the
@@ -631,6 +636,7 @@ function restRepositoryAnswer(
       id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
       ...(reader === undefined ? {} : { permissions: { pull: true } }),
+      ...(repo.parent === undefined ? {} : { fork: true, parent: { full_name: repo.parent } }),
       ...(visible
         ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }
         : {}),
