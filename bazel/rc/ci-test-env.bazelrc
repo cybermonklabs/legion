@@ -14,17 +14,17 @@
 # python3, jq, git, the C toolchain go's cgo runs, and their libraries, glibc's among them) are in
 # LEGION_PLATFORM, the digest of their Debian packages' bytes that setup-bazel exports
 # (.github/scripts/platform-identity.sh): an image that changes none of them reruns no cached test,
-# and one that does reruns every test. An external test, which executes on every run, inherits the
-# job's PATH (bazel/go/services.bzl#EXTERNAL_INHERIT). --config=ci expands this line after every
-# plain `test` line, so it replaces test.bazelrc's `test --test_env=PATH`.
+# and one that does reruns every test. An external test that names no services, which executes on
+# every run, inherits the job's PATH (bazel/go/services.bzl#EXTERNAL_INHERIT). --config=ci expands
+# this line after every plain `test` line, so it replaces test.bazelrc's `test --test_env=PATH`.
 test:ci --test_env=PATH=/opt/legion-undeclared-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 test:ci --test_env=LEGION_PLATFORM
 
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
-# servers a job starts reach no test from here: the non-Go test macros add them to the env_inherit
-# of an external test alone (bazel/sh/defs.bzl#job_url_inherit), and the Go test macros refuse them
-# (bazel/go/services.bzl#JOB_URLS), so no Go test and no test whose result may be reused reads one.
+# servers a job starts reach no test from here: only the tests that
+# docs/testing/running-tests-with-bazel.md ("The servers a test reads") names inherit them, so no
+# Go test and no test whose result may be reused reads one.
 # Nor do the paths of the pinned Oh My Pi and uv
 # (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
 # them (the archive's digest, or the pinned release), and only the targets that run the tool

@@ -601,8 +601,8 @@ jobs:
       # A cacheable test's PATH (bazel/rc/ci-test-env.bazelrc's test:ci PATH) starts with
       # /opt/legion-undeclared-tools, where each program a declared tool answers to (node, gh, yq,
       # go, psql...) refuses, naming the tool to declare. So the runner image's own copy, whose
-      # bytes no key holds, never stands in for a declared tool; an external test inherits this
-      # job's PATH, which does not hold it.
+      # bytes no key holds, never stands in for a declared tool; an external test that names no
+      # services inherits this job's PATH, which does not hold it.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - &undeclared-tools
         name: Shadow the runner's copies of the declared tools for cacheable tests

@@ -125,7 +125,7 @@ def without(tags, dropped):
 
 # The URLs of the servers a CI job runs. Only the tests that docs/testing/running-tests-with-bazel.md
 # ("The servers a test reads") names receive them (EXTERNAL_INHERIT, job_url_inherit), and the
-# macros refuse one a Go test target names (job_url_refusal).
+# macros it names refuse one in a Go test target's env_inherit (job_url_refusal).
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
