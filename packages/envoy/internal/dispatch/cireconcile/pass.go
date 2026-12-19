@@ -32,7 +32,7 @@ import (
 // reads the head whole even where its record carries it (takeUpHead): the record waits on an end
 // that GitHub's CI rollup of the head says has come, which only a process's first pass learns and
 // marks (startOrder). wholeAsked says the row's whole-read request names its head
-// (ci_read_whole_sha, delivery.RequestCIWholeRead): the pass reads the head whole whatever its
+// (ci_read_whole_sha, delivery.RequestCIWholeReads): the pass reads the head whole whatever its
 // record says, and clears the request once the read's writes landed.
 type unreadHead struct {
 	repo        string

@@ -46,10 +46,10 @@ func (h *harness) workflowRunListings(from int, pull fakePull) int {
 }
 
 // askWholeRead asks for a whole read of pull, as a settle or a writer's results read asks
-// (delivery.RequestCIWholeRead).
+// (delivery.RequestCIWholeReads).
 func (h *harness) askWholeRead(pull fakePull) {
 	h.t.Helper()
-	if err := delivery.RequestCIWholeRead(h.ctx, h.pool, gitHubRepository, int(pull.number), pull.sha); err != nil {
+	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha}}); err != nil {
 		h.t.Fatalf("ask a whole read of #%d: %v", pull.number, err)
 	}
 	if asked := h.wholeReadAsked(pull); asked != pull.sha {

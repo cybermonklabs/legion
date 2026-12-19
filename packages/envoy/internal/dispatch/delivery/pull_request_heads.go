@@ -1206,7 +1206,7 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
 // two (MergeTime): the newest is the one that merged last. CIReadWholeSHA is the commit the row's
-// whole-read request names (pull_request_heads.ci_read_whole_sha, RequestCIWholeRead), "" where it
+// whole-read request names (pull_request_heads.ci_read_whole_sha, RequestCIWholeReads), "" where it
 // names none: a request names the head only where it equals HeadSHA.
 type AttributedHead struct {
 	Repo    string

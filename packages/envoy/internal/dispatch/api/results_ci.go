@@ -311,14 +311,15 @@ type ciAtHead struct {
 // answer's detail says why (ciRecordNote).
 //
 // It sends GitHub no request for a suite's facts, lists no workflow runs and writes nothing into
-// the record. One write it makes: at an open pull request's current head, a writer's read whose
+// the record. One write it makes: at each open pull request's current head, a writer's read whose
 // record could be read and has not overflowed asks the CI reconcile for a whole read of the head
 // where GitHub lists a GitHub Actions run of the names whose suite holds no run in the record
-// (ciListsUnheldSuite, delivery.RequestCIWholeRead), as for a pull request opened after its head's
-// push runs ran or a record made again after the bucket's MaxAge: the settler sees only the
-// record's runs, so without the whole read the head would read unread until a new one. A read-only
-// caller's read stores nothing, and a process with no CI bucket asks nothing, since it holds no
-// record to judge.
+// (ciListsUnheldSuite), as for a pull request opened after its head's push runs ran or a record
+// made again after the bucket's MaxAge: the settler sees only the record's runs, so without the
+// whole read the head would read unread until a new one. It asks for every such head of the read
+// in one statement (delivery.RequestCIWholeReads), so a read adds one statement however many heads
+// it asks for. A read-only caller's read stores nothing, and a process with no CI bucket asks
+// nothing, since it holds no record to judge.
 func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	repos := make([]string, 0, len(heads))
@@ -340,6 +341,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 	if err != nil {
 		return nil, err
 	}
+	var wholeReads []delivery.CIWholeRead
 	for index, head := range heads {
 		read := reads[index]
 		atHeads[index].read = read
@@ -371,9 +373,10 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		if slices.Contains(pulls.open, head.Number) {
 			number = head.Number
 		}
-		if err := delivery.RequestCIWholeRead(ctx, s.deps.Store.Pool, head.Repo, number, head.HeadSHA); err != nil {
-			return nil, fmt.Errorf("ask a whole read of %s#%d at %s: %w", head.Repo, number, head.HeadSHA, err)
-		}
+		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: head.Repo, Number: number, SHA: head.HeadSHA})
+	}
+	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
+		return nil, err
 	}
 	return atHeads, nil
 }

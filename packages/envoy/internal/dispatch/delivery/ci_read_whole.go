@@ -20,16 +20,34 @@ import (
 // writes no row it would leave as it is, so a repeat costs no write and moves no row's version,
 // and runs on q, the pool or the caller's transaction.
 
-// RequestCIWholeRead asks the CI reconcile for a whole read of pull request number of repo, named
-// in any case, at sha: it sets the request to sha where the winning row is open and holds sha as
-// its head, and writes nothing elsewhere, nor where the request names sha already.
-func RequestCIWholeRead(ctx context.Context, q dbWriter, repo string, number int, sha string) error {
+// CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
+// commit SHA.
+type CIWholeRead struct {
+	Repo   string
+	Number int
+	SHA    string
+}
+
+// RequestCIWholeReads asks the CI reconcile for a whole read of each of reads in one statement,
+// whatever their count, so a caller that asks for several heads adds one statement: it sets each
+// request to its commit where the winning row is open and holds that commit as its head, and
+// writes nothing elsewhere, nor where the request names that commit already. With no reads it
+// sends nothing.
+func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) error {
+	if len(reads) == 0 {
+		return nil
+	}
+	repos, numbers, shas := make([]string, len(reads)), make([]int64, len(reads)), make([]string, len(reads))
+	for i, read := range reads {
+		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
+	}
 	if _, err := q.Exec(ctx, `
-		update pull_request_heads h set ci_read_whole_sha = $3
-		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $3
-		  and h.ci_read_whole_sha is distinct from $3
-		  and `+headWinsItsSpellings, repo, number, sha); err != nil {
-		return fmt.Errorf("ask a whole CI read of %s#%d at %s: %w", repo, number, sha, err)
+		update pull_request_heads h set ci_read_whole_sha = v.sha
+		from unnest($1::text[], $2::bigint[], $3::text[]) as v(repo, number, sha)
+		where lower(h.repo) = lower(v.repo) and h.number = v.number and h.state = 'open' and h.head_sha = v.sha
+		  and h.ci_read_whole_sha is distinct from v.sha
+		  and `+headWinsItsSpellings, repos, numbers, shas); err != nil {
+		return fmt.Errorf("ask a whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
 	}
 	return nil
 }

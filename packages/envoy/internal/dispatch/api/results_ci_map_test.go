@@ -422,8 +422,9 @@ func ciMapReads(counter *statementCounter, since int) int {
 // suite come from the listener's record, which costs no statement. The read writes nothing while
 // the record holds a run of each listed suite; once GitHub lists a run of a suite the record never
 // got, the read sends one statement more, which asks the CI reconcile for a whole read of the head,
-// and still no GitHub request more. An issue whose check is no check CI proves, and one whose check
-// CI proves has no head, send no statement that reads either table and read no check run.
+// and still no GitHub request more; at two such heads that one statement asks for both. An issue
+// whose check is no check CI proves, and one whose check CI proves has no head, send no statement
+// that reads either table and read no check run.
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -495,6 +496,21 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 			mapReads, asks, requested)
 	}
 
+	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"), completedRun(96, "go-checks", "success"))
+	if _, mapReads, asks, requested := read(issue.Key); mapReads != 1 || asks != 1 || requested != 2 {
+		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
+			mapReads, asks, requested)
+	}
+	for _, head := range []struct {
+		repo   string
+		number int
+		sha    string
+	}{{"acme/widgets", 70, ciEachHeadH1}, {"acme/infra", 9, ciEachHeadH3}} {
+		if asked := ciReadWholeSHA(t, database, head.repo, head.number); asked != head.sha {
+			t.Errorf("after the read of both heads, %s#%d asks a whole read of %q, want its head %s", head.repo, head.number, asked, head.sha)
+		}
+	}
+
 	for _, key := range []string{plain, headless} {
 		if _, mapReads, _, _ := read(key); mapReads != 0 {
 			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, mapReads)
@@ -506,14 +522,14 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 }
 
 // ciWholeReadAsks is how many statements counter recorded since mark that ask the CI reconcile
-// for a whole read: each that sets ci_read_whole_sha (delivery.RequestCIWholeRead). The read of the
-// attributed heads names the column too, and asks nothing.
+// for a whole read: each that sets ci_read_whole_sha (delivery.RequestCIWholeReads). The read of
+// the attributed heads names the column too, and asks nothing.
 func ciWholeReadAsks(counter *statementCounter, since int) int {
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	asks := 0
 	for _, statement := range counter.sent[since:] {
-		if strings.Contains(statement.sql, "set ci_read_whole_sha = $3") {
+		if strings.Contains(statement.sql, "set ci_read_whole_sha = v.sha") {
 			asks++
 		}
 	}

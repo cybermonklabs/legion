@@ -37,9 +37,10 @@ func wholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return asked, version
 }
 
-// RequestCIWholeRead names the head's commit on the row of an open pull request that holds it as
+// RequestCIWholeReads names each head's commit on the row of an open pull request that holds it as
 // its head, and on no other: not for a commit that is not the head, nor on a closed or merged
-// pull request's row. Asked again, it writes nothing, so the row keeps its version.
+// pull request's row, each request of one call judged on its own row. Asked again, it writes
+// nothing, so the row keeps its version.
 func TestAWholeReadIsAskedOnlyAtTheCurrentHeadOfAnOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -47,17 +48,20 @@ func TestAWholeReadIsAskedOnlyAtTheCurrentHeadOfAnOpenPullRequest(t *testing.T) 
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 1, "open", head)
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 2, "closed", head)
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 3, "merged", head)
+	at := func(sha string) []CIWholeRead {
+		return []CIWholeRead{{wholeReadRepo, 1, sha}, {wholeReadRepo, 2, sha}, {wholeReadRepo, 3, sha}}
+	}
 
+	if err := RequestCIWholeReads(ctx, pool, at(former)); err != nil {
+		t.Fatalf("ask a whole read of #1, #2 and #3 at a commit that is not their head: %v", err)
+	}
 	for number := 1; number <= 3; number++ {
-		if err := RequestCIWholeRead(ctx, pool, wholeReadRepo, number, former); err != nil {
-			t.Fatalf("ask a whole read of #%d at a commit that is not its head: %v", number, err)
-		}
 		if asked, _ := wholeReadRow(t, ctx, pool, wholeReadRepo, number); asked != "" {
 			t.Fatalf("#%d asks a whole read of %.7s after a request at a commit that is not its head, want none", number, asked)
 		}
-		if err := RequestCIWholeRead(ctx, pool, wholeReadRepo, number, head); err != nil {
-			t.Fatalf("ask a whole read of #%d at its head: %v", number, err)
-		}
+	}
+	if err := RequestCIWholeReads(ctx, pool, at(head)); err != nil {
+		t.Fatalf("ask a whole read of #1, #2 and #3 at their head: %v", err)
 	}
 	asked, version := wholeReadRow(t, ctx, pool, wholeReadRepo, 1)
 	if asked != head {
@@ -69,7 +73,7 @@ func TestAWholeReadIsAskedOnlyAtTheCurrentHeadOfAnOpenPullRequest(t *testing.T) 
 		}
 	}
 
-	if err := RequestCIWholeRead(ctx, pool, wholeReadRepo, 1, head); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 1, head}}); err != nil {
 		t.Fatalf("ask the whole read of #1 again: %v", err)
 	}
 	if again, after := wholeReadRow(t, ctx, pool, wholeReadRepo, 1); again != head || after != version {
@@ -84,7 +88,7 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	head, other := sha("c"), sha("d")
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 4, "open", head)
-	if err := RequestCIWholeRead(ctx, pool, wholeReadRepo, 4, head); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 4, head}}); err != nil {
 		t.Fatalf("ask a whole read of #4: %v", err)
 	}
 	_, version := wholeReadRow(t, ctx, pool, wholeReadRepo, 4)
@@ -132,7 +136,7 @@ func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 		loser = spellings[1]
 	}
 
-	if err := RequestCIWholeRead(ctx, pool, loser, 5, head); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{loser, 5, head}}); err != nil {
 		t.Fatalf("ask a whole read of #5 under %s: %v", loser, err)
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, winner, 5); asked != head {
@@ -168,7 +172,7 @@ func TestTheAttributedHeadsCarryTheWholeReadRequest(t *testing.T) {
 	asked, unasked, moved := sha("1"), sha("2"), sha("3")
 	storeAttributedHead(t, ctx, pool, wholeReadRepo, 7, asked, issue, at)
 	storeAttributedHead(t, ctx, pool, wholeReadRepo, 8, unasked, issue, at)
-	if err := RequestCIWholeRead(ctx, pool, wholeReadRepo, 7, asked); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 7, asked}}); err != nil {
 		t.Fatalf("ask a whole read of #7: %v", err)
 	}
 	requests := func(answers HeadAnswers) map[int][2]string {

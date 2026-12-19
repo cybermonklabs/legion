@@ -1054,17 +1054,22 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 
 // askWholeReads writes what each read of a subject asks of the CI reconcile, before the settle's
 // transaction opens, as recordCIExpiry does: a request for a whole read of the subject's commit on
-// each pull request's row that asks one (delivery.RequestCIWholeRead), and a clear of it on each
-// that clears one (delivery.ClearCIWholeRead). Each is one conditional statement, so a row whose
-// head moved since the compute keeps what it holds. A process with no GitHub App key writes them
-// too, for the reconcile of a process that holds one.
+// each pull request's row that asks one, every one of them in one statement
+// (delivery.RequestCIWholeReads), and a clear of it on each that clears one
+// (delivery.ClearCIWholeRead). Each is a conditional statement, so a row whose head moved since the
+// compute keeps what it holds. A process with no GitHub App key writes them too, for the reconcile
+// of a process that holds one.
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
 	for _, subject := range wholeReads {
 		for _, number := range subject.reads.ask {
-			if err := delivery.RequestCIWholeRead(ctx, c.pool, subject.repo, number, subject.head); err != nil {
-				return fmt.Errorf("ask for a whole read of %s#%d at %s: %w", subject.repo, number, subject.head, err)
-			}
+			asks = append(asks, delivery.CIWholeRead{Repo: subject.repo, Number: number, SHA: subject.head})
 		}
+	}
+	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+		return err
+	}
+	for _, subject := range wholeReads {
 		for _, number := range subject.reads.clear {
 			if err := delivery.ClearCIWholeRead(ctx, c.pool, subject.repo, number, subject.head); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", subject.repo, number, subject.head, err)

@@ -7,7 +7,7 @@
 --                      current head lacks the facts of a GitHub Actions suite its checks need or its
 --                      runs are not whole, and a writer's results read sets it where GitHub lists a
 --                      GitHub Actions run whose suite has no run in the record
---                      (delivery.RequestCIWholeRead); each sets it only on the row of an open pull
+--                      (delivery.RequestCIWholeReads); each sets it only on the row of an open pull
 --                      request that wins across the case spellings of its repository and holds that
 --                      commit as its head. A settle clears it where the record holds what every
 --                      issue's checks need, and the reconcile clears it once its whole read of the

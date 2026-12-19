@@ -85,7 +85,7 @@ type prExpiry struct {
 
 // ciWholeReads is what a read of a subject asks of the CI reconcile, by pull request number: ask,
 // each pull request whose row a request for a whole read of the subject's commit is to be set on
-// (delivery.RequestCIWholeRead), and clear, each whose row's request for it is to be cleared
+// (delivery.RequestCIWholeReads), and clear, each whose row's request for it is to be cleared
 // (delivery.ClearCIWholeRead).
 type ciWholeReads struct {
 	ask, clear []int
