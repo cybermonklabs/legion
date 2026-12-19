@@ -484,14 +484,18 @@ func (b *bridge) restartFoundNoRow(a JournalAttempt, found bool) bool {
 // settledAcked is whether the journal holds a durable ack of a's settled line after a's newest
 // handover record: a replay's handover starts a take that owes a line of its own. An ack the store
 // has not confirmed counts for nothing, since a later bridge may start from the store without it.
-// A rewrite keeps the ack, though it drops the handover and take of a, while Envoy may still bring
-// a's frame again (keptJournal).
+// A rewrite that drops the handover and take of a keeps the ack, in the newest transcript_read
+// record it keeps where it keeps one, while Envoy may still bring a's frame again (keptJournal).
 func (j *Journal) settledAcked(a JournalAttempt) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for i := len(j.entries) - 1; i >= 0; i-- {
 		r := &j.entries[i].record
 		switch {
+		case r.Kind == JournalTranscriptRead:
+			if i < j.durable && slices.ContainsFunc(r.Acked, func(e JournalAcked) bool { return e.ID == a.ID && e.UUID == a.UUID }) {
+				return true
+			}
 		case r.ID != a.ID || r.UUID != a.UUID:
 		case r.Kind == JournalHandover:
 			return false

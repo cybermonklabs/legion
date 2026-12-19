@@ -67,7 +67,9 @@ package claudebridge
 // before or after its take. A delivery that no record marks retires on the transcript's evidence
 // alone. The ack of a settled line outlives the rest of its settled delivery for as long as Envoy
 // may bring the delivery's frame again, so a redelivery after the rewrite owes no second settled
-// line (Journal.settledAcked). A rewrite asks the predicate about every delivery, drops nothing
+// line (Journal.settledAcked): in the newest transcript_read record the rewrite keeps, so a settled
+// delivery leaves no record of its own, and as its own record only where the rewrite keeps no such
+// record. A rewrite asks the predicate about every delivery, drops nothing
 // where it fails, and does not run while the store has not confirmed a batch. A rewrite syncs the
 // kept lines to a temporary file, replaces the store's lines with exactly those lines, renames the
 // file, then syncs its directory. A store replace that fails drops nothing from the local file. A
@@ -258,7 +260,9 @@ const (
 	// one matches no row by its words but those a restored_rows record holds (indexRestored). The
 	// newest one a rewrite keeps also carries Dropped, the event id of each hand-over of a line
 	// that names no Dispatch message which that rewrite or an earlier one dropped, while Envoy may
-	// still store a copy of its frame (keptJournal); where those ids change, the rewrite records
+	// still store a copy of its frame, and Acked, each attempt whose newest handover a settled ack
+	// follows, while Envoy may still bring its frame again, which answers a redelivery as that ack
+	// does (keptJournal, Journal.settledAcked); where those ids or acks change, the rewrite records
 	// that read again at the next seq, as its newest line, and drops the older record
 	// (Journal.withDropped).
 	JournalTranscriptRead JournalKind = "transcript_read"
@@ -331,6 +335,14 @@ type JournalDropped struct {
 	At time.Time `json:"at"`
 }
 
+// JournalAcked is an attempt whose settled line its client acknowledged, and At, the time of that
+// ack, which a rewrite dropped with the rest of its attempt.
+type JournalAcked struct {
+	ID   string    `json:"id"`
+	UUID string    `json:"uuid"`
+	At   time.Time `json:"at"`
+}
+
 // JournalRecord is one line of the journal. Every field but seq, kind and at is left out of the
 // line when false, zero or empty.
 type JournalRecord struct {
@@ -379,8 +391,9 @@ type JournalRecord struct {
 	Stop            string   `json:"stop,omitempty"`
 	Rows            []string `json:"rows,omitempty"`
 	Path            string   `json:"path,omitempty"`
-	// Dropped is a transcript_read record's (JournalTranscriptRead).
+	// Dropped and Acked are a transcript_read record's (JournalTranscriptRead).
 	Dropped []JournalDropped `json:"dropped,omitempty"`
+	Acked   []JournalAcked   `json:"acked,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -699,9 +712,9 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 		j.next = entries[len(entries)-1].record.Seq
 	}
 	j.next++
-	kept, dropped, keptErr := keptJournal(entries, j.holds)
+	kept, dropped, acked, keptErr := keptJournal(entries, j.holds)
 	if keptErr == nil {
-		if kept, err = j.withDropped(kept, dropped); err != nil {
+		if kept, err = j.withDropped(kept, dropped, acked); err != nil {
 			return nil, err
 		}
 	}
@@ -864,10 +877,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // or a withdrawn record that is
 // not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
 // withdrawn and released records themselves stay, and so do the refused records of an attempt
-// that only a not-taken decision settles, which keep its give-up count, and the settled ack of an
-// attempt while Envoy may still bring its frame again (redeliverable), which answers a redelivery
-// taken with no second settled line (Journal.settledAcked); an ack that is all a journal holds of
-// its attempt, as after such a rewrite, goes once that is past. A provisional withdrawal
+// that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
 // settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
 // held and handover records, and a stop that made it confirms it. Of the response records, each
 // unsettled handover keeps the first model answer's one of the capture it names after it, which
@@ -888,15 +898,30 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // id, which then proves it no newer than its hand-over (goesPastOwed). A line that names its
 // message is judged by Dispatch's time of it, which a copy keeps, so its hand-over leaves no id.
 // Every line kept is the line the journal holds.
-func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []JournalDropped, error) {
+// The third answer is each attempt whose newest handover a settled ack follows, in an ack record
+// or in an earlier transcript_read record that carries it, while Envoy may still bring the
+// attempt's frame again (redeliverable), which the newest transcript_read record kept must carry
+// too (Journal.withDropped): it answers a redelivery taken with no second settled line
+// (Journal.settledAcked), so no settled attempt keeps a record of its own for that. Only where no
+// transcript_read record is kept does each such settled ack stay as a record that long, also where
+// it is all the journal holds of its attempt. A nil holds keeps every record, and the ids and acks
+// the newest transcript_read record carries.
+func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []JournalDropped, []JournalAcked, error) {
 	if holds == nil {
-		return entries, nil, nil
+		for i := len(entries) - 1; i >= 0; i-- {
+			if r := entries[i].record; r.Kind == JournalTranscriptRead {
+				return entries, r.Dropped, r.Acked, nil
+			}
+		}
+		return entries, nil, nil, nil
 	}
 	_, waiting := receiptsOwed(entries)
 	decided, notTaken := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
 	beyondAcks := make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
+	// acked holds the time of the settled ack that follows each attempt's newest handover.
+	acked := make(map[JournalAttempt]time.Time)
 	var order []JournalAttempt
 	for _, entry := range entries {
 		r := entry.record
@@ -923,9 +948,20 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
 			}
+			if r.Kind == JournalHandover {
+				delete(acked, a)
+			}
 		case JournalWithdrawn:
 			if !r.Provisional {
 				withdrawn[r.DispatchMessageID] = true
+			}
+		case JournalAck:
+			if r.Of == JournalAckSettled {
+				acked[a] = r.At
+			}
+		case JournalTranscriptRead:
+			for _, e := range r.Acked {
+				acked[JournalAttempt{ID: e.ID, UUID: e.UUID}] = e.At
 			}
 		}
 	}
@@ -934,7 +970,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 	for _, a := range order {
 		held, err := holds(a)
 		if err != nil {
-			return entries, nil, err
+			return entries, nil, nil, err
 		}
 		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
 		settled[a] = (over || notTaken[a]) && !waiting[a]
@@ -949,7 +985,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 		}
 		held, err := holds(JournalAttempt{UUID: r.RowUUID})
 		if err != nil {
-			return entries, nil, err
+			return entries, nil, nil, err
 		}
 		rowHeld[r.RowUUID] = held
 	}
@@ -1035,7 +1071,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 				kept = append(kept, entry)
 			}
 		case JournalAck:
-			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); r.Of == JournalAckSettled && redeliverable(r.At) || beyondAcks[a] && !settled[a] {
+			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); beyondAcks[a] && !settled[a] || newestRead < 0 && r.Of == JournalAckSettled && redeliverable(r.At) {
 				kept = append(kept, entry)
 			}
 		default:
@@ -1047,7 +1083,22 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 			}
 		}
 	}
-	return kept, liveDropped(dropped), nil
+	return kept, liveDropped(dropped), liveAcked(acked), nil
+}
+
+// liveAcked is each attempt of acked, at its settled ack's time, while Envoy may still bring its
+// frame again (redeliverable), oldest first.
+func liveAcked(acked map[JournalAttempt]time.Time) []JournalAcked {
+	var live []JournalAcked
+	for a, at := range acked {
+		if redeliverable(at) {
+			live = append(live, JournalAcked{ID: a.ID, UUID: a.UUID, At: at})
+		}
+	}
+	slices.SortFunc(live, func(x, y JournalAcked) int {
+		return cmp.Or(x.At.Compare(y.At), cmp.Compare(x.ID, y.ID), cmp.Compare(x.UUID, y.UUID))
+	})
+	return live
 }
 
 // liveDropped is dropped less each hand-over whose frame Envoy can store no copy of any more
@@ -1089,23 +1140,25 @@ func redeliverable(at time.Time) bool {
 const keptRoleWindowMax = 3 * time.Hour
 
 // withDropped is kept with its newest transcript_read record carrying dropped, the hand-overs whose
-// event ids the journal keeps (keptJournal). Where that record carries other ids, a new one at the
+// event ids the journal keeps, and acked, the attempts whose settled acks it keeps (keptJournal).
+// Where that record carries other ids or acks, a new one at the
 // next seq, with its rows and its time, takes its place as kept's last line: the store refuses a
 // line whose seq it holds with other bytes (JournalSink.Replace), and the record a rewrite of the
 // journal's own keeps is the one it appended just before (JournalOptions.Mark). The new line
 // consumes its seq even where the rewrite then fails, as a checkpoint does (newEntry).
-func (j *Journal) withDropped(kept []journalEntry, dropped []JournalDropped) ([]journalEntry, error) {
+func (j *Journal) withDropped(kept []journalEntry, dropped []JournalDropped, acked []JournalAcked) ([]journalEntry, error) {
 	newest := -1
 	for i, entry := range kept {
 		if entry.record.Kind == JournalTranscriptRead {
 			newest = i
 		}
 	}
-	if newest < 0 || slices.EqualFunc(kept[newest].record.Dropped, dropped, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) {
+	if newest < 0 || slices.EqualFunc(kept[newest].record.Dropped, dropped, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) &&
+		slices.EqualFunc(kept[newest].record.Acked, acked, func(x, y JournalAcked) bool { return x.ID == y.ID && x.UUID == y.UUID && x.At.Equal(y.At) }) {
 		return kept, nil
 	}
 	read := kept[newest].record
-	read.Dropped = dropped
+	read.Dropped, read.Acked = dropped, acked
 	entry, err := j.newEntry(read)
 	if err != nil {
 		return nil, err
@@ -1416,18 +1469,18 @@ func (j *Journal) rewrite(holds JournalHolds) error {
 		return fmt.Errorf("%w: a rewrite waits for the store", ErrJournalUnconfirmed)
 	}
 	j.appended = 0
-	kept, dropped, err := keptJournal(j.entries, holds)
+	kept, dropped, acked, err := keptJournal(j.entries, holds)
 	if err != nil {
 		return fmt.Errorf("the journal kept every record: %w", err)
 	}
-	if kept, err = j.withDropped(kept, dropped); err != nil {
+	if kept, err = j.withDropped(kept, dropped, acked); err != nil {
 		return err
 	}
 	if kept, err = j.withCheckpoint(j.entries, kept); err != nil {
 		return err
 	}
 	// Lines, not counts: a rewrite that drops no record still records the newest read again where
-	// an id it keeps has passed droppedLive (withDropped).
+	// an id or ack it keeps has passed redeliverable (withDropped).
 	if slices.EqualFunc(kept, j.entries, func(k, e journalEntry) bool { return bytes.Equal(k.line, e.line) }) {
 		return nil
 	}
