@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
-  A meaning search that names a project and narrows by none of its filters, the same search at a
-  cut, and a related-item check of one project no longer run their statements in a subtransaction.
+  A meaning search that names one or several projects and narrows by none of its filters, a meaning
+  search at a cut that names a project, filtered or not, and a related-item check of one project no
+  longer run their statements in a subtransaction.
   The read of whether the embeddings project_key fill is done ran in a savepoint that was rolled
   back to and never released, so the search's keyword read and meaning statement ran inside it. The
   savepoint is now rolled back to and then released, whether the read answers or fails. The read's
