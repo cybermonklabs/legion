@@ -1,6 +1,7 @@
 /*
  * insnwin: a QEMU user-mode TCG plugin that counts the guest instructions each guest thread
- * executes, and reports them between two marks the guest makes (packages/envoy/internal/insncount).
+ * executes, and reports them between two marks the guest makes
+ * (packages/envoy/internal/insncounttest).
  *
  * Each translated block adds its instruction count to its thread's counter when it starts to run
  * (the count is exact to the block: a block left part-way by a fault still counts whole). A mark is
@@ -37,7 +38,7 @@ static struct window windows[MAX_VCPUS];
 static void tb_exec(unsigned int vcpu, void *insns)
 {
     if (vcpu < MAX_VCPUS) {
-        counts[vcpu] += (uintptr_t)insns;
+        __atomic_store_n(&counts[vcpu], counts[vcpu] + (uintptr_t)insns, __ATOMIC_RELAXED);
     }
 }
 

@@ -123,13 +123,13 @@ When `data` is omitted, a part takes the data of its base go_test; explicit `dat
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
 `with_tools_test` takes `services` through `deadline_test`'s service path (`bazel/sh/defs.bzl`): the wrapper then runs as `<name>_run`, the test of a `service_test`, and the deadline bounds the servers' startup and cleanup too.
-The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `gofmt`, `helm`, `jj`, `jq`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `pyyaml`, `quint`, `shellcheck`, `source_tree`, `source_tree_git`, `squawk`, `tmux` and `uv`.
-Each but `bun`, `bun_checkout`, `go`, `gofmt`, `postgresql`, `postgresql_server`, `source_tree`, `source_tree_git` and `tmux` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
+The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `gofmt`, `helm`, `jj`, `jq`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `pyyaml`, `qemu_counter`, `quint`, `shellcheck`, `source_tree`, `source_tree_git`, `squawk`, `tmux` and `uv`.
+Each but `bun`, `bun_checkout`, `go`, `gofmt`, `postgresql`, `postgresql_server`, `qemu_counter`, `source_tree`, `source_tree_git` and `tmux` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
 `omp` and `uv` have an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy, and its control checks that import.
 `//bazel/tools:tool_<name>_test` is the control of each of those tools and of `go`: under the wrapper, its name answers to the declared runfile and prints the pinned release.
 `claude`, `codex`, `omp` and `uv` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX`, `LEGION_TEST_OMP` and `LEGION_TEST_UV` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29` and `TESTNATS_SERVER_2_15_4`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
-Nine tools are not repositories of `bazel/ci_tools.bzl`:
+Ten tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -162,6 +162,9 @@ Nine tools are not repositories of `bazel/ci_tools.bzl`:
 - `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
   It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
+
+- `qemu_counter` declares the instruction counter of `bazel/qemu`: Debian bookworm's qemu-user 7.2 for the host's architecture with the libraries it links, locked packages of `bazel/qemu/packages.lock.json` unpacked as `postgresql`'s are, and the insnwin plugin, which `//bazel/qemu:insnwin` builds from `bazel/qemu/insnwin.c` against the header that lock pins and loads into that qemu-user, through `bazel/qemu/build-insnwin.sh`, the script a remote test's pod runs too.
+  The wrapper sets `LEGION_TEST_QEMU` to the qemu-user and `LEGION_TEST_INSNWIN` to the plugin, which `internal/insncounttest` reads and fails without; every target of a counted test names this tool and sets `race = "off"`.
 
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 

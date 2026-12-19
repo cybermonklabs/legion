@@ -1,6 +1,7 @@
 """qemu_plugin_header: QEMU's qemu-plugin.h at the pin packages.lock.json's plugin_header holds, the
 header //bazel/qemu:insnwin builds the plugin against. The pin is that file's alone, which a remote
-test's pod reads too, so the Bazel build and the pod build the plugin against one header."""
+test's pod is to read too (the runner change theorem-labs/agent-infra#13936), so the Bazel build
+and the pod build the plugin against one header."""
 
 def _qemu_plugin_header_impl(rctx):
     header = json.decode(rctx.read(rctx.attr.lock))["plugin_header"]

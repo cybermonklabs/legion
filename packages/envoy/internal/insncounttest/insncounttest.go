@@ -1,7 +1,9 @@
-// Package insncount counts the instructions a test's call executes, for the tests in this module
-// that hold a call's work to a growth bound where a busy machine must not move the reading. A
-// clock, wall or CPU, stretches with the load beside it; the number of instructions the same work
-// executes does not.
+// Package insncounttest counts the instructions a test's call executes, for the tests in this
+// module that hold a call's work to a growth bound where a busy machine must not move the reading.
+// A clock, wall or CPU, stretches with the load beside it; the number of instructions the same
+// work executes stays nearly the same. Not exactly: the runtime's sysmon preempts a goroutine that
+// has run 10 ms of wall time, a locked one included, and that path runs on the counted thread, so
+// a slower machine adds a little to a long window.
 //
 // The count comes from QEMU's user mode with the insnwin plugin (//bazel/qemu): QEMU translates
 // the guest's code and the plugin adds each translated block's instruction count to its thread's
@@ -10,13 +12,20 @@
 // matching a -test.run pattern selected, and fails the test with the child's failure. Its second
 // half runs in that child (Child reports it) and measures each call with Count, which marks the
 // call's start and end on the calling thread and reads that window's count from the plugin's log.
+// Run fixes what else would differ from run to run: the child's GOMAXPROCS, so the host's CPU
+// count does not change the run, and QEMU's random seed (-seed 1), from which the guest's
+// AT_RANDOM, and so Go's map hashing, is drawn.
 //
-// The counter is named by two variables, which a Bazel test gets from the qemu_counter tool
-// (bazel/tools/defs.bzl) and a remote test's pod from its runner: LEGION_TEST_QEMU, the qemu-user
-// of the machine's own architecture, and LEGION_TEST_INSNWIN, the plugin. A test that cannot find
-// either, or whose plugin does not load, fails: it does not skip, and nothing here falls back to a
-// clock.
-package insncount
+// The counter is named by two variables: LEGION_TEST_QEMU, the qemu-user of the machine's own
+// architecture, and LEGION_TEST_INSNWIN, the plugin. A Bazel test gets them from the qemu_counter
+// tool (bazel/tools/defs.bzl); a remote test's pod is to get them from its runner, at the
+// checkout's pins (theorem-labs/agent-infra#13936). A test that cannot find either, or whose
+// plugin does not load, fails: it does not skip, and nothing here falls back to a clock.
+//
+// Every target that runs a counted test sets race = "off" and tools = ["qemu_counter"]. A race
+// build's instrumentation would be counted, and on arm64 ThreadSanitizer refuses qemu-aarch64's
+// 39-bit address space at start (FATAL: ThreadSanitizer: unsupported VMA range).
+package insncounttest
 
 import (
 	"bufio"
@@ -31,6 +40,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 )
 
@@ -49,14 +59,8 @@ const (
 // child's own timeout panic, which names the test that ran out, ends it before the parent's does.
 const childWait = time.Minute
 
-// T is what Run and Count need of a test: *testing.T is one.
-type T interface {
-	Helper()
-	Logf(format string, args ...any)
-	Fatalf(format string, args ...any)
-	TempDir() string
-	Deadline() (time.Time, bool)
-}
+// childProcs is the child's GOMAXPROCS, whatever the host's CPU count.
+const childProcs = "2"
 
 // Window is one counted call: the instructions the call's own thread executed between its marks,
 // and those every thread of the process executed in that time, the call's thread included.
@@ -65,17 +69,14 @@ type Window struct {
 	All    uint64
 }
 
-// Others is the instructions the process's other threads executed while the window was open.
-func (w Window) Others() uint64 { return w.All - w.Thread }
-
 // Child reports whether this process is a child Run started under the counter.
 func Child() bool { return os.Getenv(logVariable) != "" }
 
 // Run starts this test binary again under the counter, with -test.run run, and fails t when the
-// counter is not named or not there, when the plugin does not load, when the child fails or runs
-// no test, or when the child counted no window. It logs the child's whole output to t, so a
-// failure the child reports is in t's output with its own words.
-func Run(t T, run string) {
+// counter is not named or not there, when the plugin does not load, when the child fails, runs no
+// test or skips one, or when the child counted no window. It logs the child's whole output to t,
+// so a failure the child reports is in t's output with its own words.
+func Run(t *testing.T, run string) {
 	t.Helper()
 	qemu, plugin := counter(t)
 	binary, err := os.Executable()
@@ -83,7 +84,7 @@ func Run(t T, run string) {
 		t.Fatalf("find this test binary to run it under the counter: %v", err)
 	}
 	log := t.TempDir() + "/insnwin.log"
-	args := []string{"-U", "LD_LIBRARY_PATH", "-cpu", "max", "-plugin", plugin, "-d", "plugin", "-D", log,
+	args := []string{"-U", "LD_LIBRARY_PATH", "-seed", "1", "-cpu", "max", "-plugin", plugin, "-d", "plugin", "-D", log,
 		binary, "-test.run", run, "-test.count=1", "-test.v"}
 	ctx := context.Background()
 	if deadline, ok := t.Deadline(); ok {
@@ -94,8 +95,9 @@ func Run(t T, run string) {
 	}
 	command := exec.CommandContext(ctx, qemu, args...)
 	// QEMU's own libraries (the wrapper's LD_LIBRARY_PATH) stay QEMU's: -U keeps the variable out
-	// of the child's environment.
-	command.Env = append(os.Environ(), logVariable+"="+log)
+	// of the child's environment. A later entry of a name wins, so the child's GOMAXPROCS is
+	// childProcs.
+	command.Env = append(os.Environ(), logVariable+"="+log, "GOMAXPROCS="+childProcs)
 	output, err := command.CombinedOutput()
 	t.Logf("the counted run of %s under %s with %s:\n%s", run, qemu, plugin, output)
 	written, readErr := os.ReadFile(log)
@@ -111,13 +113,16 @@ func Run(t T, run string) {
 	if strings.Contains(string(output), "testing: warning: no tests to run") {
 		t.Fatalf("the counted run of %s ran no test", run)
 	}
+	if strings.Contains(string(output), "--- SKIP:") {
+		t.Fatalf("the counted run of %s skipped a test: what a skipped test would have counted is not checked", run)
+	}
 	if !strings.Contains(string(written), " thread=") {
 		t.Fatalf("the counted run of %s counted no window", run)
 	}
 }
 
 // counter answers the two programs the variables name, or fails t.
-func counter(t T) (qemu, plugin string) {
+func counter(t *testing.T) (qemu, plugin string) {
 	t.Helper()
 	for _, named := range []struct {
 		variable string
@@ -143,34 +148,38 @@ var windows atomic.Uint64
 // taking the process's memory, and its count then holds that collection too.
 const windowHeadroom = 2 << 30
 
-// Count runs call on the calling goroutine, locked to its OS thread, between a start and an end
-// mark on that thread, with the garbage collector collected before and held off inside until the
-// window has allocated windowHeadroom, and answers the window's count from the plugin's log. It
-// runs only in a child Run started, and fails t elsewhere, or when the log holds no count for the
-// window. call must do its work on its own goroutine for Thread to count it; All counts every
-// thread.
-func Count(t T, call func()) Window {
+// Count runs call in a counted window (runWindow) and answers the window's count from the plugin's
+// log. It runs only in a child Run started, and fails t elsewhere, or when the log holds no count
+// for the window. call must do its work on its own goroutine for Thread to count it; All counts
+// every thread.
+func Count(t *testing.T, call func()) Window {
 	t.Helper()
 	log := os.Getenv(logVariable)
 	if log == "" {
-		t.Fatalf("insncount.Count counts only in a child that insncount.Run started under the counter")
+		t.Fatalf("insncounttest.Count counts only in a child that insncounttest.Run started under the counter")
 	}
 	id := windows.Add(1)
-	runtime.GC()
-	collection := debug.SetGCPercent(-1)
-	limit := debug.SetMemoryLimit(inUse() + windowHeadroom)
-	runtime.LockOSThread()
-	mark(id, 0)
-	call()
-	mark(id, 1)
-	runtime.UnlockOSThread()
-	debug.SetMemoryLimit(limit)
-	debug.SetGCPercent(collection)
-	window, err := readWindow(log, id)
+	runWindow(id, call)
+	counted, err := readWindow(log, id)
 	if err != nil {
 		t.Fatalf("count window %d: %v", id, err)
 	}
-	return window
+	return counted
+}
+
+// runWindow runs call on the calling goroutine, locked to its OS thread, between the marks of
+// window id, with the garbage collector collected before and held off inside until the window has
+// allocated windowHeadroom. Each restore is deferred, so a call that panics or ends its test
+// leaves the thread, the collector and the memory limit as they were.
+func runWindow(id uint64, call func()) {
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(inUse() + windowHeadroom))
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	mark(id, 0)
+	call()
+	mark(id, 1)
 }
 
 // inUse is the memory the runtime's memory limit is held against: all it has mapped, less what it
