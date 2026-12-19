@@ -168,19 +168,6 @@ type StoreReport struct {
 	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
 	// a far end left out.
 	StoreOnly []StoreOnlyReport
-	// Dangling is the dangling-citation counter over the restore's work (danglingCitations), and
-	// Collisions the collision census of the same work (CollisionsOf), the block ids the restore
-	// must change for each issue: both read the census's snapshot, so both answer before the
-	// restore moves anything. Neither refuses the census: the returning set counts before the
-	// restore by design, and the moved set is a finding the driver that watches it holds to zero.
-	Dangling   DanglingReport
-	Collisions []Collision
-	// Decisions is what the decisions step's third phase still owes (DecisionsCensus), set by the
-	// census command from docs' reader of the decisions documents' sections, nil where no caller
-	// read it. It refuses nothing.
-	//
-	// kept for one release: decisions-documents-fn
-	Decisions *DecisionsCensus
 	// Sizing is what the sizing pass found, or nil when it was not asked for.
 	Sizing *SizingReport
 	// ReadSeq is the read sequence the census saw: the highest graph_tuples.seq its snapshot
@@ -299,19 +286,15 @@ func (r *StoreReport) Refused() bool {
 // reads no table of the store but its type nodes, and those only where the store holds them, so
 // it runs on a database this build's migrations have not reached, where the census reads no kind
 // and says the store is absent (storeAbsence).
-//
-// declined is the restore's test of which returns it declines (ReturnDeclined), which the
-// dangling-citation counter reads its returning set through: nil where the caller has none, and
-// then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
+func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreReport, error) {
+	return storeCensus(ctx, databaseURL, sizing, nil)
 }
 
 // storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
 // anything after it is, on the census's own context, and whose error ends the census. Only a
 // test passes one: it is how a test commits a write between two of the census's reads and asks
 // whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -347,14 +330,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 			return nil, err
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
-			return nil, err
-		}
-		work, err := ReadRestoreWork(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		report.Collisions = CollisionsOf(work)
-		if report.Dangling, err = danglingCitations(ctx, tx, work, declined); err != nil {
 			return nil, err
 		}
 		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
@@ -839,19 +814,12 @@ func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []an
 }
 
 // Write prints the report, one `census: store ` line per fact, every difference under its kind,
-// the store-only kinds, the dangling-citation counter and the collision census, and the sizing
-// after them, ending with the verdict. A kind held triple by triple prints the store's tuple count
-// and its rows' triple count, and the differences as the rows no tuple states and the tuples no row
-// projects; a store-only kind prints the far ends it leaves out as left_out. It prints counts,
-// digests, kinds and the addresses of rows and nodes; no body, no actor and no value of an
-// attribute leaves the database.
-func (r *StoreReport) Write(w io.Writer) { r.write(w, false) }
-
-// WriteVerbose is Write with one line for each citation the dangling-citation counter counted,
-// naming its set, the node that cites and the address it cites, under the counter's line.
-func (r *StoreReport) WriteVerbose(w io.Writer) { r.write(w, true) }
-
-func (r *StoreReport) write(w io.Writer, verbose bool) {
+// the store-only kinds, and the sizing after them, ending with the verdict. A kind held triple by
+// triple prints the store's tuple count and its rows' triple count, and the differences as the
+// rows no tuple states and the tuples no row projects; a store-only kind prints the far ends it
+// leaves out as left_out. It prints counts, digests, kinds and the addresses of rows and nodes; no
+// body, no actor and no value of an attribute leaves the database.
+func (r *StoreReport) Write(w io.Writer) {
 	if r.Absent {
 		fmt.Fprintf(w, "census: store absent (%s): the database is not migrated to this build, so no kind was read\n", r.AbsentBecause)
 	}
@@ -884,13 +852,6 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 	for _, kind := range r.StoreOnly {
 		fmt.Fprintf(w, "census: store-only kind=%s tuples=%s unresolved=%s left_out=%s\n",
 			kind.Kind, pgmigrate.Thousands(kind.Tuples), pgmigrate.Thousands(kind.Unresolved), pgmigrate.Thousands(kind.LeftOut))
-	}
-	if !r.Absent {
-		writeMoves(w, r.Dangling, r.Collisions, verbose)
-		// kept for one release: decisions-documents-fn
-		if r.Decisions != nil {
-			writeDecisions(w, *r.Decisions)
-		}
 	}
 	writeProjectCensus(w, r.Projects)
 	for _, row := range r.ProjectIncomplete {

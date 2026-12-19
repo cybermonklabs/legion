@@ -313,14 +313,10 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 // All of it is stated under the ask's opening event (askOpenedEventID), which the batch copies
 // after its rows, as the server's own writers name the event that recorded what they state: the
 // create states the ask's node and facts under its ask.opened (api's openAsk, through
-// graphstore.QueueCaused), and the boot step's backfill states a row's create facts under its
-// ask.opened and its answer state under the newest event that wrote it (graphcensus.BackfillAsks'
-// writeAskBatch), which for a seeded ask is its opening: the seed writes no other event of an ask
-// it writes answered or resolved. The decisions step's catch-up (docs.DecisionStep: caughtUpRead,
-// applyCaughtUpEvent) settles an ask to the state each of its events records where no tuple of its
-// node names that event as its source_event, unless the node's newest answer_state names a newer
-// one. An ask.opened records the ask open, so facts at the sentinel would have a server's first
-// tick reopen every ask the seed writes answered or resolved.
+// graphstore.QueueCaused), and the graph backfill states a row's create facts under its
+// ask.opened and its answer state under the newest event that wrote it (graphcensus' writeAskBatch),
+// which for a seeded ask is its opening: the seed writes no other event of an ask it writes
+// answered or resolved.
 //
 // The person who asked and the person who answered are one node, the seed's author's, which every
 // batch writes again: it goes among the batch's nodes once, under the opening event of the first

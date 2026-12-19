@@ -1219,12 +1219,8 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // of the backlog counts it (owedDocuments, ReconcileBlockIndex, refs.OwedBlockIndexDebts),
 // drainOwedDocument's and reindexScope's included: neither calls this pass, and each owes a
 // document an index (oweDocumentIndex), which may mark a retired document's row. No pass of the
-// block index ends that debt while the document stays retired. The decisions step's restore, the
-// one writer that takes a document out of its retirement (restoreIssueDecisions,
-// clearRetirement), ends it in the transaction that clears the retirement, before it reads any
-// block row: the version its settlement writes indexes the document, and where that settlement
-// writes none, the restore indexes the latest version from the text the settlement compared, with
-// this pass's write steps (indexStoredVersion). The check stands right after the owner's lock,
+// block index ends that debt, and no writer takes a document out of its retirement. The check
+// stands right after the owner's lock,
 // before any other read under it (the document's text is read before the lock), so it holds for
 // both of its callers: the tick (ReconcileBlockIndex), whose listing leaves a retired document out
 // and which reaches this check only for a retirement that commits after its listing; and the

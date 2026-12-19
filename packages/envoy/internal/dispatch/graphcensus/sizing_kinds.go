@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -705,4 +706,14 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind.NodeRowsADay = kind.RowsADay * float64(kind.Nodes)
 	}
 	return kinds, nil
+}
+
+// censusWaitingTypes is the block types that wait on a person, as the installed manifest declares
+// them, or as the embedded manifest does where the installed one declares none: the pre-deploy
+// census runs before the migration that flags the waiting type.
+func censusWaitingTypes() []string {
+	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
+		return waiting
+	}
+	return pmdoc.EmbeddedWaitingTypes()
 }

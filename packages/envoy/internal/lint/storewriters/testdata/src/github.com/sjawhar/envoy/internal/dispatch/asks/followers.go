@@ -11,6 +11,3 @@ func queueFollow(batch any) error { return graphstore.QueueNodes(batch) } // all
 
 // Queue queues a follow's cause.
 func Queue(batch any) error { return graphstore.QueueCaused(batch) } // allowed: a listed site
-
-// CatchUpFollower states a follow another build recorded.
-func CatchUpFollower(batch any) error { return graphstore.Write(batch) } // allowed: a listed site

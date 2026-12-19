@@ -41,7 +41,7 @@ func factsStartBound(raw string) (string, time.Time, error) {
 }
 
 // Warm observes the completion of every background fill that the seed leaves owed.
-// Health alone is not this barrier; its decisions counter must also be present, non-null and zero.
+// Health alone is not this barrier: it must answer 200, and every owed queue below must be empty.
 // It resolves the unique live registry row matching that health commit once and captures the
 // first complete pass from this process's own logs once. The retained identity, raw field and
 // conservative loop-start upper bound are returned for the fresh post-stop facts observation.
@@ -61,8 +61,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			return identity, err
 		}
 		var health struct {
-			Commit    *string `json:"commit"`
-			Decisions *int64  `json:"decisions_step_owed"`
+			Commit *string `json:"commit"`
 		}
 		decoded := json.NewDecoder(response.Body).Decode(&health)
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -94,7 +93,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		} else if identity.Commit != build {
 			return identity, fmt.Errorf("the observed server's health commit changed from %q to %q", identity.Commit, build)
 		}
-		probes["health_commit"], probes["decisions_step_owed"] = health.Commit, health.Decisions
+		probes["health_commit"] = health.Commit
 		if identity.FactsLoopStartUpperBound.IsZero() && p.Logs != nil {
 			// Stop copying and scanning this process's growing log once its first pass is found.
 			raw, bound, err := factsStartBound(p.Logs())
@@ -185,7 +184,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			ready = ready && len(items) == 0
 		}
 		probes["at"] = time.Now().UTC()
-		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
+		ready = ready && response.StatusCode == http.StatusOK
 		if err := h.record(label+"-completion-probes", probes); err != nil {
 			return identity, err
 		}

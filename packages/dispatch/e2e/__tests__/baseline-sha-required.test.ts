@@ -46,18 +46,6 @@ const scripts: Record<string, Script> = {
     argv: ["e2e/acceptance/lib-baseline.sh", "--selftest"],
     givesBinary: false,
   },
-  "restore-redirects.sh": {
-    argv: ["e2e/acceptance/restore-redirects.sh"],
-    givesBinary: true,
-  },
-  "decision-nodes.sh": {
-    argv: ["e2e/acceptance/decision-nodes.sh"],
-    givesBinary: true,
-  },
-  "answered-decisions.sh": {
-    argv: ["e2e/acceptance/answered-decisions.sh"],
-    givesBinary: true,
-  },
   "answer-attribute-removal.sh": {
     argv: ["e2e/acceptance/answer-attribute-removal.sh"],
     givesBinary: true,

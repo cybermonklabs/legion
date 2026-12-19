@@ -369,7 +369,6 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		arguments []any
 	}{
 		{"the store-only read", storeOnlyRead, nil},
-		{"the dangling-citation counter", danglingRead, []any{[]string{}, []string{}}},
 	} {
 		if keyed := requireKeyedTupleReads(t, keys, read.name,
 			planWithoutSeqScans(t, database, read.statement, read.arguments...), "graph_tuples_current"); keyed != 3 {
@@ -661,5 +660,22 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 		if held := censusKind(t, report, kind); held.PastBound != 1 {
 			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
 		}
+	}
+}
+
+// writeTestTuples writes nodes and tuples to the store in a transaction of its own, and commits it.
+func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the store write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("write the store: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the store write: %v", err)
 	}
 }

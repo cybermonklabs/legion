@@ -634,9 +634,9 @@ type v2Ask struct {
 // pick asks by it to the ask's node (R3), as the reads of /api/v1 they succeed are held: the asks
 // of c's issue, its project's and one of its project's own documents. The spec's own ask, which
 // requireAnswerHeldOnce answered Ship, and an ask of a project document answered Ship here each
-// have their asks row written open and with no answer alone, as a process of the release before
-// writes a reopen before the decisions step's catch-up states it on the node, and a person's reply
-// puts the project document's ask on its agent's turn while the spec's own waits on the person.
+// have their asks row written open and with no answer alone, as a process of a release from before
+// ask nodes wrote a reopen, and a person's reply puts the project document's ask on its agent's turn
+// while the spec's own waits on the person.
 // Then GET /api/v2/asks/{id} and the lists of answered asks (GET /api/v2/asks, GET
 // /api/v2/issues/{key}/asks and GET /api/v2/artifacts/{id}/asks with state=answered) read each
 // answered with the node's answer, GET /api/v2/asks with state=answered counts neither as open
@@ -811,12 +811,8 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, databaseURL, baseCommit string, c oneAnswerCase) {
 	t.Helper()
 	// In the repeat over the asks the base release wrote, the answer is the first accepted write of
-	// the spec on this build: the decisions step's third phase writes no version of it, since that
-	// phase works only on an issue with an answered ask whose block left its spec or with a
-	// decisions document (graphcensus.ReadRestoreWork, DecisionStep.RestoreAndConvert), and this
-	// issue has neither; its backfill and its catch-up state what the release before wrote on the
-	// asks' nodes alone. So the answer's version also takes the state="open" the base release wrote
-	// off the source ask's block, which is still open (R5).
+	// the spec on this build. So the answer's version also takes the state="open" the base release
+	// wrote off the source ask's block, which is still open (R5).
 	var releaseBeforeOpen []string
 	if c.baseWritten {
 		releaseBeforeOpen = []string{c.sourceBlock}

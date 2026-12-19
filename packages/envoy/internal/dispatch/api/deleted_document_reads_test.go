@@ -28,9 +28,9 @@ import (
 // text of it does, so a keyword search for it finds exactly those documents.
 const deletedSearchWord = "quollsurvey"
 
-// deletedDecisionsHeading is the heading of the one section of the fixture's decisions.md: the
+// deletedDecisionsBlock is the block of the one typed decision of the fixture's decisions.md: the
 // block the /api/v2 Keep names.
-const deletedDecisionsHeading = "## Keep the store"
+const deletedDecisionsBlock = "keep_the_store"
 
 // deletedSubjectKind is which document of the fixture a route of deletedDocumentAnswers is driven
 // against: the issue's document and the project's document, which DELETE /api/v1/artifacts/{id}
@@ -50,7 +50,7 @@ const (
 // its block ask's block and ask, a suggestion anchored in it (the issue's document alone), the
 // address of the document of the same owner that links to it, the address of alice's pre-mortem
 // lens on it (the issue's document alone: a lens stands under an issue), and, for decisions.md, the
-// heading block that opens its section, which the /api/v2 Keep names.
+// block of its typed decision, which the /api/v2 Keep names.
 type deletedSubject struct {
 	kind       deletedSubjectKind
 	name       string
@@ -156,16 +156,13 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	}
 	f.issueDoc = build(deletedIssueDocument, issueOwner, issue.Key, "design.md", "design_ask")
 	f.projDoc = build(deletedProjectDocument, projectOwner, key, "notes.md", "notes_ask")
-	// decisions.md, seeded below the routes, whose one section's heading the /api/v2 Keep names.
+	// decisions.md, seeded below the routes, whose one typed decision the /api/v2 Keep names.
 	documents := deps.Docs.(*docs.Service)
-	decisions := seedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n"+deletedDecisionsHeading+"\n\nWe keep Postgres.\n")
+	decisions := seedDecisionsDocument(t, database, documents, issue.Key,
+		"# Decisions\n\n::::decision{#"+deletedDecisionsBlock+"}\nWe keep Postgres.\n::::\n")
 	settleIssue(t, documents, issue.Key)
-	heading := blockIDsByText(t, handler, decisions)[deletedDecisionsHeading]
-	if heading == "" {
-		t.Fatalf("decisions.md's heading %q has no block id", deletedDecisionsHeading)
-	}
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
-		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: heading,
+		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: deletedDecisionsBlock,
 		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
 	awaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
@@ -694,8 +691,8 @@ func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 // answers as it did for the live document, its status and every id it named; each answerListed
 // route leaves the document out, where it listed it before. The documents are marked as a build of
 // the marked delete left them (deleteSubjects). The routes that read an issue's decisions are
-// driven against its decisions.md marked deleted in its row, the /api/v2 Keep at the heading that
-// opens its section; a deleted ordinary document's typed decision is
+// driven against its decisions.md marked deleted in its row, the /api/v2 Keep at its typed
+// decision; a deleted ordinary document's typed decision is
 // TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions'. A read by filename is refused as one
 // by slug is. The ask transitions are sent to the document's block ask. The delete and the restore
 // themselves (answerDelete, answerRestore) are not sent: artifact_removal_whole_test.go holds them

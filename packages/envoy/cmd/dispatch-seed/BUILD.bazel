@@ -63,7 +63,6 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "ask_nodes_test.go",
-        "decision_step_tick_test.go",
         "expert_press_test.go",
         "keyword_fill_test.go",
         "meaning_partitions_test.go",

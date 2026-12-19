@@ -48,9 +48,8 @@ import (
 // heartbeat drops its row from the live window, and a fleet of base processes alone lists one
 // commit then, though the base's pages read every block's attributes. And a later release deployed
 // over this one lists two commits while both read answers from the server, so comparing commits
-// would open a roll window that serves no page. The decisions step compares commits with its own
-// (DecisionStep.anotherBuildLive), since any other build, whatever schema it reads, can write a
-// row without its node; this guard is the ask attributes' alone. A database no process registers
+// would open a roll window that serves no page. This guard is the ask attributes' alone. A
+// database no process registers
 // in, as a docs test's is, lists none and holds no other build either.
 //
 // Where q is the transaction a ledger queues the writes of (queueFor), the live processes are the

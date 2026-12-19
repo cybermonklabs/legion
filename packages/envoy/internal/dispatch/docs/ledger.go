@@ -54,12 +54,9 @@ import (
 // no `tx` and marks its ledger `ownTx` instead: a settlement (settleRoomWithin) and the block-id
 // backfill (backfillBlockIDs) are the two. A settlement's ledger queues its writes all the same
 // (writer), and the settlement runs the queue before it commits; the backfill's sets no writer,
-// so its writes run at once (write, store.RunWrite). The decisions step's restore of one issue
-// (DecisionStep.restoreIssue) is the third writer of a transaction of its own: it joins it with
-// joinAtOnce, whose ledger carries that `tx`, so Commit commits it, and sets no writer, so its
-// writes run at once, in the order it makes them, as the backfill's do. Those are the ledgers
+// so its writes run at once (write, store.RunWrite). Those are the ledgers
 // document operations run under: every operation that writes a document either joins its caller's
-// transaction or runs in the transaction of one of those three writers. A background pass with no
+// transaction or runs in the transaction of one of those two writers. A background pass with no
 // document operation queues its writes on a bare ledger (queueWrites).
 type Ledger struct {
 	service *Service
