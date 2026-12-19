@@ -491,7 +491,7 @@ def lintStep : LineStep := { (default : LineStep) with phase := StepPhase, role 
 def testerAt (gen entry : Int64) : Report :=
   { (default : Report) with
     key := s!"test-{entry}", claim := "t", role := Tester, task := "a", generation := gen, serving := gen, entry,
-    commit := "h1", verdict := VerdictPass, summary := "pass", body := "{\"test\":2}", write := WriteWritten,
+    commit := "h1", verdict := VerdictPass, summary := "pass", body := "{\"test\":2}",
     record := "rec-t2", version := 1, session := "s-t" }
 
 /-! ### R1: the re-admission (a report whose run is in no run row) -/
@@ -614,7 +614,7 @@ def r3Pre : State :=
 def r3Report : Report :=
   { (default : Report) with
     key := "plan-2", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 2,
-    commit := "h1", verdict := VerdictFail, summary := "plan fails", body := "{\"plan\":2}", write := WriteWritten,
+    commit := "h1", verdict := VerdictFail, summary := "plan fails", body := "{\"plan\":2}",
     record := "rec-p2", version := 1, session := "s-p" }
 
 def r3Acts : List Act := [.event (NewReport 210 r3Report)]
@@ -659,7 +659,7 @@ def lintRun : OpenRun :=
 def lintAt (c : String) : Report :=
   { (default : Report) with
     key := "lint-3", claim := "l", role := "lint", task := "a", generation := 3, serving := 3, entry := 3,
-    commit := c, verdict := VerdictPass, summary := "lint passes", write := WriteWritten,
+    commit := c, verdict := VerdictPass, summary := "lint passes",
     record := "rec-l3", version := 1, session := "s-l" }
 
 /-- The engine's move of `a` to place 3, its fields `moved` writes; the lint step then passes at `a`'s passed head. -/
