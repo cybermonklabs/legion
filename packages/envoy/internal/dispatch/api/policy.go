@@ -56,8 +56,8 @@ type Policy struct {
 	NoRequestKey      bool
 	Resumes           bool
 	AnswerHoldsSecret bool
-	// Versions is which versions serve a row, and OfINFRA979 a row of the INFRA-979 tree, which
-	// neither version decodes.
+	// Versions is which versions serve a row, and OfINFRA979 marks a row that neither version
+	// decodes (routeRow.OfINFRA979).
 	Versions   Versions
 	OfINFRA979 bool
 	// Resource, Kind, Key, TimeFields, Position and CrossProject are the R1 shape columns.
