@@ -249,12 +249,17 @@ function useCurrentDocument({
   readonly document: RowDocument | undefined;
   readonly login: string | undefined;
   readonly wanted: boolean;
-}): { applied: () => void; current: DocumentConnection["doc"] | undefined } {
+}): {
+  applied: () => void;
+  current: DocumentConnection["doc"] | undefined;
+  unopened: boolean;
+} {
   const runtime = useContext(DocumentRuntime);
   const queryClient = useQueryClient();
   const [current, setCurrent] = useState<DocumentConnection["doc"]>();
   const [sending, setSending] = useState(false);
   const [opened, setOpened] = useState(0);
+  const [unopened, setUnopened] = useState(false);
   // The rows' document is what each row the connection writes names, read as it stands when the
   // connection opens: a new read of the rows opens no new connection.
   const writerDocument = useRef(document);
@@ -275,60 +280,72 @@ function useCurrentDocument({
     const show = () => {
       setCurrent(writable && synced ? connection?.doc : undefined);
     };
-    void Promise.all([runtime.loadTransport(), keptInputSettled(login)]).then(([connect]) => {
-      if (stopped) {
-        return;
-      }
-      connection = connect(artifactId, {
-        deleteCount,
-        onAdmission(readOnly) {
-          if (stopped) return;
-          writable = !readOnly;
-          show();
-        },
-        onDeletedSinceOpened() {
-          if (stopped) return;
-          writable = false;
-          show();
-          void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
-        },
-        onOutsideSchema() {
-          if (stopped) return;
-          writable = false;
-          show();
-        },
-        // The server refused an update this connection sent, which Apply's rows can carry: the
-        // connection takes no more edits, and once the store has parked the refused rows the
-        // panel reads them again, as kept rows that park.
-        onUpdateRefused(outcome) {
-          if (stopped) return;
-          writable = false;
-          show();
-          void outcome.then(() => {
-            if (!stopped) void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
-          });
-        },
-        onPending(state) {
-          if (stopped) return;
-          if (state.count === 0) {
-            setSending(false);
-          }
-          if (kept !== undefined && state.kept !== kept) {
-            void queryClient.invalidateQueries({ queryKey: ["kept-edits", "rows", artifactId] });
-          }
-          kept = state.kept;
-        },
-        onStatus() {},
-        onSynced() {
-          if (stopped) return;
-          synced = true;
-          show();
-        },
-        schemaCreatable: compiledSchemaCreatable,
-        schemaVersion: compiledBlockSchema.version,
-        writer: { document: writerDocument.current, login },
+    setUnopened(false);
+    void Promise.all([runtime.loadTransport(), keptInputSettled(login)])
+      .then(([connect]) => {
+        if (stopped) {
+          return;
+        }
+        connection = connect(artifactId, {
+          deleteCount,
+          onAdmission(readOnly) {
+            if (stopped) return;
+            writable = !readOnly;
+            show();
+          },
+          onDeletedSinceOpened() {
+            if (stopped) return;
+            writable = false;
+            show();
+            void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+          },
+          onOutsideSchema() {
+            if (stopped) return;
+            writable = false;
+            show();
+          },
+          // The server refused an update this connection sent, which Apply's rows can carry: the
+          // connection takes no more edits, and once the store has parked the refused rows the
+          // panel reads them again, as kept rows that park.
+          onUpdateRefused(outcome) {
+            if (stopped) return;
+            writable = false;
+            show();
+            void outcome.then(() => {
+              if (!stopped) void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+            });
+          },
+          onPending(state) {
+            if (stopped) return;
+            if (state.count === 0) {
+              setSending(false);
+            }
+            if (kept !== undefined && state.kept !== kept) {
+              void queryClient.invalidateQueries({ queryKey: ["kept-edits", "rows", artifactId] });
+            }
+            kept = state.kept;
+          },
+          onStatus() {},
+          onSynced() {
+            if (stopped) return;
+            synced = true;
+            show();
+          },
+          schemaCreatable: compiledSchemaCreatable,
+          schemaVersion: compiledBlockSchema.version,
+          writer: { document: writerDocument.current, login },
+        });
+      })
+      .catch((error: unknown) => {
+        if (stopped) {
+          return;
+        }
+        // The document stays unopened - the transport's chunk did not download, or the connection
+        // refused to start - so no entry offers Apply. The rows are the person's: they stay, with
+        // their text to copy and Discard, and the panel says what failed.
+        console.error("Could not open the document to apply kept edits to it", error);
+        setUnopened(true);
       });
-    });
     return () => {
       stopped = true;
       connection?.destroy();
@@ -341,6 +358,7 @@ function useCurrentDocument({
       setOpened((count) => count + 1);
     },
     current,
+    unopened,
   };
 }
 
@@ -416,7 +434,7 @@ export function KeptEditsPanel({
         : { kind: answerKind };
     return keptGroups(rows.data, said, waitingReadOnly);
   }, [rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
-  const { applied, current } = useCurrentDocument({
+  const { applied, current, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
     document: recorded,
@@ -455,6 +473,12 @@ export function KeptEditsPanel({
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
+      {unopened ? (
+        <p className={dangerText} role="status">
+          This document could not be opened, so these edits cannot be applied to it now. Copy the
+          text you need; Apply to this document returns once the document opens.
+        </p>
+      ) : null}
       {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>

@@ -739,8 +739,12 @@ export function startPendingSync({
         return row.written;
       })
       .then(
-        async () => {
+        async (seq: number) => {
           writesOut -= 1;
+          // The store writes the row above a number another tab took, and answers the number the
+          // row holds: a clear or a park of this row names that one (`PendingEdits.record`).
+          entry.seq = seq;
+          persistedSeqByOrdinal.set(entry.ordinal, seq);
           entry.stored = true;
           // A row the store keeps only in this tab's memory is lost on a reload: it is kept
           // nowhere that lasts (`saved`, `unconfirmed`).

@@ -19,6 +19,7 @@
 import { startEverySessionSave } from "./editing-session";
 import {
   keepUnloadRowInMemory,
+  keyTaken,
   openPendingEdits,
   type PendingEdits,
   type RowDocument,
@@ -236,12 +237,7 @@ export async function moveUnloadFallback(
         try {
           await store.record(row.update, row.at).written;
         } catch (error) {
-          const keyTaken =
-            typeof error === "object" &&
-            error !== null &&
-            "name" in error &&
-            error.name === "ConstraintError";
-          if (!keyTaken) throw error;
+          if (!keyTaken(error)) throw error;
           if (!(await documentHolds(row))) {
             store.close();
             const fresh = await open();

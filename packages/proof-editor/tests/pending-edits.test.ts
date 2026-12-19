@@ -17,7 +17,7 @@ import {
 } from "../src/pending-edits";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
-import { deleteAsV36, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
+import { deleteAsV36, putNewFormRow, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -684,6 +684,46 @@ test("discarding a refused edit whose stored row another tab parked since leaves
   expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
 
+// A tab the back-forward cache brings back holds its store open, with the last row number it read
+// when it opened. Another tab wrote rows of the same client while it was away - a move of the
+// input a going page kept (`./unload-fallback.ts`) writes them under the going tab's client - so
+// the number this store takes next is a key that tab already took. The row is the person's
+// typing: the store reads the client's last number again and writes the row above it, and the
+// number its write answers is the number the row holds.
+test("a record whose key another tab took is written above it, never dropped", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 211, 0, alice);
+  await writer.record(edit(211, "a")).written;
+  // The other tab's rows, written straight to the store under the same client: this store knows
+  // nothing of them, and its next number is one of theirs.
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 2,
+    clientId: 211,
+    seq: 2,
+    update: edit(211, "b"),
+  });
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 3,
+    clientId: 211,
+    seq: 3,
+    update: edit(211, "c"),
+  });
+  const typed = edit(211, "typed here");
+
+  const seq = await writer.record(typed).written;
+
+  expect(seq, "the row holds the number above the keys the other tab took").toBe(4);
+  const stored = await storedRowsOf(artifact);
+  expect(stored.map((each) => [each.seq, [...(each.update as Uint8Array)]])).toEqual([
+    [1, [...edit(211, "a")]],
+    [2, [...edit(211, "b")]],
+    [3, [...edit(211, "c")]],
+    [4, [...typed]],
+  ]);
+});
+
 // A page reports its count after every row it stores and every row the server acknowledges, so a
 // tally that read the whole document each time cost every keystroke of a long offline session a
 // read of every row before it. After its first count, a store keeps the count in memory and reads
@@ -803,16 +843,24 @@ test("a store counts a row another tab announces, and tells its listener", async
   }
 });
 
-// A row whose write the store refuses is not counted: here another store of the same client took
-// the sequence number first, so the add meets a key already stored.
+// A row whose write the store refuses is not counted: here the browser refuses the add itself - a
+// quota it will not grow - which no number of tries can place. A key another tab took is not such
+// a refusal: the store writes the row above it (see "a record whose key another tab took").
 test("a store does not count a row whose write failed", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 131);
   const twin = await open(artifact, 131);
   await store.tally();
   await twin.record(edit(131, "first")).written;
-  const refused = store.record(edit(131, "second"));
-  await expect(refused.written).rejects.toBeDefined();
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  });
+  try {
+    const refused = store.record(edit(131, "second"));
+    await expect(refused.written).rejects.toBeDefined();
+  } finally {
+    add.mockRestore();
+  }
   expect((await store.tally()).count).toBe(1);
 });
 

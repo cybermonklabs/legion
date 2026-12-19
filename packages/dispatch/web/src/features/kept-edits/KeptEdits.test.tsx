@@ -400,6 +400,47 @@ test("an entry that applies to the current document offers Apply, which saves it
   }
 });
 
+// The document the panel opens to apply rows to is loaded lazily, and a browser that is offline,
+// or a deployment that replaced the chunk, fails that load. The rows are the person's either way:
+// the panel keeps them, with their text to copy and Discard, says the document could not be
+// opened, and offers Apply once it can.
+test("a document the panel cannot open leaves the rows, their text and Discard, and says so", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " before the delete")],
+    0
+  );
+  const refusing: DocumentRuntimeValue = {
+    createEditor,
+    loadTransport: () => Promise.reject(new Error("the chunk could not be downloaded")),
+  };
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, refusing);
+
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() =>
+      expect(within(panel).getByRole("status")).toHaveTextContent("could not be opened")
+    );
+    expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
+    expect(within(panel).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(within(panel).getByRole("button", { name: "Discard" })).not.toBeNull();
+    expect(
+      within(panel).queryByRole("button", { name: "Apply to this document" }),
+      "no Apply while the document cannot be opened"
+    ).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+    logged.mockRestore();
+  }
+});
+
 // The server stored the row's edit and its receipt never reached the page; a restore brings it
 // back. The entry says so, and offers neither Copy text, which would paste the text twice, nor
 // Apply, which would add nothing.
