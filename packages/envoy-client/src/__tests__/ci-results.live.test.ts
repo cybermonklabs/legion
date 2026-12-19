@@ -704,9 +704,11 @@ console.log(JSON.stringify(answers));
       expect({
         code: around.code,
         // The command's words for a connection that never opened: Dispatch's public URL, which
-        // only the proxy can reach, and the resolver's answer to its name.
+        // only the proxy can reach, and the resolver's refusal of its name, ENOTFOUND where a
+        // resolver answers and EAI_AGAIN where none can be reached, as in a sandbox with the
+        // network blocked.
         neverOpened: said.includes(
-          `Dispatch at https://${DISPATCH_HOST} is unreachable: getaddrinfo ENOTFOUND`
+          `Dispatch at https://${DISPATCH_HOST} is unreachable: getaddrinfo `
         )
           ? ""
           : said,

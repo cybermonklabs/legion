@@ -9,13 +9,17 @@
 # the default branch into a clone that lacks them, each jj row of R3 to R5 with the image's jj and
 # with jj 0.45.1-sami.20260910-043938, the control, and R10's rows with the released jj at each
 # JJ_PACK_MAPPED_LIMIT budget and with jj 0.46.0-sami.20261008-234600, their control, each on a
-# copy of its own. Each copy's describedArgs, the shim's, runs right after an unmeasured `git fetch`
-# of the provisioned clone's heads into that copy's clone as remote-tracking refs it does not hold,
-# and an unmeasured `git commit` in its workspace, with both dates fixed, so describedArgs imports
-# new refs and a new HEAD, as a role's jj does after git fetched a named branch and committed; its
-# adoptionArgs runs right after a second such commit, so it imports a new HEAD too. It reads the
-# image's `git config --system` and `jj --version` too. The implementer runs it at the head it
-# measures, and the tester runs it again at the head it tests, so this recipe is the one both read.
+# copy of its own. Each copy's describedArgs and adoptionArgs rows run the shim adoption's two
+# commands without `--ignore-working-copy`, a control of the import and snapshot
+# which the flagged commands of
+# packages/daemon/internal/shim/commands.go do not take: that describedArgs runs right after an
+# unmeasured `git fetch` of the provisioned clone's heads into that copy's clone as
+# remote-tracking refs it does not hold, and an unmeasured `git commit` in its workspace, with
+# both dates fixed, so it imports new refs and a new HEAD, as a role's jj does after git fetched a
+# named branch and committed; that adoptionArgs runs right after a second such commit, so it
+# imports a new HEAD too. It reads the image's `git config --system` and `jj --version` too. The
+# implementer runs it at the head it measures, and the tester runs it again at the head it tests,
+# so this recipe is the one both read.
 #
 # It is three files: this harness, which renders the Job, creates it and reads its verdict;
 # `pack-memory-probe.sh` beside it, the text the Job runs inside the image, whose header says what
@@ -31,10 +35,11 @@
 #     packages/daemon, prints sandbox.GitConfigPairs() as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and
 #     GIT_CONFIG_VALUE_<n>, the block a role's start command carries, and this sets each of them on
 #     the Job's container, so the git rows "with the role's settings" read that head's block;
-#   - a check that the commands the probe copies are still the ones the code builds: the shim's
-#     describedArgs and adoptionArgs (packages/daemon/internal/shim/commands.go) and
-#     handoff-record.ts's STANDING read (packages/pi-shared/src/handoff-record.ts). A change to
-#     any of them is a refusal here, naming the line, until the probe is changed with it;
+#   - a check that the command the probe copies from the code is the one the code builds:
+#     handoff-record.ts's STANDING read (packages/pi-shared/src/handoff-record.ts). A change to it
+#     is a refusal here, naming the line, until the probe is changed with it; the shim's
+#     describedArgs and adoptionArgs rows, the unflagged control above, copy no line of
+#     packages/daemon/internal/shim/commands.go;
 #   - the jj release this checkout's image installs: the version that the one `ARG
 #     JJ_TOOL=<source>@<version>` line of packages/daemon/docker/worker.Dockerfile names, set on
 #     the container as PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print
@@ -57,7 +62,17 @@
 #                                   credential names (/var/run/secrets/kubernetes.io/
 #                                   serviceaccount/namespace).
 #   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
-#                                   template's, as the namespace's admission requires.
+#                                   template's, as the namespace's admission requires. Two are
+#                                   required of every run: owner=<login>, the login of the person
+#                                   who answers for the run, which has no default, and
+#                                   project=<key>, the key of the project the run is for, which
+#                                   this adds as project=$LEGION_PROJECT where no --label gives
+#                                   it and LEGION_PROJECT is set. Each of the two values is a
+#                                   lower-case letter first, a lower-case letter or a digit last,
+#                                   and only lower-case letters, digits, _ and - between,
+#                                   at most 63 characters: a run that lacks either, or whose value
+#                                   breaks that rule, is refused before anything reads or writes
+#                                   the cluster.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way.
 #   --cpu <quantity>                the container's CPU, request and limit (default 8).
 #   --memory <quantity>             its memory, request and limit (default 32Gi): the controls
@@ -116,7 +131,8 @@
 #   log=$(mktemp "${TMPDIR:-/tmp}/pack-memory.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/pack-memory-job.sh \
 #     --image <digest> --namespace <namespace> --node-selector <key=value> \
-#     --storage-class <class> --label <key=value> … --annotation <key=value> … \
+#     --storage-class <class> --label owner=<login> \
+#     --label <key=value> … --annotation <key=value> … \
 #     > "$log" 2>&1 < /dev/null
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 set -euo pipefail
@@ -151,6 +167,7 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
                                       --node-selector <key=value>[,<key=value>…]
                                       --storage-class <name>
                                       [--namespace <namespace>]
+                                      --label owner=<login> [--label project=<key>]
                                       [--label <key=value>]… [--annotation <key=value>]…
                                       [--cpu <quantity>] [--memory <quantity>] [--disk <quantity>]
                                       [--deadline <seconds>] [--prefix <name->]
@@ -160,7 +177,11 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
   --storage-class  the storage class of the disk volume the clone goes on.
   --namespace      the namespace to run in; the default is the one the pod's credential names.
-  --label          a label on the Job and on its pod template; repeatable.
+  --label          a label on the Job and on its pod template; repeatable. owner=<login>, the login
+                   of the person who answers for the run, is required, and so is project=<key>
+                   where LEGION_PROJECT is unset; each of the two values a lower-case letter first,
+                   a lower-case letter or a digit last, and only lower-case letters, digits,
+                   _ and - between, at most 63 characters.
   --annotation     an annotation on the Job and on its pod template; repeatable.
   --cpu            CPU, request and limit (default 8).
   --memory         memory, request and limit (default 32Gi).
@@ -172,8 +193,8 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
   --dry-run        render the manifest, validate it with kubectl (the namespace's admission where
                    this pod may create a Job, else kubectl's own schema), create nothing, and exit.
 
-The values of the first three, of --namespace and of the labels and annotations are the
-deployment's own; this public repository carries none of them.
+The values of the first three, of --namespace and of the labels and annotations but owner and
+project are the deployment's own; this public repository carries none of them.
 
 exit statuses: 0 every verdict held; 1 the Job ran and a verdict did not hold; 2 the harness could
 not run and nothing is proved; 3 the Job reached no verdict inside its deadline.
@@ -280,18 +301,31 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
     printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
 }
+owner_project_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+owner_project_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
   [ "$key" != "$run_label_key" ] || refuse "the label $run_label_key is this harness's own"
+  case "$key" in
+    owner | project)
+      [[ ${pair#*=} =~ $owner_project_shape ]] || refuse "--label $pair breaks the rule of a label value: $owner_project_rule"
+      ;;
+  esac
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
   [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
   seen["label:$key"]=1
 done
+[ -n "${seen["label:owner"]:-}" ] || refuse "--label owner=<login> is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
+if [ -z "${seen["label:project"]:-}" ]; then
+  [ -n "${LEGION_PROJECT:-}" ] || refuse "--label project=<key> is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"
+  [[ $LEGION_PROJECT =~ $owner_project_shape ]] || refuse "LEGION_PROJECT=$LEGION_PROJECT breaks the rule of a label value: $owner_project_rule"
+  labels+=("project=$LEGION_PROJECT")
+fi
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}
@@ -316,15 +350,13 @@ bash -n "$probe" || refuse "the probe $probe is not valid bash"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$sampler" ||
   refuse "the sampler $sampler is not valid Python"
 
-# The commands the probe copies, held to the lines that build them. The probe runs each exactly as
-# that line builds it; a line that changed is a probe that would measure another command.
+# The command the probe copies from the code, held to the line that builds it. The probe runs it
+# exactly as that line builds it; a line that changed is a probe that would measure another
+# command. The shim's describedArgs and adoptionArgs rows, the unflagged control, copy no line of
+# packages/daemon/internal/shim/commands.go.
 holds_line() { # holds_line <file> <line>
   grep -qxF -- "$2" "$repo_root/$1" || refuse "$1 no longer holds the line the probe copies: [${2#"${2%%[![:space:]]*}"}]; change the probe with it"
 }
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}'
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", dir}'
 holds_line packages/pi-shared/src/handoff-record.ts \
   'const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;'
 

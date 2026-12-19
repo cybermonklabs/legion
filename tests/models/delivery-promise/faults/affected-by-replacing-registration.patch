@@ -1,0 +1,12 @@
+# affected-by-replacing-registration: fan-out judges whether a restore of ENVOY_NOTIFICATIONS affects a context by the revision of the registration it applies rather than by whether the context's head held a value at the restore, so a registration that replaced, after the restore, a registration committed before it and never applied gets no stream_replaced marker, and a lost message only that context accepts gets no gap, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -337,7 +337,7 @@
+   // of the restore yet, because fan-out had not applied it then.
+   def lateReplacedMarker(t: int, i: int): List[Item] =
+     val e = src(i)
+-    if (e.kind == "register" and not(e.lost) and affectedBy(e.ctx, fanout.contextRecordsThrough) and
++    if (e.kind == "register" and not(e.lost) and e.rev <= fanout.contextRecordsThrough and
+         not(items.indices().exists(a => items[a].ctx == e.ctx and items[a].kind == "stream_replaced")))
+       [newItem(e.ctx, "stream_replaced", 0, lostFor(e.ctx, items, everything.filter(x => src(x).lost)), t, now)]
+     else []

@@ -182,7 +182,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}); err != nil {
+		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, nil); err != nil {
 			t.Fatalf("record %s as a known session: %v", sessionID, err)
 		}
 		// RecordWithin answers nil for a write it skipped too, so the record is read back from the
