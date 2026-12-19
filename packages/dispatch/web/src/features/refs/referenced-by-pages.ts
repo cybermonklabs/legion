@@ -1,5 +1,13 @@
 import type { ReferencedByCountV2, ReferencedByRowsV2 } from "@legion/contracts";
-import { type InfiniteData, infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  hashKey,
+  type InfiniteData,
+  infiniteQueryOptions,
+  type QueryClient,
+  queryOptions,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
 import type { GraphEdge } from "../../api/types";
@@ -22,8 +30,11 @@ export type ReferencedBySurface = "details" | "header";
 
 /** One page of a surface's rows, as `GET /api/v1/reference-rows` answers it: its edges in
  *  `items`, the issue in `node`, each source it holds rows of with the citing nodes of all of
- *  that source's rows in `sources`, and whether the list holds rows after it in `more`. */
-export type ReferencedByPage = ReferencedByRowsV2;
+ *  that source's rows in `sources`, and whether the list holds rows after it in `more`. A first
+ *  page of the new page's Details also holds how many answers the list's count had when the
+ *  page's read was sent (`countAnswersBefore`, the count's `dataUpdateCount`), which tells a
+ *  count answered after that read from one answered before it (`useListedCount`). */
+export type ReferencedByPage = ReferencedByRowsV2 & { readonly countAnswersBefore?: number };
 
 /** How many rows a surface's list holds, as `GET /api/v1/reference-row-count` answers it. */
 export type ReferencedByCount = ReferencedByCountV2;
@@ -48,28 +59,67 @@ export const referencedByCountQuery = (reference: string, surface: ReferencedByS
 /** The pages of `surface`'s list of what references the issue `reference` names, read one at a
  *  time from the first: a refresh reads every page held again, in order. On the new page's
  *  Details each read of the first page reads the list's count too, joining a read of it already
- *  out, so the count the control names is never older than the rows it draws; today's header
- *  names no count and reads none. */
+ *  out, and notes how many answers the count had as it was sent, so the count the list names is
+ *  never older than the rows it draws (`useListedCount`); today's header names no count and reads
+ *  none. */
 export const referencedByPagesQuery = (reference: string, surface: ReferencedBySurface) =>
   infiniteQueryOptions({
     getNextPageParam: (last: ReferencedByPage) =>
       last.more ? last.offset + last.limit : undefined,
     initialPageParam: 0,
-    queryFn: ({ client, pageParam }) => {
-      if (surface === "details" && pageParam === 0) {
-        // The count's own state holds its failure, which the list reads as a count not known.
-        void client
-          .fetchQuery({ ...referencedByCountQuery(reference, surface), staleTime: 0 })
-          .catch(() => undefined);
-      }
-      return api.getReferencedByPage({
+    queryFn: async ({ client, pageParam }): Promise<ReferencedByPage> => {
+      const request = {
         ...listedBy(reference, surface),
         limit: REFERENCED_BY_PAGE_ROWS,
         offset: pageParam,
-      });
+      };
+      if (surface !== "details" || pageParam !== 0) return api.getReferencedByPage(request);
+      const count = referencedByCountQuery(reference, surface);
+      const countAnswersBefore = client.getQueryState(count.queryKey)?.dataUpdateCount ?? 0;
+      // The count's own state holds its failure, which the list reads as a count not known.
+      void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
+      return { ...(await api.getReferencedByPage(request)), countAnswersBefore };
     },
     queryKey: ["referenced-by", reference, surface] as const,
   });
+
+/** The count the list of what references the issue `reference` names on the new page's Details,
+ *  as the cache holds it: the count's answer where one came after the read of the first page held
+ *  was sent, and none while the count read sent with that page is out or where it failed, so the
+ *  count never stands beside rows read after it. A first page that notes no count answers, one
+ *  put in the cache other than by that read, takes the count as it is. */
+function listedCount(client: QueryClient, reference: string): number | undefined {
+  const count = client.getQueryState(referencedByCountQuery(reference, "details").queryKey);
+  const sent = client.getQueryData(referencedByPagesQuery(reference, "details").queryKey)?.pages[0]
+    ?.countAnswersBefore;
+  return sent === undefined || (count?.dataUpdateCount ?? 0) > sent
+    ? count?.data?.count
+    : undefined;
+}
+
+/** `listedCount`, read again at each change of the list's count or pages in the query cache
+ *  rather than from a query observer's result, which does not say how many answers the count had
+ *  (`dataUpdateCount`): an answer of the number already held changes neither the result's data
+ *  nor, within one millisecond, its `dataUpdatedAt`. A change of any other query is passed by: a
+ *  component that renders a query new to the cache tells the cache's listeners as it renders, and
+ *  a count that changed since this component last committed would then update it inside that
+ *  other component's render. */
+export function useListedCount(reference: string): number | undefined {
+  const client = useQueryClient();
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const reads = new Set([
+        hashKey(referencedByCountQuery(reference, "details").queryKey),
+        hashKey(referencedByPagesQuery(reference, "details").queryKey),
+      ]);
+      return client.getQueryCache().subscribe((event) => {
+        if (reads.has(event.query.queryHash)) changed();
+      });
+    },
+    [client, reference]
+  );
+  return useSyncExternalStore(subscribe, () => listedCount(client, reference));
+}
 
 /** What tells one row of a list from every other: its citing node, its kind, its direction and
  *  the block of the read's node it meets. */

@@ -14,7 +14,7 @@ import {
 } from "../features/refs/referenced-by-pages";
 import { api } from "./client";
 import { eventRefreshTargets, unknownEventTargets } from "./event-refresh";
-import { type RefreshTarget, refreshQueries } from "./query-refresh";
+import { owesRefresh, type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 // An issue's Referenced by list is read a page at a time on both issue pages
@@ -446,7 +446,10 @@ for (const { cut, name } of PAST) {
 }
 
 // The list on the new page reads its count with each read of its first page: an event that
-// chooses its pages reads them again in order, from the first, and so the count once.
+// chooses its pages reads them again in order, from the first, and so the count once. A rule that
+// also chose the count would send no second count read while the first page's is out, joining it,
+// but it would mark the count and owe it a read of its own: the count read is held out while the
+// case looks at both.
 test("an event that chooses an issue's details pages reads its count once, through the read of its first page", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reference = referenceOf("CORE-0");
@@ -456,9 +459,10 @@ test("an event that chooses an issue's details pages reads its count once, throu
     // The page holds only the fields the rules read, as every held value of this file does.
     return pageOf("CORE-0", edgesInto("CORE-0")) as unknown as ReferencedByPage;
   });
-  const count = spyOn(api, "getReferencedByCount").mockImplementation(async () => {
+  const answer = Promise.withResolvers<{ count: number }>();
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {
     reads.push("count");
-    return { count: 1 };
+    return answer.promise;
   });
   client.setQueryData(READS.details("CORE-0"), {
     pageParams: [0],
@@ -480,9 +484,19 @@ test("an event that chooses an issue's details pages reads its count once, throu
     if (child === undefined) throw new Error("no row adds a child");
     refreshQueries(client, child.targets);
     await until(
-      "the refresh's reads have ended",
-      () => reads.includes("page 0") && client.isFetching() === 0
+      "the refresh has read the first page, and the count read is out",
+      () => reads.includes("page 0") && client.isFetching() === 1
     );
+    const countRead = client.getQueryCache().find({ exact: true, queryKey: READS.count("CORE-0") });
+    if (countRead === undefined) throw new Error("the cache holds no count");
+    expect({
+      marked: countRead.state.isInvalidated,
+      owed: owesRefresh(client, countRead),
+      reads: count.mock.calls.length,
+    }).toEqual({ marked: false, owed: false, reads: 1 });
+
+    answer.resolve({ count: 1 });
+    await until("the refresh's reads have ended", () => client.isFetching() === 0);
     expect([...reads].sort()).toEqual(["count", "page 0"]);
     expect(count).toHaveBeenCalledTimes(1);
   } finally {

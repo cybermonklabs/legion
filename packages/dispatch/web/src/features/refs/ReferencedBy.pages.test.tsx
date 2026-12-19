@@ -353,17 +353,66 @@ test("the new page's Details: a count that failed leaves Show more its words and
 
 // The count stayed in the cache while the pages left it, as a closed list's pages do past their
 // time: the list opened again reads its first page, and the count with it, so the count it names
-// is never older than the rows it draws.
+// is never older than the rows it draws. Until that count read answers, Show more names no number.
 test("the new page's Details: a held count with no pages held, opened, reads the first page and the count again", async () => {
   const reads = stubReads();
   const client = newClient();
   client.setQueryData(COUNT_KEY, { count: 30 });
+  const count = reads.holdCount();
   openList(DETAILS, reads, client);
 
   await waitFor(() => expect(rows()).toHaveLength(20));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
+  expect(reads.offsets()).toEqual([0]);
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await act(async () => count.resolve({ count: 45 }));
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
   expect(reads.offsets()).toEqual([0]);
   expect(reads.count).toHaveBeenCalledTimes(1);
+});
+
+test("the new page's Details: a held count with no pages held, opened, names no number until the count read sent with the first page answers", async () => {
+  const reads = stubReads();
+  const client = newClient();
+  client.setQueryData(COUNT_KEY, { count: 30 });
+  const count = reads.holdCount();
+  openList(DETAILS, reads, client);
+
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await act(async () => count.resolve({ count: 45 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+});
+
+// The count's number comes to Show more alone: its arrival draws nothing above the rows or among
+// them, so no row moves, and each row stays the element it was.
+test("the new page's Details: the count's arrival draws nothing between the list's top and its first row, nor among its rows, and moves no row", async () => {
+  const reads = stubReads();
+  const count = reads.holdCount();
+  openList(DETAILS, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  const drawn = rows();
+  const last = drawn.at(-1);
+  if (last === undefined) throw new Error("the list drew no row");
+  // Every element the panel draws before its last row, less those that hold the row.
+  const upTo = (row: Element) =>
+    [...panel().querySelectorAll("*")].filter(
+      (element) => precedes(element, row) && !element.contains(row)
+    );
+  const before = upTo(last);
+
+  await act(async () => count.resolve({ count: 45 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  const after = upTo(last);
+  expect(after.length, "the count's arrival drew an element above the last row").toBe(
+    before.length
+  );
+  for (const [index, element] of after.entries()) expect(element).toBe(before[index] as Element);
+  expect(rows()).toHaveLength(20);
+  for (const [index, row] of rows().entries()) expect(row).toBe(drawn[index] as HTMLElement);
 });
 
 // The cache holds two pages, as after a press and a close: the list opens on its first 20 rows,

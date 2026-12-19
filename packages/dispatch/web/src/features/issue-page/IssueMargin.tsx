@@ -35,7 +35,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { referencedByCountQuery } from "../refs/referenced-by-pages";
+import { referencedByCountQuery, useListedCount } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -372,11 +372,12 @@ export function IssueMarginPanel({
   // The count of the list Referenced by opens, as the cache holds it: this never reads it itself,
   // and the list reads it with its first page, so the control has a number only once the list has
   // been read, and then it is the rows the list shows, since the issue's count also holds its own
-  // asks, comments and messages, which the list leaves out (its `details` surface).
-  const referencesListed = useQuery({
-    ...referencedByCountQuery(issueReference, "details"),
-    enabled: false,
-  }).data?.count;
+  // asks, comments and messages, which the list leaves out (its `details` surface). This observer
+  // holds the count in the cache once a closed list's pages leave it, so the control keeps its
+  // number; it names the count as the list does (`useListedCount`), never beside a first page
+  // read after it.
+  useQuery({ ...referencedByCountQuery(issueReference, "details"), enabled: false });
+  const referencesListed = useListedCount(issueReference);
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );

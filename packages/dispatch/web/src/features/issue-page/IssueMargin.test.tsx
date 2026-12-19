@@ -3054,6 +3054,45 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   }
 });
 
+// The list's count stays in the cache while its pages leave it, as a closed list's pages do past
+// their time, and the control names it while the list is closed. Opened again, the list reads its
+// first page and the count with it: beside the rows that page draws, the control names no number
+// until that count read answers, as Show more names none, and then the number it answered.
+test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => WAITER_REFERENCES);
+  const count = Promise.withResolvers<{ count: number }>();
+  lists.count.mockImplementation(() => count.promise);
+  const queryClient = detailsQueryClient();
+  queryClient.setQueryData(
+    ["referenced-by-count", buildDispatchReference({ key: "CORE-1", kind: "issue" }), "details"],
+    { count: 30 }
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+
+  try {
+    const toggle = await screen.findByRole("button", { name: referencedByControlName(30) });
+    await user.click(toggle);
+    const list = await screen.findByRole("region", { name: "Referenced by" });
+    await within(list).findAllByRole("link");
+    await waitFor(() => expect(lists.count).toHaveBeenCalledTimes(1));
+    expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 1 }));
+    expect(await screen.findByRole("button", { name: referencedByControlName(1) })).toBe(toggle);
+    expect(lists.page).toHaveBeenCalledTimes(1);
+    expect(lists.count).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    lists.restore();
+    restore();
+  }
+});
+
 // Inside Details, Referenced by's line stands while the list holds no answer, as each line of
 // Details' own does, and its Retry keeps the focus while the read it sent is out: it reads
 // `aria-disabled` there rather than turning disabled, which in Chromium drops the focus to the

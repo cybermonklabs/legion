@@ -1,6 +1,5 @@
 import {
   type InfiniteData,
-  type UseQueryResult,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -38,11 +37,11 @@ import {
   heldReferencedByRows,
   heldReferencedBySources,
   REFERENCED_BY_PAGE_ROWS,
-  type ReferencedByCount,
   type ReferencedByPage,
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRowKey,
+  useListedCount,
 } from "./referenced-by-pages";
 import { blockItem, citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
 import type { DispatchReferenceRoute } from "./routes";
@@ -449,12 +448,14 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
 }
 
 /** The new page's Details' list of an issue: its pages, and the list's count, which its first
- *  page reads, and which Show more names and the control of Details reads (`IssueMargin.tsx`).
- *  The count is read here too where the cache holds none, so a list left open reads again the
- *  count a refresh chose without its pages. */
+ *  page reads, and which Show more names and the control of Details reads (`IssueMargin.tsx`),
+ *  each only once the count has answered after the read of the first page held was sent
+ *  (`useListedCount`). The count is read here too where the cache holds none, so a list left open
+ *  reads again the count a refresh chose without its pages. */
 function CountedPages(props: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const count = useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
+  useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
+  const count = useListedCount(props.reference);
   return <PagedList {...props} count={count} />;
 }
 
@@ -483,7 +484,7 @@ function PagedList({
   pages,
   reference,
   ...drawing
-}: ReferencedByProps & { count: UseQueryResult<ReferencedByCount> | undefined }): ReactNode {
+}: ReferencedByProps & { count: number | undefined }): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const queryClient = useQueryClient();
   const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
@@ -559,13 +560,12 @@ function PagedList({
   };
   // How many rows the list holds once it is known: where no page is left to read the rows held,
   // and else the count's answer, where it names rows past those held.
-  const counted = count?.data?.count;
-  const known = more ? (counted !== undefined && counted > held ? counted : undefined) : held;
+  const known = more ? (count !== undefined && count > held ? count : undefined) : held;
   const tokens = LIST_TOKENS[page ? "page" : "app"];
   return (
     <ListDrawing
       {...drawing}
-      count={counted ?? (query.data === undefined || more ? undefined : held)}
+      count={count ?? (query.data === undefined || more ? undefined : held)}
       drawn={drawn}
       edges={edges}
       empty={query.data !== undefined && !more && held === 0}
