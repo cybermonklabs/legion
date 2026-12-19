@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -52,6 +53,18 @@ type PauseStop struct {
 	// later pause open: the role was live when the resume ended the pause, so the resume's promise
 	// is that it runs again (projectPause.stopTx in internal/daemon).
 	LaunchOwed bool
+	// PodUID is the uid of the pod in which the stop stopped the role: the pod of the claim's
+	// process, from the locator read before the stop let it go; else the pod the claim's launch
+	// waits on (Claim.AwaitsPod); else the issue's live pod as the runtime reads it
+	// (runtime.IssuePodReader); and "" where none can be named, a process in no pod among them
+	// (suspended, pauseStopPod). The stop transaction records it on the stop's row
+	// (store.PauseStopRecord.PodUID), and while the stop is owed the claim's view carries it
+	// (ClaimView.OwedStops): a stop covers the pod it names until that pod goes, and one that names
+	// none covers whatever pod the issue has.
+	PodUID string
+	// At is the machine's clock when it made the stop, which is when a stop it owes the store
+	// began to hold the pod (ClaimView.OwedStops).
+	At time.Time
 }
 
 // pauseHolds is the open pause that holds this claim's launches and tasks, and whether one does:
@@ -324,6 +337,14 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 // stop transaction writes the claim through the plain write. It is the record of the pause's stop,
 // so what the suspension does outside the machine once its record is written follows its answer
 // (recorded).
+//
+// The failure is put to the rule, and an owed stop put on the mark, before anything publishes the
+// stopped claim: the answer's own publish (publishAnswered) and any the acts after the record make
+// (recorded, makeStop's stoppingProcess). So no view shows the claim stopped by this pause while
+// the store lacks the stop's record without the stop among the stops the view says the machine
+// owes (ClaimView.OwedStops), which the daemon counts as a hold of the pod. claimWriteFailed marks
+// a write owed exactly where recorded acts on the mark, and the acts make no claim write, so the
+// mark the acts see and the mark the decision ends with are what they were in the other order.
 func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.deps.PauseStopped == nil {
 		return m.persist(ctx)
@@ -341,36 +362,51 @@ func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 		c.Pending = &pending
 	}
 	written := m.putStop(ctx, c, stop)
-	m.publishAnswered(written)
-	m.recorded(ctx, written)
 	err := m.claimWriteFailed("PauseStopped", written)
-	if err == nil && carried {
-		m.wroteCarried()
-	}
 	if m.owedWrite != nil {
 		m.owedWrite.stops = []PauseStop{stop}
+	}
+	m.publishAnswered(written)
+	m.recorded(ctx, written)
+	if err == nil && carried {
+		m.wroteCarried()
 	}
 	return err
 }
 
 // oweStop adds stop to the stops an owed write carries, one per pause: a stop of a pause already
-// owed keeps its place, and owes a launch where either did.
+// owed keeps its place and its moment, owes a launch where either did, and keeps the pod it names,
+// taking stop's only where it names none, as the store keeps a stopped row's pod
+// (store.RecordPauseStoppedTx).
 func oweStop(stops []PauseStop, stop PauseStop) []PauseStop {
 	for i := range stops {
 		if stops[i].Pause == stop.Pause {
 			stops[i].LaunchOwed = stops[i].LaunchOwed || stop.LaunchOwed
+			if stops[i].PodUID == "" {
+				stops[i].PodUID = stop.PodUID
+			}
 			return stops
 		}
 	}
 	return append(stops, stop)
 }
 
-// owedStops is the pause stops the machine's owed write carries, nil for none.
+// owedStops is the pause stops the machine's owed write carries, nil for none. The caller holds
+// mu; the slice is the mark's own, which oweStop and putStops change, so a reader outside the
+// machine takes the copy publish makes (ClaimView.OwedStops, OwedPauseStops).
 func (m *Machine) owedStops() []PauseStop {
 	if m.owedWrite == nil {
 		return nil
 	}
 	return m.owedWrite.stops
+}
+
+// OwedPauseStops is the pause stops the machine owes the store as it last published them
+// (ClaimView.OwedStops), oldest first and nil for none: a copy, read without waiting on the
+// decision in flight, as View is, so the daemon's checks of a pod's holds may read it while that
+// decision waits on them.
+func (m *Machine) OwedPauseStops() []PauseStop {
+	return slices.Clone(m.view.Load().OwedStops)
 }
 
 // putStop writes c through stop's transaction (Deps.PauseStopped) under the claim-write deadline,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -518,8 +519,14 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // A launch its issue pod's gate holds leaves the gate as this suspension's at the end of the
 // decision, so the start the gate grants next names a suspension as what ended its wait
 // (endPodPark, podSuspension).
+//
+// A project pause's stop is made here: it names the pod it stops the role in (pauseStopPod), read
+// before letGo clears the locator and the pod the launch waits on, and the machine's clock now.
 func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseStop, stops suspensionStops) error {
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
+	if stop != nil {
+		stop.PodUID, stop.At = m.pauseStopPod(loc), m.deps.Clock.Now()
+	}
 	after := m.letGo(ctx, endSuspended(by))
 	if loc != nil {
 		s := processStop{loc: loc, made: stops == stopMade}
@@ -534,6 +541,30 @@ func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseSt
 		return m.persistStop(ctx, *stop)
 	}
 	return m.persist(ctx)
+}
+
+// pauseStopPod is the pod in which a project pause's stop stops the claim's role
+// (PauseStop.PodUID), read before the stop lets the process go (letGo clears what it reads): the
+// pod of loc, the claim's process; else the pod the claim's launch waits on (awaitsPod); else the
+// pod the runtime reads the claim's issue holds now (runtime.IssuePodReader), the one the role
+// would have run in. It is "" where none can be named: a runtime whose processes run in no pod,
+// and an issue whose Sandbox holds no pod or that the runtime cannot read. A stop that names no
+// pod covers whatever pod the issue has (pods.PauseStopPods).
+func (m *Machine) pauseStopPod(loc *runtime.Locator) string {
+	if pod := locatorPod(loc); pod != "" {
+		return pod
+	}
+	if awaited := m.awaitsPod; awaited != nil {
+		if pod := locatorPod(&awaited.pod); pod != "" {
+			return pod
+		}
+	}
+	if reader, ok := m.deps.Runtime.(runtime.IssuePodReader); ok {
+		if pod, read := reader.IssuePod(m.claim.Issue); read {
+			return pod
+		}
+	}
+	return ""
 }
 
 // suspendHeld runs the held suspension's stop. One the runtime refuses stays held and is tried
