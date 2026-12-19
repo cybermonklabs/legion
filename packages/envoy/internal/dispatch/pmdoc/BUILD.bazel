@@ -294,6 +294,7 @@ go_test(
         "renderer_version_test.go",
         "run_segments_test.go",
         "scattered_replace_bench_test.go",
+        "scattered_replace_blocks_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
         "search_origins_test.go",
