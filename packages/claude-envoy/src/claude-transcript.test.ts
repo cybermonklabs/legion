@@ -383,7 +383,7 @@ test("native response blocks group by message ID, tool results attach, and only 
 
 // Claude Code writes each block of a response as a row of its own and runs a call once its row is
 // written, so a call this reader reads starts at its own row's time, which its part carries to the
-// table of kinds (`claudeCallStart`), where the session's records know no start of it.
+// table of kinds (`ClaudeStreamPart.startedAt`), where the session's records know no start of it.
 test("a call read from the transcript starts at the time of its own tool_use row, not at its response's thinking row or an earlier call's", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

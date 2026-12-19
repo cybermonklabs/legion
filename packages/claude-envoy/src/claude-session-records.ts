@@ -11,15 +11,8 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
-import { claudeCallStart } from "./agent-stream-claude"
 import { rememberBoundedEntry } from "./bounded-set"
-import {
-  type CallRecord,
-  type ClaudeChild,
-  ClaudeSubagents,
-  RECORDS_MAX,
-  timeOf,
-} from "./claude-subagents"
+import { type CallRecord, type ClaudeChild, ClaudeSubagents, RECORDS_MAX } from "./claude-subagents"
 import {
   type ClaudeTaskChange,
   ClaudeTaskList,
@@ -43,7 +36,7 @@ import {
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
-import { when } from "./record-times"
+import { timeOf, when } from "./record-times"
 
 /** Where a row of the session's transcript is, in bytes. */
 export interface ClaudeRowAt {
@@ -135,8 +128,9 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
   readonly #calls = new Map<string, CallRecord>()
-  /** When each call started (`claudeCallStart`), its newest `RECORDS_MAX`: a live call's step
-   *  reports its parts before Claude Code writes the row that dates the call. */
+  /** When each call started, the time of the row that holds its `tool_use` block, its newest
+   *  `RECORDS_MAX`: a live call's step reports its parts before Claude Code writes the row that
+   *  dates the call. */
   readonly #callStarts = new Map<string, number>()
   /** When each result of the session's own came, its row's own time, its newest `RECORDS_MAX`: the
    *  mod reports a live result at the time it handled the row, after Claude Code stamped it. The
@@ -178,7 +172,7 @@ export class ClaudeSessionRecords {
     })
     this.#subagents = new ClaudeSubagents({
       callResult: (call, toolCallId, failed, at, live) => {
-        this.#taskStopped(call, failed, at)
+        this.#taskStopped(call, failed, at, !failed)
         this.#taskResult(call, toolCallId, failed, at, undefined, live)
       },
       changed: () => {
@@ -219,7 +213,6 @@ export class ClaudeSessionRecords {
     const content = message?.["content"]
     if (row["type"] === "assistant") {
       if (!Array.isArray(content)) return
-      const started = claudeCallStart(row)
       for (const value of content) {
         const block = fieldsOf(value)
         const { id, input, name } = block ?? {}
@@ -227,11 +220,11 @@ export class ClaudeSessionRecords {
           continue
         }
         rememberBoundedEntry(this.#calls, id, { input, name }, RECORDS_MAX)
-        if (started !== undefined) {
-          rememberBoundedEntry(this.#callStarts, id, started, RECORDS_MAX)
+        if (time !== undefined) {
+          rememberBoundedEntry(this.#callStarts, id, time, RECORDS_MAX)
           if (this.#caughtUp) this.#options.publisher.redrawCall(this.#options.framesSubject(), id)
         }
-        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input, started)
+        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input, time)
       }
       return
     }
@@ -290,8 +283,8 @@ export class ClaudeSessionRecords {
     return this.#resultViews.get(toolCallId)
   }
 
-  /** When the call `toolCallId` of the session's own started (`claudeCallStart`), where its row is
-   *  read. */
+  /** When the call `toolCallId` of the session's own started, the time of the row that holds its
+   *  `tool_use` block, where that row is read. */
   callStartedAt(toolCallId: string): number | undefined {
     return this.#callStarts.get(toolCallId)
   }
@@ -392,7 +385,7 @@ export class ClaudeSessionRecords {
     const watch = call.name === CLAUDE_MONITOR_TOOL
     const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
     if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
-    this.#taskStopped(call, failed, at, record)
+    this.#taskStopped(call, failed, at, record?.["task_type"] === "local_agent")
     if (call.name === "SendMessage" && !failed) {
       this.#resumed(toolCallId, record?.["resumedAgentId"], at)
     }
@@ -444,22 +437,21 @@ export class ClaudeSessionRecords {
    * the call's own `task_id` names, at the result's time, since Claude Code writes no notice of a
    * job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
    * ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
-   * Where the session's own result's record (`toolUseResult`) says it stopped an agent
-   * (`task_type: local_agent`) and the task is a child this session started, that child stopped,
-   * as `incomplete`: Claude Code hands the session its notice of that stop only once the session's
-   * running call returns. Only a stop that succeeded has such a record: Claude Code records an
-   * error as its words alone.
+   * Where the result says it stopped an agent (`agent`) and the task is a child this session
+   * started, that child stopped, as `incomplete`: Claude Code hands over its notice of that stop
+   * only once the next call of the agent that stopped it returns. The session's result says so in
+   * its record (`toolUseResult`, `task_type: local_agent`), which only a stop that succeeded has:
+   * Claude Code 2.1.310 writes the record of a refused call as the words `Error: <message>`
+   * (binary bytes 250784626, 250785242 and 250796002), of a call that threw as
+   * `Error calling tool…` (byte 250786040), and of a stop as `{message, task_id, task_type,
+   * command}` (byte 255626524). A subagent's rows carry no record, so its result says so wherever
+   * it is no error, the task it names being a child this session started.
    */
-  #taskStopped(
-    call: CallRecord,
-    failed: boolean,
-    at: number | undefined,
-    record?: Record<string, unknown>,
-  ): void {
+  #taskStopped(call: CallRecord, failed: boolean, at: number | undefined, agent: boolean): void {
     if (call.name !== "TaskStop") return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
     if (task === undefined) return
-    if (record?.["task_type"] === "local_agent" && this.#subagents.stopped(task, at)) return
+    if (agent && this.#subagents.stopped(task, at)) return
     const job = failed ? undefined : this.#taskCalls.get(task)
     if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...when(at) })
   }

@@ -12,6 +12,7 @@ import { claudeRenderedText } from "./claude-rows"
 import { taskNotificationEvent, transcriptTaskNotification } from "./claude-task-notifications"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
+import { timeOf } from "./record-times"
 
 // Only Claude's own runtime UUID can name a file, not a fixed Envoy identity or a path.
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -692,8 +693,7 @@ export function claudeTimelineRow(
   }
   if (!isTimelineType(type)) return undefined
   if (typeof uuid !== "string" || uuid === "") return undefined
-  const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
-  const time = Number.isFinite(parsed) ? parsed : undefined
+  const time = timeOf(timestamp)
   const event = readClaudeTranscriptEvent(row, uuid, time)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"

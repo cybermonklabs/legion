@@ -1004,7 +1004,7 @@ async function assistantParts(
           content.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
         }
       } else if (block.type === "tool_use" && typeof block["id"] === "string") {
-        content.push(claudeCallPart(block, data))
+        content.push(claudeCallPart(block, row.time))
       }
     }
   }

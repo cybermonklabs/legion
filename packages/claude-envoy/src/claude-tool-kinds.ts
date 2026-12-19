@@ -405,7 +405,7 @@ export function holdsImage(content: readonly unknown[]): boolean {
  *  started, a subagent or a background job, which its result's row does not say, the children a
  *  result lists (`AgentWork`'s `listedChildren`), and when a call of the session's own started and
  *  its result came, each its row's own time, where the step's or the mod's message does not carry
- *  it (`claudeCallStart`). */
+ *  it (`ClaudeStreamPart.startedAt`). */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
@@ -428,11 +428,11 @@ interface DescribedMessage {
 /**
  * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
  * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
- * time of the row that holds its `tool_use` block (`claudeCallStart`): its part carries that time
- * where it was read from the transcript, and the session's records where its step's snapshot was
- * drawn live. A result is `completed` or `failed` by its `is_error`, at its row's own time, which
- * the session's records read where the mod reported the row live, but for a call that started work
- * that can outlive it, which reads as the session's work says (`result`);
+ * time of the row that holds its `tool_use` block: its part carries that time where it was read
+ * from the transcript (`ClaudeStreamPart.startedAt`), and the session's records where its
+ * step's snapshot was drawn live. A result is `completed` or `failed` by its `is_error`, at its
+ * row's own time, which the session's records read where the mod reported the row live, but for
+ * a call that started work that can outlive it, which reads as the session's work says (`result`);
  * its children view lists the children the session's work says it lists (`listedChildren`), and a
  * view left with none goes out as no view. Each image is listed where the session's transcript
  * holds it, and the session's records read its bytes from there.

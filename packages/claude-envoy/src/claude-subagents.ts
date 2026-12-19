@@ -25,7 +25,6 @@ import {
   type ClaudeStreamMessage,
   type ClaudeStreamPart,
   claudeCallPart,
-  claudeCallStart,
   claudeResponseStreamId,
   claudeRowStreamId,
   partOf,
@@ -45,7 +44,7 @@ import {
 } from "./claude-tool-kinds"
 import { claudeResponseRow, claudeTurnEnds } from "./claude-transcript-events"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
-import { when } from "./record-times"
+import { timeOf, when } from "./record-times"
 
 /** How many calls, result views, image rows and subagent calls the records keep, the newest. */
 export const RECORDS_MAX = 512
@@ -59,9 +58,10 @@ const AGENT_ID = /^[\w-]{1,128}$/
 const META_FILE = /^agent-([\w-]{1,128})\.meta\.json$/
 
 /** The words a background call's result names its task by in a subagent's own rows, which carry
- *  no `toolUseResult` (2.1.310): a watch's `Monitor started (task <id>, …` and a subagent's
- *  `agentId: <id>`. Read only to join a notice or a `TaskStop` that names the task alone to the
- *  call. */
+ *  no `toolUseResult` (2.1.310): a watch's `Monitor started (task <id>, …`, read only to join a
+ *  notice or a `TaskStop` that names the task alone to the call, and a subagent's
+ *  `agentId: <id>`, the id of the subagent the call started, which links it as a child of the
+ *  session's work (`#link`), names its files, and is what a notice or a `TaskStop` of it names. */
 const WATCH_TASK = /^Monitor started \(task ([\w-]{1,128}),/m
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
 
@@ -168,11 +168,6 @@ export interface ClaudeChild {
   readonly imageRows: Map<string, { readonly start: number; readonly length: number }>
 }
 
-export function timeOf(value: unknown): number | undefined {
-  const parsed = typeof value === "string" ? Date.parse(value) : Number.NaN
-  return Number.isFinite(parsed) ? parsed : undefined
-}
-
 /** The meta file Claude Code writes beside the subagent `agentId`'s rows in `directory`, or
  *  undefined where it is not there or reads as no object. */
 async function readMeta(
@@ -264,7 +259,7 @@ function childMessages(
             response.parts.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
           }
         } else if (type === "tool_use" && typeof id === "string") {
-          response.parts.push(claudeCallPart(block as ModContentBlock, row))
+          response.parts.push(claudeCallPart(block as ModContentBlock, timestamp))
           if (typeof name === "string") names.set(id, name)
         }
       }
@@ -331,7 +326,7 @@ export interface ClaudeSubagentsOptions {
   readonly changed: () => void
   /** The result of a call of a child's own: the to-do list's fold reads a task tool's, at once
    *  where `live`, the child running in this process once the session's transcript is read
-   *  through, and a `TaskStop`'s ends the job it names. */
+   *  through, and a `TaskStop`'s that is no error ends the job or the subagent it names. */
   readonly callResult: (
     call: CallRecord,
     toolCallId: string,
@@ -360,10 +355,11 @@ export interface ClaudeSubagentsOptions {
  * result's words (`agentId: <id>`); Claude Code keeps its files beside its parent's. Its rows are
  * followed, for its activity, calls and outcome, and each row it writes runs it again. Only Claude
  * Code's own records end it: a child it runs in the background ends with its task notification
- * (`notified`) or with the result of the session's `TaskStop` of it (`stopped`), and one it runs
- * in the foreground with its call's result (`result`), never with its final response. A call that
- * resumes an ended child (`resumed`) runs its next run as that call's work. Past the most a
- * `subagents` frame lists, the work forgets a child, and a later record of it finds it no more.
+ * (`notified`) or with the result of a `TaskStop` of it, the session's or a child's (`stopped`),
+ * and one it runs in the foreground with its call's result (`result`), never with its final
+ * response. A call that resumes an ended child (`resumed`) runs its next run as that call's work.
+ * Past the most a `subagents` frame lists, the work forgets a child, and a later record of it
+ * finds it no more.
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
@@ -527,9 +523,9 @@ export class ClaudeSubagents {
     if (work.running(id, at)) this.#options.changed()
   }
 
-  /** The session's `TaskStop` call stopped the agent `task`, at `at`: where that is a child this
-   *  session started, it ends `incomplete`, as a stop says nothing of how its work went. Whether
-   *  `task` names such a child. */
+  /** A `TaskStop` call, the session's or a child's, stopped the agent `task`, at `at`: where that
+   *  is a child this session started, it ends `incomplete`, as a stop says nothing of how its work
+   *  went. Whether `task` names such a child. */
   stopped(task: string, at: number | undefined): boolean {
     if (!this.#options.work.linked(task)) return false
     this.#end(task, "incomplete", at)
@@ -841,12 +837,7 @@ export class ClaudeSubagents {
           }
           child.recent = [...child.recent, call].slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
           child.activity = title ?? name
-          rememberBoundedEntry(
-            child.calls,
-            id,
-            { ...when(claudeCallStart(row)), input, name },
-            RECORDS_MAX,
-          )
+          rememberBoundedEntry(child.calls, id, { ...when(time), input, name }, RECORDS_MAX)
         }
       } else if (row["type"] === "user") {
         const toolCallId = block["tool_use_id"]

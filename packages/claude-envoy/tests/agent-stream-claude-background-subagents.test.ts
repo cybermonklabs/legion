@@ -1407,3 +1407,197 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
     live.mod.close()
   }
 })
+
+/** The child's own `TaskStop` of the grandchild written into the nested session, between the result
+ *  that started the grandchild and the child's reply: the call's row and its result's row. */
+const OWN_STOP_G = "toolu_01Gk4StopGrandchildNested"
+const STOP_CALLED_G = "2026-12-19T18:38:31.400Z"
+const STOPPED_G = "2026-12-19T18:38:31.410Z"
+
+/** `row` of the nested session, its notice of the grandchild in the words of case f's notice of a
+ *  subagent a `TaskStop` stopped (`./fixtures/claude-2.1.310-taskstop/case-f`). */
+function killedNotice(row: Row): Row {
+  const killed = (text: string): string => {
+    const rewritten = text
+      .replace(
+        '<status>completed</status>\n<summary>Agent "grandchild-g" finished</summary>',
+        '<status>killed</status>\n<summary>Agent "grandchild-g" was stopped by Claude</summary>',
+      )
+      .replace(/\n<result>[\s\S]*<\/usage>/, "")
+    if (rewritten === text) throw new Error("the nested fixture's notice of the grandchild changed")
+    return rewritten
+  }
+  const message = row["message"] as Row | undefined
+  const content = message?.["content"] ?? row["content"]
+  if (typeof content !== "string" || !content.includes(`<task-id>${GRANDCHILD_G}</task-id>`)) {
+    return row
+  }
+  return message === undefined
+    ? { ...row, content: killed(content) }
+    : { ...row, message: { ...message, content: killed(content) } }
+}
+
+/**
+ * The nested session with the child's own `TaskStop` of the grandchild written in, as Claude Code
+ * writes a subagent's rows of a call, with no `toolUseResult`: its result's block is `result`. The
+ * grandchild's file holds the row it wrote before the stop, as it stood then. Watched over the
+ * session's rows before its first notice, until the child's rows are read through; `notices`
+ * appends the rest, Claude Code's notice of the grandchild saying it was stopped (`killedNotice`),
+ * and waits for the view to draw that one.
+ */
+async function nestedStop(result: Row) {
+  const configDir = temp()
+  await cp(NESTED, configDir, { recursive: true })
+  const transcript = join(configDir, "projects", PROJECT, `${NESTED_SESSION}.jsonl`)
+  const childFile = childFileOf(configDir, NESTED_SESSION, CHILD_G, ".jsonl")
+  const grandchildFile = childFileOf(configDir, NESTED_SESSION, GRANDCHILD_G, ".jsonl")
+  const rows = (await recordedRows(transcript)).map(killedNotice)
+  const childRows = await recordedRows(childFile)
+  const launched = childRows.findIndex((row) =>
+    blocks(row).some((block) => block["tool_use_id"] === OWN_START_G),
+  )
+  const startCall = childRows[launched - 1] ?? {}
+  const launch = childRows[launched] ?? {}
+  const stopCall: Row = {
+    ...startCall,
+    message: {
+      ...(startCall["message"] as Row),
+      content: [
+        {
+          caller: { type: "direct" },
+          id: OWN_STOP_G,
+          input: { task_id: GRANDCHILD_G },
+          name: "TaskStop",
+          type: "tool_use",
+        },
+      ],
+      id: "msg_child_stops_grandchild",
+    },
+    parentUuid: launch["uuid"],
+    timestamp: STOP_CALLED_G,
+    uuid: "child-stops-grandchild",
+  }
+  const stopResult: Row = {
+    ...launch,
+    message: { content: [{ ...result, tool_use_id: OWN_STOP_G }], role: "user" },
+    parentUuid: stopCall["uuid"],
+    sourceToolAssistantUUID: stopCall["uuid"],
+    timestamp: STOPPED_G,
+    uuid: "grandchild-stop-answered",
+  }
+  await writeFile(
+    childFile,
+    jsonl([
+      ...childRows.slice(0, launched + 1),
+      stopCall,
+      stopResult,
+      ...childRows.slice(launched + 1),
+    ]),
+  )
+  const grandchildRows = await recordedRows(grandchildFile)
+  await writeFile(
+    grandchildFile,
+    jsonl(grandchildRows.filter((row) => timeOfRow(row) < Date.parse(STOPPED_G))),
+  )
+  const told = rows.findIndex((row) => String(row["content"]).startsWith("<task-notification>"))
+  const notice = rows.find(
+    (row) =>
+      (row["origin"] as Row | undefined)?.["kind"] === "task-notification" &&
+      String((row["message"] as Row | undefined)?.["content"]).includes(
+        `<task-id>${GRANDCHILD_G}</task-id>`,
+      ),
+  )
+  await writeFile(transcript, jsonl(rows.slice(0, told)))
+  const live = running(undefined, NESTED_SESSION, {
+    transcript: { configDir, sessionId: NESTED_SESSION },
+  })
+  let replies = 0
+  const replay = () => replayNaming(live, `_INBOX.nested-stop-${replies++}`, NESTED_SESSION)
+  const listed = async (id: string) =>
+    subagentsOf((await replay()).frames).find((child) => child.id === id)
+  /** The result of the child's own call that started the grandchild, on the child's page. */
+  const launchOnPage = async () => {
+    const reply = `_INBOX.nested-stop-page-${replies++}`
+    await live.control(
+      NESTED_SESSION,
+      historyRequest((await listed(CHILD_G))?.transcript ?? ""),
+      reply,
+    )
+    await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
+    return toolResults((live.answered(reply) as AgentStreamHistoryPage).frames).get(OWN_START_G)
+  }
+  const notices = async () => {
+    await appendFile(transcript, jsonl(rows.slice(told)))
+    await waitFor(
+      async () =>
+        live
+          .frames(NESTED_SESSION)
+          .some(
+            (frame) => frame.kind === "message" && frame.message.id === `e:${notice?.["uuid"]}`,
+          ),
+      "Claude Code's notice of the grandchild",
+    )
+  }
+  try {
+    await live.control(NESTED_SESSION, watchRequest)
+    await waitFor(
+      async () => (await listed(CHILD_G))?.activity === "WAITING-C",
+      "the child's rows read through",
+    )
+  } catch (error) {
+    live.runner.stop()
+    live.mod.close()
+    throw error
+  }
+  return { launchOnPage, listed, live, notices }
+}
+
+// A subagent's rows carry no `toolUseResult`, so its `TaskStop` of a subagent of its own is its
+// call and a result that is no error; Claude Code hands over its notice of the stop (`killed`) only
+// later, as case f shows of the session's.
+test("from a fixture of user, assistant and queue-operation rows with a subagent's TaskStop of its own background subagent written in, that subagent reads incomplete from the stop's result on its card and on its parent's page, and the later notice that it was killed changes nothing", async () => {
+  const { launchOnPage, listed, live, notices } = await nestedStop({
+    content: JSON.stringify({
+      message: `Successfully stopped task: ${GRANDCHILD_G} (grandchild-g)`,
+      task_id: GRANDCHILD_G,
+      task_type: "local_agent",
+      command: "grandchild-g",
+    }),
+    type: "tool_result",
+  })
+  const stoppedAt = Date.parse(STOPPED_G)
+  const stopShown = async () => {
+    expect(await listed(GRANDCHILD_G)).toMatchObject({
+      endedAt: stoppedAt,
+      state: "incomplete",
+      toolCallId: OWN_START_G,
+    })
+    expect(await launchOnPage()).toMatchObject({ endedAt: stoppedAt, status: "incomplete" })
+  }
+  try {
+    await stopShown()
+    await notices()
+    await stopShown()
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Claude Code answers a `TaskStop` it could not carry out with an error, and stops nothing.
+test("from a fixture of user, assistant and queue-operation rows with a subagent's TaskStop of its own background subagent written in whose result is an error, that subagent runs on", async () => {
+  const { launchOnPage, listed, live } = await nestedStop({
+    content: `<tool_use_error>No task found with ID: ${GRANDCHILD_G}</tool_use_error>`,
+    is_error: true,
+    type: "tool_result",
+  })
+  try {
+    const grandchild = await listed(GRANDCHILD_G)
+    expect(grandchild?.state).toBe("running")
+    expect(grandchild?.endedAt).toBeUndefined()
+    expect((await launchOnPage())?.status).toBe("in_progress")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})

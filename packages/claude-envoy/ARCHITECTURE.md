@@ -33,8 +33,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Which record means which event is each adapter's choice, made where it reads its runtime's records.
   A turn ends only at a record the runtime writes where it ends, never at a prompt or another row a person or a program puts in, since such a row can come while a call runs.
 
-- A Claude Code call starts at the time of the row that holds its own `tool_use` block, and its result ends at the time of its own row, on every surface, live, after a reload, on a page, in a session taken up later and on a subagent's page and card (`claudeCallStart`, `ClaudeSessionRecords.resultEndedAt`).
+- A Claude Code call starts at the time of the row that holds its own `tool_use` block, and its result ends at the time of its own row, on every surface, live, after a reload, on a page, in a session taken up later and on a subagent's page and card (`ClaudeSessionRecords.resultEndedAt`).
   Claude Code writes each block of a response as a row of its own and runs a call once its block is written, so the response's first row and its step's first snapshot stand earlier, by the thinking and by the calls written before it.
+  A call read from a transcript carries that start on its part (`ClaudeStreamPart.startedAt`), since the table of kinds reads a call from its part, not its row; a call whose step's snapshot is drawn live, before Claude Code writes that row, takes its start from the session's records once the row is read.
 
 - The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
   An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.
