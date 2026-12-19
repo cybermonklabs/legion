@@ -99,7 +99,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHost may not publish the CI lane", natsgrant.ListenerHost, ci, false},
 		{"Host, the user a host's sessions share, may not publish the CI lane", natsgrant.Host, ci, false},
 		{"Edge may not publish the CI lane", edge, ci, false},
-		{"Dispatch may publish the CI lane, which its grant keeps open", natsgrant.Dispatch, ci, true},
+		{"Dispatch may publish the CI lane, which its grant keeps open", dispatchGrant, ci, true},
 		{"WebhookListener may publish the CI lane", natsgrant.WebhookListener, ci, true},
 		{"WebhookListenerHost may publish the CI lane", natsgrant.WebhookListenerHost, ci, true},
 	} {
