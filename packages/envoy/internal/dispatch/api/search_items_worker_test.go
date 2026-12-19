@@ -462,8 +462,9 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 
 // The latency the search items worker is held to: with the real worker loop running, 210 writes
 // one after another, cycling through the five kinds and through an insert, a change of text and a
-// deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
-// shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
+// deletion of each item, each timed from its commit to the first read of its row, at testwait's
+// pace of 10 ms, that shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank,
+// is at most 2 s.
 //
 // Negative control: a worker that drains only every 5 s, woken by nothing else, fails the
 // latency, its p95 near 5 s.
@@ -560,25 +561,16 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 }
 
 // followWritesWithinTheLatency makes the latency run: every item's insert, then every item's
-// change, then every item's deletion, one write after another with a read of the table every
-// 10 ms between them, so a write of an item comes only once the table shows its write before.
-// Each write is timed from its commit to the first read that shows it. The reads are the
-// measurement, so they keep their own pace, and the loop has no bound of its own: a write the
-// table has not shown once the moment every testwait wait gives up has passed (testwait.GiveUpAt)
-// fails the test, and a write that is only slow is timed as it is.
+// change, then every item's deletion, one write after another, each made once the table shows the
+// write before it. Each write is timed from its commit to the first read that shows it: a read of
+// that item's row at testwait's pace (testwait.Until reads every 10 ms), which is the measurement.
+// The wait has testwait's bound: a write the table has not shown once the moment every testwait
+// wait gives up has passed (testwait.GiveUpAt) fails the test, and a write that is only slow is
+// timed as it is.
 func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	t.Helper()
-	const items, poll = 70, 10 * time.Millisecond
-	giveUpAt, bounded := testwait.GiveUpAt(t)
+	const items = 70
 	run := searchItemsLatencyItems(items)
-	ids := make([]string, 0, len(run))
-	for _, item := range run {
-		ids = append(ids, item.key.id)
-	}
-	type pending struct {
-		item      searchItemsLatencyItem
-		committed time.Time
-	}
 	var latencies []time.Duration
 	for _, stage := range []struct {
 		name  string
@@ -596,31 +588,15 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 		{"deletion", func(item searchItemsLatencyItem) []searchItemsStatement { return item.deletion },
 			func(_ searchItemsLatencyItem, _ searchItemState, held bool) bool { return !held }},
 	} {
-		var waiting []pending
-		for next := 0; next < len(run) || len(waiting) > 0; {
-			if next < len(run) {
-				item := run[next]
-				next++
-				searchItemsCommit(t, database, fmt.Sprintf("the %s of %s %s", stage.name, item.key.kind, item.key.id), stage.write(item))
-				waiting = append(waiting, pending{item: item, committed: time.Now()})
-			}
-			time.Sleep(poll)
-			stored := storedSearchItems(t, database, `where id = any($1)`, ids)
-			read := time.Now()
-			kept := waiting[:0]
-			for _, write := range waiting {
-				state, held := stored[write.item.key]
-				switch {
-				case stage.shows(write.item, state, held):
-					latencies = append(latencies, read.Sub(write.committed))
-				case bounded && read.After(giveUpAt):
-					t.Fatalf("the %s of %s %s is not in search_items %v after its commit, and the test binary's deadline is near",
-						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.committed).Round(time.Millisecond))
-				default:
-					kept = append(kept, write)
-				}
-			}
-			waiting = kept
+		for _, item := range run {
+			write := fmt.Sprintf("the %s of %s %s", stage.name, item.key.kind, item.key.id)
+			searchItemsCommit(t, database, write, stage.write(item))
+			committed := time.Now()
+			shown := testwait.Until(t, write+" in search_items", func() (time.Time, bool) {
+				state, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, item.key.kind, item.key.id)[item.key]
+				return time.Now(), stage.shows(item, state, held)
+			})
+			latencies = append(latencies, shown.Sub(committed))
 		}
 	}
 	if len(latencies) != 3*items {
