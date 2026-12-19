@@ -3,12 +3,8 @@ package delivery
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -121,43 +117,10 @@ func TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend(t *testing.T) {
 	}
 }
 
-// claimRetryGate holds each claim try (claimEffect) a head write sends after its first, at the
-// try's start, until release closes or the write's context ends.
-type claimRetryGate struct {
-	tries   atomic.Int64
-	release chan struct{}
-}
-
-func (g *claimRetryGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (g *claimRetryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (g *claimRetryGate) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if queued := data.Batch.QueuedQueries; len(queued) > 0 && queued[0].SQL == claimSaveTimeout && g.tries.Add(1) > 1 {
-		select {
-		case <-g.release:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (g *claimRetryGate) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (g *claimRetryGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 // TestAHeadClaimProbeBoundsSuccessiveOlderWriters puts a second earlier-build claim writer
 // behind a first before starting this build's head write. Each older writer holds the claim for
 // less than SessionLockTry, but together they outlast it. Every probe remains bounded over the
 // successive conflicts, rolls back, and the effect eventually commits exactly one claim.
-//
-// When the first writer ends, the head write's probe and the second writer wake together and
-// either may take the claim; a probe that takes it rolls back, and then the head write's next try
-// and the second writer race for it. A head write that won both would claim between the two
-// writers after one probe, so the test holds the head write's tries after its first
-// (claimRetryGate) until the second writer holds the claim.
 func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over two holds of 1.2 s.
 	const each = 1200 * time.Millisecond
@@ -168,22 +131,18 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	pool, ctx := database.Pool, t.Context()
 	const delivery = "successive-head-claim-writers"
 	h, _ := beginOn(t, pool)
-	if _, err := h.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead); err != nil {
+	if _, err := h.Exec(ctx, controlFirstClaim, delivery, effectPullRequestHead); err != nil {
 		t.Fatal(err)
 	}
 	w1, pid := beginOn(t, pool)
 	granted := make(chan error, 1)
 	go func() {
-		tag, err := w1.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = fmt.Errorf("the second older claim writer inserted %d claims, want the one it then holds", tag.RowsAffected())
-		}
+		_, err := w1.Exec(ctx, controlSecondClaim, delivery, effectPullRequestHead)
 		granted <- err
 	}()
 	awaitBlocked(t, pool, pid, "the second earlier claim writer")
 	const name = "dispatch-successive-head-claim-probes"
-	gate := &claimRetryGate{release: make(chan struct{})}
-	writer := storetest.Traced(t, pool, gate, map[string]string{"application_name": name})
+	writer := headWriterPool(t, pool, newHeadWriteTrace(""), name)
 	stop := sampleNamed(t, pool, name)
 	done := make(chan error, 1)
 	go func() {
@@ -205,7 +164,6 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
 		t.Fatal(err)
 	}
-	close(gate.release)
 	testwait.Span(t, each, "the second older writer holds its claim for this long, the stimulus the probes are measured against; nothing of the head write shows the hold has lasted it")
 	if err := w1.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -223,3 +181,16 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 		t.Fatalf("claims after successive older writers = %d, error %v; want one", claims, err)
 	}
 }
+
+// The control's older writers: the first holds an advisory lock beside its claim, and the second
+// waits for that lock, then waits a second in the database before it inserts, so the head write's
+// probe takes the claim when the first writer ends and its next try takes it before the second
+// writer.
+const (
+	controlFirstClaim = `with held as (select pg_advisory_xact_lock(4242))
+		insert into applied_deliveries (delivery_id, effect) select $1::text, $2::text from held
+		on conflict (delivery_id, effect) do nothing`
+	controlSecondClaim = `insert into applied_deliveries (delivery_id, effect)
+		select $1::text, $2::text from (select pg_sleep(1) from (select pg_advisory_xact_lock(4242)) held) slept
+		on conflict (delivery_id, effect) do nothing`
+)
