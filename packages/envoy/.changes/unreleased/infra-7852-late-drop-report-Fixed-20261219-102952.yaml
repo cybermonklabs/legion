@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A bus request whose watch began after nats.go had reconnected, while the drain of the
+  connection's lives still held the report of the drop before that reconnect, is no longer ended
+  as `ErrRequestLostWithConnection` when the drain takes that report late. It went out on the
+  connection that came back, which answers it. The watch now reads the reconnect count first, has
+  the drain take every report nats.go had sent before that read, and only then takes the
+  connection's life. A request watched before a drop is still lost at the drop's report.
+time: 2026-12-19T10:29:52Z
+custom:
+    Issue: INFRA-7852
