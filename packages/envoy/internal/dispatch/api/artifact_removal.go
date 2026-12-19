@@ -315,7 +315,7 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 		if lensed {
-			cascade, err = documentLensCascade(ctx, tx, placed)
+			cascade, err = graphstore.LensCascade(ctx, tx, graphstore.KindArtifact, artifact.RefKey)
 			if err != nil {
 				return "", model.Event{}, err
 			}
@@ -360,17 +360,20 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 			}
 		}
 		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, retractions)
+		// The batch that states the node gone holds the heads of the complete pre-delete plan, and
+		// reads the lens cascade again under them, before its writes, so the read adds no statement
+		// while the transaction holds an id. Neither a lost node nor a new node may turn this cascade
+		// into a subset: a changed set rolls the attempt back before the row is removed.
+		var current func() []graphstore.Node
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.RegisterWrite(b, graphstore.Uncaused{Nodes: cascade})
+			current = graphstore.QueueLensCascade(b, graphstore.KindArtifact, artifact.RefKey)
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
 			return "", model.Event{}, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err)
 		}
-		// The first graph batch held the complete pre-delete plan. Compare the
-		// placement and subtree again under those heads before removing the row;
-		// neither a lost node nor a new node may turn this cascade into a subset.
-		if err := checkDocumentLensPlan(ctx, tx, artifact.RefKey, cascade); err != nil {
+		if err := graphstore.CheckStatePlan(cascade, current()); err != nil {
 			return "", model.Event{}, err
 		}
 	}
@@ -395,8 +398,9 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 	if err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID); err != nil {
 		return "", model.Event{}, err
 	}
-	// The event and the gone statement it causes, in one batch (appendCausingEvent).
-	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
+	// The event and the gone statement it causes, in one batch, the transaction's last: it carries
+	// the graph transaction's commit tail, so the commit sends COMMIT alone (appendLastCausingEvent).
+	event, err := s.appendLastCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	), goneNode)
 	if err != nil {
@@ -406,40 +410,6 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 		return "", model.Event{}, err
 	}
 	return artifact.ID, event, nil
-}
-
-// checkDocumentLensPlan rereads the document's lens cascade under its held heads
-// and refuses a changed set before the document's row is deleted.
-func checkDocumentLensPlan(ctx context.Context, q store.Queryer, refKey string, planned []graphstore.Node) error {
-	placed, err := graphstore.CurrentIn(ctx, q, graphstore.KindArtifact, refKey, []string{graphstore.TuplePartOf})
-	if err != nil {
-		return err
-	}
-	current, err := documentLensCascade(ctx, q, placed)
-	if err != nil {
-		return err
-	}
-	return graphstore.CheckStatePlan(planned, current)
-}
-
-// documentLensCascade reads every non-gone lens placed on the document and its
-// complete subtree, including nodes hidden from the caller.
-func documentLensCascade(ctx context.Context, q store.Queryer, placed []graphstore.Tuple) ([]graphstore.Node, error) {
-	var lenses []graphstore.Node
-	for index := range placed {
-		placement := &placed[index]
-		if placement.FromKind != graphstore.KindLens {
-			continue
-		}
-		node, found, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, q, placement.FromKind, placement.FromID)
-		if err != nil {
-			return nil, err
-		}
-		if found && node.State != graphstore.StateGone {
-			lenses = append(lenses, node)
-		}
-	}
-	return graphstore.StateNodes(ctx, q, lenses, graphstore.StateGone)
 }
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row is

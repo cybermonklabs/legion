@@ -361,6 +361,37 @@ func queueStateNodes(b *store.WriteBatch, roots []Node) func() []Node {
 	return func() []Node { return nodes }
 }
 
+// LensCascade answers every lens whose current part_of places it on the node toKind/toID and that
+// is not gone, with every node that stands beneath one of them and is not gone, at every depth and
+// of every kind, in (kind, id) order, in one statement (lensCascadeStatement): the nodes a removal
+// of that node states gone with it. It reads without taking a lock; the removal reads it again
+// under its heads in the batch that takes them (QueueLensCascade) and refuses a changed set
+// (CheckStatePlan).
+func LensCascade(ctx context.Context, q store.Queryer, toKind, toID string) ([]Node, error) {
+	rows, err := q.Query(ctx, lensCascadeStatement, toKind, toID, StateGone)
+	if err != nil {
+		return nil, fmt.Errorf("read the lens cascade of %s/%s: %w", toKind, toID, err)
+	}
+	cascade, err := collectBeneath(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read the lens cascade of %s/%s: %w", toKind, toID, err)
+	}
+	return cascade, nil
+}
+
+// QueueLensCascade queues LensCascade's read on b, so it runs in the batch that takes the heads
+// and adds no statement of its own to the write phase; its answer is read once the batch has run.
+func QueueLensCascade(b *store.WriteBatch, toKind, toID string) func() []Node {
+	var cascade []Node
+	b.Queue(fmt.Sprintf("read the lens cascade of %s/%s", toKind, toID),
+		lensCascadeStatement, toKind, toID, StateGone).Query(func(rows pgx.Rows) error {
+		read, err := collectBeneath(rows)
+		cascade = read
+		return err
+	})
+	return func() []Node { return cascade }
+}
+
 // withBeneath answers roots, each followed by what nodesBeneath reads beneath it, root by root in
 // the order roots holds them, and each node once, as the store keys it, by kind and id: where a node
 // is met twice - a root an earlier root's subtree holds, or a node two roots' subtrees share - the
@@ -419,6 +450,36 @@ var nodesBeneathStatement = `
 		from walked
 		join graph_nodes held on held.kind = walked.node_kind and held.id = walked.node_id
 		where held.state <> $3 and not (held.kind = $1 and held.id = $2)
+		order by held.kind, held.id`
+
+// lensCascadeStatement is the statement of LensCascade: $1 and $2 the placed-on node's kind and id
+// and $3 the gone state. Its start is each lens whose current part_of tuple into that node asserts,
+// as CurrentIn reads it, and whose row is not gone; its walk is nodesBeneathStatement's, from every
+// start at once, so what stands under a gone node beneath a lens is still beneath it. It answers
+// the lenses and what stands beneath them, each node once, but no gone one.
+var lensCascadeStatement = `
+		with recursive walked (node_kind, node_id) as (
+			select lens.kind, lens.id
+			from (
+				` + CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = $1 and t.to_id = $2 and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			) placement
+			join graph_nodes lens on lens.kind = placement.from_kind and lens.id = placement.from_id
+			where placement.asserted and placement.from_kind = '` + KindLens + `' and lens.state <> $3
+			union
+			select placed.from_kind, placed.from_id
+			from walked
+			cross join lateral (
+				` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
+					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			) placed
+			where placed.asserted
+		)
+		select ` + nodeColumns + `
+		from walked
+		join graph_nodes held on held.kind = walked.node_kind and held.id = walked.node_id
+		where held.state <> $3
 		order by held.kind, held.id`
 
 // scanNodesOfKind reads every node row of kind a read of nodesOfKind answers, each node's

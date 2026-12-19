@@ -3021,8 +3021,23 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
 // it paid for the event alone.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+	return s.appendCausing(ctx, tx, event, stated, store.RunWrite)
+}
+
+// appendLastCausingEvent is appendCausingEvent for the transaction's last write batch, which its
+// caller commits once it returns, writing nothing between: the batch carries an opened graph
+// transaction's commit tail (store.RunLastWrite).
+func (s *server) appendLastCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+	return s.appendCausing(ctx, tx, event, stated, store.RunLastWrite)
+}
+
+// appendCausing is appendCausingEvent, its batch run by run.
+func (s *server) appendCausing(
+	ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused,
+	run func(context.Context, pgx.Tx, func(*store.WriteBatch) error) error,
+) (model.Event, error) {
 	var appended model.Event
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	err := run(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 			return err
 		}

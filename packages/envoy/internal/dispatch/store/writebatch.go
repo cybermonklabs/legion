@@ -391,6 +391,16 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 	return batch.Send(ctx, tx)
 }
 
+// RunLastWrite is RunWrite for the last write batch of tx before its commit (SendLast): an opened
+// graph transaction's commit tail goes at the end of the batch.
+func RunLastWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) error {
+	batch := NewWriteBatch(ctx)
+	if err := write(&batch); err != nil {
+		return batch.SendFailed(ctx, tx, err)
+	}
+	return batch.SendLast(ctx, tx)
+}
+
 // SendFailed ends a batch whose building failed with err partway: it sends what was queued before
 // the failure and returns the first failure among those statements, else err. Run one at a time,
 // those statements would have run before the write that failed was reached, so one of them failing
