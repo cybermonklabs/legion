@@ -1405,6 +1405,71 @@ test("a Send whose row's fsync fails gets no written receipt and no second hando
   }
 })
 
+// The turn file saves a failed fsync's mark of a Send only while its attempt is reserved, so the
+// cannot-tell reply that ends the reservation leaves no fact of the Send's write on disk. Once the
+// bounded history has dropped the attempt too, a restarted server's frame of it reserves the
+// attempt afresh, knowing nothing of its write; Dispatch answers that accept with the attempt as
+// the reply left it, answered, so the Send is handed over no second time and nothing more posts.
+test("a frame of a Send whose cannot-tell reply ended its reservation, after a restart whose turn file has dropped the attempt, hands nothing over: Dispatch answers its accept answered", async () => {
+  const fake = dispatchFake()
+  const directory = scratch()
+  const transcript = transcriptOf(directory)
+  await mkdir(dirname(transcript), { recursive: true })
+  await writeFile(transcript, "")
+  const bridge = await bridgeStandIn(transcript, true)
+  const first = await paneProcess({
+    directory,
+    fake,
+    inboxRows: "attempt",
+    bridge,
+    rowSync: (path) =>
+      claudeTranscriptRowSync(async () => path, failingFsyncs(Number.POSITIVE_INFINITY)),
+  })
+  try {
+    await expect(first.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toBeInstanceOf(
+      NativeRowUnsyncedError,
+    )
+    await first.routing().router.recover()
+    expect(first.routing().state.receiptConfirmed(Z1)).toBe(true)
+  } finally {
+    await first.close()
+  }
+  const file = userTurnStateFile(directory, SESSION)
+  const saved = await readUserTurnState(file)
+  expect(saved.sync_failed).toBeUndefined()
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...saved,
+      handled: saved.handled.filter((key) => key !== Z1),
+      handled_before_receipts: saved.handled_before_receipts?.filter((key) => key !== Z1),
+      receipt_states: saved.receipt_states?.filter(([key]) => key !== Z1),
+    }),
+  )
+  const second = await paneProcess({
+    directory,
+    fake,
+    inboxRows: "attempt",
+    bridge,
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(0)),
+  })
+  try {
+    expect(second.routing().state.handled(Z1)).toBe(false)
+    expect(await second.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
+    expect(fake.requests.filter((request) => request.startsWith("accept"))).toEqual([
+      `accept ${Z1}`,
+      `accept ${Z1}`,
+    ])
+    expect(bridge.lines).toHaveLength(1)
+    expect(fake.replies).toHaveLength(1)
+    expect(fake.writes()).toEqual([])
+    expect(second.routing().state.receiptConfirmed(Z1)).toBe(true)
+  } finally {
+    await second.close()
+    bridge.close()
+  }
+})
+
 // One failed fsync holds only the Sends whose rows the transcript held when it failed: a later
 // Send's row comes after it in the append-only file, so its own fsync is made, and its written
 // receipt posts, while the Send the failure held gets recovery's error reply and never a receipt.

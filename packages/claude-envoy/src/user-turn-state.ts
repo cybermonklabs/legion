@@ -436,6 +436,13 @@ export interface UserTurnState {
    *  its transcript row (`sync_failed`, `NativeRowSync`), or the Legion bridge said no sync has
    *  covered it (`rowUnsyncedAtBridge`). */
   rowUnsynced(key: string): boolean
+  /** Whether a failed fsync may have dropped the transcript row of the attempt `key` names,
+   *  whatever its reservation: one this process recorded (`sync_failed`), or one a failure an
+   *  earlier process saved holds (`row_sync_failures`, `NativeRowSync.held`). The Legion bridge's
+   *  own handle cannot see such a failure, so its settled line proves no write of that row. A row
+   *  such a failure holds is then held unknown in memory, as `recordNativeWrite` holds it. A read
+   *  of the transcript that fails rejects. */
+  rowDropped(key: string): Promise<boolean>
   /** Whether the reservation `key` names is still reserved and its native evidence is only
    *  message-scoped: a row Claude Code's transcript holds, read at the restore or appended live,
    *  under its message's tag (`inboxUserUUID`) and no row of its own attempt
@@ -1361,6 +1368,13 @@ export function userTurnState(
     transcriptUnread,
     writeUnknown,
     rowUnsynced: (key) => rowHeld(key) && receipts.get(key) === "reserved",
+    async rowDropped(key) {
+      if (syncFailed.has(key)) return true
+      if (syncRow === undefined || rowSyncFailures.size === 0) return false
+      if (!(await syncRow.held(syncRows(key), failures))) return false
+      syncFailed.add(key)
+      return true
+    },
     leaveRowSyncToBridge() {
       bridgeSyncsRows = true
       for (const [key, receipt] of receipts) {

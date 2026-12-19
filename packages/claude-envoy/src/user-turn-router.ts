@@ -85,7 +85,12 @@ import {
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
-import type { CardReply, LateWrite, UserTurnState } from "./user-turn-state"
+import {
+  type CardReply,
+  type LateWrite,
+  NativeRowUnsyncedError,
+  type UserTurnState,
+} from "./user-turn-state"
 
 /**
  * How long a person's direct message waits on Dispatch's acceptance. An unresolved answer leaves
@@ -1014,7 +1019,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (!state.canRecover(key) && !state.receiptConfirmed(key) && !state.handled(key)) {
             await state.handle(key)
           }
-          await state.recordNativeWrite(key)
+          // A row that may not be durable (`NativeRowUnsyncedError`) stays unknown whatever this
+          // line says, for recovery's cannot-tell reply. That recovery passes over an attempt a
+          // frame holds, and the hold this line ends keeps the Send's frame until the line is
+          // taken, so it is taken.
+          await state.recordNativeWrite(key).catch((error: unknown) => {
+            if (!(error instanceof NativeRowUnsyncedError)) throw error
+          })
         }
         await state.confirmTake(key)
       }
@@ -1193,14 +1204,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  inbox watches for the `settled` or `refused` line the bridge's later evidence sends
    *  (`InboxReceiptsHost`), by its line's row id: `row` is whether Claude Code's row of the Send
    *  is known, from the transcript or from that settled line, and `take` whether that line came.
-   *  While its reservation stands, a row of it goes the way every Send's row goes (`nativeWrite`);
-   *  once the cannot-tell reply confirmed it, no receipt posts there, so `confirm` posts the write
-   *  receipt at the settled line, which proves the write whether or not the row has come, and a
-   *  refused line posts its error reply (`lateRefusal`). The turn state saves each with what has
-   *  come (`UserTurnState.lateWrites`), so a restarted server keeps watching and posts once the
-   *  settled line is in; `restored` marks one a restart read back. None is dropped unanswered:
-   *  the watches are as many as the Sends whose owed mark the bridge holds, each of which its
-   *  settled or refused line ends. */
+   *  While its reservation stands and a row can count its write, a row of it goes the way every
+   *  Send's row goes (`nativeWrite`). Once the cannot-tell reply confirmed it, or while no row can
+   *  count its write (`UserTurnState.rowUnsynced`), no receipt posts there, so `confirm` posts the
+   *  write receipt at the settled line, which proves the write whether or not the row has come,
+   *  but for a row a failed fsync may have dropped (`postLateWrite`), and a refused line posts its
+   *  error reply (`lateRefusal`). The turn state saves each with what has come
+   *  (`UserTurnState.lateWrites`), so a restarted server keeps watching and posts once the settled
+   *  line is in; `restored` marks one a restart read back. None is dropped unanswered: the watches
+   *  are as many as the Sends whose owed mark the bridge holds, each of which its settled or
+   *  refused line ends. */
   interface LateWatch {
     readonly key: string
     readonly messageId: string
@@ -1228,12 +1241,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Posts the write receipt once the settled line is in and the cannot-tell reply has confirmed
-   *  the reservation. The watch stays saved until the post succeeds, so a failed one is posted
-   *  again by the next restart. */
+   *  the reservation, but where a failed fsync may have dropped the Send's row
+   *  (`UserTurnState.rowDropped`): the bridge's handle cannot see a failure an earlier process
+   *  saved, so its line proves no write of that row, and the reply that confirmed the reservation
+   *  stands. The watch stays saved until the post succeeds, so a failed one is posted again by the
+   *  next restart. */
   const postLateWrite = (uuid: string, late: LateWatch): void => {
     if (!late.take || !state.receiptConfirmed(late.key)) return
     lateWrites.delete(uuid)
-    void actOnAttempt(late.key, late.confirm).then(
+    void actOnAttempt(late.key, async () => {
+      if (await state.rowDropped(late.key)) {
+        warn(
+          `the Legion bridge's settled line of attempt ${late.key} proves no write: a failed fsync may have dropped its transcript row, so no write receipt posts`,
+        )
+        return
+      }
+      await late.confirm()
+    }).then(
       () => saveLateWrites(),
       (error: unknown) => {
         warn(`could not confirm the native write of attempt ${late.key}: ${messageFor(error)}`)
@@ -1259,13 +1283,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Takes the row of the watch whose line has the row id `uuid`: Claude Code's row under that id,
-   *  or under the one the bridge handed the line over again under (`UserTurnState.rowUuid`). */
+   *  or under the one the bridge handed the line over again under (`UserTurnState.rowUuid`). A
+   *  row counts no write where the row may not be durable (`UserTurnState.rowUnsynced`), as where
+   *  the transcript_unread line that made the watch said no sync has covered it, so the watch then
+   *  stays for the settled line, as it does once the cannot-tell reply confirmed the reservation. */
   const lateRow = (uuid: string): void => {
     const late = lateWrites.get(uuid)
     if (late === undefined || late.row) return
     late.row = true
     record(state.rowUuid(late.key) ?? uuid, late.messageId)
-    if (state.receiptConfirmed(late.key)) {
+    if (state.receiptConfirmed(late.key) || state.rowUnsynced(late.key)) {
       saveLateWrites()
       postLateWrite(uuid, late)
       return

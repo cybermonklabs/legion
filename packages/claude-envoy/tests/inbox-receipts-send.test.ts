@@ -303,11 +303,12 @@ class SaveGate {
 
 /** Holds the error replies the pane it is given to posts, once its mode is set: `hang` never posts
  *  one, `land, then hang` posts it, so Dispatch holds it, and never answers, as a process that dies
- *  there does, and `refuse` fails it unposted, as a post Dispatch gave no answer past the reply
- *  route's retries does. */
+ *  there does, `refuse` fails it unposted, as a post Dispatch gave no answer past the reply
+ *  route's retries does, and `wait` posts it once `gate` settles. */
 class ReplyPosts {
-  mode: "pass" | "hang" | "land, then hang" | "refuse" = "pass"
+  mode: "pass" | "hang" | "land, then hang" | "refuse" | "wait" = "pass"
   held = 0
+  readonly gate = Promise.withResolvers<void>()
 }
 
 /** The error each scratch directory's Send's attempt holds at Dispatch, which an error reply
@@ -598,6 +599,7 @@ async function pane(
               replyPosts.held += 1
               if (replyPosts.mode === "hang") return new Promise<undefined>(() => undefined)
               if (replyPosts.mode === "refuse") throw new Error("Dispatch gave no answer")
+              if (replyPosts.mode === "wait") await replyPosts.gate.promise
             }
             replies.push({ target, result })
             posts.push(["reply", result])
@@ -1297,6 +1299,137 @@ for (const row of ["its own row came", "no event of its row came"] as const) {
       await session.close()
     }
   })
+}
+
+// The Send's own row can also come while that cannot-tell reply is on its way. The bridge's line
+// left the Send's write unknown, so the row counts no write, and the watch stays for the settled
+// line, which posts the write receipt after the reply as it would for a row after it.
+test("a held Send whose own row comes while the cannot-tell reply of the bridge's transcript_unread line is posted gets one write receipt at the bridge's later settled line, after that reply", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const replyPosts = new ReplyPosts()
+  replyPosts.mode = "wait"
+  const session = await pane(directory, undefined, { replyPosts })
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the receipts connection", () => inbox.receipts[0])
+    const sent = await until("the bridge's line of the Send", () => inbox.send())
+    await inbox.unread()
+    await until("the cannot-tell reply's post", () => replyPosts.held === 1)
+    session.router().observe(liveRow(sent.uuid))
+    replyPosts.gate.resolve()
+    await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    await inbox.settle()
+    await attemptQuiet(inbox, 2)
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// A failed fsync of the transcript's directory, saved by a run beside no bridge that takes
+// receipts, holds every row of the file after a restart beside one: the bridge's handle cannot see
+// that error, so the settled line of a held Send no watch names proves no write of it. The line is
+// still taken, which ends the hold and the Send's frame, and the next recovery pass, which passes
+// over an attempt a frame holds, posts the cannot-tell reply; no write receipt posts.
+test("a held Send whose own row a failure saved by an earlier run holds gets the cannot-tell reply at the next recovery pass after the bridge's settled line, which is taken, and no write receipt", async () => {
+  const directory = scratch()
+  const transcript = await savedDirectoryFailure(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory, undefined, {
+    rowSync: () => claudeTranscriptRowSync(async () => transcript, watchedFiles([])),
+  })
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the receipts connection", () => inbox.receipts[0])
+    const sent = await until("the bridge's line of the Send", () => inbox.send())
+    await writeFile(transcript, userRow(sent.uuid))
+    session.router().observe(liveRow(sent.uuid))
+    await until("the Send's row held", () => session.state().rowUnsynced(KEY))
+    await inbox.settle()
+    await until("the settled line's acknowledgement", () =>
+      inbox.lines.some((line) => line.kind === "ack"),
+    )
+    expect(await session.nats.settled("_INBOX.send")).toBe("nak")
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([])
+    await session.router().recover()
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(inbox.lines.filter((line) => line.kind === "ack")).toEqual([
+      { kind: "ack", id: sent.id, uuid: sent.uuid, of: "settled" },
+    ])
+    await session.router().recover()
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+  } finally {
+    await session.close()
+  }
+})
+
+// The settled line of a watched Send, answered transcript_unread, proves no write of a row such a
+// saved failure holds either: the cannot-tell reply that ended its reservation stands, and no write
+// receipt posts, whether that transcript_unread was the answer to the Send's line or a receipts
+// line of it.
+for (const source of ["the answer to its line", "a receipts line"] as const) {
+  test(`a Send the bridge said transcript_unread of in ${source}, whose own row a failure saved by an earlier run holds, gets no write receipt at the bridge's later settled line, and the cannot-tell reply stands`, async () => {
+    const directory = scratch()
+    const transcript = await savedDirectoryFailure(directory)
+    const answered = source === "the answer to its line"
+    const inbox = await bridge(
+      join(directory, "inbox.sock"),
+      answered ? "transcript_unread" : "undecided",
+    )
+    const session = await pane(directory, undefined, {
+      rowSync: () => claudeTranscriptRowSync(async () => transcript, watchedFiles([])),
+    })
+    try {
+      const sent = answered
+        ? await answeredUnread(session, inbox)
+        : await unreadAtBridge(session, inbox)
+      await writeFile(transcript, userRow(sent.uuid))
+      await inbox.settle()
+      await attemptQuiet(inbox, answered ? 1 : 2)
+      await until(
+        "the watch's end saved",
+        async () => (await session.savedLateWrites()) === undefined,
+      )
+      await session.router().recover()
+      expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+      expect(session.warnings).toContainEqual(expect.stringContaining("proves no write"))
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+/** Writes, in `directory`, an empty transcript and a turn file holding a failed fsync of that
+ *  transcript's directory, as a run beside no bridge that takes receipts saves one; answers the
+ *  transcript's path. */
+async function savedDirectoryFailure(directory: string): Promise<string> {
+  const transcript = join(directory, "transcript.jsonl")
+  await writeFile(transcript, "")
+  const { dev, ino } = await stat(transcript)
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: [],
+      commands: [],
+      rows: [],
+      row_sync_failures: [{ file: `${dev}:${ino}`, size: 0, directory: true }],
+    }),
+  )
+  return transcript
+}
+
+/** Claude Code's user row of the line `uuid`, as its transcript holds it. */
+function userRow(uuid: string): string {
+  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
 }
 
 // Beside a bridge that takes receipts the plugin syncs no row, so a Send's own row it recorded is
