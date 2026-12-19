@@ -59,7 +59,7 @@ afterEach(async () => {
 
 test("a request with no Tailscale-User-Login is refused 403 MEMBER_DEVICE_ONLY and reaches nothing", async () => {
   const response = await fetch(`${proxyUrl}/auth/_dev/signin?login=anyone@example.test`, {
-    headers: { Host: host, "X-Forwarded-For": "10.126.0.70" },
+    headers: { Host: host, "X-Forwarded-For": "192.0.2.1" },
     redirect: "manual",
   });
   expect(response.status).toBe(403);

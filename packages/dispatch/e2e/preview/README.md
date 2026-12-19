@@ -90,8 +90,11 @@ Job's spec. The node carries `tag:ghost-wispr`. The tailnet policy lets members'
 sign-in takes any login. Tailscale documents both halves of that header
 ([Tailscale Serve, "Identity headers"](https://tailscale.com/kb/1312/serve)): Serve removes the
 header from an incoming request, so a client cannot send its own, and does not fill it for
-traffic from a tagged device, so a `tag:devbox` box, a routed pod and the call pools never carry
-it. A machine a member signed in as themselves, untagged, is that member's own device and passes.
+traffic from a tagged device, so a `tag:devbox` box never carries it. A routed pod and the call
+pools arrive through subnet routers, which Serve names as the tagged router or not at all, so they
+never carry it either. A machine a member signed in as themselves, untagged, is that member's own
+device and passes. Serve also fills the header for a user a share brings in; the policy grants
+such users (`autogroup:shared`) no reach to `tag:ghost-wispr`.
 `e2e/__tests__/preview-proxy.test.ts` holds the proxy's half. A tag of the preview's own needs a
 change of the tailnet policy in theorem-labs/agent-infra's `root/`.
 
