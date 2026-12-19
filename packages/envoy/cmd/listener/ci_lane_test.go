@@ -51,7 +51,9 @@ const (
 	dispatchDurable    = "dispatch-ci"
 	dispatchAckWait    = 2 * time.Minute
 	dispatchInFlight   = 1_000
-	heldMaxBytes       = 134_836_387_840
+	// heldMaxBytes is the byte limit an older release made the stream at, below the row's, which
+	// a listener of this release raises.
+	heldMaxBytes = 134_836_387_840
 )
 
 // dispatchFilters are Dispatch's durable's six filter subjects.
@@ -742,9 +744,9 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 
 // startGrantedCILaneListener starts the listener as machineID, with ENVOY_CI_LANE on, as the one
 // user of a single server that holds grant, and returns it with a JetStream context of the
-// server's admin. With heldMaxBytes above 0, the server holds ENVOY_CI_EVENTS at one copy and that
-// byte limit before the listener starts.
-func startGrantedCILaneListener(t *testing.T, machineID string, grant natsgrant.Permissions, heldMaxBytes int64) (*listenerProcess, natsgo.JetStreamContext) {
+// server's admin. With held above 0, the server holds ENVOY_CI_EVENTS at one copy and that byte
+// limit before the listener starts.
+func startGrantedCILaneListener(t *testing.T, machineID string, grant natsgrant.Permissions, held int64) (*listenerProcess, natsgo.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
@@ -758,9 +760,9 @@ func startGrantedCILaneListener(t *testing.T, machineID string, grant natsgrant.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if heldMaxBytes > 0 {
+	if held > 0 {
 		config := ciEventsRow(t).Config()
-		config.Replicas, config.MaxBytes = 1, heldMaxBytes
+		config.Replicas, config.MaxBytes = 1, held
 		testnats.CreateStreamOn(t, admin, config)
 	}
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), server.URL(), machineID,

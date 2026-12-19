@@ -65,6 +65,8 @@ const ciRevisionsSubjects = cievidence.RevisionsSubjects
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
 
+// dispatchCISubjects are DispatchCIDurable's six filter subjects, one for each kind on the CI lane
+// that Dispatch's CI record reads, of every repository. Each call returns a fresh slice.
 func dispatchCISubjects() []string {
 	return []string{
 		"notifications.ci.*.*.check_run",

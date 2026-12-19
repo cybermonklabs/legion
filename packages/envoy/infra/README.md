@@ -5224,8 +5224,7 @@ unacknowledged and a 60-second ack wait.
 Dispatch's durable `dispatch-ci` reads exactly six subjects, `notifications.ci.*.*.check_run`,
 `…check_suite`, `…status`, `…workflow_run`, `…workflow_job` and `…repair`, with at most 1,000
 deliveries unacknowledged and a 2-minute ack wait. The webhook listener never changes a held
-consumer, so a held `dispatch-ci` keeps the filters it was made with until `apply` updates it;
-Dispatch binds to it and never creates it.
+consumer, so a held `dispatch-ci` keeps the filters it was made with until `apply` updates it.
 Its byte limit is summed over every kind the lane will carry: 72 hours of each kind's
 busiest-hour messages at that kind's message size, at 70%, from the readings `<kind>.rate` and
 `<kind>.size` of twelve kinds in `topology/testdata/ci-events-readings.json`. Each rate is the
