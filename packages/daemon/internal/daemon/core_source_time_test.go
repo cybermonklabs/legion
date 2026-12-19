@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon gives the workflow core's runner the source time it holds of each event it applies,
-// which the runner stores beside its runner time (core_events.source_at): the boot's restart the
-// moment the boot started (recordBoot's bootStarted), and an owed task's delivery the moment the
-// outbox saw it delivered (owedTaskDelivered's at).
+// The daemon gives the workflow core's runner the source time it holds of the event it applies,
+// which the runner stores beside its runner time (core_events.source_at): an owed task's delivery
+// the moment the outbox saw it delivered (owedTaskDelivered's at).
 func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -26,23 +25,9 @@ func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 	const issue = "LEGION-208"
 	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: issue, Title: "own", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-	if _, err := pool.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, 0, 0)`, workflowcore.Name, issue); err != nil {
-		t.Fatalf("keep a workflow core state of %s: %v", issue, err)
-	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	w := coreRuntime(t, pool, engine)
-
-	started := time.UnixMilli(1811840400123).UTC()
-	w.bootStarted = started
-	const boot = 42
-	if err := w.booted(ctx, boot); err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	_, restart := w.bootFact(boot)
-	if got, want := coreSourceTime(t, pool, issue, restart), core.Time(started.UnixMilli()); got != want {
-		t.Fatalf("the restart of %s under %s stored the source time %d; want the boot's start %d", issue, restart, got, want)
-	}
 
 	delivered := time.UnixMilli(1811840460456).UTC()
 	const owed = core.EffectID(9)

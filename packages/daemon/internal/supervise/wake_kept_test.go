@@ -60,7 +60,7 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 				h.reach(StateReady)
 				starts = 1
 			}
-			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
+			pacer.Join(wakepace.Second) // Spend the burst.
 			if tc.charged {
 				h.observe(runtime.Gone)
 			} else {
@@ -87,14 +87,14 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			}
 			// Stay suspended beyond the old turn: the kept position spends no turn.
 			h.clock.Advance(2 * (wakeInterval + wakePart))
-			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst.
+			pacer.Join(wakepace.Second) // Spend the refilled burst.
 			queue := wakepace.Second
 			if tc.charged || tc.ownFirst {
 				queue = wakepace.First
 			}
-			younger := pacer.Join(queue, wakepace.Rank{})
+			younger := pacer.Join(queue)
 			if tc.ownFirst {
-				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+				h.markMessage(h.m, h.clock.Now())
 			}
 			if tc.fresh {
 				h.must(RequestForgetSession{Claim: h.token, By: SuspendedByController})
@@ -136,7 +136,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	t.Parallel()
 	h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
+	pacer.Join(wakepace.Second) // Spend the burst.
 	h.startedBy(h.m, 40)
 	h.must(RequestSpawn{Claim: h.token})
 	original := waitingPlace(t, h.m)
@@ -150,9 +150,9 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 		t.Fatal("the stopped launch still occupies the pacing queue")
 	}
 	h.clock.Advance(2 * (wakeInterval + wakePart))
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst after the old turn.
+	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
 	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
+	h.markMessage(younger, h.clock.Now())
 	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
 	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	h.mustPostTo(other, RequestSpawn{Claim: thirdToken})
@@ -203,10 +203,10 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
+	younger := pacer.Join(wakepace.Second)
 	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 	h.wantStarts(h.token, 1)
 	if h.m.View().WakeWaiting != nil {
@@ -230,7 +230,7 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 		t.Run(string(by), func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			pacer := h.deps.WakePace.Pacer
-			pacer.Join(wakepace.Second, wakepace.Rank{})
+			pacer.Join(wakepace.Second)
 			h.must(RequestSpawn{Claim: h.token})
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
@@ -243,7 +243,7 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 				t.Fatal("the returned place did not have its turn")
 			}
 			h.must(RequestSuspend{Claim: h.token, By: by, Reason: "suspend after the let-out"})
-			younger := pacer.Join(wakepace.Second, wakepace.Rank{})
+			younger := pacer.Join(wakepace.Second)
 			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 			fresh := waitingPlace(t, h.m)
 			if !younger.Before(fresh) {
@@ -263,7 +263,7 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart after the old turn"})
@@ -287,7 +287,7 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
@@ -304,7 +304,7 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 			kept, returned.Estimate())
 	}
 
-	later := pacer.Join(wakepace.Second, wakepace.Rank{})
+	later := pacer.Join(wakepace.Second)
 	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 	next := waitingPlace(t, h.m)
 	if !next.JoinedAt().Equal(returned.JoinedAt()) || !next.Before(later) {
@@ -329,12 +329,12 @@ func TestAnOperatorsRetryOfAReturnedWaitingLaunchNamesItsKeptPlace(t *testing.T)
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 	waitingPlace(t, h.m)
-	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
+	younger := pacer.Join(wakepace.Second)
 
 	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 
@@ -365,8 +365,8 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
-	pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second) // Spend the burst.
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	place := waitingPlace(t, h.m)
 	joined := place.JoinedAt()
@@ -375,7 +375,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	if _, out := place.Let(); out || place.Queue() != wakepace.Second {
 		t.Fatal("the launch did not wait out the turn ahead of it in the second queue")
 	}
-	h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+	h.markMessage(h.m, h.clock.Now())
 	if place.Queue() != wakepace.First {
 		t.Fatal("the mark did not move the launch to the first queue")
 	}
@@ -400,7 +400,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	t.Helper()
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
+	pacer.Join(wakepace.Second) // Spend the burst.
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
 	restore()
@@ -505,7 +505,7 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			keptAfter := !h.m.keptPlace.IsZero()
 			h.m.mu.Unlock()
 
-			younger := pacer.Join(wakepace.Second, wakepace.Rank{})
+			younger := pacer.Join(wakepace.Second)
 			if _, out := younger.Let(); out {
 				t.Fatal("the younger place was let out at its join; it must wait for the comparison")
 			}
@@ -559,8 +559,8 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 
 	// Up to just before the relaunch, then a place joins behind a refilled burst spent, and waits.
 	h.advance(testProbe - wakePart)
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst.
-	younger := pacer.Join(wakepace.Second, wakepace.Rank{})
+	pacer.Join(wakepace.Second) // Spend the refilled burst.
+	younger := pacer.Join(wakepace.Second)
 	if _, out := younger.Let(); out {
 		t.Fatal("the younger place was let out at its join; it must wait for the comparison")
 	}

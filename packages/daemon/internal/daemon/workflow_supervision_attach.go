@@ -36,6 +36,16 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+	return w.enqueueOutboxRows(ctx, issue, "", payloads)
+}
+
+// enqueueOutboxOnce records the event and queues the notice in the same transaction.
+// Another daemon using the same event ID cannot queue a second notice.
+func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
+	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
+}
+
+func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
@@ -47,30 +57,39 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 		}
 		rows = append(rows, row)
 	}
+	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if eventID != "" {
+			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
+			if err != nil || !fresh {
+				return err
+			}
+		}
 		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
 		}
+		written = true
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return true, nil
+	return written, nil
 }
 
-// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, the workflow core's
-// doors (owedTaskDelivered, deliverCorePoint), and the daemon's one clock (clockNow), which the
-// engine and the core's runner read: a point's row is due at the point's runner time, so the outbox
-// that lists and claims it reads the same clock, a test's moved clock included. Its timers stay on
-// the wall clock (outbox.timers), since a test's clock fires none of its own.
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
+// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the
+// core-point lane that lists and claims it reads the same clock, a test's moved clock included
+// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
+// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
+// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.owedDelivered, runner.corePoint = w.owedTaskDelivered, w.deliverCorePoint
-	runner.now = w.clockNow
+	runner.owedDelivered, runner.corePoint, runner.coreNow = w.owedTaskDelivered, w.deliverCorePoint, w.clockNow
 	return runner
 }
 

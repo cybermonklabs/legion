@@ -249,6 +249,11 @@ func readProject(dir string) (project, error) {
 			known("harness/harness.json", module)
 		}
 	}
+	// Only over a project read whole: the modules of an entry that could not be read would read as
+	// reached by nothing.
+	if len(problems) == 0 {
+		problems = p.unreached()
+	}
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return p, errors.New(strings.Join(problems, "\n"))
@@ -256,25 +261,31 @@ func readProject(dir string) (project, error) {
 	return p, nil
 }
 
+// reach is the modules roots name and every module they import.
+func (p project) reach(roots []string) map[string]bool {
+	reached := map[string]bool{}
+	var visit func(string)
+	visit = func(module string) {
+		if reached[module] {
+			return
+		}
+		reached[module] = true
+		for _, imported := range p.modules[module] {
+			visit(imported)
+		}
+	}
+	for _, module := range roots {
+		visit(module)
+	}
+	return reached
+}
+
 // unbuilt is a problem for each module a theorem or a fault of the entry names that the entry's
 // build does not reach: its lean.modules, its lean.archive and every module they import. The
 // entry's test runs with those modules built and no other source, so a TestLean_ test of such a
 // module would find nothing to build; the entry names it in lean.modules instead.
 func (p project) unbuilt(where string, e entry) []string {
-	built := map[string]bool{}
-	var visit func(string)
-	visit = func(module string) {
-		if built[module] {
-			return
-		}
-		built[module] = true
-		for _, imported := range p.modules[module] {
-			visit(imported)
-		}
-	}
-	for _, module := range append(slices.Clone(e.Lean.Modules), e.Lean.Archive) {
-		visit(module)
-	}
+	built := p.reach(append(slices.Clone(e.Lean.Modules), e.Lean.Archive))
 	var named []string
 	for _, theorem := range e.Theorems {
 		named = append(named, theorem.Module)
@@ -287,6 +298,28 @@ func (p project) unbuilt(where string, e entry) []string {
 	for _, module := range slices.Compact(named) {
 		if module != "" && !built[module] {
 			problems = append(problems, fmt.Sprintf("%s: a theorem or fault names the module %s, which none of the entry's lean.modules and lean.archive imports: add it to lean.modules, so its test finds it built", where, module))
+		}
+	}
+	return problems
+}
+
+// unreached is a problem for each module of the library that no step entry, model entry or the
+// harness reaches through its lean.modules, its lean.archive and every module they import. A
+// module's target is built only as a dependency of the test of what reaches it, and CI builds the
+// tests it selects and nothing else, so CI would never build such a module, nor check its proofs.
+func (p project) unreached() []string {
+	var roots []string
+	for _, e := range p.entries {
+		roots = append(append(roots, e.Lean.Modules...), e.Lean.Archive)
+	}
+	for _, modules := range p.models {
+		roots = append(roots, modules...)
+	}
+	reached := p.reach(append(append(roots, p.harness.Lean.Modules...), p.harness.Lean.Archive))
+	var problems []string
+	for _, module := range sortedKeys(p.modules) {
+		if !reached[module] {
+			problems = append(problems, fmt.Sprintf("no step entry, model entry or the harness reaches the module %s, so no test builds it and CI never checks it: add it to the lean.modules of the entry, model entry or harness whose proofs it holds", module))
 		}
 	}
 	return problems

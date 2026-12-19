@@ -13,16 +13,15 @@ import (
 // r9RoutedInputs are the inputs of R9's list that the composed step takes through the workflow core,
 // each as the routed comparison's fixed cases and seeds must reach it (INFRA-6532 spec R9 and R10):
 // each event the core takes (a Dispatch issue event's settle, a session that starts or stops as the
-// agent's word, a pod loss as the core's restart, GitHub's pull request events), the closes and
-// withdrawals those core events make reach the table ("close started ends its entry" is the agent's
-// word that a start began, not the start's own work point), and late or repeated results and points.
+// agent's word, GitHub's pull request events), the closes and withdrawals those core events make
+// reach the table ("close started ends its entry" is the agent's word that a start began, not the
+// start's own work point), and late or repeated results and points.
 var r9RoutedInputs = []string{
 	"core event report", "core event delivered", "core event pull_request", "core event work_point",
-	"core event restart", "core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
+	"core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
 	"open start makes its entry", "close started ends its entry",
 	"moot run_end ends its entry", "moot no_longer_wanted ends its entry", "moot task_withdrawn ends its entry",
 	"pull request event of a merged pull request",
-	"core restart while an entry of the issue is open",
 	"delivered of a task already delivered",
 	"work point of a start obligation",
 	"work point event after the deadline", "outage point event after the deadline",
@@ -66,14 +65,6 @@ func r9RoutedReach(seen map[string]bool, delivered map[core.EffectID]bool, befor
 		case workflow.EventPullRequest:
 			if e.Workflow.PullRequest.Own && e.Workflow.PullRequest.PullRequest.State == workflow.PullRequestMerged {
 				seen["pull request event of a merged pull request"] = true
-			}
-		case workflow.EventRestart:
-			for _, o := range is.Owed {
-				id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(is.Issue, o.Task, o.Place, o.Role, o.Entry),
-					Episode: int64(o.Effect)}
-				if _, open := wfFind(before.Table, id); open {
-					seen["core restart while an entry of the issue is open"] = true
-				}
 			}
 		case workflow.EventDelivered:
 			if delivered[e.Workflow.Effect] {
@@ -146,13 +137,13 @@ func TestFixedSeedsReachEveryRoutedR9Input(t *testing.T) {
 // start obligation (the kind the workflow core opens for a busy agent, R7's "an issue is ready to
 // start"), each point's event exactly at its point, late past the deadline (a point that passed
 // while the runner was down, R8's recovery) and repeated after its act (a retry after a refused
-// commit), and a controller or outage point's event before its point.
+// commit), and an alert or outage point's event before its point.
 var r9TableInputs = []string{
 	"close of an open start entry", "moot of an open start entry",
-	"work point event at its point", "controller point event at its point", "outage point event at its point",
-	"work point event after the deadline", "controller point event after the deadline",
-	"controller point event before its point", "outage point event before its point",
-	"work point event repeated after its act", "controller point event repeated after its act",
+	"work point event at its point", "alert point event at its point", "outage point event at its point",
+	"work point event after the deadline", "alert point event after the deadline",
+	"alert point event before its point", "outage point event before its point",
+	"work point event repeated after its act", "alert point event repeated after its act",
 	"outage point event repeated after its act",
 }
 
@@ -180,12 +171,12 @@ func TestFixedSeedsReachEveryTableR9Input(t *testing.T) {
 						break
 					}
 					point := map[daemon.Point]core.Time{daemon.PointWork: entry.WorkPoint,
-						daemon.PointController: entry.ControllerPoint, daemon.PointOutage: entry.OutagePoint}
+						daemon.PointAlert: entry.AlertPoint, daemon.PointOutage: entry.OutagePoint}
 					when, named := point[e.Point]
 					if !named {
 						break
 					}
-					name := map[daemon.Point]string{daemon.PointWork: "work", daemon.PointController: "controller",
+					name := map[daemon.Point]string{daemon.PointWork: "work", daemon.PointAlert: "alert",
 						daemon.PointOutage: "outage"}[e.Point]
 					switch {
 					case e.At == when:
@@ -196,7 +187,7 @@ func TestFixedSeedsReachEveryTableR9Input(t *testing.T) {
 					if e.At > entry.Deadline {
 						seen[name+" point event after the deadline"] = true
 					}
-					if e.Point == daemon.PointWork && entry.WorkDue || e.Point == daemon.PointController && entry.ControllerTold ||
+					if e.Point == daemon.PointWork && entry.WorkDue || e.Point == daemon.PointAlert && entry.Alerted ||
 						e.Point == daemon.PointOutage && entry.Outage != 0 {
 						seen[name+" point event repeated after its act"] = true
 					}

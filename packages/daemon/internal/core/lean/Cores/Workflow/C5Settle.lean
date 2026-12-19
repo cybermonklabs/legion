@@ -495,6 +495,25 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
+/-- The sign-off's move (`acceptedMove`) of `y`, a move from `x`, marking from `x`'s effects on: the owed tasks stay,
+and each marked effect is of the same kind and owes the same run. -/
+theorem AddsOwes.acceptedMove {a x y : Stepping} {p : Phase} {t : Task} (hx : AddsOwes a x) (h : AddsOwes a y) :
+    AddsOwes a (Workflow.acceptedMove p t x.effects.length y) := by
+  obtain ⟨l0, e0, -, -⟩ := hx
+  have hn : a.effects.length ≤ x.effects.length := by rw [e0, List.length_append]; exact Nat.le_add_right _ _
+  obtain ⟨l, el, nl, ol⟩ := h
+  obtain ⟨m', em, hm⟩ := acceptedMove_append (p := p) (t := t) el hn
+  have hs : m'.map strip = l.map strip := strip_of_unaccepted hm
+  refine ⟨m', em, fun f hf hr => ?_, fun o ho => ?_⟩
+  · obtain ⟨g, hg, he⟩ := mem_of_unaccepted hm.symm hf
+    have h1 : RunEndEffect (unaccepted f) := hr
+    rw [← he] at h1
+    exact nl g hg h1
+  · rw [acceptedMove_s] at ho
+    rcases ol o ho with h1 | h1
+    · exact Or.inl h1
+    · exact Or.inr (OwedBy.strip hs.symm h1)
+
 /-- The attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) := by
   ok_unfold [Workflow.settleAttestations]

@@ -41,6 +41,12 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
 
+	// Keep the retro unsent until the merger takes its phase task. Otherwise the retro can
+	// reach the live implementer first and hold the merger's working-copy adoption.
+	// The resumed implementer has sent no report for its new launch, so the merger's adoption
+	// waits for its last turn's report until that turn's grace ends. Only a timer ends that
+	// hold, so the daemon booted by the release runs on the real clock.
+	r.clock = supervise.RealClock{}
 	r.releaseIdlePod(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
@@ -188,8 +194,17 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 
 	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store.
+	// report) and leaves serving_retro_run 0 in the store. The issue reaches accepting once the
+	// completion is applied; the claim's column is written by the retirement of the implementing
+	// task, at the end of the implementer's turn, in a write of its own (supervise's RetireDelivery),
+	// which can land after that. #10014's merge group (run 50193439129) read the column first and
+	// saw 1. The machine lets the claim's task go only once that write has returned
+	// (retirePendingWithCompletion), so the row reads the store once the claim no longer holds it.
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Accepting)
+	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
+		p := r.d.claim(implementer.token).Pending
+		return p == nil || p.Phase != phase.Implementing
+	})
 	var storedServing uint64
 	if err := r.st.Pool().QueryRow(context.Background(),
 		`select serving_retro_run from claims where token = $1`, string(implementer.token)).Scan(&storedServing); err != nil {

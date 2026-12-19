@@ -4,7 +4,7 @@ body: |-
     its key at its runner time, stores the event's source time (the time its source saw it) beside
     that runner time, answers a repeat with the first result, commits the next state, the carried
     effects and the kept effects in one transaction, and keeps effect ids across a restart. Store
-    migration 20261217002203_core_runner adds its tables `core_subjects`, `core_events` and
+    migration 20261217084903_core_runner adds its tables `core_subjects`, `core_events` and
     `core_effects`; its way back drops them. A core that holds other rules to a whole apply, as the
     workflow engine holds the end of a step's run to a whole fact, has its fact opened before the
     load and settled after the last carrier, in the apply's transaction. The workflow core reaches

@@ -29,7 +29,7 @@ func TestLoadOnlyIncludesTasksOfTheCurrentGeneration(t *testing.T) {
 	if n := r.count(`select count(*) from plan_tasks where issue = $1 and generation in (6, 7)`, issueKey); n != 3 {
 		t.Fatalf("fixture has %d task rows across both generations, want 3", n)
 	}
-	state := r.load(workflow.NewRestart(0))
+	state := r.load(workflow.Event{})
 	var ids []string
 	for _, task := range state.Tasks {
 		ids = append(ids, task.ID)

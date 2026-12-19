@@ -27,7 +27,7 @@ const (
 )
 
 // SubmittedReview is a review the daemon submitted as the review App for a role (api's review
-// submission route), as the table submitted_reviews (migration 20261217002201) holds it: Request
+// submission route), as the table submitted_reviews (migration 20261217084901) holds it: Request
 // is the submission's key, the hash of what the role asked to submit, which a retry of the same
 // request names again; Issue is the issue whose claim submitted it; Repo and Number the pull
 // request, and Head the commit the review was posted at (GitHub's commit_id); Event the event it

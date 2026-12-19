@@ -5,6 +5,7 @@ package supervise
 // pause's stop through, and the resume's event, each as a double on the package's own harness.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -537,6 +538,84 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 	})
 }
 
+// The pause's rows beside sessiongone_test.go's
+// TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop: a project pause's
+// stop is no request SuspendSessionNotHeld builds, so it asks the store the hold and sends the
+// clean stop as it always did, both where its request takes a held idle release over (the
+// second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
+// pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
+// suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
+// store first. The restart leaves the working claim's task confirmed with no result recorded, in
+// doubt (restoredDoubtStands), so the pause's held stop waits past the turn's end for the prompt's
+// result (stopWaitsForResult), which the restarted machine's harness does not send for it.
+func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
+	t.Parallel()
+	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
+	// records them.
+	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {
+		t.Helper()
+		stopped := &[]string{}
+		h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) {
+			d.SessionGone = func(session string) { *stopped = append(*stopped, session) }
+		})
+		return h, flag, stops, stopped
+	}
+
+	t.Run("the pause's request takes a held idle release over", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		h.reach(StateWorking)
+		asks := restartCountingHolds(h, stopped)
+		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the idle release of a claim in a turn = %v, want it held", err)
+		}
+		flag.set(7)
+		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the pause's stop of a claim in a turn = %v, want it held", err)
+		}
+		if pause, held := h.heldPause(); !held || pause != 7 {
+			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
+		}
+
+		task := h.pending().ID
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateIdle)
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the turn's end asked the store a hold %d times and sent clean stops %v, want neither before the prompt's result", n, *stopped)
+		}
+		stops.wantStops(t)
+
+		h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true})
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
+	})
+
+	t.Run("the pause's gate stops the claim whose stalled turn's replacement it held", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		last, swept := stalledSweep(h)
+		asks := restartCountingHolds(h, stopped)
+		flag.set(7)
+
+		h.must(h.backstopOf(last, swept))
+
+		h.wantState(StateWorking)
+		if !h.armed(TimerPause) {
+			t.Fatal("the gate posted no stop of the claim for its next decision")
+		}
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the held replacement asked the store a hold %d times and sent clean stops %v, want neither before the gate's stop", n, *stopped)
+		}
+
+		h.advance(0)
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+	})
+}
+
 // A pause's stop of a restored claim whose record says its process died owes the role the
 // relaunch that death raised. The boot's stop can run before the boot replays the death, so the
 // stop reads the durable charge with the locator rather than only the wake the restart forgot.
@@ -766,7 +845,7 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.Task != "implement the plan" {
 			t.Fatalf("the claim holds %+v, want the task pending and unsent", p)
 		}
-		h.observe(runtime.Alive)
+		h.must(IssueTurnEnded{Claim: h.token})
 		h.wantPrompts(0)
 
 		flag.set(0)
@@ -1309,7 +1388,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.observe(runtime.Alive)
+		h.must(IssueTurnEnded{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1347,7 +1426,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.observe(runtime.Alive)
+		h.must(IssueTurnEnded{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1356,6 +1435,44 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 				last.stop, last.landed, last.claim.Pending)
 		}
 	})
+}
+
+// The delivery a pause's stop writes records what the machine knows of the shim's record of its
+// id (Delivery.ShimRecord), as every other write of a delivery does: the stop's transaction
+// writes the claim's delivery (internal/daemon's stopTx), so a row left with no record would have
+// a daemon built from it credit a turn with news no prompt may have carried (restoredShimCopy).
+// The claim here holds a task whose prompt the shim acknowledged, and a stop the machine owes goes
+// out with the claim write that the turn's start makes.
+func TestAPauseStopsWriteOfTheDeliveryRecordsTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
+	h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) { d.DesignNews = answer.answer })
+	h.reach(StateReady)
+	h.must(newsStart("outbox:41", 41))
+	h.wantPrompts(1)
+	task := h.pending().ID
+
+	flag.set(7)
+	h.m.mu.Lock()
+	h.m.owedWrite = &owedClaimWrite{stops: []PauseStop{{Pause: 7}}}
+	h.m.mu.Unlock()
+	h.must(StreamTurnStart{Claim: h.token})
+
+	calls := stops.made()
+	if len(calls) != 1 || !calls[0].landed || calls[0].claim.Pending == nil {
+		t.Fatalf("the stop transaction was asked %+v, want one landed call carrying the delivery", stopsOf(calls))
+	}
+	want := ShimRecord{Generation: h.generation(), News: []byte(queuedNews), Known: true}
+	if got := calls[0].claim.Pending.ShimRecord; got.Generation != want.Generation || got.Known != want.Known ||
+		!bytes.Equal(got.News, want.News) {
+		t.Fatalf("the stop's delivery %s recorded %+v, want %+v", task, got, want)
+	}
+	stored, ok := h.store.delivery(h.token)
+	if !ok || stored.ShimRecord.Generation != want.Generation || !stored.ShimRecord.Known ||
+		!bytes.Equal(stored.ShimRecord.News, want.News) {
+		t.Fatalf("the stored delivery after the stop = %+v (held %t), want it recording the shim's record of generation %d carrying the news",
+			stored, ok, want.Generation)
+	}
 }
 
 // A resume that happens while a stop's runtime call runs — the flag cleared and the resume's

@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.AcceptedMark
 
 /-!
 # What the settle of the attestations may move: `settle_moves_frame`
@@ -484,6 +485,13 @@ theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishR
 
 theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := whole_finishRounds _ st
 
+/-- The gate's read (`mergeAttested`): none for a task whose work is on main, else `queueAttestationRead`. -/
+theorem same_gateQueue (F : Stepping) (t : Task) :
+    Same F (if onMain t = true then F else queueAttestationRead F F.s t) := by
+  split
+  · exact Same.refl _
+  · exact same_queue _ _ _
+
 theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested st ti).2 := by
   unfold mergeAttested
   simp only [Id.run_bind]
@@ -495,11 +503,11 @@ theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested
       split
       · refine ⟨_, Or.inr rfl, fun h => ?_⟩
         cases h
-        exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+        exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
       · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
     · intro h
       cases h
-  · exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+  · exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
 
 /-! ### `passAttested`: the pass recorded, then the merge's gate -/
 
@@ -518,7 +526,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)
@@ -558,7 +566,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return k t changed
@@ -939,6 +947,53 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) l
 
+theorem Inv.len {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
+    st0.effects.length ≤ x.effects.length := by
+  obtain ⟨⟨-, -, -, m, hm, -⟩, -⟩ := h
+  rw [hm, List.length_append]
+  exact Nat.le_add_right _ _
+
+/-- The mark of a sign-off's accepted place (`markAccepted`) on the effects after `st0`'s keeps the invariant: it writes
+no task and keeps each effect's kind, step and join. -/
+theorem Inv.marked {st0 y : Stepping} {S : List Task} {n k : Nat} (h : Inv st0 S n y)
+    (hk : st0.effects.length ≤ k) (id : String) (a : Int64) :
+    Inv st0 S n { y with effects := markAccepted y.effects k id a } := by
+  obtain ⟨⟨ha, hmv, hid, m, hm, hM⟩, hpos⟩ := h
+  refine ⟨⟨ha, hmv, hid, markAccepted m (k - st0.effects.length) id a, ?_, fun j => ?_⟩, hpos⟩
+  · show markAccepted y.effects k id a = _
+    rw [hm, markAccepted_append_le _ _ _ hk]
+  · rcases hM j with h | h | ⟨hp, h⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · refine Or.inr (Or.inr ⟨hp, ?_⟩)
+      rcases h with h | ⟨f, hf, h⟩
+      · exact Or.inl h
+      · obtain ⟨g, hg, he⟩ := mem_of_markAccepted (n := k - st0.effects.length) (id := id) (a := a) hf
+        obtain ⟨hk', -, hs, hj, -⟩ := unaccepted_fields he
+        refine Or.inr ⟨g, hg, ?_⟩
+        rw [hk', hs, hj]
+        exact h
+
+/-- The attestation settle's sign-off move (`acceptedMove`) keeps the invariant. -/
+theorem Inv.acceptedMove {st0 y : Stepping} {S : List Task} {n k : Nat} (h : Inv st0 S n y)
+    (hk : st0.effects.length ≤ k) (p : Phase) (t : Task) : Inv st0 S n (acceptedMove p t k y) := by
+  rcases acceptedMove_cases p t k y with e | ⟨-, e⟩ <;> rw [e]
+  · exact h
+  · exact h.marked hk _ _
+
+/-- The sign-off's move (`acceptedMove`), marking from `a`'s effects on, keeps a frame from `a`. -/
+theorem Frame.acceptedMove {j k : Nat} {a b : Stepping} (h : Frame j a b) (hk : a.effects.length ≤ k) (p : Phase)
+    (t : Task) : Frame j a (acceptedMove p t k b) := by
+  obtain ⟨⟨ha, hm, hi, l, hl⟩, hd⟩ := h
+  rw [acceptedMove_eq]
+  refine ⟨⟨ha, hm, hi, ?_⟩, hd⟩
+  show ∃ l', acceptedEffects p t k b.effects = a.effects ++ l'
+  rw [hl]
+  unfold acceptedEffects
+  split
+  · exact ⟨_, markAccepted_append_le _ _ _ hk _ _⟩
+  · exact ⟨l, rfl⟩
+
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
     Inv st0 S (n + 1) (rejoinAttester x n) := by
   obtain ⟨hF, hr⟩ := rejoin_frame x n
@@ -1038,6 +1093,7 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)
+      | exact (move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st := by
   unfold settleAttestations

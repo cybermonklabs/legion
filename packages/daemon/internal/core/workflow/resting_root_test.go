@@ -24,7 +24,7 @@ func TestARestingRootWithNoStepsHoldsTheRetro(t *testing.T) {
 		Resting: []workflow.RestingRoot{{Key: "LEG-20", Phase: workflow.Implementing}},
 	}
 	report := workflow.Report{Key: "k1", Claim: "plan-1", Role: workflow.Planner, Generation: 1, Serving: 1,
-		Body: `{"plan":"p"}`, Write: workflow.WriteWritten}
+		Body: `{"plan":"p"}`}
 
 	var next workflow.State
 	func() {

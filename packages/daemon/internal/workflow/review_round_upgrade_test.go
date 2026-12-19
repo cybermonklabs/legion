@@ -21,7 +21,7 @@ import (
 const phaseReviewedHeadMigration = 20261116234034
 
 // storeBeforeTheReviewedHead is a store on a database of its own carrying every embedded migration
-// but the reviewed commit's and the round counts' drop (20261217002208_no_round_count, which the
+// but the reviewed commit's and the round counts' drop (20261217084908_no_round_count, which the
 // release before never ran: it writes the round columns), as the release before it leaves the
 // database, and a pool on the same database for the package's helpers. Each migration is applied
 // with its version row as store.apply applies it, the version column widened at the first

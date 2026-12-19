@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -104,7 +105,7 @@ func wfCheckStartRun(step wfStepFunc, l daemon.Limits, start daemon.WorkflowStat
 		return fmt.Errorf("the free start's point: the core answered %+v, want the start closed as started, the step owed from the wait and opened", answers)
 	}
 	passed := slices.IndexFunc(point, func(f daemon.WorkflowEffect) bool {
-		return f.Part == daemon.PartWorkflow && f.Workflow == answers[1]
+		return f.Part == daemon.PartWorkflow && reflect.DeepEqual(f.Workflow, answers[1])
 	})
 	stepID := daemon.ID{Kind: workflow.ObligationStep, Subject: answers[2].Open.Subject, Episode: answers[2].Open.Episode}
 	if _, opened := wfFind(s.Table, stepID); held || !opened || notified || passed < 0 || len(s.Issues[0].AgentWaiters) != 0 {

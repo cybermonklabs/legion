@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -407,6 +408,113 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 				t.Fatalf("errors.Is(%v, ErrNoHolder) = true, want a holder that exists", err)
 			}
 		})
+	}
+}
+
+// A message in an agent's name goes through the listener's direct-message route with the fields
+// its sendHandler reads (listenerwire.SendRequest, a message body plus target_session): the
+// agent as source_session, the envelope it answers as in_reply_to, and the idempotency key the
+// listener scopes its dedupe key by. It carries no `handoff` field, unlike every publish of the
+// daemon's: a message to a target that is stopped must reach that target's own daemon, and the
+// mark Send's caller puts on each such message is what keeps that daemon from answering the
+// hand-off. A refusal names the listener's error.
+func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
+	refuse := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			t.Fatalf("request = %s %s, want POST /v1/messages/send", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"target_session": "ses_asker", "source": "agent", "source_session": "ses_tester", "message": "Plum.",
+			"in_reply_to": "evt-1", "idempotency_key": "0123456789abcdef0123456789abcdef",
+		}
+		for key, value := range want {
+			if body[key] != value {
+				t.Fatalf("send body %s = %v, want %v (body %v)", key, body[key], value, body)
+			}
+		}
+		if len(body) != len(want) {
+			t.Fatalf("send body = %v, want exactly %v", body, want)
+		}
+		if refuse {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", InReplyTo: "evt-1", IdempotencyKey: "0123456789abcdef0123456789abcdef"}
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	refuse = true
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err == nil || !strings.Contains(err.Error(), "no live session ses_asker") || !errors.Is(err, ErrRefused) {
+		t.Fatalf("refused send = %v, want the listener's refusal, ErrRefused", err)
+	}
+}
+
+// A send's answer that is a 4xx is ErrRefused, a refusal a second send meets again, unless it is an
+// outage (listenerwire.Outage): a 408 or a 429, which a later send may outlast, as RoleHolder reads
+// them. A 5xx is no refusal either. Each is an error naming the status.
+func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status  int
+		refused bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusConflict, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
+			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
+				t.Fatalf("a send answered %d = %v, want an error naming the status", tc.status, err)
+			}
+			if refused := errors.Is(err, ErrRefused); refused != tc.refused {
+				t.Errorf("a send answered %d is ErrRefused %t, want %t: %v", tc.status, refused, tc.refused, err)
+			}
+		})
+	}
+}
+
+// A message for a session that is running now and for nobody else carries `"handoff": false`, so
+// a listener that finds no live session does not hand it to that agent's daemon: the answer loop
+// sends one when the agent it has an answer for started again.
+func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "agent.ses_asker.k9", LiveOnly: true}
+	if err := New(server.URL, "").Send(context.Background(), message); !errors.Is(err, ErrRefused) {
+		t.Fatalf("send = %v, want ErrRefused", err)
+	}
+	if body["handoff"] != false {
+		t.Fatalf("send body = %v, want handoff false", body)
 	}
 }
 

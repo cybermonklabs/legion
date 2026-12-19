@@ -45,7 +45,7 @@ func gatedOwedState() State {
 func TestTheAttestationWaitWithdrawsTheStartsStillOwedAtItsPlace(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "tester-pass-2", Claim: "t", Role: Tester, Task: "a", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`, Write: WriteWritten,
+		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
 	for _, c := range []struct {
 		name   string

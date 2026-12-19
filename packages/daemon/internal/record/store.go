@@ -203,6 +203,11 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+	where project = $1 and (dispatch_status <> 'done' or key in
+		(select tree from issues where project = $1 and dispatch_status <> 'done'))
+	order by key`
+
 var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 var issuesByKeySQL builtSQL = "select " + issueColumns + " from issues where key = any($1) order by key"
@@ -1425,7 +1430,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 // projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
-// migration 20261217003149_core_point_due_index): the lifecycle lane's, and the core-point lane's,
+// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
 // whose every row is due at the time of the point it carries.
 // TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)

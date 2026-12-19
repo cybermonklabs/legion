@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.AcceptedMark
 
 /-!
 # The per-agent invariant through a settle
@@ -310,6 +311,7 @@ theorem settleAttestations_keeps_of
       | with_reducible exact hx
       | with_reducible exact hrej
       | with_reducible exact hmv _ _ _
+      | (rw [acceptedMove_s]; exact hmv _ _ _)
 
 /-! ## The sign-off pass -/
 
@@ -349,6 +351,8 @@ theorem settleSignOffs_keeps_of
   generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
   obtain ⟨_, worked⟩ := q
   dsimp only
+  try dsimp only [ForInStep.value]
+  rw [acceptedMove_s]
   exact hmove _ _ _ _ _ (index_lt_of_signedOff hs) hb
 
 /-! ## The return pass -/

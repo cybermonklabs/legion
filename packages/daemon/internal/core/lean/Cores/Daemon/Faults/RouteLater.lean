@@ -5,9 +5,9 @@ Planted fault: v-live-rule's fault (d), "a point computed from the time of a lat
 composed step (acceptance D3/D9, `Cores/Acceptance/Daemon/RouteEffectsUnconstrained.lean`). The
 route asks for no outage point when an entry is made, and asks for it at the entry's work point
 event, from that event's runner time (`at + P - r`). `workflow_deadline_met` refutes it: the
-planner's pass makes the implementer's obligation (deadline 3890200), its work point event comes 5
-ms late, the route asks for the outage point at 3880205, and the runner's outage point event within
-the allowance, at 3890205, comes after the deadline. `workflow_obligation_created` refutes it too:
+planner's pass makes the implementer's obligation (deadline 2020200), its work point event comes 5
+ms late, the route asks for the outage point at 2010205, and the runner's outage point event within
+the allowance, at 2020205, comes after the deadline. `workflow_obligation_created` refutes it too:
 the step that made the entry asked for no outage point.
 -/
 
@@ -32,7 +32,7 @@ def laterRoute (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
   else ((stepWorkflow l s e).1, (stepWorkflow l s e).2.filter (fun f => !isOutageAsk f))
 
 def lateWork : WorkflowEvent := workflowTableEvent (pointEvent 120205 passedRef pointWork)
-def lateOutage : WorkflowEvent := workflowTableEvent (pointEvent 3890205 passedRef pointOutage)
+def lateOutage : WorkflowEvent := workflowTableEvent (pointEvent 2020205 passedRef pointOutage)
 
 /-- The planner's pass, its work point event 5 ms late, and the outage point event r after the
 point `laterRoute` asked for. -/
@@ -42,7 +42,7 @@ theorem later_route_breaks_workflow_deadline_met : ¬ WorkflowDeadlineMet laterR
   intro h
   have ha : ∃ a ∈ wfEffectsAt laterRoute defaultLimits opening lateRun 1,
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
-      a.table.ref = passedRef ∧ a.table.at_ = 3880205 := by decide
+      a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide
   obtain ⟨a, ha, hp, hk, hpt, hr, hat⟩ := ha
   rcases h defaultLimits opening lateRun 1 2 a lateOutage rfl ha hp hk hpt (by decide) rfl rfl rfl
       (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) with hgone | ⟨x, hx, hle, -⟩
@@ -51,9 +51,9 @@ theorem later_route_breaks_workflow_deadline_met : ¬ WorkflowDeadlineMet laterR
     exact absurd hn (by decide)
   · rw [hr] at hx
     have hd : (find? passedRef (wfStateAt laterRoute defaultLimits opening lateRun 2).table.entries).map
-        (·.deadline) = some 3890200 := by decide
+        (·.deadline) = some 2020200 := by decide
     rw [hx] at hd
-    have hdl : x.deadline = 3890200 := Option.some.inj hd
+    have hdl : x.deadline = 2020200 := Option.some.inj hd
     rw [hdl] at hle
     exact absurd hle (by decide)
 
@@ -74,15 +74,15 @@ theorem later_route_breaks_workflow_obligation_created : ¬ WorkflowCreated late
     simp [isOutageAsk, hp, hk, hpt] at this
 
 /-- Control: on the same run the copy asks for the outage point when the planner's pass makes the
-entry, at 3880200, and not at the work point event; `laterRoute` asks for none when the entry is
-made and asks at the late work point event, at 3880205. -/
+entry, at 2010200, and not at the work point event; `laterRoute` asks for none when the entry is
+made and asks at the late work point event, at 2010205. -/
 theorem later_route_control :
     ((wfEffectsAt stepWorkflow defaultLimits opening lateRun 0).filter isOutageAsk).map
-        (·.table.at_) = [3880200] ∧
+        (·.table.at_) = [2010200] ∧
     (wfEffectsAt laterRoute defaultLimits opening lateRun 0).filter isOutageAsk = [] ∧
     (wfEffectsAt stepWorkflow defaultLimits opening lateRun 1).filter isOutageAsk = [] ∧
     ((wfEffectsAt laterRoute defaultLimits opening lateRun 1).filter isOutageAsk).map
-        (·.table.at_) = [3880205] := by
+        (·.table.at_) = [2010205] := by
   decide
 
 /--

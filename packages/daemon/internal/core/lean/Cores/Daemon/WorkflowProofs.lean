@@ -14,8 +14,8 @@ step must emit and keep, and is proved for `stepWorkflow`:
 - `workflow_obligation_created` (R7 "Creation", "Deadline", "Escalation points"; R8's point
   requests): no `refuse_open`; every Open of the core raises its Highest; every entry a step makes
   was created at the runner time of the core's step, owed by its issue's owner, with R7's work
-  point of its kind, its deadline the work point plus P = s + 2n + 5r, its controller point the
-  deadline minus (s/2 + n + 3r) and its outage point the deadline minus r, and the step asks the
+  point of its kind, its deadline the work point plus P = s/2 + n + 4r, its alert point the
+  deadline minus 2r and its outage point the deadline minus r, and the step asks the
   runner for each of those points; a fresh Open makes its entry unless the same answer ends it; and
   each `ask_point` the step answers is one of those requests.
 - `workflow_obligation_kept` (R7 "Discharge", "Time"): an entry the core's answer ends at an R7
@@ -26,8 +26,9 @@ step must emit and keep, and is proved for `stepWorkflow`:
   work point, whose owner was not told, the owner is told exactly when the core's answer there does
   not end the entry, and no other event tells an owner. That a run tells an owner once is
   `workflow_acts_once` (`WorkflowOnce.lean`).
-- `workflow_controller_told` (R7's controller point): at the runner's point event of an entry's
-  controller point the controller is told where it was not, and at no other event.
+- `workflow_alerted` (R7's alert point, version of 2026-12-19): at the runner's point event of an
+  entry's alert point its issue is alerted, to no recipient, where it was not, and at no other
+  event; and no step tells the controller (`controller_notice`).
 - `workflow_outage_item_holds` (R14): the outage invariant holds; at its outage point an entry is in
   the open item, and joins it with an `outage_join` naming that item where it was in none; each
   `outage_join` is of that case; membership survives every event; an `outage_end` ends the open
@@ -139,11 +140,11 @@ def opensOf (k s : String) (g : Workflow.Effect) : Bool :=
   g.kind == Workflow.EffectOpen && g.open.kind == k && g.open.subject == s
 
 /-- R7's "Deadline" and "Escalation points" of an entry, written from the limits: the deadline is
-the work point plus P = s + 2n + 5r, the controller point the deadline minus (s/2 + n + 3r), the
-outage point the deadline minus r. -/
+the work point plus P = s/2 + n + 4r, the alert point the deadline minus 2r, the outage point the
+deadline minus r. -/
 def R7Points (l : Limits) (x : Entry) : Prop :=
-  x.deadline = x.workPoint + (l.start + 2 * l.turn + 5 * l.runner) ∧
-  x.controllerPoint = x.deadline - (l.start / 2 + l.turn + 3 * l.runner) ∧
+  x.deadline = x.workPoint + (l.start / 2 + l.turn + 4 * l.runner) ∧
+  x.alertPoint = x.deadline - 2 * l.runner ∧
   x.outagePoint = x.deadline - l.runner
 
 /-- R7's work point `w` of an obligation of kind `k` created at runner time `at_`: the creation time
@@ -156,14 +157,13 @@ def WorkPointOf (l : Limits) (k : String) (at_ w : Time) : Prop :=
 /-- R7's time `a` of the point `p` of an obligation whose work point is `w`. -/
 def PointAt (l : Limits) (w : Time) (p : String) (a : Time) : Prop :=
   p = pointWork ∧ a = w ∨
-  p = pointController ∧
-    a = w + (l.start + 2 * l.turn + 5 * l.runner) - (l.start / 2 + l.turn + 3 * l.runner) ∨
-  p = pointOutage ∧ a = w + (l.start + 2 * l.turn + 5 * l.runner) - l.runner
+  p = pointAlert ∧ a = w + (l.start / 2 + l.turn + 4 * l.runner) - 2 * l.runner ∨
+  p = pointOutage ∧ a = w + (l.start / 2 + l.turn + 4 * l.runner) - l.runner
 
 /-- R8: "Each timer of the code is a point in the state and an effect that asks for a point event".
 The step asks the runner for a point event at each of `x`'s three points, naming `x`. -/
 def AsksPoints (effs : List WorkflowEffect) (x : Entry) : Prop :=
-  ∀ p ∈ [(pointWork, x.workPoint), (pointController, x.controllerPoint),
+  ∀ p ∈ [(pointWork, x.workPoint), (pointAlert, x.alertPoint),
       (pointOutage, x.outagePoint)],
     ∃ f ∈ effs, f.part = partTable ∧ f.table.kind = "ask_point" ∧ f.table.ref = x.id ∧
       f.table.point = p.1 ∧ f.table.at_ = p.2
@@ -257,22 +257,27 @@ def WorkflowOwnerTold (R : RouteFn) : Prop :=
       ∃ x, find? f.table.ref s.table.entries = some x ∧ x.workPoint ≤ e.table.at_ ∧
         x.workDue = false ∧ x.ownerTold = false ∧ f.table.to = x.owner)
 
-/-- R7's controller point: "If no turn of the owner has carried the notice, the step tells the
-project's controller in the same way." At the runner's point event of an entry's controller point,
-at or after it, whose controller was not told, the step answers `controller_notice` for it; and
-every `controller_notice` is of that case. -/
-def WorkflowControllerTold (R : RouteFn) : Prop :=
+/-- R7's alert point (INFRA-6532 R7, version of 2026-12-19): "The alert point is the deadline minus
+2r. If the obligation is still open, the step writes it on its issue as a Dispatch message and posts
+once in #fleet-alerts ... also when a turn of the owner read the notice ... No agent carries it, and
+the controller is not told". At the runner's point event of an entry's alert point, at or after it,
+of an entry not yet alerted, the step answers `issue_alert` for it, to no recipient; every
+`issue_alert` is of that case, to no recipient; and no step answers `controller_notice`. That a run
+alerts an entry at most once is `WorkflowActsOnce` (`WorkflowOnce.lean`); that a table run alerts
+each entry open at its alert point exactly once is `AlertOnce` (`TableSpec.lean`). -/
+def WorkflowAlerted (R : RouteFn) : Prop :=
   ∀ l s e,
-    (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointController →
-      find? e.table.ref s.table.entries = some x → x.controllerPoint ≤ e.table.at_ →
-      x.controllerTold = false →
-      ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "controller_notice" ∧
-        f.table.ref = e.table.ref) ∧
-    (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "controller_notice" →
-      e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointController ∧
+    (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointAlert →
+      find? e.table.ref s.table.entries = some x → x.alertPoint ≤ e.table.at_ →
+      x.alerted = false →
+      ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "issue_alert" ∧
+        f.table.ref = e.table.ref ∧ f.table.to = "") ∧
+    (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "issue_alert" →
+      f.table.to = "" ∧ e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointAlert ∧
       e.table.ref = f.table.ref ∧
-      ∃ x, find? f.table.ref s.table.entries = some x ∧ x.controllerPoint ≤ e.table.at_ ∧
-        x.controllerTold = false)
+      ∃ x, find? f.table.ref s.table.entries = some x ∧ x.alertPoint ≤ e.table.at_ ∧
+        x.alerted = false) ∧
+    (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "controller_notice")
 
 /-- R14's outage item over the routed step. From a table whose entries in an outage item are in the
 item open now, the step keeps it so. At the runner's point event of an entry's outage point, at or
@@ -1170,7 +1175,7 @@ theorem runOf_split (l : Limits) (t : Table) (evs : List TableEvent) (k : Nat) (
 
 theorem stepPoint_kinds (t : Table) (at_ : Time) (id : ID) (p : String) (a : TableEffect)
     (ha : a ∈ (stepPoint t at_ id p).2) :
-    a.kind = "work_point" ∨ a.kind = "controller_notice" ∨ a.kind = "outage_join" := by
+    a.kind = "work_point" ∨ a.kind = "issue_alert" ∨ a.kind = "outage_join" := by
   unfold stepPoint at ha
   split at ha
   · split at ha
@@ -1244,8 +1249,8 @@ theorem ask_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffe
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "ask_point") :
     ev.kind = "open" ∧ a.ref = openID ev.open_ ∧
       ((a.point = pointWork ∧ a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).workPoint) ∨
-       (a.point = pointController ∧
-         a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).controllerPoint) ∨
+       (a.point = pointAlert ∧
+         a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).alertPoint) ∨
        (a.point = pointOutage ∧
          a.at_ = (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).outagePoint)) := by
   rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
@@ -1282,7 +1287,7 @@ theorem ask_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffe
 theorem stepOpen_asks (l : Limits) (t : Table) (ev : TableEvent) (hk : ev.kind = "open")
     (habove : above t.highest (openID ev.open_) = true) (hvalid : OpenValid l ev.open_) :
     ∀ p ∈ [(pointWork, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).workPoint),
-        (pointController, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).controllerPoint),
+        (pointAlert, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).alertPoint),
         (pointOutage, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).outagePoint)],
       ∃ a ∈ (stepTable l t ev).2, a.kind = "ask_point" ∧ a.ref = openID ev.open_ ∧
         a.point = p.1 ∧ a.at_ = p.2 := by
@@ -1328,12 +1333,12 @@ theorem effect_cases (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect
   · have hc := c5_answer_kind l t ev a (Or.inr (Or.inl hkc)) ha
     rw [hkc]; exact Or.inl ⟨by decide, by decide, hc⟩
 
-/-- Only a point event of an entry's controller point, at or after it, whose controller was not
-told, answers `controller_notice`. -/
-theorem controller_notice_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
-    (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "controller_notice") :
-    ev.kind = "point" ∧ ev.point = pointController ∧ a.ref = ev.ref ∧
-      ∃ x, find? ev.ref t.entries = some x ∧ x.controllerPoint ≤ ev.at_ ∧ x.controllerTold = false := by
+/-- Only a point event of an entry's alert point, at or after it, of an entry not yet alerted,
+answers `issue_alert`, and it names no recipient. -/
+theorem issue_alert_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEffect)
+    (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "issue_alert") :
+    ev.kind = "point" ∧ ev.point = pointAlert ∧ a.ref = ev.ref ∧ a.to = "" ∧
+      ∃ x, find? ev.ref t.entries = some x ∧ x.alertPoint ≤ ev.at_ ∧ x.alerted = false := by
   rcases effect_cases l t ev a ha with ⟨-, -, hc⟩ | ⟨hkp, ha⟩ | ⟨-, ho⟩
   · rw [hk] at hc; exact absurd hc (by decide)
   · refine ⟨hkp, ?_⟩
@@ -1346,7 +1351,7 @@ theorem controller_notice_from (l : Limits) (t : Table) (ev : TableEvent) (a : T
         · rename_i hc
           simp only [emit, List.nil_append, List.mem_singleton] at ha
           rw [ha]
-          exact ⟨hc.1, rfl, x, hx, hc.2.1, hc.2.2⟩
+          exact ⟨hc.1, rfl, rfl, x, hx, hc.2.1, hc.2.2⟩
         · split at ha
           · simp only [emit, List.nil_append, List.mem_singleton] at ha; rw [ha] at hk; simp at hk
           · simp at ha
@@ -1786,7 +1791,7 @@ theorem made_by_new (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv :
         exact core_workPointOf l hstep hgk (answerAt e)
       · intro p hp
         have hp' : p ∈ [(pointWork, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).workPoint),
-            (pointController, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).controllerPoint),
+            (pointAlert, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).alertPoint),
             (pointOutage, (newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_).outagePoint)] := by
           rw [← hxw, ← hxcp, ← hxop]; exact hp
         obtain ⟨a, ha, hak, har, hap, hapt⟩ := stepOpen_asks l _ ev hko habove hvalid p hp'
@@ -2371,11 +2376,10 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
     · rw [route_other l s e hw ht] at hf
       simp at hf
 
-/-- A controller notice or an outage join answers the runner's own event, at the table before the
-step. -/
+/-- An alert or an outage join answers the runner's own event, at the table before the step. -/
 theorem act_from_runner (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f : WorkflowEffect)
     (hf : f ∈ (stepWorkflow l s e).2) (hp : f.part = partTable)
-    (hk : f.table.kind = "controller_notice" ∨ f.table.kind = "outage_join") :
+    (hk : f.table.kind = "issue_alert" ∨ f.table.kind = "outage_join") :
     e.part = partTable ∧ f.table ∈ (stepTable l s.table e.table).2 := by
   have hnc : ¬ C5Answer f.table.kind := by rcases hk with h | h <;> rw [h] <;> decide
   have hno : f.table.kind ≠ "owner_notice" := by rcases hk with h | h <;> rw [h] <;> decide
@@ -2411,17 +2415,50 @@ theorem act_from_runner (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
       · exact hno (ownerCheck_kind l _ _ a rfl ha)
   · rw [route_other l s e hw ht] at hf; simp at hf
 
-theorem workflow_controller_told : WorkflowControllerTold stepWorkflow := by
+/-- Every table-part effect of a routed step is an effect of one step of the table. -/
+theorem table_effect_of_step (l : Limits) (s : WorkflowState) (e : WorkflowEvent)
+    (f : WorkflowEffect) (hf : f ∈ (stepWorkflow l s e).2) (hp : f.part = partTable) :
+    ∃ t ev, f.table ∈ (stepTable l t ev).2 := by
+  by_cases hw : e.part = partWorkflow
+  · have hF := route_workflow l s e hw
+    rcases hF.2 f hf with h | h | ⟨-, t, ev, -, ha⟩
+    · simp at h
+    · rw [h] at hp; exact (partTable_ne hp.symm).elim
+    · exact ⟨t, ev, ha⟩
+  by_cases ht : e.part = partTable
+  · rw [route_table l s e ht] at hf
+    rcases table_cases l ⟨s, []⟩ e.table with ⟨_, h⟩ | ⟨-, -, h⟩ | ⟨x, -, -, -, -, -, -, he⟩
+    · rw [h] at hf; simp at hf
+    · rw [h] at hf
+      simp only [List.nil_append, List.mem_map] at hf
+      obtain ⟨a, ha, rfl⟩ := hf
+      exact ⟨_, _, ha⟩
+    · simp only at he
+      rw [he] at hf
+      have hPF := pointRoute_follows l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
+        e.table.at_ e.table.ref
+      simp only [give, List.mem_append, List.mem_map] at hf
+      rcases hf with hf | ⟨a, ha, rfl⟩
+      · rcases hPF.2 f hf with h | h | ⟨-, t, ev, -, ha⟩
+        · simp at h
+        · rw [h] at hp; exact (partTable_ne hp.symm).elim
+        · exact ⟨t, ev, ha⟩
+      · exact ⟨_, _, ha⟩
+  · rw [route_other l s e hw ht] at hf; simp at hf
+
+theorem workflow_alerted : WorkflowAlerted stepWorkflow := by
   intro l s e
-  refine ⟨fun x hp hk hpc hx hat htold => ?_, fun f hf hfp hfk => ?_⟩
+  refine ⟨fun x hp hk hpc hx hat htold => ?_, fun f hf hfp hfk => ?_, fun f hf hfp => ?_⟩
   · have hplain := plain_route l s e hp hk (Or.inr (by rw [hpc]; decide))
     rw [hplain.2, effects_emitted.2.2.1 l s.table e.table x hk hpc hx htold hat]
     simp only [List.map_cons, List.map_nil]
-    exact ⟨_, List.mem_singleton_self _, rfl, rfl, rfl⟩
+    exact ⟨_, List.mem_singleton_self _, rfl, rfl, rfl, rfl⟩
   · obtain ⟨hpart, hmemT⟩ := act_from_runner l s e f hf hfp (Or.inl hfk)
-    obtain ⟨hkp, hpc, hr, x, hx, hat, htold⟩ :=
-      controller_notice_from l s.table e.table f.table hmemT hfk
-    exact ⟨hpart, hkp, hpc, hr.symm, x, by rw [hr]; exact hx, hat, htold⟩
+    obtain ⟨hkp, hpc, hr, hto, x, hx, hat, htold⟩ :=
+      issue_alert_from l s.table e.table f.table hmemT hfk
+    exact ⟨hto, hpart, hkp, hpc, hr.symm, x, by rw [hr]; exact hx, hat, htold⟩
+  · obtain ⟨t, ev, ha⟩ := table_effect_of_step l s e f hf hfp
+    exact (alert_once.1 l t ev f.table ha).1
 
 /-- An entry of a routed step stays with its fixed fields and its outage item, or is gone. -/
 theorem route_persist (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table)
@@ -2678,7 +2715,7 @@ def issueAt (place : Int64) : State :=
 def reportOf (role claim verdict body : String) : Report :=
   { (default : Report) with
     key := role ++ "-1", claim, role, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h2", verdict, body, write := if body = "" then WriteNone else WriteWritten,
+    commit := "h2", verdict, body,
     record := "rec", version := 1, session := "s" }
 
 /-- The implementer's task owed at place 2, entry 1, by effect 9. -/
@@ -2730,18 +2767,18 @@ def failed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (reportOf T
 def delivered : WorkflowEvent := workflowCoreEvent "L-7" (NewDelivered 300 9)
 def workDue : WorkflowEvent := workflowTableEvent (pointEvent 120100 owedID pointWork)
 /-- The outage point event of the implementer's obligation, at its outage point. -/
-def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 3880100 owedID pointOutage)
+def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 2010100 owedID pointOutage)
 
-/-- The controller point event of the implementer's obligation, at its controller point: the
-deadline 3890100 minus (s/2 + n + 3r). -/
-def controllerPointDue : WorkflowEvent := workflowTableEvent (pointEvent 2000100 owedID pointController)
+/-- The alert point event of the implementer's obligation, at its alert point: the deadline 2020100
+minus 2r. -/
+def alertPointDue : WorkflowEvent := workflowTableEvent (pointEvent 2000100 owedID pointAlert)
 
 /-- The implementer's obligation in outage item 1. -/
 def outageJoined : WorkflowState := (stepWorkflow defaultLimits delivering outageDue).1
 /-- An event of the restart's word, which the runner does not send (`workflow.go`, `table`). -/
-def restartLater : WorkflowEvent := workflowTableEvent { kind := "restart", at_ := 3880200 }
+def restartLater : WorkflowEvent := workflowTableEvent { kind := "restart", at_ := 2010200 }
 /-- The delivery of the implementer's task, after its outage point. -/
-def deliveredLate : WorkflowEvent := workflowCoreEvent "L-7" (NewDelivered 3889000 9)
+def deliveredLate : WorkflowEvent := workflowCoreEvent "L-7" (NewDelivered 2019000 9)
 
 /-- An event of a carried notice's word naming the implementer's obligation, which the runner does
 not send (`table.go:27-30`: no event carries a notice in this slice). -/
@@ -2789,7 +2826,7 @@ open WorkflowWitness in
 /-- The implementer's obligation, in no outage item, reaches its outage point; at the outage point
 event it joins the open item. -/
 theorem workflow_outage_item_holds_coverage :
-    (find? owedID delivering.table.entries).map (fun x => (x.outagePoint, x.outage)) = some (3880100, 0) ∧
+    (find? owedID delivering.table.entries).map (fun x => (x.outagePoint, x.outage)) = some (2010100, 0) ∧
     (find? owedID (stepWorkflow defaultLimits delivering outageDue).1.table.entries).map
       (fun x => decide (x.outage ≠ 0) && x.outage == (stepWorkflow defaultLimits delivering outageDue).1.table.outage) =
       some true := by
@@ -2816,23 +2853,23 @@ open WorkflowWitness in
 default limits (P = 1 h 2 min 50 s), and asks the runner for each of its three points. -/
 theorem workflow_obligation_created_points_coverage :
     (stepWorkflow defaultLimits opening passed).1.table.entries.map
-        (fun x => (x.workPoint, x.controllerPoint, x.outagePoint, x.deadline)) =
-      [(120200, 2000200, 3880200, 3890200)] ∧
+        (fun x => (x.workPoint, x.alertPoint, x.outagePoint, x.deadline)) =
+      [(120200, 2000200, 2010200, 2020200)] ∧
     ((stepWorkflow defaultLimits opening passed).2.filter (·.part == partTable)).map
         (fun f => (f.table.kind, f.table.point, f.table.at_)) =
-      [("ask_point", pointWork, 120200), ("ask_point", pointController, 2000200),
-       ("ask_point", pointOutage, 3880200)] := by
+      [("ask_point", pointWork, 120200), ("ask_point", pointAlert, 2000200),
+       ("ask_point", pointOutage, 2010200)] := by
   decide
 
 open WorkflowWitness in
-/-- At its controller point, the implementer's obligation, its controller not told, answers
-`controller_notice`. -/
-theorem workflow_controller_told_coverage :
-    (find? owedID delivering.table.entries).map (fun x => (x.controllerPoint, x.controllerTold)) =
+/-- At its alert point, the implementer's obligation, not yet alerted, answers `issue_alert`, to no
+recipient. -/
+theorem workflow_alerted_coverage :
+    (find? owedID delivering.table.entries).map (fun x => (x.alertPoint, x.alerted)) =
       some (2000100, false) ∧
-    (stepWorkflow defaultLimits delivering controllerPointDue).2.map
-        (fun f => (f.part, f.table.kind, f.table.ref)) =
-      [(partTable, "controller_notice", owedID)] := by
+    (stepWorkflow defaultLimits delivering alertPointDue).2.map
+        (fun f => (f.part, f.table.kind, f.table.ref, f.table.to)) =
+      [(partTable, "issue_alert", owedID, "")] := by
   decide
 
 open WorkflowWitness in
@@ -2925,8 +2962,8 @@ info: 'Daemon.workflow_owner_told_at_check_coverage' depends on axioms: [propext
 info: 'Daemon.workflow_outage_item_holds_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms workflow_outage_item_holds_coverage
-/-- info: 'Daemon.workflow_controller_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_controller_told
+/-- info: 'Daemon.workflow_alerted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_alerted
 /-- info: 'Daemon.workflow_forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_forwards
 /--
@@ -2934,9 +2971,9 @@ info: 'Daemon.workflow_obligation_created_points_coverage' depends on axioms: [p
 -/
 #guard_msgs in #print axioms workflow_obligation_created_points_coverage
 /--
-info: 'Daemon.workflow_controller_told_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Daemon.workflow_alerted_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms workflow_controller_told_coverage
+#guard_msgs in #print axioms workflow_alerted_coverage
 /--
 info: 'Daemon.workflow_outage_item_holds_effects_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -2988,8 +3025,10 @@ info: 'Daemon.workflow_obligation_kept_untaken_coverage' depends on axioms: [pro
 #guard_msgs in #print axioms stepOpen_asks
 /-- info: 'Daemon.effect_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms effect_cases
-/-- info: 'Daemon.controller_notice_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controller_notice_from
+/-- info: 'Daemon.issue_alert_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms issue_alert_from
+/-- info: 'Daemon.table_effect_of_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms table_effect_of_step
 /-- info: 'Daemon.outage_join_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms outage_join_from
 /-- info: 'Daemon.route_prune_end' depends on axioms: [propext, Quot.sound] -/

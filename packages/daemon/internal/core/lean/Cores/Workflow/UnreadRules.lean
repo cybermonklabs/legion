@@ -25,6 +25,11 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
 - `attester_unread_rejoins` (08:05Z): over every such stepping, a task in `UnreadAttesterCase` (passed, implementing
   nothing, its first attesting place on its line) is rejoined: back at its first attesting place, running, waiting for
   the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`); `rejoinAttester` asks that join.
+- `gate_attester_unread_rejoins` (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774` and `:800-804`; its
+  test `TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain`): so is such a task waiting for attestation at
+  its merge's gate (`UnreadGateAttesterCase`). Before, the pass rejoined only a passed task and left it waiting forever
+  (`Faults/GateAttesterUnreadWaits.lean`). LEGION decided the same rule at 2026-12-18 08:34Z (#10082);
+  `GateUnreadRules.lean` states it with what the rejoin leads to and that the pass is otherwise the pass of 08:05Z.
 - `returnsLacking_iff`, `cases_disjoint` and `returnLacking_frame`: every other case of the pass is as it was. The pass
   returns a task exactly where the pass before the decisions (`lackingPass`, whose case is `lackingCase`: LEGION's
   decisions of 2026-12-16 22:36Z and 22:53Z) returns it, or where it is in a new return case (`unreadCase`), and the two
@@ -46,11 +51,13 @@ set_option linter.unusedSimpArgs false
 /-! ## The cases and their statements -/
 
 /-- The part the decided cases share, of task `t` in state `s`: the plan attests and the tree does not linger, `t`'s
-needs are done (its read would be due), no read of its own current head stands, no run of it at its place stands in
-the current generation (the runs `s` holds), and its own pull request did not merge to main. -/
+needs are done and its join is ready (its read would be due; main's `unreadable` reads `ReadInputs` ready,
+`workflow/attestation.go:1045-1047` at 22fa0ba1), no read of its own current head stands for the inputs it needs now
+(`readStands`), no run of it at its place stands in the current generation (the runs `s` holds), and its work is not on
+main. -/
 def Unread (s : State) (t : Task) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧
-    (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMainByOwnPullRequest t = false
+  s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
+    readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false
 
 /-- LEGION's case of 2026-12-17 06:33Z: `t` is `Unread`, passed, and implements. -/
 def UnreadCase (s : State) (t : Task) : Prop :=
@@ -66,10 +73,19 @@ place is on its line (the place `rejoinAttester` sends it back to). -/
 def UnreadAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskPassed ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
+/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`): `t` is `Unread`, implements nothing, merges,
+waits for attestation at the merge's gate (running, its wait `attestation`), and its first attesting place is on its
+line. -/
+def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
+  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
+    (stepAt t (firstAttesting t)).2 = true
+
 instance (s : State) (t : Task) : Decidable (Unread s t) := by unfold Unread; infer_instance
 instance (s : State) (t : Task) : Decidable (UnreadCase s t) := by unfold UnreadCase; infer_instance
 instance (s : State) (t : Task) : Decidable (UnreadGateCase s t) := by unfold UnreadGateCase; infer_instance
 instance (s : State) (t : Task) : Decidable (UnreadAttesterCase s t) := by unfold UnreadAttesterCase; infer_instance
+instance (s : State) (t : Task) : Decidable (UnreadGateAttesterCase s t) := by
+  unfold UnreadGateAttesterCase; infer_instance
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one) and a case: from every
 stepping whose tasks keep the rows' contract, each task in the case is returned to its last implementation step, its
@@ -86,15 +102,15 @@ def RejoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : 
     (pass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
 
 theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by
-  obtain ⟨-, -, hd, ho, hr, -⟩ := h
+  obtain ⟨-, -, hd, hj, ho, hr, -⟩ := h
   unfold unreadable
-  simp [hd, ho, hr]
+  simp [hd, hj, ho, hr]
 
 /-- The copy's pass names each task of the passed case. -/
 theorem returnsLacking_of_unreadCase {s : State} {t : Task} (h : UnreadCase s t) : returnsLacking s t = true := by
   obtain ⟨hU, hp, hi⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, hm⟩ := hU
+  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
   unfold returnsLacking
   simp [ha, hl, hp, hi, hu, hm]
 
@@ -103,7 +119,7 @@ theorem returnsLacking_of_unreadGateCase {s : State} {t : Task} (h : UnreadGateC
     returnsLacking s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, hm⟩ := hU
+  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
   unfold returnsLacking
   simp [ha, hl, hr, hw, hmg, hi, hu, hm]
 
@@ -112,9 +128,18 @@ theorem rejoinsUnread_of_unreadAttesterCase {s : State} {t : Task} (h : UnreadAt
     rejoinsUnread s t = true := by
   obtain ⟨hU, hp, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, hm⟩ := hU
+  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
   unfold rejoinsUnread
   simp [ha, hl, hp, hi, hu, hm]
+
+/-- The copy's pass rejoins each task of the gate attester's case. -/
+theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
+    rejoinsUnread s t = true := by
+  obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
+  have hu := unreadable_of_unread hU
+  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
+  unfold rejoinsUnread
+  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
 
 /-- The copy's settle returns each passed task that implements and that it cannot read (06:33Z). -/
 theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu =>
@@ -128,18 +153,23 @@ theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st h
 theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hu.2.2.2
 
+/-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
+(main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
+theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+
 /-! ## Every other case is as it was -/
 
 /-- The case of the pass before the decisions (the copy at 953bf344): the plan attests, the tree does not linger, the
 task's own head's read stands and lacks an input, its own pull request did not merge to main, and it passed or waits
 for attestation at the merge's gate (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z; "to main", the spec's v105). -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The return cases the decisions add (06:33Z passed, 08:05Z at the merge's gate), as the copy reads them. -/
 def unreadCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+  s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     implements t && unreadable s t
 
@@ -153,7 +183,7 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if lackingCase s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
 /-- The pass's return cases are the case before the decisions and the decided cases. -/
@@ -164,16 +194,17 @@ theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackin
   generalize readLacksInput s t = r
   generalize unreadable s t = u
   generalize implements t = i
-  generalize onMainByOwnPullRequest t = m
+  generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   revert a l r u i m p g
   decide
 
-/-- No task is in both return cases: a read of its own current head stands in the first and not in the second. -/
+/-- No task is in both return cases: a read of its own current head stands for the inputs it needs now in the first and
+not in the second. -/
 theorem cases_disjoint (s : State) (t : Task) : (lackingCase s t && unreadCase s t) = false := by
   unfold lackingCase unreadCase readLacksInput unreadable
-  cases ownHeadCovered t <;> simp
+  cases readStands s t <;> simp
 
 /-- A loop whose bodies agree on the list's elements gives the same answer. -/
 theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -211,7 +242,7 @@ holds no task, as it counts as done for every task that needs it and for the mer
 on main (LEGION's decision of 2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/
 theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hm : onMainByOwnPullRequest (st.s.tasks.getD j default) = true)
+    (hm : onMain (st.s.tasks.getD j default) = true)
     (ho : ownHeadCovered (st.s.tasks.getD j default) = false) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
@@ -261,6 +292,10 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
 #guard_msgs in #print axioms returnLacking_frame
 /-- info: 'Workflow.UnreadRules.merged_unread_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_unread_stands
+/--
+info: 'Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_attester_unread_rejoins
 
 end UnreadRules
 
