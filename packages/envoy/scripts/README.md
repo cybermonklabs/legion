@@ -1072,7 +1072,8 @@ It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` (its BUILD.bazel entry), which bounds the whole target, compilation and listing included.
 Each target, the refusal harness among them, runs the script with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`) in the sandbox, in a copy of the files the target declares: go reads modules from the declared module tree alone (`@go_module_proxy`, which also holds the 2.10.29 release through `bazel/tools/nats-server-modules`), and its module and build caches are the test's own, so a run reaches no network and compiles from an empty cache, and Bazel reuses the result until a declared file changes.
