@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises"
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
+  type AgentStreamPart,
   type AgentStreamReplay,
   type AgentStreamToolResult,
 } from "@legion/contracts"
@@ -55,6 +56,21 @@ export function toolResults(
   return new Map(
     frames.flatMap((frame) =>
       frame.kind === "tool-result" ? [[frame.result.toolCallId, frame.result] as const] : [],
+    ),
+  )
+}
+
+/** The tool calls the frames' messages hold, by id. */
+export function toolCalls(
+  frames: readonly AgentStreamFrame[],
+): Map<string, Extract<AgentStreamPart, { type: "tool-call" }>> {
+  return new Map(
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[part.toolCallId, part] as const] : [],
+          )
+        : [],
     ),
   )
 }

@@ -47,6 +47,8 @@ interface Row {
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
   /** The call each kept child's run is the work of. */
   readonly under?: Readonly<Record<string, string>>;
+  /** When each call's work ended (`callEndedAt`). */
+  readonly ends?: Readonly<Record<string, number | undefined>>;
   readonly kept?: readonly string[];
   readonly omitted?: number;
   readonly runningOmitted?: number;
@@ -624,6 +626,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       states: { c1: { endedAt: 20, startedAt: 1, state: "completed" } },
       under: { c1: "B" },
       moved: [["A"], ["A"], ["B"], ["B"]],
+      ends: { A: 5, B: 20 },
     },
   ],
   [
@@ -637,6 +640,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       calls: { A: "completed", B: "in_progress" },
       states: { c1: { startedAt: 1, state: "running" } },
       open: ["c1"],
+      ends: { A: 5, B: undefined },
     },
   ],
   [
@@ -673,6 +677,24 @@ const ROWS: readonly (readonly [string, Row])[] = [
       calls: { A: "completed", B: "incomplete", C: "in_progress" },
       states: { c1: { startedAt: 1, state: "running" } },
       under: { c1: "C" },
+      ends: { A: 3, B: undefined, C: undefined },
+    },
+  ],
+  [
+    "a call's work ended at the newest end of it, in whatever order its ends are read, and a call whose work ran again and ended with the process at no known time has no end time",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "A", job: "j1" },
+        { at: 9, ended: "j1", state: "completed" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 1, call: "B", child: "c2" },
+        { at: 4, ended: "c2", state: "completed" },
+        { at: 8, running: "c2" },
+        "processGone",
+      ],
+      calls: { A: "completed", B: "incomplete" },
+      ends: { A: 9, B: undefined },
     },
   ],
   [
@@ -738,6 +760,13 @@ describe("the state of a session's work, from its lifecycle events", () => {
                 .map((child) => [child.id, child.toolCallId])
             ),
           }),
+      ...(row.ends === undefined
+        ? {}
+        : {
+            ends: Object.fromEntries(
+              Object.keys(row.ends).map((call) => [call, work.callEndedAt(call)])
+            ),
+          }),
       ...(row.open === undefined ? {} : { open: work.open() }),
       ...(row.returned === undefined ? {} : { returned }),
       ...(row.moved === undefined ? {} : { moved }),
@@ -749,6 +778,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
       ...(row.states === undefined ? {} : { states: row.states }),
       ...(row.kept === undefined ? {} : { kept: row.kept }),
       ...(row.under === undefined ? {} : { under: row.under }),
+      ...(row.ends === undefined ? {} : { ends: row.ends }),
       ...(row.open === undefined ? {} : { open: row.open }),
       ...(row.returned === undefined ? {} : { returned: row.returned }),
       ...(row.moved === undefined ? {} : { moved: row.moved }),

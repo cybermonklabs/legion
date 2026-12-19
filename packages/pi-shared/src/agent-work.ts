@@ -74,6 +74,9 @@ interface CallWork {
   readonly counts: Record<AgentStreamSubagentState, number>;
   /** How many of them the module still knows by id. */
   held: number;
+  /** The newest end of its work, undefined where the last of it to end ended at no known time. A
+   *  run a later call resumed ends under that call, so this keeps the end before it. */
+  endedAt: number | undefined;
 }
 
 /** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
@@ -402,6 +405,15 @@ export class AgentWork<T> {
     return counts.incomplete > 0 ? "incomplete" : "completed";
   }
 
+  /** When the work the call `toolCallId` started ended, once all of it has: the newest end of it
+   *  under that call. Undefined while some runs, where the last of it to end ended at no known
+   *  time, and for a call that started no work. */
+  callEndedAt(toolCallId: string): number | undefined {
+    const call = this.#calls.get(toolCallId);
+    if (call === undefined || call.counts.pending + call.counts.running > 0) return undefined;
+    return call.endedAt;
+  }
+
   /** What the events say of the child or job `id` now; undefined for an id the module does not
    *  know. */
   state(id: string): AgentWorkState | undefined {
@@ -472,6 +484,7 @@ export class AgentWork<T> {
     if (call === undefined) {
       call = {
         counts: { completed: 0, failed: 0, incomplete: 0, pending: 0, running: 0 },
+        endedAt: undefined,
         held: 0,
       };
       this.#calls.set(work.toolCallId, call);
@@ -511,6 +524,11 @@ export class AgentWork<T> {
     work.message = message;
     work.stateAt = at ?? work.stateAt;
     this.#become(work, end);
+    const call = this.#calls.get(work.toolCallId);
+    if (call !== undefined) {
+      const ended = work.endedAt;
+      call.endedAt = ended === undefined ? undefined : Math.max(call.endedAt ?? ended, ended);
+    }
   }
 
   /** Ends `work`, which a record dated `at` started, where that record is of a process that has

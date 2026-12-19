@@ -286,19 +286,13 @@ export class ClaudeSessionRecords {
   }
 
   /** The status of the result of the call `toolCallId` that started work, a subagent or a job, as
-   *  the session's work says it (`AgentWork`'s `callStatus`), and when that work ended; undefined
-   *  for any other call, whose result's own row says how it ended. A child a later call resumed
-   *  runs as that call's work, so its end since is no end of this call's. */
+   *  the session's work says it (`AgentWork`'s `callStatus`), and when that work ended under it
+   *  (`callEndedAt`), so a call whose child a later call resumed keeps the end of its own run;
+   *  undefined for any other call, whose result's own row says how it ended. */
   resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
     const status = this.#work.callStatus(toolCallId)
     if (status === undefined) return undefined
-    const child = this.#subagents.childOf(toolCallId)
-    const runsUnder =
-      child === undefined
-        ? toolCallId
-        : (this.#work.children().find(({ id }) => id === child)?.toolCallId ?? toolCallId)
-    const endedAt =
-      runsUnder === toolCallId ? this.#work.state(child ?? toolCallId)?.endedAt : undefined
+    const endedAt = this.#work.callEndedAt(toolCallId)
     return endedAt === undefined ? { status } : { endedAt, status }
   }
 

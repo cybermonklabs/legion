@@ -16,7 +16,7 @@ import type {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock } from "../hooks/mod-protocol"
-import { claudeCallFields, firstLine } from "../src/claude-tool-kinds"
+import { firstLine } from "../src/claude-tool-kinds"
 import {
   BACKGROUND_AGENT,
   BACKGROUND_CALL,
@@ -29,6 +29,7 @@ import {
   type Row,
   recordedRows,
   replayNaming,
+  toolCalls,
   toolResults,
 } from "./agent-stream-claude-records-harness"
 import {
@@ -1003,25 +1004,32 @@ const CHILD_E = "a3159317870bd0f67"
 const STARTED_E = "toolu_01UALcBydfDBQtqx65tAWeDm"
 const RESUME_E = "toolu_01PpAE8Z3nszB2Ex9iMXnf1c"
 
-/** What the frames say of case e's subagent under its two calls once Claude Code ended it again. */
+/** The rows of case e's notifications, each as the session wrote it to its own file. */
+function noticesOf(rows: readonly Row[]): Row[] {
+  return rows.filter((row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification")
+}
+
+/** What the frames say of case e's subagent under its two calls once Claude Code ended it again:
+ *  each call ended where the run it holds ended, the first at the first notification. */
 function expectResumedEnd(frames: readonly AgentStreamFrame[], resumedRows: readonly Row[]) {
+  const [first, second] = noticesOf(resumedRows).map(timeOfRow)
   expect(subagentsOf(frames)).toMatchObject([
-    { id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
+    { endedAt: second, id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
   ])
   const results = toolResults(frames)
   expect(results.get(STARTED_E)).toMatchObject({
+    endedAt: first,
     status: "completed",
     view: { children: [CHILD_E], kind: "subagent" },
   })
   expect(results.get(STARTED_E)?.view).not.toHaveProperty("omitted")
-  const call = blocks(
-    resumedRows.find((row) => blocks(row).some((block) => block["id"] === RESUME_E)) ?? {},
-  ).find((block) => block["id"] === RESUME_E)
-  expect(claudeCallFields("SendMessage", call?.["input"])).toEqual({
+  expect(toolCalls(frames).get(RESUME_E)).toMatchObject({
     kind: "subagent",
     title: "ask child-e for DONE-2",
+    toolName: "SendMessage",
   })
   expect(results.get(RESUME_E)).toMatchObject({
+    endedAt: second,
     status: "completed",
     view: { children: [CHILD_E], kind: "subagent" },
   })
@@ -1061,7 +1069,25 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     let shown = await replay()
     expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
 
-    // Claude Code writes the resumed run's first row before the result of the call that resumed it.
+    // Claude Code streams the SendMessage call, then writes the resumed run's first row before the
+    // result of that call.
+    const asked = blocks(rows[resumedRow - 1] ?? {}).find((block) => block["id"] === RESUME_E)
+    live.mod.push({
+      at: Date.parse(String(rows[resumedRow - 1]?.["timestamp"])),
+      done: true,
+      index: 0,
+      kind: "step",
+      model: "claude-haiku-4-5",
+      parts: [
+        {
+          args: JSON.stringify(asked?.["input"]),
+          id: RESUME_E,
+          name: "SendMessage",
+          type: "tool-call",
+        },
+      ],
+      turnId: "resume",
+    })
     await appendFile(childFile, jsonl([childRows[secondRun] ?? {}]))
     const resumed = rows[resumedRow]
     live.mod.push({
@@ -1115,15 +1141,24 @@ async function resumedTakenUp(change: (row: Row) => Row = (row) => row) {
   return { live, replay }
 }
 
-test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its two runs ended, each under its own call", async () => {
+// A runner that takes the session up draws its calls and their results only from Claude Code's
+// stream, so here the subagents frame alone says under which call the child ran last.
+test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its second run ended, under that call", async () => {
   const { live, replay } = await resumedTakenUp()
   try {
     await waitFor(
       async () => subagentsOf((await replay()).frames)[0]?.outcome === "DONE-2",
       "the subagent's second run read",
     )
+    const rows = await recordedRows(join(RESUMED, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`))
     expect(subagentsOf((await replay()).frames)).toMatchObject([
-      { id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
+      {
+        endedAt: timeOfRow(noticesOf(rows)[1]),
+        id: CHILD_E,
+        outcome: "DONE-2",
+        state: "completed",
+        toolCallId: RESUME_E,
+      },
     ])
   } finally {
     live.runner.stop()
