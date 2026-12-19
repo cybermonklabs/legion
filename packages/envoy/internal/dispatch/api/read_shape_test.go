@@ -236,7 +236,13 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 		var forms []form
 		multiForm := route.Read.AsOf == asOfAnswers
 		if multiForm {
-			forms = append(forms, form{query: atTheCut, noted: asOfParameter + "=set"})
+			// A row that refuses its bare form at a cut (readEntry.Refuses names "no slug", as GET
+			// /api/v2/agents/{session_id}/artifacts does) is read at the cut with its slug.
+			cut := atTheCut
+			if slices.Contains(route.Read.Refuses, "no slug") {
+				cut += "&" + url.Values{"slug": {slug}}.Encode()
+			}
+			forms = append(forms, form{query: cut, noted: asOfParameter + "=set"})
 		}
 		for _, field := range schema.fields {
 			member, classed := familyQueryMembers[field.key]
