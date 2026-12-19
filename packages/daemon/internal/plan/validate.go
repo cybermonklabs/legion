@@ -132,6 +132,7 @@ const (
 	longKey
 	joinKey
 	needsItself
+	unattested
 	causes // how many kinds there are
 )
 
@@ -169,6 +170,7 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -244,9 +246,11 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses no plan
-// for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
-// is judged here although Supported refuses every public join in this release, so that no release
+// task; then each task with a step of the type implementation that no step attests
+// (unattestedReasons), in task order. A type no list holds, and a role with no type or no model,
+// are taken. It refuses a plan for a step the plan lacks only where an implementation task lacks
+// an attesting step, and it holds a role's prompt to no bound of its own. The key of a join is
+// judged here although Supported refuses every public join in this release, so that no release
 // takes such a key. The other refusals of a plan no release carries out need an attribute or a
 // block that Supported refuses in this release, so the release that lifts that refusal adds them
 // here. Its reasons are bounded as reasons bounds each kind.
@@ -332,6 +336,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
 	}
+	unattestedReasons(p, roles, &found)
 	return found.refusals()
 }
 

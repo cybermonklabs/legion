@@ -1,9 +1,10 @@
 package plan
 
 // validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
-// one join (joinKeyReasons), Supported's causes in the steps of a task (stepReasons, entered
-// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
-// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
+// one join (joinKeyReasons) and of the attestation of each implementation task (unattestedReasons),
+// Supported's causes in the steps of a task (stepReasons, entered through taskReasons, with the
+// roles that read the implementer's pull request, readsPullRequest), and the roles whose steps this
+// release runs together (runsTogether, RolesThatRunTogether).
 
 import (
 	"fmt"
@@ -34,6 +35,80 @@ func joinKeyReasons(t Task, found *reasons) {
 					t.ID, quoted(j.word()), named[key], quoted(key))
 			})
 		}
+	}
+}
+
+// StepAttests is whether step, whose role has the type typ, attests the work it reads: a step of
+// the type testing or review, but acceptance and a step of the key owner (Agent.Owner), since the
+// owner's sign-off does not attest the work it signs off. It is the one rule of both readers of a
+// step's attestation, so the two never disagree on which step attests: the engine judges a stored
+// step by it at the type stored with the step (record.AttestingStep), and Validate a step of a
+// plan at the type roles (RolesOf) gives its role, none for a role nobody defines
+// (unattestedReasons).
+func StepAttests(step Step, typ Type) bool {
+	return step.Role != "acceptance" && !(Agent{Key: step.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
+}
+
+// unattestedReasons adds to found, in task order, each task with a step of the type implementation
+// whose work no step attests, since each implementation task has at least one attesting step (R24).
+// The engine reads which work a step attests (record.StoredPlan.AttestedInputs and
+// ImplementationInputs), and so does this check: a step that attests (StepAttests) attests its own
+// task's work where it comes after the task's last step of the type implementation, and the steps
+// of a task with no step of that type attest each implementation task its needs reach through
+// tasks with none. So a task that implements attests its own work alone, and its tester attests
+// no task it needs. A role nobody defines has no type and attests nothing. A task that names no
+// steps runs the project's default steps, which hold the implementer and pass this check where the
+// configuration loader reads them (config's checkDefaultSteps), so it implements and is no
+// subject here; a task of a sub-owner runs no step of its own. One search from every attesting
+// task with no implementation step at once reads each task and each need at most once, so a chain
+// of such tasks costs its length, not its length squared.
+func unattestedReasons(p Plan, roles map[string]RoleDef, found *reasons) {
+	attesting := func(step Step) bool { return StepAttests(step, roles[step.Role].Type) }
+	at := make(map[string]int, len(p.Tasks))
+	lastAt := make([]int, len(p.Tasks)) // each task's last step of the type implementation, -1 for none
+	implements := make([]bool, len(p.Tasks))
+	for i, task := range p.Tasks {
+		at[task.ID] = i
+		lastAt[i] = -1
+		for n, step := range task.Steps {
+			if roles[step.Role].Type == TypeImplementation {
+				lastAt[i] = n
+			}
+		}
+		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
+	}
+	reached := make([]bool, len(p.Tasks)) // each task the search read: an implementing task read is attested
+	var reading []int
+	for i, task := range p.Tasks {
+		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
+			reached[i] = true
+			reading = append(reading, i)
+		}
+	}
+	for len(reading) > 0 {
+		task := p.Tasks[reading[len(reading)-1]]
+		reading = reading[:len(reading)-1]
+		for _, need := range task.Needs {
+			needed, ok := at[need]
+			if !ok || reached[needed] {
+				continue
+			}
+			reached[needed] = true
+			if !implements[needed] {
+				reading = append(reading, needed)
+			}
+		}
+	}
+	for i, task := range p.Tasks {
+		last := lastAt[i]
+		if last < 0 || reached[i] || slices.ContainsFunc(task.Steps[last+1:], attesting) {
+			continue
+		}
+		found.add(unattested, task.ID, func() string {
+			return fmt.Sprintf("task %s has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, "+
+				"%s at step %d, or a task that needs %s with a tester or reviewer step and no step of the type implementation.",
+				task.ID, quoted(task.Steps[last].Role), last+1, task.ID)
+		})
 	}
 }
 
