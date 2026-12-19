@@ -197,7 +197,7 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 }
 
 func verdictJob(name string) bool {
-	return name == "ci-ok" || name == "ci-ok (staging)" || name == "ci-ok (dispatch)"
+	return name == "ci-ok"
 }
 
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {

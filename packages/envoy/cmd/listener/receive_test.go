@@ -228,9 +228,11 @@ func describeReceived(msg *natsgo.Msg) receivedMessage {
 	return message
 }
 
+// publishDurable stores data on receiveTestSubject. The publish is the test's setup, not what it
+// measures, so it waits until the test's give-up (testwait.Context), not nats.go's own 5 s bound.
 func publishDurable(t *testing.T, client *bus.Client, data string) {
 	t.Helper()
-	if _, err := client.JS().Publish(receiveTestSubject, []byte(data)); err != nil {
+	if _, err := client.JS().Publish(receiveTestSubject, []byte(data), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish %q: %v", data, err)
 	}
 }
