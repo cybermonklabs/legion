@@ -2312,8 +2312,9 @@ go_test(
 # and subtest it matches. Tools belong to each target. Both are slow: .github/ci/test-times.json
 # measures them above 600 s uncached. cpu:4: each race binary held the runner, 2.62 and 2.50 cores
 # on average and 3.79 and 3.73 at the 90th percentile over six CI legs that sampled it, while Bazel
-# counted it as 1; api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run
-# 50030843705 after starting beside three other tests.
+# counted it as 1. api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run
+# 50030843705 while it was the only action on its leg for about 883 of its 900 s (job
+# 154238036605), so no reservation would have kept it within it.
 # keep
 go_test_part(
     name = "api_group1_test",
