@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,8 +12,9 @@ import (
 
 // A take-over of a durable whose holder was cut off, rather than stopped or killed, delivers to the
 // new holder again every message above the durable's ack floor and none at or below it, loses no
-// message, and replaces the holder within intakeHoldTTL plus one durableBindInterval of the
-// holder's last renewal, the bound held_durable.go states for a holder that dies.
+// message, and is made whole by the standby's try that takes the hold: that try's take-over binds
+// the durable, so the standby waits for no later try, as it would if the take-over had to wait for
+// the cut-off holder's interest to go.
 //
 // The holder is cut off as a node that loses its network leaves it: its lease pool fails every
 // statement, so its hold lapses, and its NATS connection is frozen (testnats.StallRelay.Freeze),
@@ -31,18 +33,28 @@ import (
 // slots pull request 4 leaves free. The server moves the floor only in delivery order, so the floor
 // stays at pull request 3 while the durable's delivered sequence runs on to the last pull request.
 // Nothing acknowledges after the cut, so the floor the row reads right after it is the floor the
-// take-over reads. The row fails on a pull request at or below the floor that the standby fetched,
-// on one above it that the standby never fetched, and when the standby's first fetch came later
-// than the bound after the holder's last renewal. The pull requests above the floor that the
-// standby fetched again are logged and counted against no window.
+// take-over reads. The row fails when the standby's try that took the hold ended without the
+// durable bound to it, on a pull request at or below the floor that the standby fetched, and on one
+// above it that the standby never fetched. The pull requests above the floor that the standby
+// fetched again are logged and counted against no window.
+//
+// The row logs how long after the holder's last renewal the standby's first fetch came, and bounds
+// it by no wall-clock window. That time is the hold's lapse (intakeHoldTTL) plus the standby's try:
+// two statements to take the hold, about ten Postgres statements and JetStream requests in turn to
+// take the durable over (attempt, takeOver, finishTakeOver), and the handling of the first message
+// up to its fetch. Unloaded it is 15.05 to 15.12 s. On a loaded CI leg the standby took the hold in
+// the second the hold lapsed and bound the durable two or more seconds later, with no take-over step
+// failed or tried again (INFRA-6469: 17.106 s, 17.158 s and 17.602 s). That the standby tries at the
+// lapse rather than at its next poll is TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase's
+// and intake_lapse_timer_test.go's.
 //
 // The negative controls are applied by go test -overlay to takeOverStart's start in
 // takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
 // past pull request 4, which then never reaches the standby.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
-	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
-	// (17 s) after the cut-off holder's last renewal, on the wall clock, which load could break.
+	// Not parallel: it waits a fixed two seconds for a redelivery at or below the floor still on its
+	// way, which the load of the package's parallel tests could stretch past, hiding that redelivery.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -82,7 +94,10 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		return fmt.Sprintf("the row is not arranged: the holder must have handled pull requests 1 to %d and hold %d unsettled, with the durable's ack floor at %d (pull request %d), its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
 			last, unsettled, sequences[acknowledged], acknowledged, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
 	})
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	tries := &standbyTries{}
+	standby := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
+		onOwnTries(intake, func() { tries.add(intake.heldDurable.hold != nil, intakeDelivers(intake)) })
+	})
 
 	cutOff := make(chan struct{})
 	holder.leases.afterNextRenewal(func() {
@@ -106,6 +121,19 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 			sequences[acknowledged], acknowledged, consumerState(publisher))
 	}
 	t.Logf("the holder is cut off: the durable's ack floor is %d, pull request %d's: %s", floor, acknowledged, consumerState(publisher))
+
+	var taking standbyTry
+	waitFor(t, func() bool {
+		var took bool
+		taking, took = tries.firstHolding()
+		return took
+	}, func() string {
+		return fmt.Sprintf("the standby never took the hold since the cut: its tries %v; %s", tries.all(), consumerState(publisher))
+	})
+	if !taking.delivering {
+		t.Fatalf("the standby's try that took the hold, %s, ended without the durable bound to it, so the take-over waits for a later try: its tries %v; %s",
+			taking, tries.all(), consumerState(publisher))
+	}
 
 	var firstFetch time.Time
 	waitFor(t, func() bool {
@@ -159,8 +187,48 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	if len(repeatsAtOrBelow) > 0 {
 		t.Errorf("the take-over delivered again pull requests %v, at or below the durable's ack floor %d", repeatsAtOrBelow, floor)
 	}
-	if bound := intakeHoldTTL + durableBindInterval; took > bound {
-		t.Errorf("the standby's first fetch came %s after the cut-off holder's last renewal; want within intakeHoldTTL plus one durableBindInterval (%s)",
-			took.Round(time.Millisecond), bound)
+}
+
+// standbyTries is each try of a standby for its durable's hold and the durable under it, in the
+// order the tries ended (heldDurable.run, onOwnTries).
+type standbyTries struct {
+	mu    sync.Mutex
+	tries []standbyTry
+}
+
+// standbyTry is one try as it ended: its number from the standby's first, whether the standby then
+// held the hold, and whether it delivered from the durable (intakeDelivers).
+type standbyTry struct {
+	number              int
+	holding, delivering bool
+}
+
+func (s standbyTry) String() string {
+	return fmt.Sprintf("try %d (holding %t, delivering %t)", s.number, s.holding, s.delivering)
+}
+
+// add notes a try that has ended. The standby's run loop calls it, from its attempted hook.
+func (s *standbyTries) add(holding, delivering bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tries = append(s.tries, standbyTry{number: len(s.tries) + 1, holding: holding, delivering: delivering})
+}
+
+// firstHolding is the first try that ended with the standby holding the hold: the try that took it.
+func (s *standbyTries) firstHolding() (standbyTry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, try := range s.tries {
+		if try.holding {
+			return try, true
+		}
 	}
+	return standbyTry{}, false
+}
+
+// all is every try noted so far, for a failure message.
+func (s *standbyTries) all() []standbyTry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]standbyTry(nil), s.tries...)
 }
