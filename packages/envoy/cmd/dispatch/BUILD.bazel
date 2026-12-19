@@ -322,9 +322,8 @@ go_test(
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
-        # document_gone_test.go's apiFunctions parses every non-test Go file of
-        # internal/dispatch/api, whatever its build constraint, and
-        # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.
+        # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
+        # internal/dispatch/api.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
