@@ -1,0 +1,814 @@
+file	block_at_main	name	module	judgment
+codes.go	1	AcceptAlreadyAccepted	posts	
+codes.go	1	AcceptFailed	posts	
+codes.go	1	AcceptForbidden	posts	
+codes.go	1	AcceptNotAsideOrSteer	posts	
+codes.go	1	AcceptNotDirect	posts	
+codes.go	1	AcceptNotRequestedByAuthor	posts	
+codes.go	1	AcceptNotRequestedByPerson	posts	
+codes.go	1	AcceptNotWrittenByPerson	posts	
+codes.go	1	AcceptStale	posts	
+codes.go	1	AcceptSuperseded	posts	
+codes.go	1	AcceptWrittenByAgent	posts	
+codes.go	1	ActorKind	identity	
+codes.go	1	ActorSessionMismatch	identity	
+codes.go	1	AdvancesInput	issues	
+codes.go	1	AdvancesRevision	issues	
+codes.go	1	AgentHistoryNoAnswer	agents	
+codes.go	1	AgentNoAnswer	agents	
+codes.go	1	AgentSecretsAccountTokenUnreadable	identity	
+codes.go	1	AgentSecretsUnavailable	identity	
+codes.go	1	AgentTokenInput	identity	
+codes.go	1	AlreadyActioned	posts	
+codes.go	1	AmbiguousIssueRef	issues	
+codes.go	1	AnchorMissing	documents	
+codes.go	1	AnchorOrphaned	documents	
+codes.go	1	AnsweredAskKept	asks	
+codes.go	1	ApprovalWaitsOnHuman	documents	POST /artifacts/{id}/approval-requests (reviews.go), a document route; its v2 condition ApprovalWaitsOnPerson is documents' (scout: asks)
+codes.go	1	ApproverMeOnly	identity	a credential request's approver (credential_requests.go only), not an ask's (scout: asks)
+codes.go	1	ArtifactAgentOwned	documents	
+codes.go	1	ArtifactDeleted	documents	
+codes.go	1	ArtifactInput	documents	
+codes.go	1	ArtifactKindMismatch	documents	
+codes.go	1	ArtifactLinked	documents	
+codes.go	1	ArtifactNameTaken	documents	
+codes.go	1	ArtifactNotFound	documents	
+codes.go	1	ArtifactNotUntouched	documents	
+codes.go	1	ArtifactPrimary	documents	
+codes.go	1	ArtifactProjectDocument	documents	
+codes.go	1	ArtifactReferenceAmbiguous	documents	
+codes.go	1	ArtifactRoleName	documents	
+codes.go	1	AskAnswerChanged	asks	
+codes.go	1	AskAnswered	asks	
+codes.go	1	AskApprovalReview	asks	
+codes.go	1	AskBlockText	asks	
+codes.go	1	AskEdited	asks	
+codes.go	1	AskIDInput	asks	
+codes.go	1	AskKindFixed	asks	
+codes.go	1	AskKindInput	asks	
+codes.go	1	AskNotDeclinable	asks	
+codes.go	1	AskNotOpen	asks	
+codes.go	1	AskResolved	asks	
+codes.go	1	AskRevisionRequired	asks	
+codes.go	1	AskStateInvalid	asks	
+codes.go	1	AssigneeNotAllowed	issues	
+codes.go	1	AuthorSessionOrProjectConflict	asks	the open-ask list's author_session/project scope (asks.go, listOpenAsks) (scout: graph)
+codes.go	1	AuthorSessionOrProjectRequired	asks	the open-ask list's author_session/project scope (asks.go, listOpenAsks) (scout: graph)
+codes.go	1	BlockIndexOwed	graph	the reference, lens and node-address reads (ReferencedBlockIndexOwed) answer it (scout: documents)
+codes.go	1	BlockedByInput	issues	
+codes.go	1	BroadcastEmpty	broadcast	dispatch-broadcast.md claims api/broadcasts.go, their handler (scout: posts)
+codes.go	1	BroadcastInput	broadcast	dispatch-broadcast.md claims api/broadcasts.go, their handler (scout: posts)
+codes.go	1	BroadcastNotFound	broadcast	dispatch-broadcast.md claims api/broadcasts.go, their handler (scout: posts)
+codes.go	1	BrokerTokenKeyMismatch	identity	
+codes.go	1	BrokerTokenNotASession	identity	
+codes.go	1	BrokerTokenNotActive	identity	
+codes.go	1	BrokerTokenProofInvalid	identity	
+codes.go	1	BrokerTokenRateLimited	identity	
+codes.go	1	BrokerUnavailable	identity	
+codes.go	1	CheckAmbiguous	checks	
+codes.go	1	CheckContended	checks	
+codes.go	1	CheckProvedByCI	checks	
+codes.go	1	ClaimContended	issues	
+codes.go	1	CommentIDInput	posts	
+codes.go	1	CommentNotFound	posts	
+codes.go	1	ComponentsInput	architecture	an issue's architecture components (issue_components.go); the component ids are the architecture tree's (scout: architecture [J issues])
+codes.go	1	DatabaseUnavailable	platform	
+codes.go	1	DecisionBlockInBody	posts	a post's body holding a decision block (comment and message writes, v2_threads.go); its v2 condition is BodyHoldsDecisionBlock, posts' too (scout: documents)
+codes.go	1	DecisionChanged	graph	the keep of a decision, PUT /issues/{key}/decisions/{block_id}/state (decisions.go, model.DecisionKeep, decisionread is graph's) (scout: documents)
+codes.go	1	DecisionsAreNodes	documents	
+codes.go	1	DeleteContended	posts	
+codes.go	1	DeliveryNotConfigured	delivery	
+codes.go	1	DeliverySettingsAccess	delivery	
+codes.go	1	DeliverySettingsInput	delivery	
+codes.go	1	DeployCommitUnknown	deploys	
+codes.go	1	DeployInput	deploys	
+codes.go	1	DeployNotNewest	deploys	
+codes.go	1	DocNewerContent	documents	
+codes.go	1	DocServiceUnavailable	documents	
+codes.go	1	DocumentLive	documents	
+codes.go	1	DocumentLoads	documents	
+codes.go	1	DocumentRetired	documents	
+codes.go	1	DocumentUnloadable	documents	
+codes.go	1	DueDateInput	issues	
+codes.go	1	DurationInput	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	EditLostToConcurrentChange	documents	
+codes.go	1	EditQueueFull	documents	
+codes.go	1	EnvoyRefilling	platform	
+codes.go	1	EnvoyUnavailable	platform	
+codes.go	1	EnvoyUnsubscribeFailed	agents	an owner's subscribers (subscribers.go): agent sessions whose Envoy interests hold an issue's or a document's topics (scout: posts, NotRemovable documents)
+codes.go	1	ExcludeIssueInput	search	
+codes.go	1	ExternalLinkTaken	issues	
+codes.go	1	ExternalProjectMismatch	issues	
+codes.go	1	FeatureOff	platform	
+codes.go	1	FileMissing	platform	file bytes the file store does not hold (artifact_files.go; FileBytesMissing), with the file store's other codes (scout: documents)
+codes.go	1	FindCrossesSpan	documents	
+codes.go	1	FollowerForbidden	asks	
+codes.go	1	FollowerInput	asks	
+codes.go	1	FollowerNotFound	asks	
+codes.go	1	ForeignChildOpen	issues	
+codes.go	1	FrameInput	agents	
+codes.go	1	GitHubAppUnconfigured	github	
+codes.go	1	GitHubUnreadable	github	
+codes.go	1	GoingAskerNamesNobody	going	
+codes.go	1	GoingInput	going	
+codes.go	1	GoingRequestNotFound	going	
+codes.go	1	HandoffForbidden	legion	
+codes.go	1	HandoffIDInput	legion	
+codes.go	1	HandoffInput	legion	
+codes.go	1	HandoffNotFound	legion	
+codes.go	1	InsertDoesNotFit	documents	
+codes.go	1	InternalError	platform	
+codes.go	1	InvalidAdvances	issues	
+codes.go	1	InvalidAnchor	documents	
+codes.go	1	InvalidAnswer	asks	
+codes.go	1	InvalidArtifact	documents	
+codes.go	1	InvalidAsk	asks	
+codes.go	1	InvalidAskBlock	asks	
+codes.go	1	InvalidAskState	asks	
+codes.go	1	InvalidAskThread	asks	
+codes.go	1	InvalidAuthor	search	the search author filter (search_request.go; SearchAuthorInvalid) (scout: identity)
+codes.go	1	InvalidBody	platform	
+codes.go	1	InvalidCheckBranches	checks	
+codes.go	1	InvalidCICheck	checks	
+codes.go	1	InvalidClosedBefore	issues	
+codes.go	1	InvalidClosedSince	issues	
+codes.go	1	InvalidClosedWindow	issues	
+codes.go	1	InvalidComment	posts	
+codes.go	1	InvalidDecision	identity	the secrets broker's INVALID_DECISION on a credential request's decision (credential_requests.go, v2_credentials.go; codes.go's broker block names it), not a document decision (scout: documents)
+codes.go	1	InvalidIssue	issues	
+codes.go	1	InvalidIssueRef	issues	
+codes.go	1	InvalidJSON	platform	
+codes.go	1	InterruptInput	agents	
+codes.go	1	InvalidKeep	graph	the keep of a decision, PUT /issues/{key}/decisions/{block_id}/state (decisions.go, model.DecisionKeep, decisionread is graph's) (scout: documents)
+codes.go	1	InvalidKeywordsOnly	search	
+codes.go	1	InvalidKind	platform	
+codes.go	1	InvalidLimit	platform	
+codes.go	1	InvalidMarkdown	documents	
+codes.go	1	InvalidMessage	posts	
+codes.go	1	InvalidNumberProject	search	
+codes.go	1	InvalidOffset	platform	
+codes.go	1	InvalidOp	documents	
+codes.go	1	InvalidPrecondition	documents	
+codes.go	1	InvalidPriority	issues	an issue's own priority value on issue create and list (issue_create.go, issue_queries.go); its v2 condition PriorityInvalid is an issue write's (scout: priorities)
+codes.go	1	InvalidProject	projects	
+codes.go	1	InvalidQuery	platform	
+codes.go	1	InvalidReference	graph	
+codes.go	1	InvalidRepository	github	
+codes.go	1	InvalidResolution	asks	
+codes.go	1	InvalidReview	documents	
+codes.go	1	InvalidRoleHolder	legion	
+codes.go	1	InvalidRouteStatus	issues	
+codes.go	1	InvalidSessionID	agents	
+codes.go	1	InvalidSince	platform	
+codes.go	1	InvalidState	platform	
+codes.go	1	InvalidStatus	issues	
+codes.go	1	InvalidSuggestion	posts	
+codes.go	1	InvalidUpdatedSince	platform	serves several modules: the issue list (issue_queries.go) and search (search_request.go) (scout: search)
+codes.go	1	InvalidURL	issues	an issue's external link URL (issue_refs.go, PATCH /issues/{key}) and no other route (scout: platform)
+codes.go	1	InvalidUTF8	platform	
+codes.go	1	InvalidVersion	documents	
+codes.go	1	IssueChanged	issues	
+codes.go	1	IssueClaimed	issues	
+codes.go	1	IssueClosed	issues	
+codes.go	1	IssueNotFound	issues	
+codes.go	1	IssueCreateScopeRequired	issues	
+codes.go	1	JSONContentType	platform	
+codes.go	1	LabelsInput	issues	
+codes.go	1	LegionNotConfigured	legion	
+codes.go	1	LegionSettingInput	legion	
+codes.go	1	MentionInput	posts	
+codes.go	1	MessageIDInput	posts	
+codes.go	1	MessageInput	posts	
+codes.go	1	MessageNotFound	posts	
+codes.go	1	MessageTargetChanged	posts	
+codes.go	1	NearCopyCheckIDInput	issues	
+codes.go	1	NearCopyCheckNotFound	issues	
+codes.go	1	NeedsInput	issues	
+codes.go	1	NegativeControlRequired	checks	
+codes.go	1	NotAnIssueMessage	posts	
+codes.go	1	NotAnswerer	asks	
+codes.go	1	NotAuthor	platform	serves several modules: a correction of a comment or a message (posts) and an ask's reword, resolve or retraction (asks) (scout: posts)
+codes.go	1	NotDocument	documents	
+codes.go	1	NotFound	platform	
+codes.go	1	NotPlanDocument	documents	
+codes.go	1	NotRemovable	agents	an owner's subscribers (subscribers.go): agent sessions whose Envoy interests hold an issue's or a document's topics (scout: posts, NotRemovable documents)
+codes.go	1	NotSpecDocument	documents	
+codes.go	1	NoVerificationDocument	documents	
+codes.go	1	NoVersion	documents	
+codes.go	1	NULCharacter	platform	
+codes.go	1	OAuthScopeRequired	identity	
+codes.go	1	OIDCIssuerUnavailable	identity	
+codes.go	1	OIDCTokenInvalid	identity	
+codes.go	1	OwnerInvalid	platform	serves several modules: the owner query of anchors, asks, comments, events and logs ('exactly one issue or artifact') (scout: projects)
+codes.go	1	ParentContended	issues	
+codes.go	1	ParentStatusConflict	issues	
+codes.go	1	StatusChangeInput	issues	
+codes.go	1	StatusWriteInput	issues	
+codes.go	1	BrowserSignInRequired	identity	
+codes.go	1	PauseArmed	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	PauseNotArmed	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	PausePointInput	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	PlanApprovedByReview	documents	
+codes.go	1	PossibleDuplicate	issues	
+codes.go	1	PostDeleted	posts	
+codes.go	1	PreconditionFailed	platform	serves several modules: a document write's precondition (documents) and a comment body's If-Match (posts) (scout: documents)
+codes.go	1	WriteIDTaken	issues	
+codes.go	1	PriorityChanged	priorities	
+codes.go	1	PriorityExists	priorities	
+codes.go	1	PriorityInput	priorities	
+codes.go	1	PriorityNotFound	priorities	
+codes.go	1	ProjectExists	projects	
+codes.go	1	ProjectNotFound	projects	
+codes.go	1	ProjectScope	projects	
+codes.go	1	ProjectScopeDeployment	projects	
+codes.go	1	QueuedOnBus	posts	
+codes.go	1	RankContended	issues	
+codes.go	1	RankInput	issues	
+codes.go	1	ReasonRequired	documents	a document review's request for changes with no reason (reviews.go); its v2 condition ReasonMissing is documents' (scout: asks)
+codes.go	1	ReferencesTimeout	graph	
+codes.go	1	ReplaceFields	documents	
+codes.go	1	ReplyForbidden	posts	
+codes.go	1	RequestBodyUnreadable	platform	
+codes.go	1	RequestTooLarge	platform	
+codes.go	1	RestoreNotAvailable	documents	
+codes.go	1	ResultCommitUnknown	checks	
+codes.go	1	ResultContradicts	checks	
+codes.go	1	ResultIDInput	checks	
+codes.go	1	ResultInput	checks	
+codes.go	1	ResultNotFound	checks	
+codes.go	1	ResultRetracted	checks	
+codes.go	1	ResultsOnlyToken	identity	
+codes.go	1	RetractionForbidden	checks	
+codes.go	1	RetractionInput	checks	
+codes.go	1	ReviewVersionMoved	documents	
+codes.go	1	RoleHolderForbidden	legion	
+codes.go	1	RoleHolderNotProven	legion	
+codes.go	1	RouteChanged	posts	
+codes.go	1	RouteInvalid	issues	
+codes.go	1	RunIDInput	deploys	
+codes.go	1	SearchCoverageFoldBehind	search	
+codes.go	1	SearchCoverageNotFilled	search	
+codes.go	1	SearchCoverageTimeout	search	
+codes.go	1	SearchBusy	search	
+codes.go	1	SearchItemsNotFilled	search	
+codes.go	1	SearchTimeout	search	
+codes.go	1	SessionGroupIDInput	delivery	the Delivery page's session groups, stored by package delivery (delivery/groups.go) (scout: agents)
+codes.go	1	SessionGroupInput	delivery	the Delivery page's session groups, stored by package delivery (delivery/groups.go) (scout: agents)
+codes.go	1	SessionGroupNameIsSessionTitle	delivery	the Delivery page's session groups, stored by package delivery (delivery/groups.go) (scout: agents)
+codes.go	1	SessionGroupNameTaken	delivery	the Delivery page's session groups, stored by package delivery (delivery/groups.go) (scout: agents)
+codes.go	1	SessionIDInput	agents	
+codes.go	1	SessionInGroup	delivery	the Delivery page's session groups, stored by package delivery (delivery/groups.go) (scout: agents)
+codes.go	1	SessionRequired	posts	a direct conversation read with no session named (messages.go; DirectThreadWithoutSession), not a credential rule (scout: identity)
+codes.go	1	SessionScope	identity	
+codes.go	1	ShuttingDown	platform	
+codes.go	1	SlowWriteCutOff	platform	
+codes.go	1	SnoozeInput	asks	an ask's snooze (ask_snooze.go, the ask mark of /me/marks) (scout: issues)
+codes.go	1	SourceAccess	architecture	
+codes.go	1	SourceInput	architecture	
+codes.go	1	SourceNotFound	architecture	
+codes.go	1	SpecForm	documents	
+codes.go	1	StateStale	platform	serves several modules: /me/state and the marks of /me/marks, whose kinds are issue, agent, document, thread, message and ask (scout: platform)
+codes.go	1	StreamUnavailable	agents	
+codes.go	1	SubscriberNotFound	agents	an owner's subscribers (subscribers.go): agent sessions whose Envoy interests hold an issue's or a document's topics (scout: posts, NotRemovable documents)
+codes.go	1	SummaryInput	documents	
+codes.go	1	TableWidth	documents	
+codes.go	1	TargetAmbiguous	documents	
+codes.go	1	TargetNotFound	documents	
+codes.go	1	TargetSpansBlocks	documents	
+codes.go	1	TestHookFailed	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	TestHooksOff	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	NothingToAge	github	the GitHub test hook (github_test_hooks.go) alone answers it (scout: platform)
+codes.go	1	ThreadForbidden	posts	
+codes.go	1	ThreadIDInput	posts	
+codes.go	1	TokenIDInput	identity	
+codes.go	1	TokenRevoked	identity	
+codes.go	1	TokenScopesInput	identity	
+codes.go	1	TurnRequiresAsk	posts	
+codes.go	1	Unauthorized	identity	
+codes.go	1	UnknownCheck	checks	
+codes.go	1	VersionNotFound	documents	
+codes.go	1	WaitInput	documents	the document service's test hooks (document_test_hooks.go) alone answer them (scout: platform, delivery, agents)
+codes.go	1	WebBuildRequired	platform	
+codes.go	2	SearchRecordNotFound	search	
+codes.go	2	SearchRecordNotYours	search	
+codes.go	2	OpenedHitNotAtRank	search	
+codes.go	2	SearchRecordsWindowOver24Hours	search	
+codes.go	2	AuthorNamesNobody	graph	
+codes.go	2	InvalidAttributeValue	graph	
+codes.go	2	InvalidPointer	graph	
+codes.go	2	PointerAlreadyAsserted	graph	
+codes.go	2	SupertagNotHeld	graph	
+codes.go	2	VisibilityNotAdmitted	graph	
+codes.go	2	VisibilityWiderThanParent	graph	
+codes.go	3	KeyReused	platform	
+codes.go	3	KeyInFlight	platform	
+codes.go	3	KeyCommitted	platform	
+codes.go	3	KeyInvalid	platform	
+codes.go	3	IDAmbiguous	platform	
+codes.go	3	SignInRequired	identity	
+codes.go	3	LoginChanged	identity	
+codes.go	3	ReadOnlyToken	identity	
+codes.go	3	ApproveOnlyToken	identity	
+codes.go	3	AsOfTokenNotServed	identity	
+codes.go	3	AsOfNotServed	platform	
+codes.go	3	CheckStatesUnsettled	legion	a refusal of the test handoff (recordHandoff), legion's route; no route declares it (scout: checks)
+codes.go	3	StepInput	legion	
+codes.go	3	StepWriter	legion	
+codes.go	3	StepOtherIssue	legion	
+codes.go	3	PlanInput	legion	
+codes.go	3	PlanOtherIssue	legion	
+codes.go	3	AnswerNotKept	platform	
+codes.go	4	NoIdentity	identity	
+codes.go	4	SigninUnavailable	identity	
+codes.go	4	IdentityError	identity	
+codes.go	5	OriginRefused	platform	
+codes.go	5	HostMismatch	platform	
+codes.go	5	ForwardedForInvalid	platform	
+codes.go	6	RewriteNoModel	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	DefineNoModel	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	DefinitionInput	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	DefinitionNotFound	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	DefinitionAnswerLate	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	ReaderWordsForbidden	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	6	TestModelRefused	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+codes.go	7	CapExceeded	platform	
+codes.go	7	CapExceededTooLarge	platform	
+codes.go	7	FileStoreUnavailable	platform	
+codes.go	7	FileStoreUnconfigured	platform	
+codes.go	7	DocSchema	documents	
+codes.go	7	DocSchemaInternal	documents	
+codes.go	7	ParentInput	issues	
+codes.go	7	ParentCycle	issues	
+codes.go	7	ParentTooDeep	issues	
+codes.go	7	DependencyCycle	issues	
+codes.go	7	BlockNotFound	documents	
+codes.go	7	SessionGroupNotFound	delivery	a session group: package delivery's (scout: agents)
+codes.go	7	DeployRunNotFound	deploys	
+codes.go	7	AskClosed	asks	
+codes.go	8	QueryKeyUnknown	platform	
+codes.go	8	StateInvalid	platform	
+codes.go	9	MapTooLarge	issues	
+codes.go	9	StepNotFound	legion	
+codes.go	9	ServiceCallerRequired	checks	GET /covered-repositories (covered_repositories.go): the repositories whose CI evidence the intake keeps, read by the CI reconcile (cireconcile, checks') (scout: github/projects)
+codes.go	10	NoRoute	platform	
+codes.go	10	PositionInvalid	platform	
+codes.go	10	PreconditionRequired	platform	a write's If-Match naming no ETag, written as a header rule; PUT /comments/{id}/body is its one route today (scout: platform [J posts])
+codes.go	10	ProjectRepositoryReaderRequired	projects	
+codes.go	10	AskNotFound	asks	
+codes.go	10	AgentTokenNotFound	identity	
+codes.go	10	DeliveryNotFound	posts	
+codes.go	10	CredentialRequestNotFound	identity	
+codes.go	10	CredentialGrantNotFound	identity	
+codes.go	10	MachineLoginNotFound	identity	
+codes.go	10	SigninNotFound	identity	
+codes.go	10	ThreadNotFound	posts	
+codes.go	10	SourceMapNotFound	platform	
+codes.go	10	SourceMapsBusy	platform	
+codes.go	11	AgentSecretsRefusalUndeclared	identity	
+codes.go	11	ApproverAccountInput	identity	
+codes.go	11	ApproverIsGroup	identity	
+codes.go	11	ApproverReplaced	identity	
+codes.go	11	ApproverRequired	identity	
+codes.go	11	CodeMismatch	identity	
+codes.go	11	CodeRequired	identity	
+codes.go	11	CredentialIDInput	identity	
+codes.go	11	DecideOnBrokerPage	identity	
+codes.go	11	DispatchSigninOff	identity	
+codes.go	11	GrantIDInput	identity	
+codes.go	11	GrantMoving	identity	
+codes.go	11	InvalidDismissal	identity	
+codes.go	11	InvalidLookup	identity	
+codes.go	11	InvalidRevoke	identity	
+codes.go	11	JudgeDecides	identity	
+codes.go	11	KeyBindsReadToken	identity	
+codes.go	11	KeyHoldsLiveCredential	identity	
+codes.go	11	MemberKindUncheckable	identity	
+codes.go	11	NoSuchCode	identity	
+codes.go	11	NotApprover	identity	
+codes.go	11	PersonRequired	identity	
+codes.go	11	ProjectAccessUnavailable	identity	
+codes.go	11	RecordIDInput	identity	
+codes.go	11	RecordPending	identity	
+codes.go	11	RecordTerminal	identity	
+codes.go	11	RequestEnded	identity	
+codes.go	11	ScopeNotAsked	identity	
+codes.go	11	ScopeNotConsentable	identity	
+codes.go	11	ScopesOnDenial	identity	
+codes.go	11	ScopesRequired	identity	
+codes.go	11	ServiceLogsInWithToken	identity	
+codes.go	11	SigninIDInput	identity	
+codes.go	11	StateInput	identity	
+codes.go	11	AccountLacksPower	identity	
+codes.go	11	AccountNotListed	identity	
+codes.go	11	AccountTokenExpired	identity	
+codes.go	11	AccountTokenInvalid	identity	
+codes.go	11	AccountTokenTooLongLived	identity	
+codes.go	11	AccountTokensOff	identity	
+codes.go	11	IssuerUnavailable	identity	
+codes.go	11	RateLimited	identity	
+codes.go	12	APIV1Ended	platform	
+codes.go	12	ArtifactTextNotFound	documents	
+codes.go	12	InvalidAsOf	platform	
+codes.go	12	AsOfSearchNotFilled	search	
+codes.go	12	ResultsScopeRequired	checks	
+codes.go	12	CommitNotTheRuns	checks	
+codes.go	12	RepositoryNotTheProjects	checks	
+codes.go	12	CheckRunNotTheRuns	checks	
+codes.go	12	CheckRunNotShown	checks	
+codes.go	12	SpecFilesRefused	checks	
+codes.go	12	CheckNotInFiles	checks	
+codes.go	12	CheckNotThisJobs	checks	
+codes.go	12	WorkflowNotShown	checks	
+codes.go	12	CheckRunUnreadable	checks	
+codes.go	12	FilesUnreadable	checks	
+codes.go	12	WorkflowUnreadable	checks	
+codes.go	12	RunNotThePairs	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	CallNotMains	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	CallerShapeRefused	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	ArtifactMissing	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	ArtifactNotTheRuns	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	ArtifactExpired	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	ArtifactNotItsDigest	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	ArtifactShapeRefused	checks	only package delivery's CI-results read (delivery/ci_results.go) uses them, but each is the refusal it records on a spec check run read (specresults.RefuseRead), kin of the results route's codes above them
+codes.go	12	AskThread	posts	
+codes.go	12	ThreadRootless	posts	
+codes.go	12	AskHoldsState	graph	
+codes.go	12	ConstraintInput	graph	
+codes.go	12	FindingInput	graph	
+codes.go	12	LensInput	graph	
+codes.go	12	LensKindRequired	graph	
+codes.go	12	NodeGone	graph	
+codes.go	12	NodeNotProposed	graph	
+codes.go	12	NodeStateNotWritable	graph	
+codes.go	12	PointerInput	graph	
+codes.go	12	RiskInput	graph	
+codes.go	12	SettleNotPermitted	graph	
+codes.go	12	StateNotPermitted	graph	
+codes.go	12	AnswerNotFound	asks	
+codes.go	12	AnswerNotCurrent	asks	
+conditions.go	1	IssueMissing	issues	
+conditions.go	1	ProjectMissing	projects	
+conditions.go	1	DocumentMissing	documents	
+conditions.go	1	AskMissing	asks	
+conditions.go	1	CommentMissing	posts	
+conditions.go	1	MessageMissing	posts	
+conditions.go	1	HandoffMissing	legion	
+conditions.go	1	BroadcastMissing	broadcast	a broadcast, whose handler dispatch-broadcast.md claims (scout: posts)
+conditions.go	1	PriorityMissing	priorities	
+conditions.go	1	ResultMissing	checks	
+conditions.go	1	AgentTokenMissing	identity	
+conditions.go	1	SessionGroupMissing	delivery	a session group: package delivery's (scout: agents)
+conditions.go	1	NearCopyCheckMissing	issues	
+conditions.go	1	GoingRequestMissing	going	
+conditions.go	1	BlockMissing	documents	
+conditions.go	1	VersionMissing	documents	
+conditions.go	1	DeliveryMissing	posts	
+conditions.go	1	CredentialRequestMissing	identity	
+conditions.go	1	CredentialGrantMissing	identity	
+conditions.go	1	MachineLoginMissing	identity	
+conditions.go	1	SigninMissing	identity	
+conditions.go	1	ThreadMissing	posts	
+conditions.go	1	StepMissing	legion	
+conditions.go	1	ArchitectureSourceMissing	architecture	
+conditions.go	1	DeployRunMissing	deploys	
+conditions.go	1	SearchRecordMissing	search	
+conditions.go	1	SourceMapMissing	platform	
+conditions.go	2	RunIDMalformed	deploys	
+conditions.go	2	SessionIDMalformed	agents	
+conditions.go	2	SessionIDBlank	agents	
+conditions.go	2	InterruptSessionNotUUID	agents	
+conditions.go	2	InterruptTurnInvalid	agents	
+conditions.go	2	InterruptUnanswered	agents	
+conditions.go	2	InterruptUnavailable	agents	
+conditions.go	3	IfMatchMissing	platform	a header rule, as PreconditionRequired is (scout: platform [J posts])
+conditions.go	4	HistorySessionNotUUID	agents	
+conditions.go	4	HistoryCursorInvalid	agents	
+conditions.go	4	HistoryUnanswered	agents	
+conditions.go	4	HistoryUnavailable	agents	
+conditions.go	5	DocumentOfIssue	documents	
+conditions.go	5	DocumentOfConversation	documents	
+conditions.go	5	DeletedNotDocument	documents	
+conditions.go	5	SpecRenamed	documents	
+conditions.go	5	RenamedNotDocument	documents	
+conditions.go	5	NotTheSpec	documents	
+conditions.go	5	NotThePlan	documents	
+conditions.go	5	CommentInAskThread	posts	
+conditions.go	5	ThreadWithoutRoot	posts	
+conditions.go	6	MapWalkTooLarge	issues	
+conditions.go	6	OwnerIssueClosed	issues	
+conditions.go	6	PostWithdrawn	posts	
+conditions.go	6	DocumentDeleted	documents	
+conditions.go	6	ArtifactTouched	documents	
+conditions.go	6	ProjectDocumentRemoved	documents	
+conditions.go	6	RestoreWithheld	documents	
+conditions.go	6	NoSettledVersion	documents	
+conditions.go	6	VerificationDocumentMissing	documents	
+conditions.go	6	ApprovalOfPlan	documents	
+conditions.go	6	ApprovalWaitsOnPerson	documents	
+conditions.go	6	SpecFormBroken	documents	
+conditions.go	6	DocumentOpenInRoom	documents	
+conditions.go	6	DocumentHistoryLoads	documents	
+conditions.go	6	ReviewedVersionMoved	documents	
+conditions.go	6	SessionNotSubscribed	agents	an owner's subscribers (subscribers.go), as SubscriberNotFound (scout: posts)
+conditions.go	6	TopicNotRemovable	agents	an owner's subscribers (subscribers.go), as SubscriberNotFound (scout: posts)
+conditions.go	6	UnsubscribeOfAnotherSession	agents	an owner's subscribers (subscribers.go), as SubscriberNotFound (scout: posts)
+conditions.go	7	ValuePastBound	platform	
+conditions.go	7	DeliveryRankBodyInvalid	issues	
+conditions.go	7	BodyHoldsDecisionBlock	posts	
+conditions.go	7	CommentInvalid	posts	
+conditions.go	7	MentionInvalid	posts	
+conditions.go	7	AskIDShort	posts	
+conditions.go	7	AnchorInvalid	documents	
+conditions.go	7	TurnWithoutAsk	posts	
+conditions.go	7	AskKindRefused	asks	
+conditions.go	7	AskInvalid	asks	
+conditions.go	7	UploadInvalid	documents	
+conditions.go	7	UploadInputRefused	documents	
+conditions.go	7	UploadKindMismatch	documents	
+conditions.go	7	RoleDocumentName	documents	
+conditions.go	7	ArtifactNameInvalid	documents	
+conditions.go	7	ArtifactNameHeld	documents	
+conditions.go	7	SummaryBlank	documents	
+conditions.go	7	ReviewInvalid	documents	
+conditions.go	7	ReasonMissing	documents	
+conditions.go	7	VersionSummaryBlank	documents	
+conditions.go	7	EditOpInvalid	documents	
+conditions.go	7	ReplaceFieldsInvalid	documents	
+conditions.go	7	PreconditionMalformed	documents	
+conditions.go	7	SuggestionActionInvalid	posts	
+conditions.go	7	MessageInvalid	posts	
+conditions.go	7	MessageInputRefused	posts	
+conditions.go	7	BroadcastInputInvalid	broadcast	a broadcast's body, whose handler dispatch-broadcast.md claims (scout: posts)
+conditions.go	7	HandoffInputInvalid	legion	
+conditions.go	7	AgentTokenNameBlank	identity	
+conditions.go	7	TokenScopesInvalid	identity	
+conditions.go	7	MarkKindUnknown	platform	serves several modules: the marks of /me/marks, whose kinds are issue, agent, document, thread, message and ask (scout: posts)
+conditions.go	7	MarkStateInvalid	platform	serves several modules: the marks of /me/marks, whose kinds are issue, agent, document, thread, message and ask (scout: posts)
+conditions.go	7	SnoozeInvalid	asks	an ask mark's snoozed_until, as SnoozeInput (scout: posts [J asks])
+conditions.go	7	RoleHoldersInvalid	legion	
+conditions.go	8	ActingSessionMismatch	identity	
+conditions.go	8	ReplyNotTheRecipient	posts	
+conditions.go	8	AcceptNotTheRecipient	posts	
+conditions.go	8	HandoffFromCookie	legion	
+conditions.go	8	RoleHolderNotTheDaemon	legion	
+conditions.go	8	ControllerClearNotTheDaemonOrAPerson	legion	
+conditions.go	8	RoleHolderSessionUnproven	legion	
+conditions.go	8	IssueCreateWithoutScope	issues	
+conditions.go	8	AgentArtifactListWithoutPersonScope	agents	GET /agents/{session_id}/artifacts, an agent conversation's file list, an agents route (scout: documents)
+conditions.go	8	PriorityZeroWithoutP0Scope	issues	
+conditions.go	8	DeployInputInvalid	deploys	
+conditions.go	8	DeployCommitAbsent	deploys	
+conditions.go	8	DeployOlderThanCurrent	deploys	
+conditions.go	8	DirectThreadWithoutSession	posts	
+conditions.go	8	DirectThreadOfAnotherSession	posts	
+conditions.go	9	AcceptOfIndirectMessage	posts	
+conditions.go	9	AcceptOfMessageNoPersonWrote	posts	
+conditions.go	9	AcceptOfAgentWrittenMessage	posts	
+conditions.go	9	AcceptOfOtherMode	posts	
+conditions.go	9	AcceptOfOlderAttempt	posts	
+conditions.go	9	AcceptAfterAccept	posts	
+conditions.go	9	AcceptOfAttemptNoPersonAsked	posts	
+conditions.go	9	AcceptOfAttemptAnotherAsked	posts	
+conditions.go	9	AcceptOfFailedAttempt	posts	
+conditions.go	9	AcceptOfStaleAttempt	posts	
+conditions.go	10	DocumentPreconditionUnmet	documents	
+conditions.go	10	EditLost	documents	
+conditions.go	10	QuoteAmbiguous	documents	
+conditions.go	10	RouteMoved	posts	
+conditions.go	10	MessageTargetMoved	posts	
+conditions.go	10	DeleteRacedSend	posts	
+conditions.go	10	SuggestionDecided	posts	
+conditions.go	10	MarkStateMoved	platform	serves several modules: the marks of /me/marks, as StateStale (scout: posts)
+conditions.go	10	CommentBodyMoved	posts	
+conditions.go	11	CorrectionOfDirectMessage	posts	
+conditions.go	11	BroadcastReachesNobody	broadcast	a broadcast, whose handler dispatch-broadcast.md claims (scout: posts)
+conditions.go	11	ReferenceNodeMissing	graph	
+conditions.go	11	ReferencedBlockIndexOwed	graph	
+conditions.go	11	RefPrefixAmbiguous	platform	an id written short (id_prefix.go), answered IDAmbiguous, platform's, on any item's id (scout: graph)
+conditions.go	11	QuestionSourceWithoutDocument	asks	GET /api/v2/asks, the ask list's source (scout: graph)
+conditions.go	11	CheckMissing	checks	
+conditions.go	11	CheckRefAmbiguous	checks	
+conditions.go	11	IssueRefAmbiguous	issues	
+conditions.go	11	ResultCommitUnheld	checks	
+conditions.go	11	GitHubReadFailed	github	
+conditions.go	11	SessionNotFollowing	asks	
+conditions.go	11	TargetMissing	documents	
+conditions.go	11	AskBlockMissing	asks	
+conditions.go	11	AnchorMarkMissing	documents	
+conditions.go	11	AnchorDocumentMissing	documents	
+conditions.go	11	SuggestionMarkGone	posts	
+conditions.go	12	MarkdownRefused	documents	
+conditions.go	12	AskBlockRefused	asks	
+conditions.go	12	CICheckRuleBroken	checks	
+conditions.go	12	CheckBranchesInvalid	checks	
+conditions.go	12	DocumentPastSizeBound	documents	
+conditions.go	12	AskBlockUnrepresentable	asks	
+conditions.go	12	AcceptRefused	posts	a suggestion's accept, PUT /comments/{id}/state, as the other Suggestion* conditions (scout: documents)
+conditions.go	12	QuoteSpansBlocks	documents	
+conditions.go	12	TableRowsTooWide	documents	
+conditions.go	12	FindCrossesMarkedSpan	documents	
+conditions.go	12	InsertParentCannotHold	documents	
+conditions.go	12	EditPreconditionMalformed	documents	
+conditions.go	12	ConditionalEditsQueued	documents	
+conditions.go	13	AdvancesInvalid	issues	an issue's `advances` field and filter (issue_advances.go, v2_issues.go), as the codes AdvancesInput, AdvancesRevision and InvalidAdvances (scout: priorities [J issues])
+conditions.go	13	AdvancesRevisionMoved	issues	an issue's `advances` field and filter (issue_advances.go, v2_issues.go), as the codes AdvancesInput, AdvancesRevision and InvalidAdvances (scout: priorities [J issues])
+conditions.go	13	AssigneeNotSignedIn	issues	
+conditions.go	13	BlockedByInvalid	issues	
+conditions.go	13	NeedsInvalid	issues	
+conditions.go	13	ComponentsInvalid	architecture	as ComponentsInput (scout: issues)
+conditions.go	13	DueDateInvalid	issues	
+conditions.go	13	IssueInputInvalid	issues	
+conditions.go	13	PriorityInvalid	issues	an issue's own priority value, as InvalidPriority
+conditions.go	13	LabelsInvalid	issues	
+conditions.go	13	ParentInvalid	issues	
+conditions.go	13	ParentChainTooDeep	issues	
+conditions.go	13	IssueRefInvalid	issues	
+conditions.go	13	ExternalOfAnotherProject	issues	
+conditions.go	13	TitleNearCopy	issues	
+conditions.go	13	IssueProjectOutOfReach	issues	
+conditions.go	13	GoingProjectOutOfReach	going	
+conditions.go	13	ExternalLinkHeld	issues	
+conditions.go	13	IssueStatusInvalid	issues	
+conditions.go	13	ExternalURLInvalid	issues	
+conditions.go	13	IssueSequenceMoved	issues	
+conditions.go	13	ParentLockContended	issues	
+conditions.go	13	ParentStatusRuleBroken	issues	
+conditions.go	13	StatusChangeOptionsInvalid	issues	
+conditions.go	13	StatusWriteInputInvalid	issues	
+conditions.go	13	WriteIDCarried	issues	
+conditions.go	13	RankInvalid	issues	
+conditions.go	13	RankPlacementContended	issues	
+conditions.go	13	IssueRouteInvalid	issues	
+conditions.go	13	AdvancesFilterInvalid	issues	an issue's `advances` field and filter (issue_advances.go, v2_issues.go), as the codes AdvancesInput, AdvancesRevision and InvalidAdvances (scout: priorities [J issues])
+conditions.go	13	ClosedWindowInverted	issues	
+conditions.go	13	ClaimHolderMoved	issues	
+conditions.go	13	IssueHeldByAnother	issues	
+conditions.go	13	ForceWithoutPersonScope	issues	
+conditions.go	13	DecisionTextMoved	graph	the keep of a decision, as DecisionChanged and InvalidKeep (scout: graph/documents)
+conditions.go	13	KeepWithoutDigest	graph	the keep of a decision, as DecisionChanged and InvalidKeep (scout: graph/documents)
+conditions.go	13	ReferencesBudgetSpent	graph	
+conditions.go	14	ResultInputInvalid	checks	
+conditions.go	14	ResultCountsContradict	checks	
+conditions.go	14	ResultOfCICheck	checks	
+conditions.go	14	ResultPassWithoutNegativeControl	checks	
+conditions.go	14	CheckReworded	checks	
+conditions.go	14	ResultRetractedBefore	checks	
+conditions.go	14	RetractionByOther	checks	
+conditions.go	14	RetractionReasonBlank	checks	
+conditions.go	14	StepInputInvalid	legion	
+conditions.go	14	StepOfAnotherIssue	legion	
+conditions.go	14	StepWriterNotTheDaemon	legion	
+conditions.go	14	PlanInputInvalid	legion	
+conditions.go	14	PlanOfAnotherIssue	legion	
+conditions.go	15	AskNotOpenToEdit	asks	
+conditions.go	15	AskKindChange	asks	
+conditions.go	15	AskAnsweredBefore	asks	
+conditions.go	15	AnsweredFirstByAnother	asks	
+conditions.go	15	AskResolvedBefore	asks	
+conditions.go	15	AnswerMoved	asks	
+conditions.go	15	ApprovalAnsweredBefore	asks	
+conditions.go	15	QuestionEditedSinceRead	asks	
+conditions.go	15	ApprovalDeclined	asks	
+conditions.go	15	RevisionMissing	asks	
+conditions.go	15	AnswerInvalid	asks	
+conditions.go	15	ResolutionInvalid	asks	
+conditions.go	15	NotTheAnswerer	asks	
+conditions.go	15	FollowerSessionBlank	asks	
+conditions.go	15	FollowOfAnotherSession	asks	
+conditions.go	16	SearchAuthorInvalid	search	
+conditions.go	16	NumberProjectMalformed	search	
+conditions.go	16	SearchCoverageTimedOut	search	
+conditions.go	16	SearchCoverageCountsUnfilled	search	
+conditions.go	16	SearchCoverageCountsBehind	search	
+conditions.go	16	SearchCoverageOutOfReach	search	
+conditions.go	16	SearchAtCapacity	search	
+conditions.go	16	SearchItemsUnfilled	search	
+conditions.go	16	SearchTimedOut	search	
+conditions.go	16	CredentialNamesNobody	going	
+conditions.go	16	GoingWordsBlank	going	
+conditions.go	16	BodyProjectMalformed	going	
+conditions.go	16	ExcludeIssueInvalid	search	
+conditions.go	16	OpenedHitNotAtItsRank	search	
+conditions.go	16	SearchRecordsWindowOverADay	search	
+conditions.go	17	SessionGroupInvalid	delivery	a session group: package delivery's (scout: agents)
+conditions.go	17	SessionAlreadyGrouped	delivery	a session group: package delivery's (scout: agents)
+conditions.go	17	SessionGroupNameHeld	delivery	a session group: package delivery's (scout: agents)
+conditions.go	17	SessionGroupNameTitled	delivery	a session group: package delivery's (scout: agents)
+conditions.go	17	ProjectInputInvalid	projects	
+conditions.go	17	ProjectKeyHeld	projects	
+conditions.go	17	ProjectHasNoSource	architecture	
+conditions.go	17	SourceInputInvalid	architecture	
+conditions.go	17	SourceUnreadable	architecture	
+conditions.go	17	PriorityInputInvalid	priorities	
+conditions.go	17	PriorityIDHeld	priorities	
+conditions.go	17	PriorityWrittenSinceRead	priorities	
+conditions.go	18	RepositoryPathInvalid	github	
+conditions.go	18	GitHubAppKeyMissing	github	
+conditions.go	18	ForwardMergeQueryInvalid	delivery	
+conditions.go	18	CIVerificationQueryInvalid	checks	
+conditions.go	18	CIVerificationNotFound	checks	
+conditions.go	18	BrokerUnreachable	identity	
+conditions.go	18	ServiceAccountTokenUnreadable	identity	
+conditions.go	18	BrokerRefusalUndeclared	identity	
+conditions.go	19	BrowserPrincipalMissing	identity	a credential that names no verified browser principal, answered BrowserSignInRequired (identity's), on the linked GitHub account's routes (scout: github [J identity])
+conditions.go	20	BrokerAccountLacksPower	identity	
+conditions.go	20	BrokerAccountNotListed	identity	
+conditions.go	20	BrokerAccountTokenExpired	identity	
+conditions.go	20	BrokerAccountTokenInvalid	identity	
+conditions.go	20	BrokerAccountTokenTooLongLived	identity	
+conditions.go	20	BrokerAccountTokensOff	identity	
+conditions.go	20	BrokerApproverAccountInput	identity	
+conditions.go	20	BrokerApproverIsGroup	identity	
+conditions.go	20	BrokerApproverReplaced	identity	
+conditions.go	20	BrokerApproverRequired	identity	
+conditions.go	20	BrokerBrowserSignInRequired	identity	
+conditions.go	20	BrokerCodeMismatch	identity	
+conditions.go	20	BrokerCodeRequired	identity	
+conditions.go	20	BrokerCredentialIDInput	identity	
+conditions.go	20	BrokerDecideOnBrokerPage	identity	
+conditions.go	20	BrokerDispatchSigninOff	identity	
+conditions.go	20	BrokerGrantIDInput	identity	
+conditions.go	20	BrokerGrantMoving	identity	
+conditions.go	20	BrokerInternal	identity	
+conditions.go	20	BrokerInvalidDecision	identity	
+conditions.go	20	BrokerInvalidDismissal	identity	
+conditions.go	20	BrokerInvalidLookup	identity	
+conditions.go	20	BrokerInvalidRevoke	identity	
+conditions.go	20	BrokerIssuerUnavailable	identity	
+conditions.go	20	BrokerJudgeDecides	identity	
+conditions.go	20	BrokerKeyBindsReadToken	identity	
+conditions.go	20	BrokerKeyHoldsLiveCredential	identity	
+conditions.go	20	BrokerMemberKindUncheckable	identity	
+conditions.go	20	BrokerNoSuchCode	identity	
+conditions.go	20	BrokerNotApprover	identity	
+conditions.go	20	BrokerPersonRequired	identity	
+conditions.go	20	BrokerProjectAccessUnavailable	identity	
+conditions.go	20	BrokerRateLimited	identity	
+conditions.go	20	BrokerRecordIDInput	identity	
+conditions.go	20	BrokerRecordPending	identity	
+conditions.go	20	BrokerRecordTerminal	identity	
+conditions.go	20	BrokerRequestEnded	identity	
+conditions.go	20	BrokerRequestTooLarge	identity	
+conditions.go	20	BrokerScopeNotAsked	identity	
+conditions.go	20	BrokerScopeNotConsentable	identity	
+conditions.go	20	BrokerScopesOnDenial	identity	
+conditions.go	20	BrokerScopesRequired	identity	
+conditions.go	20	BrokerServiceLogsInWithToken	identity	
+conditions.go	20	BrokerSigninIDInput	identity	
+conditions.go	20	BrokerStateInput	identity	
+conditions.go	21	EnvoyUnreachable	platform	
+conditions.go	21	EnvoyListRefilling	platform	
+conditions.go	21	EnvoyUnsubscribeRefused	agents	an owner's subscribers, as EnvoyUnsubscribeFailed (scout: posts)
+conditions.go	21	FileStoreDown	platform	
+conditions.go	21	FileBytesMissing	platform	
+conditions.go	21	FileStoreNotConfigured	platform	
+conditions.go	21	DocumentServiceDown	documents	
+conditions.go	21	DocumentHistoryUnloadable	documents	
+conditions.go	21	DocumentNewerContent	documents	
+conditions.go	21	DocumentOutsideSchema	documents	
+conditions.go	21	SourceMapReadsAtCapacity	platform	
+conditions.go	22	PathUnknown	platform	
+conditions.go	22	QueryKeyUndeclared	platform	
+conditions.go	22	LimitOutOfBounds	platform	
+conditions.go	22	OffsetOutOfBounds	platform	
+conditions.go	22	PositionMalformed	platform	
+conditions.go	22	ParentLoop	issues	
+conditions.go	22	DependencyLoop	issues	
+conditions.go	22	OpenForeignChild	issues	
+conditions.go	23	QueryVersionMissing	documents	
+conditions.go	23	QueryVersionStoresFile	documents	
+conditions.go	23	ArtifactNotDocument	documents	
+conditions.go	23	QueryProjectMalformed	projects	a project key, answered InvalidProject (projects'), on the routes of several modules (scout: platform)
+conditions.go	23	ReferenceQueryInvalid	graph	
+conditions.go	23	ReferenceReadsUnnamed	platform	GET /reference-reads, a read of the single reads of any route (scout: app/platform)
+conditions.go	23	MergeBotDayInvalid	delivery	
+conditions.go	23	DesignGateChangesDayInvalid	legion	
+conditions.go	24	DeploymentMemberScoped	projects	PATCH /projects/{key}'s default_repository, answered ProjectScopeDeployment (projects') (scout: platform)
+conditions.go	24	CallerProvesNoService	checks	as ServiceCallerRequired
+conditions.go	24	CallerReadsNoProjectRepositories	projects	
+conditions.go	24	AdmissionBlocksScoped	legion	GET /legion/admission-blocks, a Legion route (scout: platform [J legion])
+conditions.go	25	NotTheAuthor	platform	serves several modules, as NotAuthor (scout: posts)
+conditions.go	25	SearchRecordOfAnotherCaller	search	
+conditions.go	26	VisibilityNotAdmittedForKind	graph	
+conditions.go	26	AuthorProvedByNobody	graph	
+conditions.go	27	BrokerUnconfigured	identity	
+conditions.go	27	DeliveryUnconfigured	delivery	
+conditions.go	27	MergeBotUnconfigured	delivery	
+conditions.go	27	MergeBotRepositoryUnserved	delivery	
+conditions.go	27	RewriteModelUnconfigured	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	27	DefineModelUnconfigured	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	27	TestModelUnserved	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	DefinitionInvalid	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	DefinitionMissing	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	DefinedAskMissing	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	DefinedDocumentMissing	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	ReaderUnnamed	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	28	ReaderWordsOfAnotherPerson	api	Rewrite and Define: package reviewer, which dispatch-api.md claims
+conditions.go	29	LensInputInvalid	graph	
+conditions.go	29	LensKindMissing	graph	
+conditions.go	29	LensPointerInvalid	graph	
+conditions.go	29	LensPointerAlreadyHeld	graph	
+conditions.go	29	LensTargetGone	graph	
+conditions.go	29	LensVisibilityWider	graph	
+conditions.go	29	LensVisibilityInvalid	graph	
+conditions.go	29	LensReadSelectorInvalid	graph	

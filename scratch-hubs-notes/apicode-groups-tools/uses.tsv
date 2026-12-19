@@ -1,0 +1,815 @@
+APIV1Ended	5	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/openapi_test.go internal/dispatch/routes/router.go
+AcceptAfterAccept	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptAlreadyAccepted	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptFailed	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptForbidden	4	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go internal/dispatch/api/v2_threads.go
+AcceptNotAsideOrSteer	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptNotDirect	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptNotRequestedByAuthor	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptNotRequestedByPerson	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptNotTheRecipient	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptNotWrittenByPerson	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfAgentWrittenMessage	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfAttemptAnotherAsked	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfAttemptNoPersonAsked	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfFailedAttempt	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfIndirectMessage	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfMessageNoPersonWrote	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfOlderAttempt	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfOtherMode	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptOfStaleAttempt	1	 internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptRefused	1	 internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+AcceptStale	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptSuperseded	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AcceptWrittenByAgent	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go
+AccountLacksPower	2	 internal/dispatch/api/v2_credentials.go
+AccountNotListed	2	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_credentials.go
+AccountTokenExpired	2	 internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+AccountTokenInvalid	1	 internal/dispatch/api/v2_credentials.go
+AccountTokenTooLongLived	1	 internal/dispatch/api/v2_credentials.go
+AccountTokensOff	1	 internal/dispatch/api/v2_credentials.go
+ActingSessionMismatch	1	 internal/dispatch/api/v2_refusals.go
+ActorKind	4	 internal/dispatch/api/openapi.go internal/dispatch/api/private_project_documents_test.go internal/dispatch/api/server.go internal/dispatch/api/subscribers_test.go
+ActorSessionMismatch	10	 internal/dispatch/api/openapi.go internal/dispatch/api/private_project_documents_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/server.go internal/dispatch/api/v2_refusals.go
+AdmissionBlocksScoped	1	 internal/dispatch/api/route_api_v2_legion_admission-blocks+get.go
+AdvancesFilterInvalid	1	 internal/dispatch/api/v2_issues.go
+AdvancesInput	11	 internal/dispatch/api/advances_inheritance_test.go internal/dispatch/api/advances_relation_test.go internal/dispatch/api/issue_advances.go internal/dispatch/api/v2_issues.go
+AdvancesInvalid	1	 internal/dispatch/api/v2_issues.go
+AdvancesRevision	7	 internal/dispatch/api/advances_relation_test.go internal/dispatch/api/issue_advances.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+AdvancesRevisionMoved	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+AgentArtifactListWithoutPersonScope	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_artifacts+get.go
+AgentHistoryNoAnswer	11	 internal/dispatch/api/agent_stream_history.go internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go internal/dispatch/api/routes_v2_tour_refusals_test.go
+AgentNoAnswer	10	 internal/dispatch/api/agent_interrupts.go internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go internal/dispatch/api/routes_v2_tour_refusals_test.go
+AgentSecretsAccountTokenUnreadable	2	 internal/dispatch/api/credential_requests.go internal/dispatch/api/v2_credentials.go
+AgentSecretsRefusalUndeclared	8	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+AgentSecretsUnavailable	2	 internal/dispatch/api/credential_requests.go internal/dispatch/api/v2_credentials.go
+AgentTokenInput	2	 internal/dispatch/api/agent_tokens.go internal/dispatch/api/route_api_v2_me_agent-tokens+post.go
+AgentTokenMissing	1	 internal/dispatch/api/v2_me.go
+AgentTokenNameBlank	1	 internal/dispatch/api/route_api_v2_me_agent-tokens+post.go
+AgentTokenNotFound	4	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_me.go
+All	5	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/openapi.go internal/dispatch/api/openapi_test.go internal/dispatch/api/v2_round_trips_test.go
+AlreadyActioned	4	 internal/dispatch/api/comment_actions.go internal/dispatch/api/route_api_v2_comments_{id}_state+put.go internal/dispatch/api/v2_threads.go
+AmbiguousIssueRef	2	 internal/dispatch/api/issue_refs.go internal/dispatch/api/route_api_v2_issues+post.go
+AnchorDocumentMissing	1	 internal/dispatch/api/v2_refusals.go
+AnchorInvalid	1	 internal/dispatch/api/v2_refusals.go
+AnchorMarkMissing	1	 internal/dispatch/api/v2_refusals.go
+AnchorMissing	4	 internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+AnchorOrphaned	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+AnswerInvalid	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AnswerMoved	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AnswerNotCurrent	1	 internal/dispatch/api/answer_agreements.go
+AnswerNotFound	1	 internal/dispatch/api/answer_agreements.go
+AnswerNotKept	6	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go internal/dispatch/api/server.go
+AnsweredAskKept	8	 internal/dispatch/api/answered_ask_kept_test.go internal/dispatch/api/approval_carry_test.go internal/dispatch/api/approval_restore_test.go internal/dispatch/api/handler_errors.go
+AnsweredFirstByAnother	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+ApprovalAnsweredBefore	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+ApprovalDeclined	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+ApprovalOfPlan	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+ApprovalWaitsOnHuman	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+ApprovalWaitsOnPerson	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+ApproveOnlyToken	5	 internal/dispatch/api/approve_policy.go internal/dispatch/api/openapi.go internal/dispatch/api/server.go scripts/approve/dispatch-without-approve-only-refusal.patch
+ApproverAccountInput	1	 internal/dispatch/api/v2_credentials.go
+ApproverIsGroup	2	 internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+ApproverMeOnly	1	 internal/dispatch/api/credential_requests.go
+ApproverReplaced	1	 internal/dispatch/api/v2_credentials.go
+ApproverRequired	2	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_credentials.go
+ArchitectureSourceMissing	1	 internal/dispatch/api/v2_projects.go
+ArtifactAgentOwned	2	 internal/dispatch/api/owner.go internal/dispatch/api/v2_refusals.go
+ArtifactDeleted	4	 internal/dispatch/api/artifact_removal_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/v2_refusals.go
+ArtifactExpired	2	 internal/dispatch/delivery/ci_results.go
+ArtifactInput	14	 internal/dispatch/api/artifacts.go internal/dispatch/api/premortem_convert.go internal/dispatch/api/v2_documents.go
+ArtifactKindMismatch	7	 internal/dispatch/api/artifact_removal.go internal/dispatch/api/artifact_rename.go internal/dispatch/api/artifacts.go internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go internal/dispatch/api/v2_documents.go
+ArtifactLinked	3	 internal/dispatch/api/owner.go internal/dispatch/api/subscribers_test.go internal/dispatch/api/v2_refusals.go
+ArtifactMissing	1	 internal/dispatch/delivery/ci_results.go
+ArtifactNameHeld	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+ArtifactNameInvalid	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+ArtifactNameTaken	2	 internal/dispatch/api/artifact_rename.go internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+ArtifactNotDocument	1	 internal/dispatch/api/v2_refusals.go
+ArtifactNotFound	59	 internal/dispatch/api/artifacts.go internal/dispatch/api/asks.go internal/dispatch/api/decisions.go internal/dispatch/api/definitions.go internal/dispatch/api/document_project.go internal/dispatch/api/issue_summary.go internal/dispatch/api/owner.go internal/dispatch/api/premortem_convert.go internal/dispatch/api/route_api_v1_artifacts_{id}+delete.go internal/dispatch/api/route_api_v1_artifacts_{id}+get.go internal/dispatch/api/route_api_v1_artifacts_{id}+patch.go internal/dispatch/api/route_api_v1_artifacts_{id}_approval-requests+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_asks+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_asks+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_blocks+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_blocks_{block_id}+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_comments+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_comments+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_edits+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_events+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_rebuild+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_references+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_spec-form+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_subscribers+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_subscribers_{session_id}+delete.go internal/dispatch/api/route_api_v1_artifacts_{id}_versions+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_~test_block-cut+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_~test_emptied-task+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_~test_newer-content+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_~test_outside-schema+post.go internal/dispatch/api/route_api_v1_artifacts_{id}_~test_stored-version+post.go internal/dispatch/api/route_api_v1_me_documents_{id}_read+get.go internal/dispatch/api/route_api_v1_me_documents_{id}_read+put.go internal/dispatch/api/route_api_v2_artifacts_{id}_blocks_{block_id}+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_events+get.go internal/dispatch/api/routes_table_test.go internal/dispatch/api/routes_v2_tour_documents_test.go internal/dispatch/api/routes_v2_tour_logs_test.go internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/server.go internal/dispatch/api/subscribers_test.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_misc.go
+ArtifactNotItsDigest	1	 internal/dispatch/delivery/ci_results.go
+ArtifactNotTheRuns	1	 internal/dispatch/delivery/ci_results.go
+ArtifactNotUntouched	3	 internal/dispatch/api/artifact_removal.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/route_api_v2_artifacts_{id}+delete.go
+ArtifactPrimary	2	 internal/dispatch/api/artifact_rename.go internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+ArtifactProjectDocument	3	 internal/dispatch/api/artifact_removal.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/route_api_v2_artifacts_{id}+delete.go
+ArtifactReferenceAmbiguous	2	 internal/dispatch/api/artifacts.go internal/dispatch/api/decisions.go
+ArtifactRoleName	4	 internal/dispatch/api/artifact_rename.go internal/dispatch/api/artifacts.go internal/dispatch/api/v2_documents.go
+ArtifactShapeRefused	2	 internal/dispatch/delivery/ci_results.go
+ArtifactTextNotFound	2	 internal/dispatch/api/artifacts.go internal/dispatch/api/route_api_v1_artifacts_{id}_text+get.go
+ArtifactTouched	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+delete.go
+AsOfNotServed	2	 internal/dispatch/api/issue_as_of.go internal/dispatch/api/server.go
+AsOfSearchNotFilled	2	 internal/dispatch/api/search_as_of.go
+AsOfTokenNotServed	2	 internal/dispatch/api/openapi.go internal/dispatch/api/server.go
+AskAnswerChanged	3	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskAnswered	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskAnsweredBefore	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskApprovalReview	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskBlockMissing	1	 internal/dispatch/api/v2_asks.go
+AskBlockRefused	1	 internal/dispatch/api/v2_refusals.go
+AskBlockText	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskBlockUnrepresentable	1	 internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskClosed	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskEdited	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskHoldsState	2	 internal/dispatch/api/node_state.go
+AskIDInput	10	 internal/dispatch/api/approve_policy.go internal/dispatch/api/ask_followers.go internal/dispatch/api/ask_rewrite.go internal/dispatch/api/ask_transitions.go internal/dispatch/api/asks.go internal/dispatch/api/v2_threads.go
+AskIDShort	1	 internal/dispatch/api/v2_threads.go
+AskInvalid	1	 internal/dispatch/api/v2_asks.go
+AskKindChange	2	 internal/dispatch/api/ask_rewrite.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskKindFixed	4	 internal/dispatch/api/ask_rewrite.go internal/dispatch/api/asks.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskKindInput	4	 internal/dispatch/api/asks.go internal/dispatch/api/v2_asks.go
+AskKindRefused	1	 internal/dispatch/api/v2_asks.go
+AskMissing	1	 internal/dispatch/api/v2_me.go
+AskNotDeclinable	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskNotFound	8	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/routes_v2_tour_asks_test.go internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/routes_v2_tour_test.go internal/dispatch/api/v2_asks.go internal/dispatch/api/v2_me.go
+AskNotOpen	7	 internal/dispatch/api/ask_asked_of.go internal/dispatch/api/ask_rewrite.go internal/dispatch/api/asks.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskNotOpenToEdit	2	 internal/dispatch/api/ask_rewrite.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go
+AskResolved	4	 internal/dispatch/api/ask_close_authority_test.go internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskResolvedBefore	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskRevisionRequired	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+AskStateInvalid	1	 internal/dispatch/api/ask_transitions.go
+AskThread	3	 internal/dispatch/api/route_api_v2_comments_{id}_followers+get.go internal/dispatch/api/thread_followers.go
+AssigneeNotAllowed	5	 internal/dispatch/api/issue_assignee.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+AssigneeNotSignedIn	1	 internal/dispatch/api/v2_refusals.go
+AuthorNamesNobody	3	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/v2_threads.go
+AuthorProvedByNobody	2	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/v2_threads.go
+AuthorSessionOrProjectConflict	1	 internal/dispatch/api/asks.go
+AuthorSessionOrProjectRequired	1	 internal/dispatch/api/asks.go
+BlockIndexOwed	6	 internal/dispatch/api/node_address.go internal/dispatch/api/premortem_convert.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_references+get.go
+BlockMissing	1	 internal/dispatch/api/v2_documents.go
+BlockNotFound	15	 internal/dispatch/api/block_cut_hook.go internal/dispatch/api/block_cut_hook_test.go internal/dispatch/api/decisions.go internal/dispatch/api/route_api_v1_artifacts_{id}_blocks_{block_id}+get.go internal/dispatch/api/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_blocks_{block_id}+get.go internal/dispatch/api/routes_v2_tour_documents_test.go internal/dispatch/api/routes_v2_tour_issues_test.go internal/dispatch/api/v2_documents.go
+BlockedByInput	7	 internal/dispatch/api/issue_parent.go internal/dispatch/api/issue_patch.go internal/dispatch/api/issue_relations.go internal/dispatch/api/v2_issues.go
+BlockedByInvalid	1	 internal/dispatch/api/v2_issues.go
+BodyHoldsDecisionBlock	1	 internal/dispatch/api/v2_threads.go
+BodyProjectMalformed	1	 internal/dispatch/api/v2_misc.go
+BroadcastEmpty	2	 internal/dispatch/api/broadcasts.go internal/dispatch/api/route_api_v2_broadcasts+post.go
+BroadcastInput	4	 internal/dispatch/api/broadcasts.go internal/dispatch/api/route_api_v2_broadcasts+post.go
+BroadcastInputInvalid	1	 internal/dispatch/api/route_api_v2_broadcasts+post.go
+BroadcastMissing	1	 internal/dispatch/api/v2_threads.go
+BroadcastNotFound	4	 internal/dispatch/api/broadcasts.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_threads.go
+BroadcastReachesNobody	1	 internal/dispatch/api/route_api_v2_broadcasts+post.go
+BrokerAccountLacksPower	1	 internal/dispatch/api/v2_credentials.go
+BrokerAccountNotListed	1	 internal/dispatch/api/v2_credentials.go
+BrokerAccountTokenExpired	1	 internal/dispatch/api/v2_credentials.go
+BrokerAccountTokenInvalid	1	 internal/dispatch/api/v2_credentials.go
+BrokerAccountTokenTooLongLived	1	 internal/dispatch/api/v2_credentials.go
+BrokerAccountTokensOff	1	 internal/dispatch/api/v2_credentials.go
+BrokerApproverAccountInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerApproverIsGroup	1	 internal/dispatch/api/v2_credentials.go
+BrokerApproverReplaced	1	 internal/dispatch/api/v2_credentials.go
+BrokerApproverRequired	1	 internal/dispatch/api/v2_credentials.go
+BrokerBrowserSignInRequired	1	 internal/dispatch/api/v2_credentials.go
+BrokerCodeMismatch	1	 internal/dispatch/api/v2_credentials.go
+BrokerCodeRequired	1	 internal/dispatch/api/v2_credentials.go
+BrokerCredentialIDInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerDecideOnBrokerPage	1	 internal/dispatch/api/v2_credentials.go
+BrokerDispatchSigninOff	1	 internal/dispatch/api/v2_credentials.go
+BrokerGrantIDInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerGrantMoving	1	 internal/dispatch/api/v2_credentials.go
+BrokerInternal	1	 internal/dispatch/api/v2_credentials.go
+BrokerInvalidDecision	1	 internal/dispatch/api/v2_credentials.go
+BrokerInvalidDismissal	1	 internal/dispatch/api/v2_credentials.go
+BrokerInvalidLookup	1	 internal/dispatch/api/v2_credentials.go
+BrokerInvalidRevoke	1	 internal/dispatch/api/v2_credentials.go
+BrokerIssuerUnavailable	1	 internal/dispatch/api/v2_credentials.go
+BrokerJudgeDecides	1	 internal/dispatch/api/v2_credentials.go
+BrokerKeyBindsReadToken	1	 internal/dispatch/api/v2_credentials.go
+BrokerKeyHoldsLiveCredential	1	 internal/dispatch/api/v2_credentials.go
+BrokerMemberKindUncheckable	1	 internal/dispatch/api/v2_credentials.go
+BrokerNoSuchCode	1	 internal/dispatch/api/v2_credentials.go
+BrokerNotApprover	1	 internal/dispatch/api/v2_credentials.go
+BrokerPersonRequired	1	 internal/dispatch/api/v2_credentials.go
+BrokerProjectAccessUnavailable	1	 internal/dispatch/api/v2_credentials.go
+BrokerRateLimited	1	 internal/dispatch/api/v2_credentials.go
+BrokerRecordIDInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerRecordPending	1	 internal/dispatch/api/v2_credentials.go
+BrokerRecordTerminal	1	 internal/dispatch/api/v2_credentials.go
+BrokerRefusalUndeclared	1	 internal/dispatch/api/v2_credentials.go
+BrokerRequestEnded	1	 internal/dispatch/api/v2_credentials.go
+BrokerRequestTooLarge	1	 internal/dispatch/api/v2_credentials.go
+BrokerScopeNotAsked	1	 internal/dispatch/api/v2_credentials.go
+BrokerScopeNotConsentable	1	 internal/dispatch/api/v2_credentials.go
+BrokerScopesOnDenial	1	 internal/dispatch/api/v2_credentials.go
+BrokerScopesRequired	1	 internal/dispatch/api/v2_credentials.go
+BrokerServiceLogsInWithToken	1	 internal/dispatch/api/v2_credentials.go
+BrokerSigninIDInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerStateInput	1	 internal/dispatch/api/v2_credentials.go
+BrokerTokenKeyMismatch	2	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go
+BrokerTokenNotASession	2	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go
+BrokerTokenNotActive	4	 internal/cipher/oauthwire/oauthwire.go internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go internal/dispatch/api/resolved_credential_test.go
+BrokerTokenProofInvalid	2	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go
+BrokerTokenRateLimited	2	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go
+BrokerUnavailable	2	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go
+BrokerUnconfigured	1	 internal/dispatch/api/v2_credentials.go
+BrokerUnreachable	1	 internal/dispatch/api/v2_credentials.go
+BrowserPrincipalMissing	1	 internal/dispatch/api/github_account.go
+BrowserSignInRequired	15	 internal/dispatch/api/broker_token_approve_test.go internal/dispatch/api/github_account.go internal/dispatch/api/github_account_test.go internal/dispatch/api/openapi.go internal/dispatch/api/openapi_test.go internal/dispatch/api/server.go internal/dispatch/api/v2_credentials.go internal/dispatch/routes/github_link.go
+CICheckRuleBroken	1	 internal/dispatch/api/v2_refusals.go
+CIVerificationNotFound	1	 internal/dispatch/api/route_api_v2_ci-verification+get.go
+CIVerificationQueryInvalid	1	 internal/dispatch/api/route_api_v2_ci-verification+get.go
+CallNotMains	1	 internal/dispatch/delivery/ci_results.go
+CallerProvesNoService	1	 internal/dispatch/api/covered_repositories.go
+CallerReadsNoProjectRepositories	1	 internal/dispatch/api/project_repositories.go
+CallerShapeRefused	1	 internal/dispatch/delivery/ci_results.go
+CapExceeded	8	 internal/dispatch/api/asks.go internal/dispatch/api/reference_reads.go internal/dispatch/api/reference_targets.go internal/dispatch/api/route_api_v2_delivery-rank+post.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go internal/dispatch/api/server.go internal/dispatch/api/v2_refusals.go
+CapExceededTooLarge	13	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/artifacts.go internal/dispatch/api/body_drain.go internal/dispatch/api/decode_v2.go internal/dispatch/api/handler_errors.go internal/dispatch/api/handoffs.go internal/dispatch/api/markdown_round_trip.go internal/dispatch/api/openapi.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/v2_refusals.go
+CheckAmbiguous	2	 internal/dispatch/api/results_settled_check.go internal/dispatch/api/v2_issues.go
+CheckBranchesInvalid	1	 internal/dispatch/api/v2_refusals.go
+CheckContended	3	 internal/dispatch/api/results.go internal/dispatch/api/route_api_v2_issues_{key}_results+post.go
+CheckMissing	1	 internal/dispatch/api/v2_issues.go
+CheckNotInFiles	2	 internal/dispatch/api/spec_results.go internal/dispatch/delivery/ci_results.go
+CheckNotThisJobs	4	 internal/dispatch/api/spec_results.go internal/dispatch/delivery/ci_results.go
+CheckProvedByCI	2	 internal/dispatch/api/results.go internal/dispatch/api/v2_issues.go
+CheckRefAmbiguous	1	 internal/dispatch/api/v2_issues.go
+CheckReworded	1	 internal/dispatch/api/route_api_v2_issues_{key}_results+post.go
+CheckRunNotShown	1	 internal/dispatch/api/spec_results.go
+CheckRunNotTheRuns	2	 internal/dispatch/api/spec_results.go internal/dispatch/delivery/ci_results.go
+CheckRunUnreadable	1	 internal/dispatch/api/spec_results.go
+ClaimContended	2	 internal/dispatch/api/issue_claim.go internal/dispatch/api/v2_issues.go
+ClaimHolderMoved	1	 internal/dispatch/api/v2_issues.go
+ClosedWindowInverted	1	 internal/dispatch/api/v2_issues.go
+Code	108	 internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/api_codes_test.go internal/dispatch/api/block_links.go internal/dispatch/api/comment_body_test.go internal/dispatch/api/covered_repositories_test.go internal/dispatch/api/decode_v2_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/id_prefix.go internal/dispatch/api/id_prefix_test.go internal/dispatch/api/issue_relations.go internal/dispatch/api/issue_repo.go internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/legion_observations.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/openapi.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/private_project_documents_test.go internal/dispatch/api/project_repositories_test.go internal/dispatch/api/reply_blocks.go internal/dispatch/api/routes_table.go internal/dispatch/api/routes_table_test.go internal/dispatch/api/routes_v2_refusals_test.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_test.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/routes_versions_test.go internal/dispatch/api/search_opened_hits_test.go internal/dispatch/api/search_records_read.go internal/dispatch/api/search_records_read_test.go internal/dispatch/api/server.go internal/dispatch/api/source_maps_test.go internal/dispatch/api/spec_results.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/subscribers_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go internal/dispatch/api/v2_step_experiment_test.go internal/dispatch/api/v2_threads.go internal/dispatch/delivery/ci_results.go internal/dispatch/identity/identity.go internal/dispatch/routes/router.go internal/lint/errorbody/errorbody.go internal/lint/errorbody/errorbody_test.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/api_test.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/refusals.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/server.go internal/lint/specgraphimports/testdata/src/github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraph.go
+CodeMismatch	2	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_credentials.go
+CodeRequired	1	 internal/dispatch/api/v2_credentials.go
+CommentBodyMoved	1	 internal/dispatch/api/comment_body.go
+CommentIDInput	7	 internal/dispatch/api/comment_actions.go internal/dispatch/api/comment_delete.go internal/dispatch/api/comment_queries.go internal/dispatch/api/item_blocks.go internal/dispatch/api/post_history.go internal/dispatch/api/thread_followers.go
+CommentInAskThread	1	 internal/dispatch/api/route_api_v2_comments_{id}_followers+get.go
+CommentInvalid	1	 internal/dispatch/api/v2_threads.go
+CommentMissing	1	 internal/dispatch/api/v2_threads.go
+CommentNotFound	13	 internal/dispatch/api/comment_delivery.go internal/dispatch/api/route_api_v1_comments_{id}_deliveries+post.go internal/dispatch/api/route_api_v1_comments_{id}_reply+post.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/thread_followers.go internal/dispatch/api/v2_threads.go
+CommitNotTheRuns	1	 internal/dispatch/api/spec_results.go
+ComponentsInput	9	 internal/dispatch/api/issue_components.go internal/dispatch/api/v2_issues.go
+ComponentsInvalid	1	 internal/dispatch/api/v2_issues.go
+Condition	12	 internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/routes_v2_refusals_test.go internal/dispatch/api/routes_versions_test.go internal/lint/errorbody/errorbody.go internal/lint/errorbody/errorbody_test.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/server.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/routes/router.go
+ConditionalEditsQueued	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+ConstraintInput	1	 internal/dispatch/api/constraint_routes.go
+ControllerClearNotTheDaemonOrAPerson	1	 internal/dispatch/api/route_api_v2_projects_{key}_controller+put.go
+CorrectionOfDirectMessage	1	 internal/dispatch/api/v2_threads.go
+CredentialGrantMissing	1	 internal/dispatch/api/v2_credentials.go
+CredentialGrantNotFound	2	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_credentials.go
+CredentialIDInput	1	 internal/dispatch/api/v2_credentials.go
+CredentialNamesNobody	1	 internal/dispatch/api/v2_misc.go
+CredentialRequestMissing	1	 internal/dispatch/api/v2_credentials.go
+CredentialRequestNotFound	2	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_credentials.go
+DatabaseUnavailable	10	 internal/dispatch/api/comment_create.go internal/dispatch/api/no_event_outruns_test.go internal/dispatch/api/owner.go internal/dispatch/api/results.go internal/dispatch/api/results_deploys.go internal/dispatch/api/server.go
+DecideOnBrokerPage	3	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+DecisionBlockInBody	2	 internal/dispatch/api/server.go internal/dispatch/api/v2_threads.go
+DecisionChanged	5	 internal/dispatch/api/decisions.go internal/dispatch/api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go internal/dispatch/api/v2_issues.go
+DecisionTextMoved	1	 internal/dispatch/api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go
+DecisionsAreNodes	12	 internal/dispatch/api/artifacts.go internal/dispatch/api/document_roles_test.go internal/dispatch/api/file_upload_refusals_test.go internal/dispatch/api/retire_race_test.go internal/dispatch/api/retire_threads_test.go internal/dispatch/api/retire_walkers_test.go
+DefineModelUnconfigured	1	 internal/dispatch/api/definitions.go
+DefineNoModel	2	 internal/dispatch/api/definitions.go
+DefinedAskMissing	1	 internal/dispatch/api/definitions.go
+DefinedDocumentMissing	1	 internal/dispatch/api/definitions.go
+DefinitionAnswerLate	1	 internal/dispatch/api/definitions.go
+DefinitionInput	10	 internal/dispatch/api/definitions.go
+DefinitionInvalid	1	 internal/dispatch/api/definitions.go
+DefinitionMissing	1	 internal/dispatch/api/definitions.go
+DefinitionNotFound	4	 internal/dispatch/api/definitions.go internal/dispatch/api/routes_v2_tour_rewrite_define_test.go
+DeleteContended	5	 internal/dispatch/api/post_history.go internal/dispatch/api/post_history_test.go internal/dispatch/api/v2_threads.go
+DeleteRacedSend	1	 internal/dispatch/api/v2_threads.go
+DeletedNotDocument	1	 internal/dispatch/api/v2_documents.go
+DeliveryMissing	1	 internal/dispatch/api/v2_threads.go
+DeliveryNotConfigured	4	 internal/dispatch/api/delivery.go internal/dispatch/api/live_frames.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_misc.go
+DeliveryNotFound	3	 internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_threads.go
+DeliveryRankBodyInvalid	2	 internal/dispatch/api/route_api_v2_delivery-rank+post.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go
+DeliverySettingsAccess	1	 internal/dispatch/api/settings_delivery.go
+DeliverySettingsInput	3	 internal/dispatch/api/settings_delivery.go
+DeliveryUnconfigured	1	 internal/dispatch/api/v2_misc.go
+DependencyCycle	3	 internal/dispatch/api/issue_parent.go internal/dispatch/api/v2_issues.go
+DependencyLoop	3	 internal/dispatch/api/routes_v2_refusals_test.go internal/dispatch/api/v2_issues.go
+DeployCommitAbsent	1	 internal/dispatch/api/route_api_v2_deploys+post.go
+DeployCommitUnknown	2	 internal/dispatch/api/results_deploys.go internal/dispatch/api/route_api_v2_deploys+post.go
+DeployInput	9	 internal/dispatch/api/results_deploys.go internal/dispatch/api/route_api_v2_deploys+get.go internal/dispatch/api/route_api_v2_deploys+post.go
+DeployInputInvalid	2	 internal/dispatch/api/route_api_v2_deploys+get.go internal/dispatch/api/route_api_v2_deploys+post.go
+DeployNotNewest	2	 internal/dispatch/api/results_deploys.go internal/dispatch/api/route_api_v2_deploys+post.go
+DeployOlderThanCurrent	1	 internal/dispatch/api/route_api_v2_deploys+post.go
+DeployRunMissing	1	 internal/dispatch/api/v2_misc.go
+DeployRunNotFound	4	 internal/dispatch/api/delivery.go internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/v2_misc.go
+DeploymentMemberScoped	1	 internal/dispatch/api/route_api_v2_projects_{key}+patch.go
+DesignGateChangesDayInvalid	1	 internal/dispatch/api/route_api_v2_design-gate-changes+get.go
+DirectThreadOfAnotherSession	1	 internal/dispatch/api/v2_threads.go
+DirectThreadWithoutSession	1	 internal/dispatch/api/v2_threads.go
+DispatchSigninOff	1	 internal/dispatch/api/v2_credentials.go
+DocNewerContent	6	 internal/dispatch/api/block_path_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+DocSchema	7	 internal/dispatch/api/block_path_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+DocSchemaInternal	1	 internal/dispatch/api/handler_errors.go
+DocServiceUnavailable	12	 internal/dispatch/api/anchors.go internal/dispatch/api/block_path_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/v2_refusals.go
+DocumentDeleted	1	 internal/dispatch/api/v2_refusals.go
+DocumentHistoryLoads	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_rebuilds+post.go
+DocumentHistoryUnloadable	1	 internal/dispatch/api/v2_refusals.go
+DocumentLive	2	 internal/dispatch/api/artifact_rebuild.go internal/dispatch/api/route_api_v2_artifacts_{id}_rebuilds+post.go
+DocumentLoads	2	 internal/dispatch/api/artifact_rebuild.go internal/dispatch/api/route_api_v2_artifacts_{id}_rebuilds+post.go
+DocumentMissing	1	 internal/dispatch/api/v2_documents.go
+DocumentNewerContent	1	 internal/dispatch/api/v2_refusals.go
+DocumentOfConversation	1	 internal/dispatch/api/v2_refusals.go
+DocumentOfIssue	1	 internal/dispatch/api/v2_refusals.go
+DocumentOpenInRoom	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_rebuilds+post.go
+DocumentOutsideSchema	1	 internal/dispatch/api/v2_refusals.go
+DocumentPastSizeBound	1	 internal/dispatch/api/v2_refusals.go
+DocumentPreconditionUnmet	1	 internal/dispatch/api/v2_documents.go
+DocumentRetired	1	 internal/dispatch/api/artifacts.go
+DocumentServiceDown	1	 internal/dispatch/api/v2_refusals.go
+DocumentUnloadable	4	 internal/dispatch/api/handler_errors.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/v2_refusals.go
+DueDateInput	7	 internal/dispatch/api/issue_due_date.go internal/dispatch/api/issue_due_date_grammar_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_issues.go
+DueDateInvalid	1	 internal/dispatch/api/v2_issues.go
+DurationInput	1	 internal/dispatch/api/document_test_hooks.go
+EditLost	1	 internal/dispatch/api/v2_refusals.go
+EditLostToConcurrentChange	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/v2_refusals.go
+EditOpInvalid	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+EditPreconditionMalformed	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+EditQueueFull	3	 internal/dispatch/api/handler_errors.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+EnvoyListRefilling	1	 internal/dispatch/api/v2_refusals.go
+EnvoyRefilling	2	 internal/dispatch/api/subscribers.go internal/dispatch/api/v2_refusals.go
+EnvoyUnavailable	19	 internal/dispatch/api/agents.go internal/dispatch/api/broadcasts.go internal/dispatch/api/comment_delivery.go internal/dispatch/api/comment_queries.go internal/dispatch/api/issue_claim.go internal/dispatch/api/issue_queries.go internal/dispatch/api/role_route_reply.go internal/dispatch/api/subscribers.go internal/dispatch/api/v2_refusals.go
+EnvoyUnreachable	1	 internal/dispatch/api/v2_refusals.go
+EnvoyUnsubscribeFailed	2	 internal/dispatch/api/subscribers.go internal/dispatch/api/v2_refusals.go
+EnvoyUnsubscribeRefused	1	 internal/dispatch/api/v2_refusals.go
+ExcludeIssueInput	7	 internal/dispatch/api/related_routes.go internal/dispatch/api/v2_projects.go
+ExcludeIssueInvalid	1	 internal/dispatch/api/v2_projects.go
+ExternalLinkHeld	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+ExternalLinkTaken	3	 internal/dispatch/api/issue_patch.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+ExternalOfAnotherProject	1	 internal/dispatch/api/route_api_v2_issues+post.go
+ExternalProjectMismatch	2	 internal/dispatch/api/issue_create.go internal/dispatch/api/route_api_v2_issues+post.go
+ExternalURLInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+FeatureOff	7	 internal/dispatch/api/credential_requests.go internal/dispatch/api/merge_bot.go internal/dispatch/api/merge_bot_groups.go internal/dispatch/api/merge_bot_journal.go internal/dispatch/api/merge_bot_shadow.go internal/dispatch/api/merge_bot_staging.go internal/dispatch/api/v2_credentials.go
+FileBytesMissing	2	 internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions_{number}+get.go
+FileMissing	7	 internal/dispatch/api/artifact_files.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions_{number}+get.go
+FileStoreDown	1	 internal/dispatch/api/v2_documents.go
+FileStoreNotConfigured	2	 internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions_{number}+get.go
+FileStoreUnavailable	4	 internal/dispatch/api/artifact_files.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/v2_documents.go
+FileStoreUnconfigured	7	 internal/dispatch/api/artifact_files.go internal/dispatch/api/as_of_documents_test.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions_{number}+get.go
+FilesUnreadable	1	 internal/dispatch/api/spec_results.go
+FindCrossesMarkedSpan	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+FindCrossesSpan	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+FindingInput	1	 internal/dispatch/api/reasoning_routes.go
+FollowOfAnotherSession	1	 internal/dispatch/api/v2_asks.go
+FollowerForbidden	2	 internal/dispatch/api/ask_followers.go internal/dispatch/api/v2_asks.go
+FollowerInput	2	 internal/dispatch/api/ask_followers.go internal/dispatch/api/v2_asks.go
+FollowerNotFound	2	 internal/dispatch/api/ask_followers.go internal/dispatch/api/route_api_v2_asks_{id}_followers_{session_id}+delete.go
+FollowerSessionBlank	1	 internal/dispatch/api/v2_asks.go
+ForceWithoutPersonScope	1	 internal/dispatch/api/route_api_v2_issues_{key}_claim+put.go
+ForeignChildOpen	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+ForwardMergeQueryInvalid	1	 internal/dispatch/api/route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go
+ForwardedForInvalid	1	 internal/dispatch/routes/client_address.go
+FrameInput	3	 internal/dispatch/api/agent_stream.go
+GitHubAppKeyMissing	1	 internal/dispatch/api/v2_projects.go
+GitHubAppUnconfigured	3	 internal/dispatch/api/github_app_installation.go internal/dispatch/api/merge_bot_shadow.go internal/dispatch/api/v2_projects.go
+GitHubReadFailed	1	 internal/dispatch/api/v2_refusals.go
+GitHubUnreadable	4	 internal/dispatch/api/github_app_installation.go internal/dispatch/api/merge_bot_shadow.go internal/dispatch/api/results_linked.go internal/dispatch/api/v2_refusals.go
+GoingAskerNamesNobody	7	 internal/dispatch/api/going_routes.go internal/dispatch/api/going_routes_test.go internal/dispatch/api/route_api_v1_going_requests+post.go internal/dispatch/api/route_api_v2_going-requests+post.go internal/dispatch/api/v2_misc.go
+GoingInput	3	 internal/dispatch/api/going_catalogue.go internal/dispatch/api/going_routes.go internal/dispatch/api/v2_misc.go
+GoingProjectOutOfReach	1	 internal/dispatch/api/route_api_v2_going-requests+post.go
+GoingRequestMissing	1	 internal/dispatch/api/v2_misc.go
+GoingRequestNotFound	24	 internal/dispatch/api/going_hour_test.go internal/dispatch/api/going_routes.go internal/dispatch/api/going_routes_test.go internal/dispatch/api/going_run_header_test.go internal/dispatch/api/going_withdrawn_test.go internal/dispatch/api/interaction_credential_test.go internal/dispatch/api/openapi.go internal/dispatch/api/route_api_v1_going_requests_{id}_stream+get.go internal/dispatch/api/route_api_v2_going-requests_{id}_stream+get.go internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/v2_misc.go
+GoingWordsBlank	1	 internal/dispatch/api/v2_misc.go
+GrantIDInput	1	 internal/dispatch/api/v2_credentials.go
+GrantMoving	3	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+HandoffForbidden	4	 internal/dispatch/api/handoffs.go internal/dispatch/api/route_api_v2_issues_{key}_handoffs+post.go internal/dispatch/api/v2_threads.go
+HandoffFromCookie	1	 internal/dispatch/api/route_api_v2_issues_{key}_handoffs+post.go
+HandoffIDInput	2	 internal/dispatch/api/handoff_bodies.go internal/dispatch/api/handoffs.go
+HandoffInput	5	 internal/dispatch/api/handoffs.go internal/dispatch/api/v2_threads.go
+HandoffInputInvalid	1	 internal/dispatch/api/v2_threads.go
+HandoffMissing	1	 internal/dispatch/api/v2_threads.go
+HandoffNotFound	4	 internal/dispatch/api/handoffs.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_threads.go
+HistoryCursorInvalid	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go
+HistorySessionNotUUID	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go
+HistoryUnanswered	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go
+HistoryUnavailable	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go
+HostMismatch	1	 internal/dispatch/routes/devsignin.go
+IDAmbiguous	3	 internal/dispatch/api/id_prefix.go internal/dispatch/api/openapi.go internal/dispatch/api/v2_refusals.go
+IdentityError	4	 internal/dispatch/api/openapi.go internal/dispatch/api/server.go internal/dispatch/identity/identity.go
+IfMatchMissing	1	 internal/dispatch/api/comment_body.go
+InsertDoesNotFit	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+InsertParentCannotHold	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+InternalError	20	 internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/anchors.go internal/dispatch/api/as_of_answer.go internal/dispatch/api/ask_rewrite.go internal/dispatch/api/block_path_test.go internal/dispatch/api/conditional_reads_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/handler_errors_test.go internal/dispatch/api/live_subscriptions.go internal/dispatch/api/openapi.go internal/dispatch/api/project_repositories_test.go internal/dispatch/api/rewrite_define_test.go internal/dispatch/api/server.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+InterruptInput	4	 internal/dispatch/api/agent_interrupts.go internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go internal/dispatch/api/routes_v2_tour_refusals_test.go
+InterruptSessionNotUUID	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go
+InterruptTurnInvalid	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go
+InterruptUnanswered	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go
+InterruptUnavailable	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go
+InvalidAdvances	2	 internal/dispatch/api/issue_queries.go internal/dispatch/api/v2_issues.go
+InvalidAnchor	6	 internal/dispatch/api/anchors.go internal/dispatch/api/v2_refusals.go
+InvalidAnswer	8	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+InvalidArtifact	9	 internal/dispatch/api/artifact_rename.go internal/dispatch/api/artifacts.go internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go internal/dispatch/api/v2_documents.go
+InvalidAsOf	4	 internal/dispatch/api/server.go
+InvalidAsk	8	 internal/dispatch/api/ask_asked_of.go internal/dispatch/api/asks.go internal/dispatch/api/v2_asks.go
+InvalidAskBlock	4	 internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+InvalidAskState	1	 internal/dispatch/api/asks.go
+InvalidAskThread	1	 internal/dispatch/api/asks.go
+InvalidAttributeValue	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+InvalidAuthor	3	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_request.go internal/dispatch/api/v2_misc.go
+InvalidBody	28	 internal/dispatch/api/answer_agreements.go internal/dispatch/api/block_cut_hook.go internal/dispatch/api/decode_v2.go internal/dispatch/api/github_test_hooks.go internal/dispatch/api/new_issue_settings.go internal/dispatch/api/openapi.go internal/dispatch/api/route_api_v2_delivery-rank+post.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go internal/dispatch/api/slow_write_hook.go internal/dispatch/api/stored_version_hook.go
+InvalidCICheck	5	 internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+InvalidCheckBranches	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/v2_refusals.go
+InvalidClosedBefore	1	 internal/dispatch/api/issue_queries.go
+InvalidClosedSince	1	 internal/dispatch/api/issue_queries.go
+InvalidClosedWindow	3	 internal/dispatch/api/issue_queries.go internal/dispatch/api/v2_issues.go
+InvalidComment	23	 internal/dispatch/api/comment_actions.go internal/dispatch/api/comment_body_test.go internal/dispatch/api/comment_create.go internal/dispatch/api/comment_delivery.go internal/dispatch/api/comment_queries.go internal/dispatch/api/v2_threads.go
+InvalidDecision	2	 internal/dispatch/api/credential_requests.go internal/dispatch/api/v2_credentials.go
+InvalidDismissal	1	 internal/dispatch/api/v2_credentials.go
+InvalidIssue	20	 internal/dispatch/api/issue_assignee.go internal/dispatch/api/issue_create.go internal/dispatch/api/issue_design_gates.go internal/dispatch/api/issue_patch.go internal/dispatch/api/issue_repo_grammar_test.go internal/dispatch/api/issue_repo_owner_test.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go internal/dispatch/api/v2_issues.go
+InvalidIssueRef	2	 internal/dispatch/api/issue_refs.go internal/dispatch/api/v2_issues.go
+InvalidJSON	13	 internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/artifacts.go internal/dispatch/api/broadcasts.go internal/dispatch/api/decode_v2.go internal/dispatch/api/openapi.go internal/dispatch/api/server.go internal/dispatch/api/v2_me.go
+InvalidKeep	3	 internal/dispatch/api/decisions.go internal/dispatch/api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go internal/dispatch/api/v2_issues.go
+InvalidKeywordsOnly	1	 internal/dispatch/api/search.go
+InvalidKind	6	 internal/dispatch/api/decode_v2.go internal/dispatch/api/openapi.go internal/dispatch/api/references.go internal/dispatch/api/v2_me.go
+InvalidLimit	20	 internal/dispatch/api/covered_repositories_test.go internal/dispatch/api/decode_v2.go internal/dispatch/api/decode_v2_test.go internal/dispatch/api/legion_observations.go internal/dispatch/api/openapi.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/search.go internal/dispatch/api/search_records_read_test.go internal/dispatch/api/v2_logs.go
+InvalidLookup	2	 internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+InvalidMarkdown	5	 internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+InvalidMessage	12	 internal/dispatch/api/broadcasts.go internal/dispatch/api/message_corrections.go internal/dispatch/api/message_delivery.go internal/dispatch/api/messages.go internal/dispatch/api/v2_threads.go
+InvalidNumberProject	4	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search.go internal/dispatch/api/v2_misc.go
+InvalidOffset	8	 internal/dispatch/api/covered_repositories_test.go internal/dispatch/api/decode_v2.go internal/dispatch/api/decode_v2_test.go internal/dispatch/api/legion_observations.go internal/dispatch/api/openapi.go internal/dispatch/api/search.go internal/dispatch/api/v2_logs.go
+InvalidOp	3	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+InvalidPointer	5	 internal/dispatch/api/handler_errors.go internal/dispatch/api/premortem_convert.go internal/dispatch/api/reasoning_routes.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+InvalidPrecondition	4	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_documents.go
+InvalidPriority	3	 internal/dispatch/api/issue_create.go internal/dispatch/api/issue_queries.go internal/dispatch/api/v2_issues.go
+InvalidProject	38	 internal/dispatch/api/delivery_live_hub_view.go internal/dispatch/api/going_routes.go internal/dispatch/api/near_copy_checks.go internal/dispatch/api/person_nodes.go internal/dispatch/api/project_controller.go internal/dispatch/api/project_controller_test.go internal/dispatch/api/project_default_assignee.go internal/dispatch/api/project_default_repository.go internal/dispatch/api/project_gated_steps.go internal/dispatch/api/projects.go internal/dispatch/api/related_routes.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search.go internal/dispatch/api/settings_legion.go internal/dispatch/api/v2_misc.go internal/dispatch/api/v2_project_default_repository_test.go internal/dispatch/api/v2_projects.go internal/dispatch/api/v2_refusals.go
+InvalidQuery	186	 internal/dispatch/api/agent_states_test.go internal/dispatch/api/agent_stream_history.go internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/agents.go internal/dispatch/api/agents_known.go internal/dispatch/api/answer_agreements.go internal/dispatch/api/answers.go internal/dispatch/api/artifacts.go internal/dispatch/api/as_of_routes_test.go internal/dispatch/api/ci_verification.go internal/dispatch/api/decode_v2.go internal/dispatch/api/decode_v2_test.go internal/dispatch/api/delivery.go internal/dispatch/api/delivery_live_hub_view.go internal/dispatch/api/delivery_measures.go internal/dispatch/api/delivery_pipeline.go internal/dispatch/api/design_gate_changes.go internal/dispatch/api/events.go internal/dispatch/api/forward_merges.go internal/dispatch/api/gate_results.go internal/dispatch/api/github_snippet.go internal/dispatch/api/github_test_hooks.go internal/dispatch/api/handoff_bodies.go internal/dispatch/api/history_filters.go internal/dispatch/api/inbox_dismiss_handlers.go internal/dispatch/api/inbox_scope.go internal/dispatch/api/issue_page.go internal/dispatch/api/issue_queries.go internal/dispatch/api/issue_references.go internal/dispatch/api/legion_observations.go internal/dispatch/api/lens_read.go internal/dispatch/api/merge_bot.go internal/dispatch/api/merge_window_decisions.go internal/dispatch/api/near_copy_checks.go internal/dispatch/api/openapi.go internal/dispatch/api/person_nodes.go internal/dispatch/api/plans.go internal/dispatch/api/post_history.go internal/dispatch/api/priority_page.go internal/dispatch/api/reader_words.go internal/dispatch/api/reference_reads.go internal/dispatch/api/references.go internal/dispatch/api/related_routes.go internal/dispatch/api/replies.go internal/dispatch/api/results.go internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go internal/dispatch/api/route_api_v2_ci-verification+get.go internal/dispatch/api/route_api_v2_design-gate-changes+get.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_reference-reads+get.go internal/dispatch/api/route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search.go internal/dispatch/api/search_records_read.go internal/dispatch/api/search_records_read_test.go internal/dispatch/api/session_answers.go internal/dispatch/api/spec_form_route.go internal/dispatch/api/spec_results.go internal/dispatch/api/thread_pages.go internal/dispatch/api/v2_asks.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_event_pages.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_me.go internal/dispatch/api/v2_merge64_routes_test.go internal/dispatch/api/v2_misc.go internal/dispatch/api/v2_projects.go internal/dispatch/routes/rum.go
+InvalidReference	8	 internal/dispatch/api/block_links.go internal/dispatch/api/reference_targets.go internal/dispatch/api/references.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+InvalidRepository	7	 internal/dispatch/api/github_app_installation.go internal/dispatch/api/merge_bot.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_projects.go
+InvalidResolution	4	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+InvalidReview	5	 internal/dispatch/api/reviews.go internal/dispatch/api/v2_documents.go
+InvalidRevoke	1	 internal/dispatch/api/v2_credentials.go
+InvalidRoleHolder	11	 internal/dispatch/api/issue_role_holders.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+InvalidRouteStatus	1	 internal/dispatch/api/issue_route_status.go
+InvalidSessionID	3	 internal/dispatch/api/agent_artifacts.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+InvalidSince	3	 internal/dispatch/api/asks.go internal/dispatch/api/references.go
+InvalidState	20	 internal/dispatch/api/decisions.go internal/dispatch/api/inbox_dismiss_handlers.go internal/dispatch/api/inbox_read.go internal/dispatch/api/replies.go internal/dispatch/api/state.go internal/dispatch/api/v2_me.go
+InvalidStatus	5	 internal/dispatch/api/issue_patch.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_request.go internal/dispatch/api/status_change.go internal/dispatch/api/v2_refusals.go
+InvalidSuggestion	3	 internal/dispatch/api/comment_actions.go internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+InvalidURL	2	 internal/dispatch/api/issue_refs.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+InvalidUTF8	2	 internal/dispatch/api/openapi.go internal/dispatch/api/storable_text.go
+InvalidUpdatedSince	2	 internal/dispatch/api/issue_queries.go internal/dispatch/api/search_request.go
+InvalidVersion	5	 internal/dispatch/api/artifact_changes.go internal/dispatch/api/artifacts.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions+post.go
+IssueChanged	6	 internal/dispatch/api/issue_patch.go internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+IssueClaimed	2	 internal/dispatch/api/issue_claim.go internal/dispatch/api/v2_issues.go
+IssueClosed	9	 internal/dispatch/api/handler_errors.go internal/dispatch/api/issue_claim.go internal/dispatch/api/issue_patch.go internal/dispatch/api/openapi.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/results.go internal/dispatch/api/server.go internal/dispatch/api/status_change.go internal/dispatch/api/v2_refusals.go
+IssueCreateScopeRequired	5	 internal/dispatch/api/issue_create_scope.go internal/dispatch/api/issue_create_scope_test.go internal/dispatch/api/route_api_v2_issues+post.go
+IssueCreateWithoutScope	1	 internal/dispatch/api/route_api_v2_issues+post.go
+IssueHeldByAnother	1	 internal/dispatch/api/v2_issues.go
+IssueInputInvalid	2	 internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go internal/dispatch/api/v2_issues.go
+IssueMissing	4	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/routes_versions_test.go internal/dispatch/api/v2_documents.go
+IssueNotFound	44	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/artifacts.go internal/dispatch/api/document_project.go internal/dispatch/api/issue_boot_read_test.go internal/dispatch/api/issue_design_gates.go internal/dispatch/api/issue_map.go internal/dispatch/api/issue_read_batch_test.go internal/dispatch/api/issue_role_holders.go internal/dispatch/api/openapi.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/routes_v2_tour_asks_test.go internal/dispatch/api/routes_v2_tour_documents_test.go internal/dispatch/api/routes_v2_tour_issues_test.go internal/dispatch/api/routes_v2_tour_lenses_test.go internal/dispatch/api/routes_v2_tour_logs_test.go internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/routes_v2_tour_role_holders_test.go internal/dispatch/api/routes_v2_tour_status_writes_test.go internal/dispatch/api/routes_v2_tour_steps_test.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/routes_versions_test.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/subscribers.go internal/dispatch/api/subscribers_test.go internal/dispatch/api/v2_asks.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_event_pages.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_step_experiment_test.go internal/dispatch/api/v2_threads.go
+IssueProjectOutOfReach	1	 internal/dispatch/api/route_api_v2_issues+post.go
+IssueRefAmbiguous	1	 internal/dispatch/api/route_api_v2_issues+post.go
+IssueRefInvalid	1	 internal/dispatch/api/v2_issues.go
+IssueRouteInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+IssueSequenceMoved	2	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+IssueStatusInvalid	1	 internal/dispatch/api/v2_refusals.go
+IssuerUnavailable	6	 internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+JSONContentType	3	 internal/dispatch/api/decode_v2.go internal/dispatch/api/openapi.go
+JudgeDecides	1	 internal/dispatch/api/v2_credentials.go
+KeepWithoutDigest	1	 internal/dispatch/api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go
+KeyBindsReadToken	1	 internal/dispatch/api/v2_credentials.go
+KeyCommitted	2	 internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go
+KeyHoldsLiveCredential	1	 internal/dispatch/api/v2_credentials.go
+KeyInFlight	4	 internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go
+KeyInvalid	2	 internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go
+KeyReused	2	 internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go
+LabelsInput	5	 internal/dispatch/api/issue_patch.go internal/dispatch/api/issue_queries.go internal/dispatch/api/v2_issues.go
+LabelsInvalid	1	 internal/dispatch/api/v2_issues.go
+LegionNotConfigured	2	 internal/dispatch/api/legion_board.go internal/dispatch/api/live_frames.go
+LegionSettingInput	1	 internal/dispatch/api/settings_legion.go
+LensInput	3	 internal/dispatch/api/reasoning_routes.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensInputInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensKindMissing	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensKindRequired	2	 internal/dispatch/api/reasoning_routes.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensPointerAlreadyHeld	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensPointerInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensReadSelectorInvalid	1	 internal/dispatch/api/route_api_v2_lenses+get.go
+LensTargetGone	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensVisibilityInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LensVisibilityWider	1	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+LimitOutOfBounds	1	 internal/dispatch/api/v2_logs.go
+LoginChanged	2	 internal/dispatch/api/openapi.go internal/dispatch/api/server.go
+MachineLoginMissing	1	 internal/dispatch/api/v2_credentials.go
+MachineLoginNotFound	2	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_credentials.go
+MapTooLarge	2	 internal/dispatch/api/issue_map.go internal/dispatch/api/route_api_v2_issues_{key}_map+get.go
+MapWalkTooLarge	1	 internal/dispatch/api/route_api_v2_issues_{key}_map+get.go
+MarkKindUnknown	1	 internal/dispatch/api/v2_me.go
+MarkStateInvalid	1	 internal/dispatch/api/v2_me.go
+MarkStateMoved	1	 internal/dispatch/api/v2_me.go
+MarkdownRefused	1	 internal/dispatch/api/v2_refusals.go
+MemberKindUncheckable	1	 internal/dispatch/api/v2_credentials.go
+MentionInput	12	 internal/dispatch/api/comment_create.go internal/dispatch/api/comment_delivery.go internal/dispatch/api/v2_threads.go
+MentionInvalid	1	 internal/dispatch/api/v2_threads.go
+MergeBotDayInvalid	2	 internal/dispatch/api/merge_bot.go internal/dispatch/api/merge_window_decisions.go
+MergeBotRepositoryUnserved	1	 internal/dispatch/api/route_api_v2_merge-bot_shadow+get.go
+MergeBotUnconfigured	1	 internal/dispatch/api/merge_bot.go
+MessageIDInput	4	 internal/dispatch/api/message_corrections.go internal/dispatch/api/messages.go
+MessageInput	11	 internal/dispatch/api/message_delivery.go internal/dispatch/api/messages.go internal/dispatch/api/route_api_v2_agents_{session_id}_messages+get.go internal/dispatch/api/v2_threads.go
+MessageInputRefused	1	 internal/dispatch/api/v2_threads.go
+MessageInvalid	1	 internal/dispatch/api/v2_threads.go
+MessageMissing	1	 internal/dispatch/api/v2_threads.go
+MessageNotFound	18	 internal/dispatch/api/message_delivery.go internal/dispatch/api/route_api_v1_messages_{id}_deliveries+post.go internal/dispatch/api/route_api_v1_messages_{id}_deliveries_{attempt}_accept+post.go internal/dispatch/api/route_api_v1_messages_{id}_reply+post.go internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_threads.go
+MessageTargetChanged	2	 internal/dispatch/api/message_delivery.go internal/dispatch/api/v2_threads.go
+MessageTargetMoved	1	 internal/dispatch/api/v2_threads.go
+NULCharacter	4	 internal/dispatch/api/openapi.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/storable_text.go
+NearCopyCheckIDInput	1	 internal/dispatch/api/near_copy_checks.go
+NearCopyCheckMissing	1	 internal/dispatch/api/v2_projects.go
+NearCopyCheckNotFound	4	 internal/dispatch/api/near_copy_checks.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/v2_projects.go
+NeedsInput	2	 internal/dispatch/api/issue_relations.go internal/dispatch/api/v2_issues.go
+NeedsInvalid	1	 internal/dispatch/api/v2_issues.go
+NegativeControlRequired	5	 internal/dispatch/api/results.go internal/dispatch/api/results_negative_control_test.go internal/dispatch/api/v2_issues.go
+NoIdentity	9	 internal/dispatch/api/covered_repositories_test.go internal/dispatch/api/openapi.go internal/dispatch/api/project_repositories_test.go internal/dispatch/api/reference_targets_stored_project_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_test.go internal/dispatch/api/source_maps_test.go internal/dispatch/identity/identity.go
+NoRoute	7	 internal/dispatch/api/api_codes_test.go internal/dispatch/routes/router.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/refusals.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/server.go
+NoSettledVersion	1	 internal/dispatch/api/v2_documents.go
+NoSuchCode	7	 internal/dispatch/api/route_api_v2_credential-requests_{id}_state+put.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+NoVerificationDocument	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+NoVersion	6	 internal/dispatch/api/reviews.go internal/dispatch/api/spec_form_route.go internal/dispatch/api/v2_documents.go
+NodeGone	3	 internal/dispatch/api/node_state.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+NodeNotProposed	1	 internal/dispatch/api/node_state.go
+NodeStateNotWritable	4	 internal/dispatch/api/node_state.go
+NotAnIssueMessage	2	 internal/dispatch/api/message_corrections.go internal/dispatch/api/v2_threads.go
+NotAnswerer	2	 internal/dispatch/api/ask_transitions.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+NotApprover	3	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+NotAuthor	15	 internal/dispatch/api/ask_close_authority_test.go internal/dispatch/api/ask_transitions.go internal/dispatch/api/asks.go internal/dispatch/api/cli_metadata_test.go internal/dispatch/api/comment_actions.go internal/dispatch/api/comment_body_test.go internal/dispatch/api/comments_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_threads.go
+NotDocument	24	 internal/dispatch/api/anchors.go internal/dispatch/api/artifact_changes.go internal/dispatch/api/artifact_rebuild.go internal/dispatch/api/artifacts.go internal/dispatch/api/block_cut_hook.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/spec_form_route.go internal/dispatch/api/stored_version_hook.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_refusals.go
+NotFound	100	 internal/dispatch/api/agent_tokens.go internal/dispatch/api/answer_agreements.go internal/dispatch/api/artifact_changes.go internal/dispatch/api/ask_snooze.go internal/dispatch/api/block_links.go internal/dispatch/api/ci_verification.go internal/dispatch/api/constraint_routes.go internal/dispatch/api/definitions.go internal/dispatch/api/github_test_hooks.go internal/dispatch/api/handler_errors.go internal/dispatch/api/legion_issue.go internal/dispatch/api/lens_read.go internal/dispatch/api/merge_bot_shadow.go internal/dispatch/api/merge_window_tail.go internal/dispatch/api/node_address.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/person_nodes.go internal/dispatch/api/private_project_short_ids_test.go internal/dispatch/api/reasoning_write.go internal/dispatch/api/references.go internal/dispatch/api/results.go internal/dispatch/api/route_api_v1_asks_{id}+get.go internal/dispatch/api/route_api_v1_asks_{id}+patch.go internal/dispatch/api/route_api_v1_asks_{id}_agreement+put.go internal/dispatch/api/route_api_v1_asks_{id}_answer+post.go internal/dispatch/api/route_api_v1_asks_{id}_asked-of+put.go internal/dispatch/api/route_api_v1_asks_{id}_decline+post.go internal/dispatch/api/route_api_v1_asks_{id}_followers+get.go internal/dispatch/api/route_api_v1_asks_{id}_followers_{session_id}+delete.go internal/dispatch/api/route_api_v1_asks_{id}_followers_{session_id}+put.go internal/dispatch/api/route_api_v1_asks_{id}_resolve+post.go internal/dispatch/api/route_api_v1_comments_{id}+delete.go internal/dispatch/api/route_api_v1_comments_{id}+get.go internal/dispatch/api/route_api_v1_comments_{id}+patch.go internal/dispatch/api/route_api_v1_comments_{id}_accept+post.go internal/dispatch/api/route_api_v1_comments_{id}_blocks+get.go internal/dispatch/api/route_api_v1_comments_{id}_followers_{session_id}+delete.go internal/dispatch/api/route_api_v1_comments_{id}_followers_{session_id}+put.go internal/dispatch/api/route_api_v1_comments_{id}_history+get.go internal/dispatch/api/route_api_v1_comments_{id}_reject+post.go internal/dispatch/api/route_api_v1_comments_{id}_reopen+post.go internal/dispatch/api/route_api_v1_comments_{id}_resolve+post.go internal/dispatch/api/route_api_v1_issues_{key}_messages_{id}+get.go internal/dispatch/api/route_api_v1_me_asks_{id}_snooze+put.go internal/dispatch/api/route_api_v1_messages_{id}+delete.go internal/dispatch/api/route_api_v1_messages_{id}+get.go internal/dispatch/api/route_api_v1_messages_{id}+patch.go internal/dispatch/api/route_api_v1_messages_{id}_blocks+get.go internal/dispatch/api/route_api_v1_messages_{id}_history+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_asks+get.go internal/dispatch/api/route_api_v2_asks_{id}_rewrites+post.go internal/dispatch/api/route_api_v2_ci-verification+get.go internal/dispatch/api/route_api_v2_issues+post.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_merge-bot_shadow+get.go internal/dispatch/api/route_api_v2_references+get.go internal/dispatch/api/route_api_v2_search-coverage+get.go internal/dispatch/api/routes_table_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_rewrite_define_test.go internal/dispatch/api/routes_versions_test.go internal/dispatch/api/search_coverage.go internal/dispatch/api/settings_legion.go internal/dispatch/api/v2_refusals.go internal/dispatch/routes/router.go
+NotPlanDocument	3	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go
+NotRemovable	2	 internal/dispatch/api/subscribers.go internal/dispatch/api/v2_refusals.go
+NotSpecDocument	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+NotTheAnswerer	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+NotTheAuthor	1	 internal/dispatch/api/v2_threads.go
+NotThePlan	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go
+NotTheSpec	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+NothingToAge	1	 internal/dispatch/api/github_test_hooks.go
+NumberProjectMalformed	1	 internal/dispatch/api/v2_misc.go
+OAuthScopeRequired	103	 internal/dispatch/api/acting_agent_test.go internal/dispatch/api/agent_artifacts_list_test.go internal/dispatch/api/agent_state_test.go internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/agent_tokens_test.go internal/dispatch/api/agents_test.go internal/dispatch/api/answers_test.go internal/dispatch/api/approve_only_token_test.go internal/dispatch/api/artifact_removal_whole_test.go internal/dispatch/api/ask_asked_of_test.go internal/dispatch/api/ask_decline_test.go internal/dispatch/api/broadcasts_test.go internal/dispatch/api/broker_token_approve_test.go internal/dispatch/api/broker_token_test.go internal/dispatch/api/consented_token_test.go internal/dispatch/api/decision_keep_test.go internal/dispatch/api/decisions_test.go internal/dispatch/api/interactions_test.go internal/dispatch/api/issue_create_scope_test.go internal/dispatch/api/issue_p0_scope_test.go internal/dispatch/api/issues_test.go internal/dispatch/api/live_agent.go internal/dispatch/api/live_agent_test.go internal/dispatch/api/messages_test.go internal/dispatch/api/no_reach_test.go internal/dispatch/api/openapi.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/private_project_documents_test.go internal/dispatch/api/project_default_assignee_test.go internal/dispatch/api/project_proven_sessions_test.go internal/dispatch/api/read_only_token_test.go internal/dispatch/api/rebuild_test.go internal/dispatch/api/replies_test.go internal/dispatch/api/reviews_test.go internal/dispatch/api/route_api_v2_agents_{session_id}_artifacts+get.go internal/dispatch/api/route_api_v2_issues_{key}_claim+put.go internal/dispatch/api/routes_table_test.go internal/dispatch/api/server.go internal/dispatch/api/server_test.go internal/dispatch/api/spec_source_test.go internal/dispatch/api/subscribers.go internal/dispatch/api/subscribers_test.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_merge64_routes_test.go internal/dispatch/api/v2_project_proven_sessions_test.go
+OIDCIssuerUnavailable	2	 internal/dispatch/api/openapi.go internal/dispatch/api/server.go
+OIDCTokenInvalid	2	 internal/dispatch/api/openapi.go internal/dispatch/api/server.go
+OffsetOutOfBounds	1	 internal/dispatch/api/v2_logs.go
+OpenForeignChild	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+OpenedHitNotAtItsRank	1	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go
+OpenedHitNotAtRank	6	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_opened_hits.go internal/dispatch/api/search_opened_hits_test.go
+OriginRefused	3	 internal/dispatch/routes/github_link.go internal/dispatch/routes/router.go
+OwnerInvalid	7	 internal/dispatch/api/anchors.go internal/dispatch/api/asks.go internal/dispatch/api/comment_queries.go internal/dispatch/api/events.go internal/dispatch/api/owner.go internal/dispatch/api/v2_logs.go
+OwnerIssueClosed	1	 internal/dispatch/api/v2_refusals.go
+ParentChainTooDeep	1	 internal/dispatch/api/v2_issues.go
+ParentContended	4	 internal/dispatch/api/issue_parent.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go internal/dispatch/api/status_change.go
+ParentCycle	3	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/issue_parent.go internal/dispatch/api/v2_issues.go
+ParentInput	5	 internal/dispatch/api/issue_parent.go internal/dispatch/api/v2_issues.go
+ParentInvalid	1	 internal/dispatch/api/v2_issues.go
+ParentLockContended	2	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+ParentLoop	3	 internal/dispatch/api/routes_v2_refusals_test.go internal/dispatch/api/v2_issues.go
+ParentStatusConflict	4	 internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/status_change.go internal/dispatch/api/v2_issues.go
+ParentStatusRuleBroken	1	 internal/dispatch/api/v2_issues.go
+ParentTooDeep	4	 internal/dispatch/api/issue_parent.go internal/dispatch/api/v2_issues.go
+PauseArmed	1	 internal/dispatch/api/document_test_hooks.go
+PauseNotArmed	1	 internal/dispatch/api/document_test_hooks.go
+PausePointInput	1	 internal/dispatch/api/document_test_hooks.go
+PersonRequired	2	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_credentials.go
+PlanApprovedByReview	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+PlanInput	4	 internal/dispatch/api/issue_steps_plan_test.go internal/dispatch/api/plans.go internal/dispatch/api/route_api_v2_issues_{key}_plans_{id}+put.go
+PlanInputInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}_plans_{id}+put.go
+PlanOfAnotherIssue	1	 internal/dispatch/api/route_api_v2_issues_{key}_plans_{id}+put.go
+PlanOtherIssue	3	 internal/dispatch/api/plans.go internal/dispatch/api/route_api_v2_issues_{key}_plans_{id}+put.go
+PointerAlreadyAsserted	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+PointerInput	6	 internal/dispatch/api/pointer_routes.go
+PositionInvalid	21	 internal/dispatch/api/api_codes_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/search_records_read.go internal/dispatch/api/search_records_read_test.go internal/dispatch/api/v2_event_pages.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_threads.go
+PositionMalformed	1	 internal/dispatch/api/v2_logs.go
+PossibleDuplicate	2	 internal/dispatch/api/issue_create.go internal/dispatch/api/route_api_v2_issues+post.go
+PostDeleted	4	 internal/dispatch/api/comment_body_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_threads_test.go internal/dispatch/api/v2_refusals.go
+PostWithdrawn	1	 internal/dispatch/api/v2_refusals.go
+PreconditionFailed	17	 internal/dispatch/api/artifacts.go internal/dispatch/api/comment_body.go internal/dispatch/api/comment_body_test.go internal/dispatch/api/handler_errors.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/stored_version_hook.go internal/dispatch/api/v2_documents.go
+PreconditionMalformed	1	 internal/dispatch/api/v2_documents.go
+PreconditionRequired	5	 internal/dispatch/api/comment_body.go internal/dispatch/api/comment_body_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go
+PriorityChanged	9	 internal/dispatch/api/priorities.go internal/dispatch/api/priority_expected_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_priority_successors_test.go internal/dispatch/api/v2_projects.go
+PriorityExists	4	 internal/dispatch/api/priorities.go internal/dispatch/api/priority_node_test.go internal/dispatch/api/v2_projects.go
+PriorityIDHeld	1	 internal/dispatch/api/v2_projects.go
+PriorityInput	27	 internal/dispatch/api/priorities.go internal/dispatch/api/priority_expected_test.go internal/dispatch/api/priority_id_fixture_test.go internal/dispatch/api/priority_node_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_projects.go
+PriorityInputInvalid	1	 internal/dispatch/api/v2_projects.go
+PriorityInvalid	1	 internal/dispatch/api/v2_issues.go
+PriorityMissing	1	 internal/dispatch/api/v2_projects.go
+PriorityNotFound	10	 internal/dispatch/api/priorities.go internal/dispatch/api/priority_expected_test.go internal/dispatch/api/priority_history_test.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/v2_projects.go
+PriorityWrittenSinceRead	1	 internal/dispatch/api/v2_projects.go
+PriorityZeroWithoutP0Scope	1	 internal/dispatch/api/v2_issues.go
+ProjectAccessUnavailable	1	 internal/dispatch/api/v2_credentials.go
+ProjectDocumentRemoved	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+delete.go
+ProjectExists	3	 internal/dispatch/api/projects.go internal/dispatch/api/v2_projects.go
+ProjectHasNoSource	1	 internal/dispatch/api/v2_projects.go
+ProjectInputInvalid	1	 internal/dispatch/api/v2_projects.go
+ProjectKeyHeld	1	 internal/dispatch/api/v2_projects.go
+ProjectMissing	1	 internal/dispatch/api/v2_documents.go
+ProjectNotFound	16	 internal/dispatch/api/owner.go internal/dispatch/api/project_controller_test.go internal/dispatch/api/project_repositories_reader_test.go internal/dispatch/api/project_repositories_test.go internal/dispatch/api/route_api_v2_going-requests+post.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go internal/dispatch/api/routes_v2_tour_asks_test.go internal/dispatch/api/routes_v2_tour_documents_test.go internal/dispatch/api/routes_v2_tour_issues_test.go internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_steps_test.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_projects.go
+ProjectRepositoryReaderRequired	8	 internal/dispatch/api/project_repositories.go internal/dispatch/api/project_repositories_test.go
+ProjectScope	35	 internal/dispatch/api/ask_close_authority_test.go internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/openapi.go internal/dispatch/api/openapi_project_scope_codes_test.go internal/dispatch/api/private_project_cascade_test.go internal/dispatch/api/private_project_sweep_test.go internal/dispatch/api/private_project_writes_test.go internal/dispatch/api/project_controller_test.go internal/dispatch/api/project_scope.go internal/dispatch/api/project_scope_test.go internal/dispatch/api/route_api_v2_legion_admission-blocks+get.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go internal/dispatch/api/routes_v2_path_keyed_test.go internal/dispatch/api/spec_results_test.go
+ProjectScopeDeployment	16	 internal/dispatch/api/broker_token_test.go internal/dispatch/api/deploys_contract_test.go internal/dispatch/api/openapi.go internal/dispatch/api/priority_node_test.go internal/dispatch/api/project_default_repository_test.go internal/dispatch/api/project_scope.go internal/dispatch/api/project_scope_test.go internal/dispatch/api/route_api_v2_projects_{key}+patch.go internal/dispatch/api/settings_legion_test.go internal/dispatch/api/v2_project_default_repository_test.go internal/dispatch/api/v2_projects.go
+QueryKeyUndeclared	1	 internal/dispatch/api/v2_logs.go
+QueryKeyUnknown	14	 internal/dispatch/api/as_of_routes_test.go internal/dispatch/api/as_of_token_test.go internal/dispatch/api/covered_repositories_test.go internal/dispatch/api/decode_v2.go internal/dispatch/api/decode_v2_test.go internal/dispatch/api/no_reach_test.go internal/dispatch/api/openapi.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/v2_event_pages_test.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_step_experiment_test.go
+QueryProjectMalformed	1	 internal/dispatch/api/v2_refusals.go
+QueryVersionMissing	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go
+QueryVersionStoresFile	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go
+QuestionEditedSinceRead	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+QuestionSourceWithoutDocument	1	 internal/dispatch/api/route_api_v2_asks+get.go
+QueuedOnBus	1	 internal/dispatch/api/message_queue_publish.go
+QuoteAmbiguous	1	 internal/dispatch/api/v2_refusals.go
+QuoteSpansBlocks	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+RankContended	3	 internal/dispatch/api/issue_rank.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+RankInput	8	 internal/dispatch/api/issue_rank.go internal/dispatch/api/priorities.go internal/dispatch/api/priority_node_test.go internal/dispatch/api/v2_refusals.go
+RankInvalid	1	 internal/dispatch/api/v2_refusals.go
+RankPlacementContended	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+RateLimited	4	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+ReadOnlyToken	5	 internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/issue_create_scope_test.go internal/dispatch/api/openapi.go internal/dispatch/api/server.go
+ReaderUnnamed	1	 internal/dispatch/api/reader_words.go
+ReaderWordsForbidden	2	 internal/dispatch/api/reader_words.go
+ReaderWordsOfAnotherPerson	1	 internal/dispatch/api/reader_words.go
+ReasonMissing	1	 internal/dispatch/api/v2_refusals.go
+ReasonRequired	3	 internal/dispatch/api/reviews.go internal/dispatch/api/v2_refusals.go
+RecordIDInput	1	 internal/dispatch/api/v2_credentials.go
+RecordPending	2	 internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+RecordTerminal	3	 internal/dispatch/api/v2_credentials.go
+RefPrefixAmbiguous	1	 internal/dispatch/api/v2_refusals.go
+ReferenceNodeMissing	3	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_references+get.go
+ReferenceQueryInvalid	1	 internal/dispatch/api/v2_refusals.go
+ReferenceReadsUnnamed	1	 internal/dispatch/api/route_api_v2_reference-reads+get.go
+ReferencedBlockIndexOwed	3	 internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_references+get.go
+ReferencesBudgetSpent	1	 internal/dispatch/api/route_api_v2_issues_{key}_references+get.go
+ReferencesTimeout	2	 internal/dispatch/api/issue_references.go internal/dispatch/api/route_api_v2_issues_{key}_references+get.go
+Refusal	430	 internal/dispatch/api/ask_rewrite.go internal/dispatch/api/comment_body.go internal/dispatch/api/covered_repositories.go internal/dispatch/api/definitions.go internal/dispatch/api/github_account.go internal/dispatch/api/merge_bot.go internal/dispatch/api/merge_window_decisions.go internal/dispatch/api/project_repositories.go internal/dispatch/api/reader_words.go internal/dispatch/api/reply_quote_test.go internal/dispatch/api/route_api_v2_access_projects_{key}_repositories+get.go internal/dispatch/api/route_api_v2_agents_{session_id}_artifacts+get.go internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go internal/dispatch/api/route_api_v2_agents_{session_id}_messages+get.go internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go internal/dispatch/api/route_api_v2_artifacts_{id}+delete.go internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_changes+get.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_rebuilds+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_restores+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions+post.go internal/dispatch/api/route_api_v2_artifacts_{id}_versions_{number}+get.go internal/dispatch/api/route_api_v2_asks+get.go internal/dispatch/api/route_api_v2_asks_{id}+get.go internal/dispatch/api/route_api_v2_asks_{id}+patch.go internal/dispatch/api/route_api_v2_asks_{id}_followers_{session_id}+delete.go internal/dispatch/api/route_api_v2_asks_{id}_followers_{session_id}+put.go internal/dispatch/api/route_api_v2_asks_{id}_rewrites+post.go internal/dispatch/api/route_api_v2_asks_{id}_state+put.go internal/dispatch/api/route_api_v2_block-schema+get.go internal/dispatch/api/route_api_v2_broadcasts+post.go internal/dispatch/api/route_api_v2_broadcasts_{id}+get.go internal/dispatch/api/route_api_v2_ci-verification+get.go internal/dispatch/api/route_api_v2_comments_{id}+get.go internal/dispatch/api/route_api_v2_comments_{id}_body+get.go internal/dispatch/api/route_api_v2_comments_{id}_deliveries+post.go internal/dispatch/api/route_api_v2_comments_{id}_followers+get.go internal/dispatch/api/route_api_v2_comments_{id}_replies+post.go internal/dispatch/api/route_api_v2_comments_{id}_state+put.go internal/dispatch/api/route_api_v2_credential-grants_{id}+delete.go internal/dispatch/api/route_api_v2_credential-requests_{id}_state+put.go internal/dispatch/api/route_api_v2_definitions+post.go internal/dispatch/api/route_api_v2_definitions_{id}+get.go internal/dispatch/api/route_api_v2_delivery-rank+post.go internal/dispatch/api/route_api_v2_deploy-runs_{id}+get.go internal/dispatch/api/route_api_v2_deploys+get.go internal/dispatch/api/route_api_v2_deploys+post.go internal/dispatch/api/route_api_v2_design-gate-changes+get.go internal/dispatch/api/route_api_v2_events_pages+get.go internal/dispatch/api/route_api_v2_going-requests+post.go internal/dispatch/api/route_api_v2_going-requests_{id}_stream+get.go internal/dispatch/api/route_api_v2_handoffs_{id}+get.go internal/dispatch/api/route_api_v2_issues+post.go internal/dispatch/api/route_api_v2_issues_{key}+get.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/route_api_v2_issues_{key}_claim+put.go internal/dispatch/api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go internal/dispatch/api/route_api_v2_issues_{key}_handoffs+post.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go internal/dispatch/api/route_api_v2_issues_{key}_map+get.go internal/dispatch/api/route_api_v2_issues_{key}_plans_{id}+put.go internal/dispatch/api/route_api_v2_issues_{key}_references+get.go internal/dispatch/api/route_api_v2_issues_{key}_results+post.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+get.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+get.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go internal/dispatch/api/route_api_v2_legion_admission-blocks+get.go internal/dispatch/api/route_api_v2_lenses+get.go internal/dispatch/api/route_api_v2_limit-set+get.go internal/dispatch/api/route_api_v2_machine-login-lookups+post.go internal/dispatch/api/route_api_v2_machine-logins_{id}+delete.go internal/dispatch/api/route_api_v2_me+get.go internal/dispatch/api/route_api_v2_me_agent-tokens+post.go internal/dispatch/api/route_api_v2_me_agent-tokens_{id}+delete.go internal/dispatch/api/route_api_v2_me_agent-tokens_{id}+patch.go internal/dispatch/api/route_api_v2_me_asks_by-session+get.go internal/dispatch/api/route_api_v2_me_asks_waiting-count+get.go internal/dispatch/api/route_api_v2_me_github-account+delete.go internal/dispatch/api/route_api_v2_me_github-account+get.go internal/dispatch/api/route_api_v2_me_signins_{id}+delete.go internal/dispatch/api/route_api_v2_merge-bot_shadow+get.go internal/dispatch/api/route_api_v2_messages_{id}+delete.go internal/dispatch/api/route_api_v2_messages_{id}+get.go internal/dispatch/api/route_api_v2_messages_{id}+patch.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries+post.go internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go internal/dispatch/api/route_api_v2_messages_{id}_replies+post.go internal/dispatch/api/route_api_v2_near-copy-checks_{id}+get.go internal/dispatch/api/route_api_v2_openapi+get.go internal/dispatch/api/route_api_v2_priorities+post.go internal/dispatch/api/route_api_v2_priorities_{id}+delete.go internal/dispatch/api/route_api_v2_priorities_{id}+patch.go internal/dispatch/api/route_api_v2_projects+post.go internal/dispatch/api/route_api_v2_projects_{key}+patch.go internal/dispatch/api/route_api_v2_projects_{key}_architecture+get.go internal/dispatch/api/route_api_v2_projects_{key}_architecture-sources_{owner}_{repo}+delete.go internal/dispatch/api/route_api_v2_projects_{key}_architecture-sources_{owner}_{repo}+put.go internal/dispatch/api/route_api_v2_projects_{key}_architecture-syncs+post.go internal/dispatch/api/route_api_v2_projects_{key}_asks_waiting-count+get.go internal/dispatch/api/route_api_v2_projects_{key}_controller+get.go internal/dispatch/api/route_api_v2_projects_{key}_controller+put.go internal/dispatch/api/route_api_v2_projects_{key}_delivery-rank+post.go internal/dispatch/api/route_api_v2_projects_{key}_related-searches+post.go internal/dispatch/api/route_api_v2_reference-reads+get.go internal/dispatch/api/route_api_v2_references+get.go internal/dispatch/api/route_api_v2_related-check-stats+get.go internal/dispatch/api/route_api_v2_repositories_{owner}_{repo}_app-installation+get.go internal/dispatch/api/route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go internal/dispatch/api/route_api_v2_repositories_{owner}_{repo}_snippet+get.go internal/dispatch/api/route_api_v2_results_{id}_state+put.go internal/dispatch/api/route_api_v2_search-coverage+get.go internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go internal/dispatch/api/route_api_v2_session-groups_{id}+delete.go internal/dispatch/api/route_api_v2_settings_credential-broker+get.go internal/dispatch/api/route_api_v2_settings_new-issue+get.go internal/dispatch/api/route_api_v2_settings_text-model+get.go internal/dispatch/api/route_api_v2_source-maps_{file}+get.go internal/dispatch/api/routes_versions.go internal/dispatch/api/routes_versions_test.go internal/dispatch/api/search_bm25.go internal/dispatch/api/search_records_read.go internal/dispatch/api/source_maps.go internal/dispatch/api/subscribers.go internal/dispatch/api/test_model.go internal/dispatch/api/v2_asks.go internal/dispatch/api/v2_credentials.go internal/dispatch/api/v2_documents.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_logs.go internal/dispatch/api/v2_me.go internal/dispatch/api/v2_misc.go internal/dispatch/api/v2_projects.go internal/dispatch/api/v2_refusals.go internal/dispatch/api/v2_threads.go
+RenamedNotDocument	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+ReplaceFields	2	 internal/dispatch/api/artifacts.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+ReplaceFieldsInvalid	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+ReplyForbidden	13	 internal/dispatch/api/comment_delivery.go internal/dispatch/api/definitions.go internal/dispatch/api/message_delivery.go internal/dispatch/api/v2_threads.go
+ReplyNotTheRecipient	1	 internal/dispatch/api/v2_threads.go
+RepositoryNotTheProjects	4	 internal/dispatch/api/spec_results.go internal/dispatch/delivery/ci_results.go
+RepositoryPathInvalid	1	 internal/dispatch/api/v2_projects.go
+RequestBodyUnreadable	7	 internal/dispatch/api/decode_v2.go internal/dispatch/api/openapi.go internal/dispatch/api/request_keys.go internal/dispatch/routes/rum.go
+RequestEnded	1	 internal/dispatch/api/v2_credentials.go
+RequestTooLarge	5	 internal/dispatch/api/body_drain.go internal/dispatch/api/credential_requests.go internal/dispatch/api/v2_credentials.go internal/dispatch/routes/rum.go
+ResolutionInvalid	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+RestoreNotAvailable	7	 internal/dispatch/api/artifact_removal.go internal/dispatch/api/private_project_document_removal_test.go internal/dispatch/api/route_api_v2_artifacts_{id}_restores+post.go
+RestoreWithheld	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_restores+post.go
+ResultCommitUnheld	1	 internal/dispatch/api/v2_issues.go
+ResultCommitUnknown	2	 internal/dispatch/api/results_linked.go internal/dispatch/api/v2_issues.go
+ResultContradicts	2	 internal/dispatch/api/results.go internal/dispatch/api/v2_issues.go
+ResultCountsContradict	1	 internal/dispatch/api/v2_issues.go
+ResultIDInput	1	 internal/dispatch/api/results_retract.go
+ResultInput	13	 internal/dispatch/api/lone_cr_plain_writes_test.go internal/dispatch/api/results.go internal/dispatch/api/spec_results.go internal/dispatch/api/v2_issues.go
+ResultInputInvalid	1	 internal/dispatch/api/v2_issues.go
+ResultMissing	1	 internal/dispatch/api/v2_issues.go
+ResultNotFound	4	 internal/dispatch/api/results_retract.go internal/dispatch/api/routes_v2_tour_issues_test.go internal/dispatch/api/v2_issues.go
+ResultOfCICheck	1	 internal/dispatch/api/v2_issues.go
+ResultPassWithoutNegativeControl	1	 internal/dispatch/api/v2_issues.go
+ResultRetracted	2	 internal/dispatch/api/results_retract.go internal/dispatch/api/route_api_v2_results_{id}_state+put.go
+ResultRetractedBefore	1	 internal/dispatch/api/route_api_v2_results_{id}_state+put.go
+ResultsOnlyToken	6	 internal/dispatch/api/openapi.go internal/dispatch/api/results_token_test.go internal/dispatch/api/server.go internal/dispatch/api/spec_results_test.go scripts/approve/dispatch-without-approve-only-refusal.patch
+ResultsScopeRequired	1	 internal/dispatch/api/spec_results.go
+RetractionByOther	1	 internal/dispatch/api/route_api_v2_results_{id}_state+put.go
+RetractionForbidden	2	 internal/dispatch/api/results_retract.go internal/dispatch/api/route_api_v2_results_{id}_state+put.go
+RetractionInput	3	 internal/dispatch/api/results_retract.go internal/dispatch/api/route_api_v2_results_{id}_state+put.go internal/dispatch/api/v2_issues.go
+RetractionReasonBlank	1	 internal/dispatch/api/route_api_v2_results_{id}_state+put.go
+ReviewInvalid	1	 internal/dispatch/api/v2_documents.go
+ReviewVersionMoved	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go
+ReviewedVersionMoved	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go
+RevisionMissing	1	 internal/dispatch/api/route_api_v2_asks_{id}_state+put.go
+RewriteModelUnconfigured	1	 internal/dispatch/api/ask_rewrite.go
+RewriteNoModel	2	 internal/dispatch/api/ask_rewrite.go
+RiskInput	1	 internal/dispatch/api/reasoning_routes.go
+RoleDocumentName	1	 internal/dispatch/api/v2_documents.go
+RoleHolderForbidden	9	 internal/dispatch/api/issue_role_holders.go internal/dispatch/api/project_controller.go internal/dispatch/api/project_controller_test.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go internal/dispatch/api/route_api_v2_projects_{key}_controller+put.go
+RoleHolderNotProven	3	 internal/dispatch/api/issue_role_holders.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+RoleHolderNotTheDaemon	3	 internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go internal/dispatch/api/route_api_v2_projects_{key}_controller+put.go
+RoleHolderSessionUnproven	2	 internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+RoleHoldersInvalid	2	 internal/dispatch/api/route_api_v2_issues_{key}_role-holder-session-set+put.go internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+RouteChanged	2	 internal/dispatch/api/comment_create.go internal/dispatch/api/v2_threads.go
+RouteInvalid	2	 internal/dispatch/api/issue_patch.go internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+RouteMoved	1	 internal/dispatch/api/v2_threads.go
+RunIDInput	3	 internal/dispatch/api/delivery.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_misc.go
+RunIDMalformed	1	 internal/dispatch/api/v2_misc.go
+RunNotThePairs	1	 internal/dispatch/delivery/ci_results.go
+ScopeNotAsked	1	 internal/dispatch/api/v2_credentials.go
+ScopeNotConsentable	1	 internal/dispatch/api/v2_credentials.go
+ScopesOnDenial	1	 internal/dispatch/api/v2_credentials.go
+ScopesRequired	2	 internal/dispatch/api/contract_test.go internal/dispatch/api/v2_credentials.go
+SearchAtCapacity	1	 internal/dispatch/api/v2_misc.go
+SearchAuthorInvalid	1	 internal/dispatch/api/v2_misc.go
+SearchBusy	2	 internal/dispatch/api/server.go internal/dispatch/api/v2_misc.go
+SearchCoverageCountsBehind	1	 internal/dispatch/api/v2_misc.go
+SearchCoverageCountsUnfilled	1	 internal/dispatch/api/v2_misc.go
+SearchCoverageFoldBehind	2	 internal/dispatch/api/search_coverage.go internal/dispatch/api/v2_misc.go
+SearchCoverageNotFilled	2	 internal/dispatch/api/search_coverage.go internal/dispatch/api/v2_misc.go
+SearchCoverageOutOfReach	1	 internal/dispatch/api/route_api_v2_search-coverage+get.go
+SearchCoverageTimedOut	1	 internal/dispatch/api/v2_misc.go
+SearchCoverageTimeout	2	 internal/dispatch/api/search_coverage.go internal/dispatch/api/v2_misc.go
+SearchItemsNotFilled	3	 internal/dispatch/api/search_bm25.go
+SearchItemsUnfilled	1	 internal/dispatch/api/search_bm25.go
+SearchRecordMissing	1	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go
+SearchRecordNotFound	8	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_opened_hits.go internal/dispatch/api/search_opened_hits_test.go
+SearchRecordNotYours	4	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_opened_hits.go internal/dispatch/api/search_opened_hits_test.go
+SearchRecordOfAnotherCaller	1	 internal/dispatch/api/route_api_v2_search-records_{id}_opened-hits+post.go
+SearchRecordsWindowOver24Hours	9	 internal/dispatch/api/route_api_v2_search-records+get.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/search_records_read.go internal/dispatch/api/search_records_read_test.go
+SearchRecordsWindowOverADay	1	 internal/dispatch/api/search_records_read.go
+SearchTimedOut	1	 internal/dispatch/api/v2_misc.go
+SearchTimeout	2	 internal/dispatch/api/search.go internal/dispatch/api/v2_misc.go
+ServiceAccountTokenUnreadable	1	 internal/dispatch/api/v2_credentials.go
+ServiceCallerRequired	10	 internal/dispatch/api/covered_repositories.go internal/dispatch/api/covered_repositories_test.go
+ServiceLogsInWithToken	1	 internal/dispatch/api/v2_credentials.go
+SessionAlreadyGrouped	1	 internal/dispatch/api/v2_misc.go
+SessionGroupIDInput	1	 internal/dispatch/api/delivery_session_groups.go
+SessionGroupInput	7	 internal/dispatch/api/delivery_session_groups.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_misc.go
+SessionGroupInvalid	1	 internal/dispatch/api/v2_misc.go
+SessionGroupMissing	1	 internal/dispatch/api/v2_misc.go
+SessionGroupNameHeld	1	 internal/dispatch/api/v2_misc.go
+SessionGroupNameIsSessionTitle	2	 internal/dispatch/api/delivery_session_groups.go internal/dispatch/api/v2_misc.go
+SessionGroupNameTaken	2	 internal/dispatch/api/delivery_session_groups.go internal/dispatch/api/v2_misc.go
+SessionGroupNameTitled	1	 internal/dispatch/api/v2_misc.go
+SessionGroupNotFound	7	 internal/dispatch/api/delivery_session_groups.go internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_misc.go
+SessionIDBlank	1	 internal/dispatch/api/route_api_v2_agents_{session_id}_messages+get.go
+SessionIDInput	9	 internal/dispatch/api/agent_interrupts.go internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/agent_stream.go internal/dispatch/api/agent_stream_history.go internal/dispatch/api/live_agent.go internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go internal/dispatch/api/routes_v2_tour_refusals_test.go
+SessionIDMalformed	1	 internal/dispatch/api/v2_refusals.go
+SessionInGroup	2	 internal/dispatch/api/delivery_session_groups.go internal/dispatch/api/v2_misc.go
+SessionNotFollowing	1	 internal/dispatch/api/route_api_v2_asks_{id}_followers_{session_id}+delete.go
+SessionNotSubscribed	1	 internal/dispatch/api/v2_refusals.go
+SessionRequired	2	 internal/dispatch/api/messages.go internal/dispatch/api/v2_threads.go
+SessionScope	7	 internal/dispatch/api/agent_artifacts_test.go internal/dispatch/api/broker_token_test.go internal/dispatch/api/openapi.go internal/dispatch/api/project_scope.go
+SettleNotPermitted	1	 internal/dispatch/api/node_state.go
+ShuttingDown	3	 internal/dispatch/api/event_stream_relay.go internal/dispatch/api/event_stream_relay_test.go
+SignInRequired	4	 internal/dispatch/api/openapi.go internal/dispatch/api/project_scope.go internal/dispatch/api/v2_sign_in_required_test.go
+SigninIDInput	2	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_credentials.go
+SigninMissing	1	 internal/dispatch/api/v2_credentials.go
+SigninNotFound	3	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+SigninUnavailable	3	 internal/dispatch/api/openapi.go internal/dispatch/api/request_keys_unkeyed_test.go internal/dispatch/identity/identity.go
+SlowWriteCutOff	1	 internal/dispatch/api/slow_write_hook.go
+SnoozeInput	6	 internal/dispatch/api/ask_snooze.go internal/dispatch/api/v2_me.go
+SnoozeInvalid	1	 internal/dispatch/api/v2_me.go
+SourceAccess	3	 internal/dispatch/api/architecture_source.go internal/dispatch/api/v2_projects.go
+SourceInput	6	 internal/dispatch/api/architecture_source.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/spec_source.go internal/dispatch/api/v2_projects.go
+SourceInputInvalid	1	 internal/dispatch/api/v2_projects.go
+SourceMapMissing	1	 internal/dispatch/api/source_maps.go
+SourceMapNotFound	9	 internal/dispatch/api/routes_v2_tour_misc_test.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/source_maps.go internal/dispatch/api/source_maps_test.go
+SourceMapReadsAtCapacity	1	 internal/dispatch/api/source_maps.go
+SourceMapsBusy	4	 internal/dispatch/api/source_maps.go internal/dispatch/api/source_maps_test.go
+SourceNotFound	9	 internal/dispatch/api/architecture_source.go internal/dispatch/api/architecture_tree.go internal/dispatch/api/routes_v2_tour_projects_test.go internal/dispatch/api/spec_source.go internal/dispatch/api/v2_projects.go
+SourceUnreadable	1	 internal/dispatch/api/v2_projects.go
+SpecFilesRefused	2	 internal/dispatch/api/spec_results.go internal/dispatch/delivery/ci_results.go
+SpecForm	6	 internal/dispatch/api/handler_errors.go internal/dispatch/api/spec_form.go internal/dispatch/api/spec_form_terms_work_test.go internal/dispatch/api/spec_form_test.go internal/dispatch/api/v2_documents.go
+SpecFormBroken	1	 internal/dispatch/api/v2_documents.go
+SpecRenamed	1	 internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go
+StateInput	3	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_broker_refusals_test.go internal/dispatch/api/v2_credentials.go
+StateInvalid	2	 internal/dispatch/api/decode_v2.go internal/dispatch/api/openapi.go
+StateNotPermitted	2	 internal/dispatch/api/node_state.go
+StateStale	3	 internal/dispatch/api/state.go internal/dispatch/api/v2_me.go
+StatusChangeInput	5	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/status_change.go internal/dispatch/api/v2_issues.go
+StatusChangeOptionsInvalid	1	 internal/dispatch/api/route_api_v2_issues_{key}+patch.go
+StatusWriteInput	4	 internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+StatusWriteInputInvalid	2	 internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+StepInput	25	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/routes_v2_tour_steps_test.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_step_experiment_test.go
+StepInputInvalid	1	 internal/dispatch/api/v2_issues.go
+StepMissing	1	 internal/dispatch/api/v2_issues.go
+StepNotFound	11	 internal/dispatch/api/routes_v2_tour_steps_test.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_step_experiment_test.go
+StepOfAnotherIssue	1	 internal/dispatch/api/v2_issues.go
+StepOtherIssue	7	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_step_experiment_test.go
+StepWriter	14	 internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/steps.go internal/dispatch/api/steps_commits_test.go internal/dispatch/api/steps_test.go internal/dispatch/api/v2_issues.go internal/dispatch/api/v2_step_experiment_test.go
+StepWriterNotTheDaemon	1	 internal/dispatch/api/v2_issues.go
+StreamUnavailable	14	 internal/dispatch/api/agent_interrupts.go internal/dispatch/api/agent_interrupts_test.go internal/dispatch/api/agent_stream.go internal/dispatch/api/agent_stream_history.go internal/dispatch/api/agent_stream_history_test.go internal/dispatch/api/live_agent.go internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go
+SubscriberNotFound	2	 internal/dispatch/api/subscribers.go internal/dispatch/api/v2_refusals.go
+SuggestionActionInvalid	1	 internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+SuggestionDecided	1	 internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+SuggestionMarkGone	1	 internal/dispatch/api/route_api_v2_comments_{id}_state+put.go
+SummaryBlank	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+SummaryInput	2	 internal/dispatch/api/reviews.go internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+SupertagNotHeld	1	 internal/dispatch/api/handler_errors.go
+TableRowsTooWide	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+TableWidth	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+TargetAmbiguous	8	 internal/dispatch/api/handler_errors.go internal/dispatch/api/reply_blocks.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_refusals.go
+TargetMissing	1	 internal/dispatch/api/v2_refusals.go
+TargetNotFound	10	 internal/dispatch/api/handler_errors.go internal/dispatch/api/reply_blocks.go internal/dispatch/api/routes_v2_tour_refusals_test.go internal/dispatch/api/v2_asks.go internal/dispatch/api/v2_refusals.go
+TargetSpansBlocks	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_artifacts_{id}_edits+post.go
+TestHookFailed	1	 internal/dispatch/api/document_test_hooks.go
+TestHooksOff	1	 internal/dispatch/api/document_test_hooks.go
+TestModelRefused	3	 internal/dispatch/api/test_model.go
+TestModelUnserved	1	 internal/dispatch/api/test_model.go
+ThreadForbidden	2	 internal/dispatch/api/messages.go internal/dispatch/api/v2_threads.go
+ThreadIDInput	1	 internal/dispatch/api/replies.go
+ThreadMissing	1	 internal/dispatch/api/v2_me.go
+ThreadNotFound	5	 internal/dispatch/api/routes_v2_tour_me_test.go internal/dispatch/api/v2_me.go
+ThreadRootless	2	 internal/dispatch/api/route_api_v2_comments_{id}_followers+get.go internal/dispatch/api/thread_followers.go
+ThreadWithoutRoot	1	 internal/dispatch/api/route_api_v2_comments_{id}_followers+get.go
+TitleNearCopy	1	 internal/dispatch/api/route_api_v2_issues+post.go
+TokenIDInput	2	 internal/dispatch/api/agent_tokens.go
+TokenRevoked	2	 internal/dispatch/api/agent_tokens.go internal/dispatch/api/openapi.go
+TokenScopesInput	16	 internal/dispatch/api/agent_tokens.go internal/dispatch/api/agent_tokens_p0_test.go internal/dispatch/api/agent_tokens_test.go internal/dispatch/api/broker_token_test.go internal/dispatch/api/issue_create_scope_test.go internal/dispatch/api/v2_me.go
+TokenScopesInvalid	1	 internal/dispatch/api/v2_me.go
+TopicNotRemovable	1	 internal/dispatch/api/v2_refusals.go
+TurnRequiresAsk	2	 internal/dispatch/api/comment_create.go internal/dispatch/api/v2_threads.go
+TurnWithoutAsk	1	 internal/dispatch/api/v2_threads.go
+Unauthorized	9	 internal/dispatch/api/broker_token.go internal/dispatch/api/openapi.go internal/dispatch/api/project_repositories.go internal/dispatch/api/project_repositories_reader_test.go internal/dispatch/api/project_repositories_test.go internal/dispatch/api/server.go
+UnknownCheck	2	 internal/dispatch/api/results.go internal/dispatch/api/v2_issues.go
+UnsubscribeOfAnotherSession	1	 internal/dispatch/api/subscribers.go
+UploadInputRefused	1	 internal/dispatch/api/v2_documents.go
+UploadInvalid	1	 internal/dispatch/api/v2_documents.go
+UploadKindMismatch	1	 internal/dispatch/api/v2_documents.go
+ValuePastBound	1	 internal/dispatch/api/v2_refusals.go
+VerificationDocumentMissing	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_approval-requests+post.go
+VersionMissing	1	 internal/dispatch/api/v2_documents.go
+VersionNotFound	12	 internal/dispatch/api/definitions.go internal/dispatch/api/node_version_missing_test.go internal/dispatch/api/routes_v2_tour_documents_test.go internal/dispatch/api/spec_form.go internal/dispatch/api/spec_terms.go internal/dispatch/api/v2_documents.go
+VersionSummaryBlank	1	 internal/dispatch/api/route_api_v2_artifacts_{id}_versions+post.go
+VisibilityNotAdmitted	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/v2_threads.go
+VisibilityNotAdmittedForKind	1	 internal/dispatch/api/v2_threads.go
+VisibilityWiderThanParent	2	 internal/dispatch/api/handler_errors.go internal/dispatch/api/route_api_v2_issues_{key}_lenses+post.go
+WaitInput	1	 internal/dispatch/api/document_test_hooks.go
+WebBuildRequired	2	 internal/dispatch/api/doc.go internal/dispatch/api/live_socket.go
+WorkflowNotShown	1	 internal/dispatch/api/spec_results.go
+WorkflowUnreadable	1	 internal/dispatch/api/spec_results.go
+WriteIDCarried	2	 internal/dispatch/api/issue_status_write_test.go internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go
+WriteIDTaken	2	 internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go

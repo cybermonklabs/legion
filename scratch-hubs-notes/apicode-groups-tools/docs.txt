@@ -1,0 +1,296 @@
+@block codes.go AcceptAlreadyAccepted *
+// The codes both versions answer alike: the name and the status the /api/v1 sites wrote.
+
+@block codes.go SearchRecordNotFound graph
+// The refusals writeHandlerError answers from graphstore's write checks: both versions' write
+// paths reach writeHandlerError, so both answer each code alike.
+
+@block codes.go SearchRecordNotFound search
+// The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
+// path, the hit a person opened from a search's answer in the command bar (the api package's
+// search_opened_hits.go), and of a read of the search records, GET /api/v1/search-records and
+// its /api/v2 path (search_records_read.go). One row serves both versions of each, so both
+// answer each code alike.
+
+@spec codes.go AuthorNamesNobody
+
+@block codes.go KeyReused *
+// The codes the contracts package names for its clients, whose names are those constants, so a
+// client's code and the server's cannot drift apart.
+
+@block codes.go CapExceeded *
+// The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
+// constant with the v1 name and status its sites wrote, and a v2 name of its own.
+
+@block codes.go CapExceeded asks
+// The code /api/v1 wrote under a name of its own, which /api/v2 answers under another: a
+// constant with the v1 name and status its sites wrote, and its v2 name.
+
+@block codes.go CapExceeded delivery
+// The code /api/v1 wrote for two conditions /api/v2 tells apart: a constant with the v1 name and
+// status its sites wrote, and a v2 name of its own.
+
+@block codes.go CapExceeded deploys
+// The code /api/v1 wrote for two conditions /api/v2 tells apart: a constant with the v1 name and
+// status its sites wrote, and a v2 name of its own.
+
+@block codes.go MapTooLarge *
+// The refusal of a row served in both versions that no route of c8a44f97 answered. /api/v1
+// answers it at that row's /api/v1 path as /api/v2 answers it at the row's /api/v2 path (a new
+// row is served in both versions by one declaration), while every route of the /api/v1 table
+// keeps the answer it gave.
+
+@block codes.go NoRoute *
+// The codes only /api/v2 answers.
+
+@block codes.go NoRoute asks
+// The code only /api/v2 answers.
+
+@block codes.go NoRoute projects
+// The code only /api/v2 answers.
+
+@spec codes.go AskNotFound
+// AskNotFound is an ask a v2 path names, which has no not-found code of its own under /api/v1:
+// the 404 of a path whose ask does not exist.
+
+@spec codes.go AgentTokenNotFound
+// The objects a v2 path names that have no not-found code of their own under /api/v1, each
+// the 404 of a path whose object does not exist. The broker's ids answer the broker's own 404
+// as one of these.
+
+@spec codes.go DeliveryNotFound
+// DeliveryNotFound is a delivery attempt a v2 path names, which has no not-found code of its own
+// under /api/v1: the 404 of a path whose attempt does not exist.
+
+@block codes.go APIV1Ended *
+// The codes only /api/v1 answers.
+
+@block codes.go APIV1Ended documents
+// The code only /api/v1 answers.
+
+@block codes.go APIV1Ended search
+// The code only /api/v1 answers.
+
+@block codes.go APIV1Ended graph
+// The codes of the reasoning and node-state routes.
+
+@block codes.go APIV1Ended posts
+// The codes of a comment thread's followers routes.
+
+@spec codes.go InvalidAsOf
+// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
+// the database's present time (asOfGate): a refusal of a read at a past time that answers
+// as_of, which only a /api/v1 route is, since /api/v2 stands at main's freeze.
+
+@spec codes.go AsOfSearchNotFilled
+// AsOfSearchNotFilled is a search at a cut that the keyword table's fill has not reached
+// (writeSearchNotFilled): a refusal of a read at a past time that answers as_of, which only a
+// /api/v1 route is, since /api/v2 stands at main's freeze.
+
+@block conditions.go IssueMissing *
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist.
+
+@block conditions.go IssueMissing architecture
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing asks
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing broadcast
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing checks
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing delivery
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing deploys
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing going
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing platform
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing priorities
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing projects
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing search
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+
+@block conditions.go IssueMissing documents
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist. VersionMissing is also the version a Define body names (POST
+// /api/v2/definitions's version) that its document does not have, which the version routes
+// answer the same way.
+
+@block conditions.go RunIDMalformed agents
+// The conditions of a path value written in no form the object it names takes.
+
+@block conditions.go RunIDMalformed deploys
+// The condition of a path value written in no form the object it names takes.
+
+@block conditions.go DocumentOfIssue *
+// The conditions of what the object a request's path names is, where the route serves another.
+
+@block conditions.go MapWalkTooLarge *
+// The conditions of the state the object a request's path names stands in.
+
+@block conditions.go MapWalkTooLarge posts
+// The condition of the state the object a request's path names stands in.
+
+@block conditions.go ValuePastBound *
+// The conditions of a request body's members.
+
+@block conditions.go ValuePastBound broadcast
+// The condition of a request body's members.
+
+@block conditions.go ValuePastBound issues
+// The condition of a request body's members.
+
+@block conditions.go ActingSessionMismatch *
+// The conditions of who the caller is, where the route takes only some callers.
+
+@block conditions.go ActingSessionMismatch agents
+// The condition of who the caller is, where the route takes only some callers.
+
+@block conditions.go ActingSessionMismatch identity
+// The condition of who the caller is, where the route takes only some callers.
+
+@block conditions.go ActingSessionMismatch deploys
+// The conditions of a deploy a request records, and of a list of deploys.
+
+@block conditions.go DocumentPreconditionUnmet *
+// The conditions of a write another write changed the ground under.
+
+@block conditions.go DocumentPreconditionUnmet platform
+// The condition of a write another write changed the ground under.
+
+@block conditions.go CorrectionOfDirectMessage *
+// The conditions of what a request names that nothing holds, or that names more than one thing.
+
+@block conditions.go CorrectionOfDirectMessage asks
+// The conditions of what a request names that nothing holds.
+
+@block conditions.go CorrectionOfDirectMessage broadcast
+// The condition of what a request names that nothing holds.
+
+@block conditions.go CorrectionOfDirectMessage documents
+// The conditions of what a request names that nothing holds.
+
+@block conditions.go CorrectionOfDirectMessage github
+// The condition of a read of GitHub a request needs.
+
+@block conditions.go CorrectionOfDirectMessage graph
+// The conditions of what a request names that nothing holds.
+
+@block conditions.go CorrectionOfDirectMessage issues
+// The condition of what a request names that names more than one thing.
+
+@block conditions.go CorrectionOfDirectMessage platform
+// The condition of what a request names that names more than one thing.
+
+@block conditions.go MarkdownRefused *
+// The conditions of what a write puts into a document, or of the document it writes into.
+
+@block conditions.go MarkdownRefused posts
+// The condition of what a write puts into a document, or of the document it writes into.
+
+@block conditions.go AdvancesInvalid issues
+// The conditions of an issue's write and of the members of an issue's body.
+
+@block conditions.go AdvancesInvalid architecture
+// The condition of a member of an issue's body.
+
+@block conditions.go AdvancesInvalid going
+// The condition of the project a going request names.
+
+@block conditions.go AdvancesInvalid graph
+// The conditions of a keep of an issue's decision and of a read of an issue's references.
+
+@block conditions.go ResultInputInvalid checks
+// The conditions of a check result's record and retraction.
+
+@block conditions.go ResultInputInvalid legion
+// The conditions of a step's and a plan's write.
+
+@block conditions.go SearchAuthorInvalid going
+// The conditions of what a going request names.
+
+@block conditions.go SearchAuthorInvalid search
+// The conditions of what a search, a related search, an opened hit and a read of the search
+// records name.
+
+@block conditions.go SessionGroupInvalid architecture
+// The conditions of what a route of a project's architecture sources refuses.
+
+@block conditions.go SessionGroupInvalid delivery
+// The conditions of what a session group write refuses.
+
+@block conditions.go SessionGroupInvalid priorities
+// The conditions of what a priority write refuses.
+
+@block conditions.go SessionGroupInvalid projects
+// The conditions of what a project write refuses.
+
+@block conditions.go RepositoryPathInvalid checks
+// The conditions of a CI verification read.
+
+@block conditions.go RepositoryPathInvalid delivery
+// The condition of a forward merge read's query.
+
+@block conditions.go RepositoryPathInvalid github
+// The conditions of the GitHub App's repository reads.
+
+@block conditions.go RepositoryPathInvalid identity
+// The conditions of the secrets broker's relays.
+
+@block conditions.go EnvoyUnreachable *
+// The conditions of a service Dispatch relies on.
+
+@block conditions.go EnvoyUnreachable agents
+// The condition of a service Dispatch relies on.
+
+@block conditions.go PathUnknown platform
+// The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
+
+@block conditions.go PathUnknown issues
+// The conditions of an issue's parent and dependency links, and of its acceptance write.
+
+@block conditions.go QueryVersionMissing *
+// The condition of what a request names outside its path.
+
+@block conditions.go QueryVersionMissing documents
+// The conditions of what a request names outside its path.
+
+@block conditions.go DeploymentMemberScoped *
+// The condition of what the caller's credential covers.
+
+@block conditions.go DeploymentMemberScoped projects
+// The conditions of what the caller's credential covers.
+
+@block conditions.go NotTheAuthor *
+// The condition of who wrote what a request's path names.
+
+@block conditions.go BrokerUnconfigured *
+// The conditions of what a deployment configures.
+
+@block conditions.go BrokerUnconfigured identity
+// The condition of what a deployment configures.

@@ -1,0 +1,447 @@
+1	117	AcceptAlreadyAccepted	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	118	AcceptFailed	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	119	AcceptForbidden	4	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go api/v2_threads.go	|T 0
+1	120	AcceptNotAsideOrSteer	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	121	AcceptNotDirect	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	122	AcceptNotRequestedByAuthor	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	123	AcceptNotRequestedByPerson	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	124	AcceptNotWrittenByPerson	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	125	AcceptStale	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	126	AcceptSuperseded	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	127	AcceptWrittenByAgent	2	api/message_delivery.go api/route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go	|T 0
+1	128	ActorKind	4	api/openapi.go api/server.go	|T 2
+1	129	ActorSessionMismatch	10	api/openapi.go api/server.go api/v2_refusals.go	|T 2
+1	134	AdvancesInput	11	api/issue_advances.go api/v2_issues.go	|T 2
+1	137	AdvancesRevision	7	api/issue_advances.go api/route_api_v2_issues_{key}+patch.go	|T 1
+1	138	AgentHistoryNoAnswer	11	api/agent_stream_history.go api/route_api_v2_agents_{session_id}_stream_history+get.go	|T 2
+1	139	AgentNoAnswer	10	api/agent_interrupts.go api/route_api_v2_agents_{session_id}_interrupts+post.go	|T 2
+1	140	AgentSecretsAccountTokenUnreadable	2	api/credential_requests.go api/v2_credentials.go	|T 0
+1	141	AgentSecretsUnavailable	2	api/credential_requests.go api/v2_credentials.go	|T 0
+1	142	AgentTokenInput	2	api/agent_tokens.go api/route_api_v2_me_agent-tokens+post.go	|T 0
+1	143	AlreadyActioned	4	api/comment_actions.go api/route_api_v2_comments_{id}_state+put.go api/v2_threads.go	|T 0
+1	144	AmbiguousIssueRef	2	api/issue_refs.go api/route_api_v2_issues+post.go	|T 0
+1	145	AnchorMissing	4	api/handler_errors.go api/v2_refusals.go	|T 1
+1	146	AnchorOrphaned	2	api/handler_errors.go api/route_api_v2_comments_{id}_state+put.go	|T 0
+1	149	AnsweredAskKept	8	api/handler_errors.go	|T 3
+1	150	ApprovalWaitsOnHuman	2	api/reviews.go api/route_api_v2_artifacts_{id}_approval-requests+post.go	|T 0
+1	151	ApproverMeOnly	1	api/credential_requests.go	|T 0
+1	152	ArtifactAgentOwned	2	api/owner.go api/v2_refusals.go	|T 0
+1	161	ArtifactDeleted	4	api/handler_errors.go api/v2_refusals.go	|T 2
+1	162	ArtifactInput	14	api/artifacts.go api/premortem_convert.go api/v2_documents.go	|T 0
+1	163	ArtifactKindMismatch	7	api/artifact_removal.go api/artifact_rename.go api/artifacts.go api/route_api_v2_artifacts_{id}+patch.go api/v2_documents.go	|T 0
+1	164	ArtifactLinked	3	api/owner.go api/v2_refusals.go	|T 1
+1	165	ArtifactNameTaken	2	api/artifact_rename.go api/route_api_v2_artifacts_{id}+patch.go	|T 0
+1	166	ArtifactNotFound	59	api/artifacts.go api/asks.go api/decisions.go api/definitions.go api/document_project.go api/issue_summary.go api/owner.go api/premortem_convert.go api/route_api_v1_artifacts_{id}+delete.go api/route_api_v1_artifacts_{id}+get.go api/route_api_v1_artifacts_{id}+patch.go api/route_api_v1_artifacts_{id}_approval-requests+post.go api/route_api_v1_artifacts_{id}_asks+get.go api/route_api_v1_artifacts_{id}_asks+post.go api/route_api_v1_artifacts_{id}_blocks+get.go api/route_api_v1_artifacts_{id}_blocks_{block_id}+get.go api/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go api/route_api_v1_artifacts_{id}_changes+get.go api/route_api_v1_artifacts_{id}_comments+get.go api/route_api_v1_artifacts_{id}_comments+post.go api/route_api_v1_artifacts_{id}_edits+post.go api/route_api_v1_artifacts_{id}_events+get.go api/route_api_v1_artifacts_{id}_plan-reviews+post.go api/route_api_v1_artifacts_{id}_rebuild+post.go api/route_api_v1_artifacts_{id}_references+get.go api/route_api_v1_artifacts_{id}_reviews+get.go api/route_api_v1_artifacts_{id}_reviews+post.go api/route_api_v1_artifacts_{id}_spec-form+get.go api/route_api_v1_artifacts_{id}_subscribers+get.go api/route_api_v1_artifacts_{id}_subscribers_{session_id}+delete.go api/route_api_v1_artifacts_{id}_versions+post.go api/route_api_v1_artifacts_{id}_versions_{number}+get.go api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go api/route_api_v1_artifacts_{id}_~test_block-cut+post.go api/route_api_v1_artifacts_{id}_~test_emptied-task+post.go api/route_api_v1_artifacts_{id}_~test_newer-content+post.go api/route_api_v1_artifacts_{id}_~test_outside-schema+post.go api/route_api_v1_artifacts_{id}_~test_stored-version+post.go api/route_api_v1_me_documents_{id}_read+get.go api/route_api_v1_me_documents_{id}_read+put.go api/route_api_v2_artifacts_{id}_blocks_{block_id}+get.go api/route_api_v2_artifacts_{id}_events+get.go api/server.go api/v2_documents.go api/v2_logs.go api/v2_misc.go	|T 5
+1	170	ArtifactNotUntouched	3	api/artifact_removal.go api/route_api_v2_artifacts_{id}+delete.go	|T 1
+1	171	ArtifactPrimary	2	api/artifact_rename.go api/route_api_v2_artifacts_{id}+patch.go	|T 0
+1	174	ArtifactProjectDocument	3	api/artifact_removal.go api/route_api_v2_artifacts_{id}+delete.go	|T 1
+1	175	ArtifactReferenceAmbiguous	2	api/artifacts.go api/decisions.go	|T 0
+1	176	ArtifactRoleName	4	api/artifact_rename.go api/artifacts.go api/v2_documents.go	|T 0
+1	177	AskAnswerChanged	3	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	178	AskAnswered	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	179	AskApprovalReview	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	180	AskBlockText	2	api/handler_errors.go api/route_api_v2_asks_{id}+patch.go	|T 0
+1	181	AskEdited	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	182	AskIDInput	10	api/approve_policy.go api/ask_followers.go api/ask_rewrite.go api/ask_transitions.go api/asks.go api/v2_threads.go	|T 0
+1	183	AskKindFixed	4	api/ask_rewrite.go api/asks.go api/route_api_v2_asks_{id}+patch.go	|T 0
+1	184	AskKindInput	4	api/asks.go api/v2_asks.go	|T 0
+1	185	AskNotDeclinable	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	186	AskNotOpen	7	api/ask_asked_of.go api/ask_rewrite.go api/asks.go api/route_api_v2_asks_{id}+patch.go	|T 1
+1	187	AskResolved	4	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 1
+1	188	AskRevisionRequired	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	189	AskStateInvalid	1	api/ask_transitions.go	|T 0
+1	190	AssigneeNotAllowed	5	api/issue_assignee.go api/v2_refusals.go	|T 1
+1	191	AuthorSessionOrProjectConflict	1	api/asks.go	|T 0
+1	192	AuthorSessionOrProjectRequired	1	api/asks.go	|T 0
+1	193	BlockIndexOwed	6	api/node_address.go api/premortem_convert.go api/route_api_v2_issues_{key}_lenses+post.go api/route_api_v2_lenses+get.go api/route_api_v2_references+get.go	|T 0
+1	194	BlockedByInput	7	api/issue_parent.go api/issue_patch.go api/issue_relations.go api/v2_issues.go	|T 0
+1	195	BroadcastEmpty	2	api/broadcasts.go api/route_api_v2_broadcasts+post.go	|T 0
+1	196	BroadcastInput	4	api/broadcasts.go api/route_api_v2_broadcasts+post.go	|T 0
+1	197	BroadcastNotFound	4	api/broadcasts.go api/v2_threads.go	|T 1
+1	198	BrokerTokenKeyMismatch	2	api/broker_token.go api/openapi.go	|T 0
+1	199	BrokerTokenNotASession	2	api/broker_token.go api/openapi.go	|T 0
+1	200	BrokerTokenNotActive	4	internal/cipher/oauthwire/oauthwire.go api/broker_token.go api/openapi.go	|T 1
+1	201	BrokerTokenProofInvalid	2	api/broker_token.go api/openapi.go	|T 0
+1	202	BrokerTokenRateLimited	2	api/broker_token.go api/openapi.go	|T 0
+1	203	BrokerUnavailable	2	api/broker_token.go api/openapi.go	|T 0
+1	204	CheckAmbiguous	2	api/results_settled_check.go api/v2_issues.go	|T 0
+1	205	CheckContended	3	api/results.go api/route_api_v2_issues_{key}_results+post.go	|T 0
+1	206	CheckProvedByCI	2	api/results.go api/v2_issues.go	|T 0
+1	207	ClaimContended	2	api/issue_claim.go api/v2_issues.go	|T 0
+1	208	CommentIDInput	7	api/comment_actions.go api/comment_delete.go api/comment_queries.go api/item_blocks.go api/post_history.go api/thread_followers.go	|T 0
+1	209	CommentNotFound	13	api/comment_delivery.go api/route_api_v1_comments_{id}_deliveries+post.go api/route_api_v1_comments_{id}_reply+post.go api/thread_followers.go api/v2_threads.go	|T 1
+1	210	ComponentsInput	9	api/issue_components.go api/v2_issues.go	|T 0
+1	211	DatabaseUnavailable	10	api/comment_create.go api/owner.go api/results.go api/results_deploys.go api/server.go	|T 1
+1	212	DecisionBlockInBody	2	api/server.go api/v2_threads.go	|T 0
+1	213	DecisionChanged	5	api/decisions.go api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go api/v2_issues.go	|T 0
+1	217	DecisionsAreNodes	12	api/artifacts.go	|T 5
+1	218	DeleteContended	5	api/post_history.go api/v2_threads.go	|T 1
+1	219	DeliveryNotConfigured	4	api/delivery.go api/live_frames.go api/v2_misc.go	|T 1
+1	220	DeliverySettingsAccess	1	api/settings_delivery.go	|T 0
+1	221	DeliverySettingsInput	3	api/settings_delivery.go	|T 0
+1	222	DeployCommitUnknown	2	api/results_deploys.go api/route_api_v2_deploys+post.go	|T 0
+1	223	DeployInput	9	api/results_deploys.go api/route_api_v2_deploys+get.go api/route_api_v2_deploys+post.go	|T 0
+1	224	DeployNotNewest	2	api/results_deploys.go api/route_api_v2_deploys+post.go	|T 0
+1	225	DocNewerContent	6	api/handler_errors.go api/v2_refusals.go	|T 3
+1	226	DocServiceUnavailable	12	api/anchors.go api/handler_errors.go api/v2_refusals.go	|T 1
+1	227	DocumentLive	2	api/artifact_rebuild.go api/route_api_v2_artifacts_{id}_rebuilds+post.go	|T 0
+1	228	DocumentLoads	2	api/artifact_rebuild.go api/route_api_v2_artifacts_{id}_rebuilds+post.go	|T 0
+1	231	DocumentRetired	1	api/artifacts.go	|T 0
+1	232	DocumentUnloadable	4	api/handler_errors.go api/v2_refusals.go	|T 1
+1	233	DueDateInput	7	api/issue_due_date.go api/v2_issues.go	|T 2
+1	234	DurationInput	1	api/document_test_hooks.go	|T 0
+1	235	EditLostToConcurrentChange	2	api/handler_errors.go api/v2_refusals.go	|T 0
+1	236	EditQueueFull	3	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 1
+1	237	EnvoyRefilling	2	api/subscribers.go api/v2_refusals.go	|T 0
+1	238	EnvoyUnavailable	19	api/agents.go api/broadcasts.go api/comment_delivery.go api/comment_queries.go api/issue_claim.go api/issue_queries.go api/role_route_reply.go api/subscribers.go api/v2_refusals.go	|T 0
+1	239	EnvoyUnsubscribeFailed	2	api/subscribers.go api/v2_refusals.go	|T 0
+1	240	ExcludeIssueInput	7	api/related_routes.go api/v2_projects.go	|T 0
+1	241	ExternalLinkTaken	3	api/issue_patch.go api/route_api_v2_issues_{key}+patch.go	|T 0
+1	242	ExternalProjectMismatch	2	api/issue_create.go api/route_api_v2_issues+post.go	|T 0
+1	243	FeatureOff	7	api/credential_requests.go api/merge_bot.go api/merge_bot_groups.go api/merge_bot_journal.go api/merge_bot_shadow.go api/merge_bot_staging.go api/v2_credentials.go	|T 0
+1	244	FileMissing	7	api/artifact_files.go api/route_api_v2_artifacts_{id}_changes+get.go api/route_api_v2_artifacts_{id}_versions_{number}+get.go	|T 1
+1	245	FindCrossesSpan	2	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 0
+1	246	FollowerForbidden	2	api/ask_followers.go api/v2_asks.go	|T 0
+1	247	FollowerInput	2	api/ask_followers.go api/v2_asks.go	|T 0
+1	248	FollowerNotFound	2	api/ask_followers.go api/route_api_v2_asks_{id}_followers_{session_id}+delete.go	|T 0
+1	249	ForeignChildOpen	2	api/handler_errors.go api/route_api_v2_issues_{key}+patch.go	|T 0
+1	250	FrameInput	3	api/agent_stream.go	|T 0
+1	251	GitHubAppUnconfigured	3	api/github_app_installation.go api/merge_bot_shadow.go api/v2_projects.go	|T 0
+1	252	GitHubUnreadable	4	api/github_app_installation.go api/merge_bot_shadow.go api/results_linked.go api/v2_refusals.go	|T 0
+1	259	GoingAskerNamesNobody	7	api/going_routes.go api/route_api_v1_going_requests+post.go api/route_api_v2_going-requests+post.go api/v2_misc.go	|T 1
+1	260	GoingInput	3	api/going_catalogue.go api/going_routes.go api/v2_misc.go	|T 0
+1	265	GoingRequestNotFound	24	api/going_routes.go api/openapi.go api/route_api_v1_going_requests_{id}_stream+get.go api/route_api_v2_going-requests_{id}_stream+get.go api/v2_misc.go	|T 6
+1	266	HandoffForbidden	4	api/handoffs.go api/route_api_v2_issues_{key}_handoffs+post.go api/v2_threads.go	|T 0
+1	267	HandoffIDInput	2	api/handoff_bodies.go api/handoffs.go	|T 0
+1	268	HandoffInput	5	api/handoffs.go api/v2_threads.go	|T 0
+1	269	HandoffNotFound	4	api/handoffs.go api/v2_threads.go	|T 1
+1	270	InsertDoesNotFit	2	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 0
+1	274	InternalError	20	api/anchors.go api/as_of_answer.go api/ask_rewrite.go api/handler_errors.go api/live_subscriptions.go api/openapi.go api/server.go api/v2_credentials.go	|T 7
+1	275	InvalidAdvances	2	api/issue_queries.go api/v2_issues.go	|T 0
+1	276	InvalidAnchor	6	api/anchors.go api/v2_refusals.go	|T 0
+1	277	InvalidAnswer	8	api/ask_transitions.go api/reviews.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	278	InvalidArtifact	9	api/artifact_rename.go api/artifacts.go api/route_api_v2_artifacts_{id}+patch.go api/v2_documents.go	|T 0
+1	279	InvalidAsk	8	api/ask_asked_of.go api/asks.go api/v2_asks.go	|T 0
+1	280	InvalidAskBlock	4	api/handler_errors.go api/v2_refusals.go	|T 1
+1	281	InvalidAskState	1	api/asks.go	|T 0
+1	282	InvalidAskThread	1	api/asks.go	|T 0
+1	283	InvalidAuthor	3	api/search_request.go api/v2_misc.go	|T 1
+1	284	InvalidBody	28	api/answer_agreements.go api/block_cut_hook.go api/decode_v2.go api/github_test_hooks.go api/new_issue_settings.go api/openapi.go api/route_api_v2_delivery-rank+post.go api/route_api_v2_projects_{key}_delivery-rank+post.go api/slow_write_hook.go api/stored_version_hook.go	|T 0
+1	285	InvalidCheckBranches	2	api/handler_errors.go api/v2_refusals.go	|T 0
+1	300	InvalidCICheck	5	api/handler_errors.go api/v2_refusals.go	|T 1
+1	301	InvalidClosedBefore	1	api/issue_queries.go	|T 0
+1	302	InvalidClosedSince	1	api/issue_queries.go	|T 0
+1	303	InvalidClosedWindow	3	api/issue_queries.go api/v2_issues.go	|T 0
+1	304	InvalidComment	23	api/comment_actions.go api/comment_create.go api/comment_delivery.go api/comment_queries.go api/v2_threads.go	|T 1
+1	305	InvalidDecision	2	api/credential_requests.go api/v2_credentials.go	|T 0
+1	306	InvalidIssue	20	api/issue_assignee.go api/issue_create.go api/issue_design_gates.go api/issue_patch.go api/route_api_v2_issues_{key}_status-writes+post.go api/v2_issues.go	|T 2
+1	307	InvalidIssueRef	2	api/issue_refs.go api/v2_issues.go	|T 0
+1	308	InvalidJSON	13	api/artifacts.go api/broadcasts.go api/decode_v2.go api/openapi.go api/server.go api/v2_me.go	|T 1
+1	309	InterruptInput	4	api/agent_interrupts.go api/route_api_v2_agents_{session_id}_interrupts+post.go	|T 2
+1	310	InvalidKeep	3	api/decisions.go api/route_api_v2_issues_{key}_decisions_{block_id}_state+put.go api/v2_issues.go	|T 0
+1	311	InvalidKeywordsOnly	1	api/search.go	|T 0
+1	312	InvalidKind	6	api/decode_v2.go api/openapi.go api/references.go api/v2_me.go	|T 0
+1	313	InvalidLimit	20	api/decode_v2.go api/legion_observations.go api/openapi.go api/search.go api/v2_logs.go	|T 4
+1	314	InvalidMarkdown	5	api/handler_errors.go api/v2_refusals.go	|T 1
+1	315	InvalidMessage	12	api/broadcasts.go api/message_corrections.go api/message_delivery.go api/messages.go api/v2_threads.go	|T 0
+1	316	InvalidNumberProject	4	api/search.go api/v2_misc.go	|T 1
+1	317	InvalidOffset	8	api/decode_v2.go api/legion_observations.go api/openapi.go api/search.go api/v2_logs.go	|T 2
+1	318	InvalidOp	3	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go api/route_api_v2_comments_{id}_state+put.go	|T 0
+1	319	InvalidPrecondition	4	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go api/v2_documents.go	|T 1
+1	320	InvalidPriority	3	api/issue_create.go api/issue_queries.go api/v2_issues.go	|T 0
+1	321	InvalidProject	38	api/delivery_live_hub_view.go api/going_routes.go api/near_copy_checks.go api/person_nodes.go api/project_controller.go api/project_default_assignee.go api/project_default_repository.go api/project_gated_steps.go api/projects.go api/related_routes.go api/search.go api/settings_legion.go api/v2_misc.go api/v2_projects.go api/v2_refusals.go	|T 3
+1	322	InvalidQuery	186	api/agent_stream_history.go api/agents.go api/agents_known.go api/answer_agreements.go api/answers.go api/artifacts.go api/ci_verification.go api/decode_v2.go api/delivery.go api/delivery_live_hub_view.go api/delivery_measures.go api/delivery_pipeline.go api/design_gate_changes.go api/events.go api/forward_merges.go api/gate_results.go api/github_snippet.go api/github_test_hooks.go api/handoff_bodies.go api/history_filters.go api/inbox_dismiss_handlers.go api/inbox_scope.go api/issue_page.go api/issue_queries.go api/issue_references.go api/legion_observations.go api/lens_read.go api/merge_bot.go api/merge_window_decisions.go api/near_copy_checks.go api/openapi.go api/person_nodes.go api/plans.go api/post_history.go api/priority_page.go api/reader_words.go api/reference_reads.go api/references.go api/related_routes.go api/replies.go api/results.go api/route_api_v2_agents_{session_id}_stream_history+get.go api/route_api_v2_ci-verification+get.go api/route_api_v2_design-gate-changes+get.go api/route_api_v2_lenses+get.go api/route_api_v2_reference-reads+get.go api/route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go api/search.go api/search_records_read.go api/session_answers.go api/spec_form_route.go api/spec_results.go api/thread_pages.go api/v2_asks.go api/v2_documents.go api/v2_event_pages.go api/v2_issues.go api/v2_logs.go api/v2_me.go api/v2_misc.go api/v2_projects.go d/routes/rum.go	|T 8
+1	323	InvalidReference	8	api/block_links.go api/reference_targets.go api/references.go api/v2_refusals.go	|T 1
+1	324	InvalidRepository	7	api/github_app_installation.go api/merge_bot.go api/v2_projects.go	|T 1
+1	325	InvalidResolution	4	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	326	InvalidReview	5	api/reviews.go api/v2_documents.go	|T 0
+1	327	InvalidRoleHolder	11	api/issue_role_holders.go api/route_api_v2_issues_{key}_role-holder-session-set+put.go api/route_api_v2_issues_{key}_role-holder-set+put.go	|T 0
+1	328	InvalidRouteStatus	1	api/issue_route_status.go	|T 0
+1	329	InvalidSessionID	3	api/agent_artifacts.go api/v2_refusals.go	|T 1
+1	330	InvalidSince	3	api/asks.go api/references.go	|T 0
+1	331	InvalidState	20	api/decisions.go api/inbox_dismiss_handlers.go api/inbox_read.go api/replies.go api/state.go api/v2_me.go	|T 0
+1	332	InvalidStatus	5	api/issue_patch.go api/search_request.go api/status_change.go api/v2_refusals.go	|T 1
+1	333	InvalidSuggestion	3	api/comment_actions.go api/route_api_v2_comments_{id}_state+put.go	|T 0
+1	334	InvalidUpdatedSince	2	api/issue_queries.go api/search_request.go	|T 0
+1	335	InvalidURL	2	api/issue_refs.go api/route_api_v2_issues_{key}+patch.go	|T 0
+1	336	InvalidUTF8	2	api/openapi.go api/storable_text.go	|T 0
+1	337	InvalidVersion	5	api/artifact_changes.go api/artifacts.go api/route_api_v2_artifacts_{id}_versions+post.go	|T 0
+1	338	IssueChanged	6	api/issue_patch.go api/route_api_v2_issues_{key}+patch.go api/route_api_v2_issues_{key}_status-writes+post.go	|T 1
+1	339	IssueClaimed	2	api/issue_claim.go api/v2_issues.go	|T 0
+1	340	IssueClosed	9	api/handler_errors.go api/issue_claim.go api/issue_patch.go api/openapi.go api/results.go api/server.go api/status_change.go api/v2_refusals.go	|T 1
+1	341	IssueNotFound	44	api/artifacts.go api/document_project.go api/issue_design_gates.go api/issue_map.go api/issue_role_holders.go api/openapi.go api/route_api_v2_issues_{key}_lenses+post.go api/steps.go api/subscribers.go api/v2_asks.go api/v2_documents.go api/v2_event_pages.go api/v2_issues.go api/v2_logs.go api/v2_threads.go	|T 17
+1	345	IssueCreateScopeRequired	5	api/issue_create_scope.go api/route_api_v2_issues+post.go	|T 1
+1	346	JSONContentType	3	api/decode_v2.go api/openapi.go	|T 0
+1	347	LabelsInput	5	api/issue_patch.go api/issue_queries.go api/v2_issues.go	|T 0
+1	348	LegionNotConfigured	2	api/legion_board.go api/live_frames.go	|T 0
+1	349	LegionSettingInput	1	api/settings_legion.go	|T 0
+1	350	MentionInput	12	api/comment_create.go api/comment_delivery.go api/v2_threads.go	|T 0
+1	351	MessageIDInput	4	api/message_corrections.go api/messages.go	|T 0
+1	352	MessageInput	11	api/message_delivery.go api/messages.go api/route_api_v2_agents_{session_id}_messages+get.go api/v2_threads.go	|T 0
+1	353	MessageNotFound	18	api/message_delivery.go api/route_api_v1_messages_{id}_deliveries+post.go api/route_api_v1_messages_{id}_deliveries_{attempt}_accept+post.go api/route_api_v1_messages_{id}_reply+post.go api/v2_threads.go	|T 2
+1	354	MessageTargetChanged	2	api/message_delivery.go api/v2_threads.go	|T 0
+1	355	NearCopyCheckIDInput	1	api/near_copy_checks.go	|T 0
+1	356	NearCopyCheckNotFound	4	api/near_copy_checks.go api/v2_projects.go	|T 1
+1	357	NeedsInput	2	api/issue_relations.go api/v2_issues.go	|T 0
+1	362	NegativeControlRequired	5	api/results.go api/v2_issues.go	|T 1
+1	363	NotAnIssueMessage	2	api/message_corrections.go api/v2_threads.go	|T 0
+1	364	NotAnswerer	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+1	365	NotAuthor	15	api/ask_transitions.go api/asks.go api/comment_actions.go api/v2_threads.go	|T 6
+1	366	NotDocument	24	api/anchors.go api/artifact_changes.go api/artifact_rebuild.go api/artifacts.go api/block_cut_hook.go api/reviews.go api/route_api_v2_artifacts_{id}_changes+get.go api/spec_form_route.go api/stored_version_hook.go api/v2_documents.go api/v2_refusals.go	|T 1
+1	367	NotFound	100	api/agent_tokens.go api/answer_agreements.go api/artifact_changes.go api/ask_snooze.go api/block_links.go api/ci_verification.go api/constraint_routes.go api/definitions.go api/github_test_hooks.go api/handler_errors.go api/legion_issue.go api/lens_read.go api/merge_bot_shadow.go api/merge_window_tail.go api/node_address.go api/person_nodes.go api/reasoning_write.go api/references.go api/results.go api/route_api_v1_asks_{id}+get.go api/route_api_v1_asks_{id}+patch.go api/route_api_v1_asks_{id}_agreement+put.go api/route_api_v1_asks_{id}_answer+post.go api/route_api_v1_asks_{id}_asked-of+put.go api/route_api_v1_asks_{id}_decline+post.go api/route_api_v1_asks_{id}_followers+get.go api/route_api_v1_asks_{id}_followers_{session_id}+delete.go api/route_api_v1_asks_{id}_followers_{session_id}+put.go api/route_api_v1_asks_{id}_resolve+post.go api/route_api_v1_comments_{id}+delete.go api/route_api_v1_comments_{id}+get.go api/route_api_v1_comments_{id}+patch.go api/route_api_v1_comments_{id}_accept+post.go api/route_api_v1_comments_{id}_blocks+get.go api/route_api_v1_comments_{id}_followers_{session_id}+delete.go api/route_api_v1_comments_{id}_followers_{session_id}+put.go api/route_api_v1_comments_{id}_history+get.go api/route_api_v1_comments_{id}_reject+post.go api/route_api_v1_comments_{id}_reopen+post.go api/route_api_v1_comments_{id}_resolve+post.go api/route_api_v1_issues_{key}_messages_{id}+get.go api/route_api_v1_me_asks_{id}_snooze+put.go api/route_api_v1_messages_{id}+delete.go api/route_api_v1_messages_{id}+get.go api/route_api_v1_messages_{id}+patch.go api/route_api_v1_messages_{id}_blocks+get.go api/route_api_v1_messages_{id}_history+get.go api/route_api_v2_artifacts_{id}_changes+get.go api/route_api_v2_asks+get.go api/route_api_v2_asks_{id}_rewrites+post.go api/route_api_v2_ci-verification+get.go api/route_api_v2_issues+post.go api/route_api_v2_issues_{key}_lenses+post.go api/route_api_v2_lenses+get.go api/route_api_v2_merge-bot_shadow+get.go api/route_api_v2_references+get.go api/route_api_v2_search-coverage+get.go api/search_coverage.go api/settings_legion.go api/v2_refusals.go d/routes/router.go	|T 6
+1	368	NotPlanDocument	3	api/reviews.go api/route_api_v2_artifacts_{id}_plan-reviews+post.go	|T 0
+1	369	NotRemovable	2	api/subscribers.go api/v2_refusals.go	|T 0
+1	370	NotSpecDocument	2	api/reviews.go api/route_api_v2_artifacts_{id}_approval-requests+post.go	|T 0
+1	371	NoVerificationDocument	2	api/reviews.go api/route_api_v2_artifacts_{id}_approval-requests+post.go	|T 0
+1	372	NoVersion	6	api/reviews.go api/spec_form_route.go api/v2_documents.go	|T 0
+1	373	NULCharacter	4	api/openapi.go api/storable_text.go	|T 1
+1	374	OAuthScopeRequired	103	api/live_agent.go api/openapi.go api/route_api_v2_agents_{session_id}_artifacts+get.go api/route_api_v2_issues_{key}_claim+put.go api/server.go api/subscribers.go api/v2_issues.go	|T 38
+1	375	OIDCIssuerUnavailable	2	api/openapi.go api/server.go	|T 0
+1	376	OIDCTokenInvalid	2	api/openapi.go api/server.go	|T 0
+1	377	OwnerInvalid	7	api/anchors.go api/asks.go api/comment_queries.go api/events.go api/owner.go api/v2_logs.go	|T 0
+1	383	ParentContended	4	api/issue_parent.go api/route_api_v2_issues_{key}+patch.go api/route_api_v2_issues_{key}_status-writes+post.go api/status_change.go	|T 0
+1	384	ParentStatusConflict	4	api/handler_errors.go api/status_change.go api/v2_issues.go	|T 1
+1	385	StatusChangeInput	5	api/route_api_v2_issues_{key}+patch.go api/status_change.go api/v2_issues.go	|T 1
+1	386	StatusWriteInput	4	api/route_api_v2_issues_{key}_status-writes+post.go	|T 0
+1	387	BrowserSignInRequired	15	api/github_account.go api/openapi.go api/server.go api/v2_credentials.go d/routes/github_link.go	|T 3
+1	388	PauseArmed	1	api/document_test_hooks.go	|T 0
+1	389	PauseNotArmed	1	api/document_test_hooks.go	|T 0
+1	390	PausePointInput	1	api/document_test_hooks.go	|T 0
+1	391	PlanApprovedByReview	2	api/reviews.go api/route_api_v2_artifacts_{id}_approval-requests+post.go	|T 0
+1	392	PossibleDuplicate	2	api/issue_create.go api/route_api_v2_issues+post.go	|T 0
+1	393	PostDeleted	4	api/handler_errors.go api/v2_refusals.go	|T 2
+1	394	PreconditionFailed	17	api/artifacts.go api/comment_body.go api/handler_errors.go api/stored_version_hook.go api/v2_documents.go	|T 2
+1	401	WriteIDTaken	2	api/route_api_v2_issues_{key}_status-writes+post.go	|T 0
+1	405	PriorityChanged	9	api/priorities.go api/v2_projects.go	|T 3
+1	409	PriorityExists	4	api/priorities.go api/v2_projects.go	|T 1
+1	414	PriorityInput	27	api/priorities.go api/v2_projects.go	|T 4
+1	417	PriorityNotFound	10	api/priorities.go api/v2_projects.go	|T 3
+1	418	ProjectExists	3	api/projects.go api/v2_projects.go	|T 0
+1	419	ProjectNotFound	16	api/owner.go api/route_api_v2_going-requests+post.go api/route_api_v2_projects_{key}_delivery-rank+post.go api/v2_documents.go api/v2_projects.go	|T 10
+1	422	ProjectScope	35	api/openapi.go api/project_scope.go api/route_api_v2_legion_admission-blocks+get.go api/route_api_v2_projects_{key}_delivery-rank+post.go	|T 10
+1	425	ProjectScopeDeployment	16	api/openapi.go api/project_scope.go api/route_api_v2_projects_{key}+patch.go api/v2_projects.go	|T 7
+1	428	QueuedOnBus	1	api/message_queue_publish.go	|T 0
+1	432	RankContended	3	api/issue_rank.go api/route_api_v2_issues_{key}+patch.go	|T 0
+1	435	RankInput	8	api/issue_rank.go api/priorities.go api/v2_refusals.go	|T 1
+1	436	ReasonRequired	3	api/reviews.go api/v2_refusals.go	|T 0
+1	437	ReferencesTimeout	2	api/issue_references.go api/route_api_v2_issues_{key}_references+get.go	|T 0
+1	438	ReplaceFields	2	api/artifacts.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 0
+1	439	ReplyForbidden	13	api/comment_delivery.go api/definitions.go api/message_delivery.go api/v2_threads.go	|T 0
+1	440	RequestBodyUnreadable	7	api/decode_v2.go api/openapi.go api/request_keys.go d/routes/rum.go	|T 0
+1	441	RequestTooLarge	5	api/body_drain.go api/credential_requests.go api/v2_credentials.go d/routes/rum.go	|T 0
+1	446	RestoreNotAvailable	7	api/artifact_removal.go api/route_api_v2_artifacts_{id}_restores+post.go	|T 1
+1	447	ResultCommitUnknown	2	api/results_linked.go api/v2_issues.go	|T 0
+1	448	ResultContradicts	2	api/results.go api/v2_issues.go	|T 0
+1	449	ResultIDInput	1	api/results_retract.go	|T 0
+1	450	ResultInput	13	api/results.go api/spec_results.go api/v2_issues.go	|T 1
+1	451	ResultNotFound	4	api/results_retract.go api/v2_issues.go	|T 1
+1	452	ResultRetracted	2	api/results_retract.go api/route_api_v2_results_{id}_state+put.go	|T 0
+1	453	ResultsOnlyToken	6	api/openapi.go api/server.go scripts/approve/dispatch-without-approve-only-refusal.patch	|T 2
+1	454	RetractionForbidden	2	api/results_retract.go api/route_api_v2_results_{id}_state+put.go	|T 0
+1	455	RetractionInput	3	api/results_retract.go api/route_api_v2_results_{id}_state+put.go api/v2_issues.go	|T 0
+1	456	ReviewVersionMoved	2	api/reviews.go api/route_api_v2_artifacts_{id}_reviews+post.go	|T 0
+1	457	RoleHolderForbidden	9	api/issue_role_holders.go api/project_controller.go api/route_api_v2_issues_{key}_role-holder-session-set+put.go api/route_api_v2_issues_{key}_role-holder-set+put.go api/route_api_v2_projects_{key}_controller+put.go	|T 1
+1	458	RoleHolderNotProven	3	api/issue_role_holders.go api/route_api_v2_issues_{key}_role-holder-session-set+put.go api/route_api_v2_issues_{key}_role-holder-set+put.go	|T 0
+1	459	RouteChanged	2	api/comment_create.go api/v2_threads.go	|T 0
+1	460	RouteInvalid	2	api/issue_patch.go api/route_api_v2_issues_{key}+patch.go	|T 0
+1	461	RunIDInput	3	api/delivery.go api/v2_misc.go	|T 1
+1	462	SearchCoverageFoldBehind	2	api/search_coverage.go api/v2_misc.go	|T 0
+1	463	SearchCoverageNotFilled	2	api/search_coverage.go api/v2_misc.go	|T 0
+1	464	SearchCoverageTimeout	2	api/search_coverage.go api/v2_misc.go	|T 0
+1	465	SearchBusy	2	api/server.go api/v2_misc.go	|T 0
+1	466	SearchItemsNotFilled	3	api/search_bm25.go	|T 0
+1	467	SearchTimeout	2	api/search.go api/v2_misc.go	|T 0
+1	468	SessionGroupIDInput	1	api/delivery_session_groups.go	|T 0
+1	469	SessionGroupInput	7	api/delivery_session_groups.go api/v2_misc.go	|T 1
+1	470	SessionGroupNameIsSessionTitle	2	api/delivery_session_groups.go api/v2_misc.go	|T 0
+1	471	SessionGroupNameTaken	2	api/delivery_session_groups.go api/v2_misc.go	|T 0
+1	472	SessionIDInput	9	api/agent_interrupts.go api/agent_stream.go api/agent_stream_history.go api/live_agent.go api/route_api_v2_agents_{session_id}_interrupts+post.go api/route_api_v2_agents_{session_id}_stream_history+get.go	|T 2
+1	473	SessionInGroup	2	api/delivery_session_groups.go api/v2_misc.go	|T 0
+1	474	SessionRequired	2	api/messages.go api/v2_threads.go	|T 0
+1	477	SessionScope	7	api/openapi.go api/project_scope.go	|T 2
+1	478	ShuttingDown	3	api/event_stream_relay.go	|T 1
+1	479	SlowWriteCutOff	1	api/slow_write_hook.go	|T 0
+1	480	SnoozeInput	6	api/ask_snooze.go api/v2_me.go	|T 0
+1	481	SourceAccess	3	api/architecture_source.go api/v2_projects.go	|T 0
+1	482	SourceInput	6	api/architecture_source.go api/spec_source.go api/v2_projects.go	|T 1
+1	483	SourceNotFound	9	api/architecture_source.go api/architecture_tree.go api/spec_source.go api/v2_projects.go	|T 1
+1	486	SpecForm	6	api/handler_errors.go api/spec_form.go api/v2_documents.go	|T 2
+1	487	StateStale	3	api/state.go api/v2_me.go	|T 0
+1	488	StreamUnavailable	14	api/agent_interrupts.go api/agent_stream.go api/agent_stream_history.go api/live_agent.go api/route_api_v2_agents_{session_id}_interrupts+post.go api/route_api_v2_agents_{session_id}_stream_history+get.go	|T 2
+1	489	SubscriberNotFound	2	api/subscribers.go api/v2_refusals.go	|T 0
+1	490	SummaryInput	2	api/reviews.go api/route_api_v2_artifacts_{id}_approval-requests+post.go	|T 0
+1	491	TableWidth	2	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 0
+1	492	TargetAmbiguous	8	api/handler_errors.go api/reply_blocks.go api/v2_refusals.go	|T 1
+1	493	TargetNotFound	10	api/handler_errors.go api/reply_blocks.go api/v2_asks.go api/v2_refusals.go	|T 1
+1	494	TargetSpansBlocks	2	api/handler_errors.go api/route_api_v2_artifacts_{id}_edits+post.go	|T 0
+1	495	TestHookFailed	1	api/document_test_hooks.go	|T 0
+1	496	TestHooksOff	1	api/document_test_hooks.go	|T 0
+1	497	NothingToAge	1	api/github_test_hooks.go	|T 0
+1	498	ThreadForbidden	2	api/messages.go api/v2_threads.go	|T 0
+1	499	ThreadIDInput	1	api/replies.go	|T 0
+1	500	TokenIDInput	2	api/agent_tokens.go	|T 0
+1	501	TokenRevoked	2	api/agent_tokens.go api/openapi.go	|T 0
+1	502	TokenScopesInput	16	api/agent_tokens.go api/v2_me.go	|T 4
+1	503	TurnRequiresAsk	2	api/comment_create.go api/v2_threads.go	|T 0
+1	504	Unauthorized	9	api/broker_token.go api/openapi.go api/project_repositories.go api/server.go	|T 2
+1	505	UnknownCheck	2	api/results.go api/v2_issues.go	|T 0
+1	510	VersionNotFound	12	api/definitions.go api/spec_form.go api/spec_terms.go api/v2_documents.go	|T 2
+1	511	WaitInput	1	api/document_test_hooks.go	|T 0
+1	512	WebBuildRequired	2	api/doc.go api/live_socket.go	|T 0
+2	523	SearchRecordNotFound	8	api/route_api_v2_search-records_{id}_opened-hits+post.go api/search_opened_hits.go	|T 3
+2	528	SearchRecordNotYours	4	api/route_api_v2_search-records_{id}_opened-hits+post.go api/search_opened_hits.go	|T 2
+2	531	OpenedHitNotAtRank	6	api/route_api_v2_search-records_{id}_opened-hits+post.go api/search_opened_hits.go	|T 2
+2	535	SearchRecordsWindowOver24Hours	9	api/route_api_v2_search-records+get.go api/search_records_read.go	|T 2
+2	539	AuthorNamesNobody	3	api/handler_errors.go api/route_api_v2_issues_{key}_lenses+post.go api/v2_threads.go	|T 0
+2	540	InvalidAttributeValue	2	api/handler_errors.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+2	541	InvalidPointer	5	api/handler_errors.go api/premortem_convert.go api/reasoning_routes.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+2	542	PointerAlreadyAsserted	2	api/handler_errors.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+2	543	SupertagNotHeld	1	api/handler_errors.go	|T 0
+2	544	VisibilityNotAdmitted	2	api/handler_errors.go api/v2_threads.go	|T 0
+2	545	VisibilityWiderThanParent	2	api/handler_errors.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+3	551	KeyReused	2	api/openapi.go api/request_keys.go	|T 0
+3	552	KeyInFlight	4	api/openapi.go api/request_keys.go	|T 0
+3	553	KeyCommitted	2	api/openapi.go api/request_keys.go	|T 0
+3	554	KeyInvalid	2	api/openapi.go api/request_keys.go	|T 0
+3	555	IDAmbiguous	3	api/id_prefix.go api/openapi.go api/v2_refusals.go	|T 0
+3	556	SignInRequired	4	api/openapi.go api/project_scope.go	|T 1
+3	557	LoginChanged	2	api/openapi.go api/server.go	|T 0
+3	560	ReadOnlyToken	5	api/openapi.go api/server.go	|T 2
+3	565	ApproveOnlyToken	5	api/approve_policy.go api/openapi.go api/server.go scripts/approve/dispatch-without-approve-only-refusal.patch	|T 0
+3	566	AsOfTokenNotServed	2	api/openapi.go api/server.go	|T 0
+3	571	AsOfNotServed	2	api/issue_as_of.go api/server.go	|T 0
+3	579	CheckStatesUnsettled	0		|T 0
+3	582	StepInput	25	api/steps.go api/v2_issues.go	|T 4
+3	583	StepWriter	14	api/steps.go api/v2_issues.go	|T 4
+3	584	StepOtherIssue	7	api/steps.go api/v2_issues.go	|T 3
+3	587	PlanInput	4	api/plans.go api/route_api_v2_issues_{key}_plans_{id}+put.go	|T 1
+3	588	PlanOtherIssue	3	api/plans.go api/route_api_v2_issues_{key}_plans_{id}+put.go	|T 0
+3	593	AnswerNotKept	6	api/openapi.go api/request_keys.go api/server.go	|T 1
+4	600	NoIdentity	9	api/openapi.go d/identity/identity.go	|T 6
+4	601	SigninUnavailable	3	api/openapi.go d/identity/identity.go	|T 1
+4	602	IdentityError	4	api/openapi.go api/server.go d/identity/identity.go	|T 0
+5	609	OriginRefused	3	d/routes/github_link.go d/routes/router.go	|T 0
+5	612	HostMismatch	1	d/routes/devsignin.go	|T 0
+5	616	ForwardedForInvalid	1	d/routes/client_address.go	|T 0
+6	625	RewriteNoModel	2	api/ask_rewrite.go	|T 0
+6	626	DefineNoModel	2	api/definitions.go	|T 0
+6	630	DefinitionInput	10	api/definitions.go	|T 0
+6	633	DefinitionNotFound	4	api/definitions.go	|T 1
+6	636	DefinitionAnswerLate	1	api/definitions.go	|T 0
+6	638	ReaderWordsForbidden	2	api/reader_words.go	|T 0
+6	641	TestModelRefused	3	api/test_model.go	|T 0
+7	649	CapExceeded	8	api/asks.go api/reference_reads.go api/reference_targets.go api/route_api_v2_delivery-rank+post.go api/route_api_v2_projects_{key}_delivery-rank+post.go api/server.go api/v2_refusals.go	|T 0
+7	653	CapExceededTooLarge	13	api/artifacts.go api/body_drain.go api/decode_v2.go api/handler_errors.go api/handoffs.go api/markdown_round_trip.go api/openapi.go api/v2_refusals.go	|T 2
+7	656	FileStoreUnavailable	4	api/artifact_files.go api/v2_documents.go	|T 1
+7	659	FileStoreUnconfigured	7	api/artifact_files.go api/route_api_v2_artifacts_{id}_changes+get.go api/route_api_v2_artifacts_{id}_versions_{number}+get.go	|T 2
+7	662	DocSchema	7	api/handler_errors.go api/v2_refusals.go	|T 2
+7	666	DocSchemaInternal	1	api/handler_errors.go	|T 0
+7	671	ParentInput	5	api/issue_parent.go api/v2_issues.go	|T 0
+7	674	ParentCycle	3	api/issue_parent.go api/v2_issues.go	|T 1
+7	677	ParentTooDeep	4	api/issue_parent.go api/v2_issues.go	|T 0
+7	680	DependencyCycle	3	api/issue_parent.go api/v2_issues.go	|T 0
+7	686	BlockNotFound	15	api/block_cut_hook.go api/decisions.go api/route_api_v1_artifacts_{id}_blocks_{block_id}+get.go api/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go api/route_api_v2_artifacts_{id}_blocks_{block_id}+get.go api/v2_documents.go	|T 3
+7	692	SessionGroupNotFound	7	api/delivery_session_groups.go api/v2_misc.go	|T 2
+7	698	DeployRunNotFound	4	api/delivery.go api/v2_misc.go	|T 1
+7	703	AskClosed	2	api/ask_transitions.go api/route_api_v2_asks_{id}_state+put.go	|T 0
+8	713	QueryKeyUnknown	14	api/decode_v2.go api/openapi.go api/v2_logs.go	|T 10
+8	716	StateInvalid	2	api/decode_v2.go api/openapi.go	|T 0
+9	724	MapTooLarge	2	api/issue_map.go api/route_api_v2_issues_{key}_map+get.go	|T 0
+9	729	StepNotFound	11	api/steps.go api/v2_issues.go	|T 3
+9	734	ServiceCallerRequired	10	api/covered_repositories.go	|T 1
+10	740	NoRoute	7	d/routes/router.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/api/refusals.go internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/api/server.go	|T 1
+10	742	PositionInvalid	21	api/search_records_read.go api/v2_event_pages.go api/v2_logs.go api/v2_threads.go	|T 4
+10	746	PreconditionRequired	5	api/comment_body.go	|T 2
+10	752	ProjectRepositoryReaderRequired	8	api/project_repositories.go	|T 1
+10	757	AskNotFound	8	api/v2_asks.go api/v2_me.go	|T 4
+10	758	AgentTokenNotFound	4	api/v2_me.go	|T 1
+10	759	DeliveryNotFound	3	api/v2_threads.go	|T 1
+10	760	CredentialRequestNotFound	2	api/v2_credentials.go	|T 1
+10	761	CredentialGrantNotFound	2	api/v2_credentials.go	|T 1
+10	762	MachineLoginNotFound	2	api/v2_credentials.go	|T 1
+10	763	SigninNotFound	3	api/v2_credentials.go	|T 2
+10	766	ThreadNotFound	5	api/v2_me.go	|T 1
+10	769	SourceMapNotFound	9	api/source_maps.go	|T 3
+10	773	SourceMapsBusy	4	api/source_maps.go	|T 1
+11	789	AgentSecretsRefusalUndeclared	8	api/v2_credentials.go	|T 2
+11	795	ApproverAccountInput	1	api/v2_credentials.go	|T 0
+11	796	ApproverIsGroup	2	api/v2_credentials.go	|T 1
+11	797	ApproverReplaced	1	api/v2_credentials.go	|T 0
+11	798	ApproverRequired	2	api/v2_credentials.go	|T 1
+11	799	CodeMismatch	2	api/v2_credentials.go	|T 1
+11	800	CodeRequired	1	api/v2_credentials.go	|T 0
+11	801	CredentialIDInput	1	api/v2_credentials.go	|T 0
+11	802	DecideOnBrokerPage	3	api/v2_credentials.go	|T 2
+11	803	DispatchSigninOff	1	api/v2_credentials.go	|T 0
+11	804	GrantIDInput	1	api/v2_credentials.go	|T 0
+11	805	GrantMoving	3	api/v2_credentials.go	|T 2
+11	806	InvalidDismissal	1	api/v2_credentials.go	|T 0
+11	807	InvalidLookup	2	api/v2_credentials.go	|T 1
+11	808	InvalidRevoke	1	api/v2_credentials.go	|T 0
+11	809	JudgeDecides	1	api/v2_credentials.go	|T 0
+11	810	KeyBindsReadToken	1	api/v2_credentials.go	|T 0
+11	811	KeyHoldsLiveCredential	1	api/v2_credentials.go	|T 0
+11	812	MemberKindUncheckable	1	api/v2_credentials.go	|T 0
+11	813	NoSuchCode	7	api/route_api_v2_credential-requests_{id}_state+put.go api/v2_credentials.go	|T 2
+11	814	NotApprover	3	api/v2_credentials.go	|T 2
+11	815	PersonRequired	2	api/v2_credentials.go	|T 1
+11	816	ProjectAccessUnavailable	1	api/v2_credentials.go	|T 0
+11	817	RecordIDInput	1	api/v2_credentials.go	|T 0
+11	818	RecordPending	2	api/v2_credentials.go	|T 1
+11	819	RecordTerminal	3	api/v2_credentials.go	|T 0
+11	820	RequestEnded	1	api/v2_credentials.go	|T 0
+11	821	ScopeNotAsked	1	api/v2_credentials.go	|T 0
+11	822	ScopeNotConsentable	1	api/v2_credentials.go	|T 0
+11	823	ScopesOnDenial	1	api/v2_credentials.go	|T 0
+11	824	ScopesRequired	2	api/v2_credentials.go	|T 1
+11	825	ServiceLogsInWithToken	1	api/v2_credentials.go	|T 0
+11	826	SigninIDInput	2	api/v2_credentials.go	|T 1
+11	827	StateInput	3	api/v2_credentials.go	|T 2
+11	841	AccountLacksPower	2	api/v2_credentials.go	|T 0
+11	845	AccountNotListed	2	api/v2_credentials.go	|T 1
+11	849	AccountTokenExpired	2	api/v2_credentials.go	|T 1
+11	853	AccountTokenInvalid	1	api/v2_credentials.go	|T 0
+11	857	AccountTokenTooLongLived	1	api/v2_credentials.go	|T 0
+11	862	AccountTokensOff	1	api/v2_credentials.go	|T 0
+11	871	IssuerUnavailable	6	api/v2_credentials.go	|T 1
+11	877	RateLimited	4	api/v2_credentials.go	|T 2
+12	883	APIV1Ended	5	d/routes/router.go	|T 2
+12	889	ArtifactTextNotFound	2	api/artifacts.go api/route_api_v1_artifacts_{id}_text+get.go	|T 0
+12	896	InvalidAsOf	4	api/server.go	|T 0
+12	897	AsOfSearchNotFilled	2	api/search_as_of.go	|T 0
+12	906	ResultsScopeRequired	1	api/spec_results.go	|T 0
+12	908	CommitNotTheRuns	1	api/spec_results.go	|T 0
+12	911	RepositoryNotTheProjects	4	api/spec_results.go d/delivery/ci_results.go	|T 0
+12	913	CheckRunNotTheRuns	2	api/spec_results.go d/delivery/ci_results.go	|T 0
+12	916	CheckRunNotShown	1	api/spec_results.go	|T 0
+12	919	SpecFilesRefused	2	api/spec_results.go d/delivery/ci_results.go	|T 0
+12	921	CheckNotInFiles	2	api/spec_results.go d/delivery/ci_results.go	|T 0
+12	923	CheckNotThisJobs	4	api/spec_results.go d/delivery/ci_results.go	|T 0
+12	926	WorkflowNotShown	1	api/spec_results.go	|T 0
+12	930	CheckRunUnreadable	1	api/spec_results.go	|T 0
+12	931	FilesUnreadable	1	api/spec_results.go	|T 0
+12	932	WorkflowUnreadable	1	api/spec_results.go	|T 0
+12	947	RunNotThePairs	1	d/delivery/ci_results.go	|T 0
+12	950	CallNotMains	1	d/delivery/ci_results.go	|T 0
+12	953	CallerShapeRefused	1	d/delivery/ci_results.go	|T 0
+12	956	ArtifactMissing	1	d/delivery/ci_results.go	|T 0
+12	959	ArtifactNotTheRuns	1	d/delivery/ci_results.go	|T 0
+12	962	ArtifactExpired	2	d/delivery/ci_results.go	|T 0
+12	965	ArtifactNotItsDigest	1	d/delivery/ci_results.go	|T 0
+12	968	ArtifactShapeRefused	2	d/delivery/ci_results.go	|T 0
+12	977	AskThread	3	api/route_api_v2_comments_{id}_followers+get.go api/thread_followers.go	|T 0
+12	981	ThreadRootless	2	api/route_api_v2_comments_{id}_followers+get.go api/thread_followers.go	|T 0
+12	986	AskHoldsState	2	api/node_state.go	|T 0
+12	987	ConstraintInput	1	api/constraint_routes.go	|T 0
+12	988	FindingInput	1	api/reasoning_routes.go	|T 0
+12	989	LensInput	3	api/reasoning_routes.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+12	990	LensKindRequired	2	api/reasoning_routes.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+12	991	NodeGone	3	api/node_state.go api/route_api_v2_issues_{key}_lenses+post.go	|T 0
+12	992	NodeNotProposed	1	api/node_state.go	|T 0
+12	993	NodeStateNotWritable	4	api/node_state.go	|T 0
+12	994	PointerInput	6	api/pointer_routes.go	|T 0
+12	995	RiskInput	1	api/reasoning_routes.go	|T 0
+12	996	SettleNotPermitted	1	api/node_state.go	|T 0
+12	997	StateNotPermitted	2	api/node_state.go	|T 0
+12	1005	AnswerNotFound	1	api/answer_agreements.go	|T 0
+12	1008	AnswerNotCurrent	1	api/answer_agreements.go	|T 0

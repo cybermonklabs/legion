@@ -1,0 +1,424 @@
+BLOCK 1 lines 26-71 specs 27
+  DOC: The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or / {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the / version a Define body names (POST /api/v2/definitions's version) that its document does not / have, which the version routes answer the same way.
+  27 IssueMissing = Condition{"issue missing"}
+  28 ProjectMissing = Condition{"project missing"}
+  29 DocumentMissing = Condition{"document missing"}
+  30 AskMissing = Condition{"ask missing"}
+  31 CommentMissing = Condition{"comment missing"}
+  32 MessageMissing = Condition{"message missing"}
+  33 HandoffMissing = Condition{"handoff missing"}
+  34 BroadcastMissing = Condition{"broadcast missing"}
+  35 PriorityMissing = Condition{"priority missing"}
+  36 ResultMissing = Condition{"result missing"}
+  37 AgentTokenMissing = Condition{"agent token missing"}
+  38 SessionGroupMissing = Condition{"session group missing"}
+  39 NearCopyCheckMissing = Condition{"near-copy check missing"}
+  40 GoingRequestMissing = Condition{"going request missing"}
+  41 BlockMissing = Condition{"block missing"}
+  42 VersionMissing = Condition{"version missing"}
+  43 DeliveryMissing = Condition{"delivery missing"}
+  44 CredentialRequestMissing = Condition{"credential request missing"}
+  45 CredentialGrantMissing = Condition{"credential grant missing"}
+  46 MachineLoginMissing = Condition{"machine login missing"}
+  47 SigninMissing = Condition{"sign-in missing"}
+  50 ThreadMissing = Condition{"thread missing"} | DOC ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id}) that names no thread's root: no ask, no root comment and no root message.
+  55 StepMissing = Condition{"step missing"} | DOC StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and its /experiment) that no record holds, under a write that does not name the run's identity: the first write of a run makes its record, so only a write that cannot make it meets a missing step.
+  60 ArchitectureSourceMissing = Condition{"architecture source missing"} | DOC ArchitectureSourceMissing is a repository a route names as one of a project's architecture sources (the {owner}/{repo} of DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}, a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no source from, before the route acts or while it runs.
+  63 DeployRunMissing = Condition{"deploy run missing"} | DOC DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no run of the deployment's deploy repository Dispatch holds.
+  67 SearchRecordMissing = Condition{"search record missing"} | DOC SearchRecordMissing is the {id} of a search record (POST /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the search's record is not stored yet, which a hit opened before that store ends meets.
+  70 SourceMapMissing = Condition{"source map missing"} | DOC SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+BLOCK 2 lines 74-87 specs 7
+  DOC: The conditions of a path value written in no form the object it names takes.
+  77 RunIDMalformed = Condition{"run id malformed"} | DOC RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no positive integer, the form of a GitHub run id.
+  80 SessionIDMalformed = Condition{"session id malformed"} | DOC SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #, whitespace, a control character or <>"'`[]| (text.IsSessionID).
+  82 SessionIDBlank = Condition{"session id blank"} | DOC SessionIDBlank is a {session_id} of a session's conversations that is blank.
+  83 InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+  84 InterruptTurnInvalid = Condition{"interrupt turn id missing, empty or over its length limit"}
+  85 InterruptUnanswered = Condition{"session absent, silent or returned an invalid stop answer"}
+  86 InterruptUnavailable = Condition{"agent stream relay unavailable or control request failed"}
+BLOCK 3 lines 90-94 specs 1
+  DOC: The conditions of a request's headers.
+  93 IfMatchMissing = Condition{"If-Match missing"} | DOC IfMatchMissing is a write that takes effect only over the state its caller read, sent with no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
+BLOCK 4 lines 97-102 specs 4
+  DOC: The conditions of an earlier page of an agent's conversation.
+  98 HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
+  99 HistoryCursorInvalid = Condition{"agent history cursor missing or invalid"}
+  100 HistoryUnanswered = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
+  101 HistoryUnavailable = Condition{"agent history relay unavailable"}
+BLOCK 5 lines 105-132 specs 9
+  DOC: The conditions of what the object a request's path names is, where the route serves another.
+  108 DocumentOfIssue = Condition{"document of an issue"} | DOC DocumentOfIssue is an issue's document on a route of a project document's comments, asks, events or subscribers, which an issue's are its own.
+  111 DocumentOfConversation = Condition{"file of an agent's conversation"} | DOC DocumentOfConversation is a file of an agent's conversation on a route of a project document's comments, asks, events or subscribers, which a conversation has none of.
+  114 DeletedNotDocument = Condition{"delete of an artifact that is no document"} | DOC DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or a file of an agent's conversation: only a document of an issue or a project is deleted.
+  116 SpecRenamed = Condition{"title correction of the spec"} | DOC SpecRenamed is the title correction of an issue's spec, whose name is fixed.
+  118 RenamedNotDocument = Condition{"title correction of an artifact that is no document"} | DOC RenamedNotDocument is the title correction of an artifact that is a file or an image.
+  121 NotTheSpec = Condition{"verification beside a document that is not the spec"} | DOC NotTheSpec is an approval request that puts the Verification document beside a document that is not its issue's spec.
+  124 NotThePlan = Condition{"plan review of a document that is not the plan"} | DOC NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload stored as a file or an image.
+  127 CommentInAskThread = Condition{"comment in an ask's thread"} | DOC CommentInAskThread is a comment of an ask's thread on a route of a comment thread's followers, which an ask's thread has none of: the ask's are its own.
+  131 ThreadWithoutRoot = Condition{"comment thread without a root"} | DOC ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's followers, which name a thread by its root.
+BLOCK 6 lines 135-181 specs 18
+  DOC: The conditions of the state the object a request's path names stands in.
+  137 MapWalkTooLarge = Condition{"issue map walk too large"} | DOC MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+  139 OwnerIssueClosed = Condition{"issue closed"} | DOC OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
+  141 PostWithdrawn = Condition{"post deleted"} | DOC PostWithdrawn is a write that would put text on a post its author deleted, or under it.
+  144 DocumentDeleted = Condition{"document deleted"} | DOC DocumentDeleted is a request that reads or writes a document an earlier build's delete marked, or that writes under the name or the slug such a document holds.
+  148 ArtifactTouched = Condition{"document touched"} | DOC ArtifactTouched is the removal of an issue document that holds writing, a later version, an unsettled edit or anything that names it, or of the spec, a role document or an artifact that is no document.
+  150 ProjectDocumentRemoved = Condition{"removal of a project document"} | DOC ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
+  152 RestoreWithheld = Condition{"restore withheld"} | DOC RestoreWithheld is a restore of a document, which this Dispatch refuses.
+  155 NoSettledVersion = Condition{"no settled version"} | DOC NoSettledVersion is a review or an approval request of a document that has no settled version yet.
+  158 VerificationDocumentMissing = Condition{"no verification document"} | DOC VerificationDocumentMissing is an approval request with include_verification on an issue that has no Verification document.
+  160 ApprovalOfPlan = Condition{"approval request of a plan"} | DOC ApprovalOfPlan is an approval request of an issue's plan, which a plan review approves.
+  163 ApprovalWaitsOnPerson = Condition{"approval request rewritten while it waits on its person"} | DOC ApprovalWaitsOnPerson is a renewed approval request that would rewrite the card of a request that waits on its person.
+  166 SpecFormBroken = Condition{"text breaks the form of The Spec"} | DOC SpecFormBroken is an approval request, or an approval, of a document a root of The Spec covers whose text breaks the form of The Spec (refuseSpecForm).
+  168 DocumentOpenInRoom = Condition{"document open in a room"} | DOC DocumentOpenInRoom is the rebuild of a document a room holds open.
+  170 DocumentHistoryLoads = Condition{"document history loads"} | DOC DocumentHistoryLoads is the rebuild of a document whose history loads.
+  173 ReviewedVersionMoved = Condition{"reviewed version moved"} | DOC ReviewedVersionMoved is a review naming the version its caller read, where the review would record another.
+  175 SessionNotSubscribed = Condition{"session not subscribed"} | DOC SessionNotSubscribed is the unsubscription of a session that holds no topic of the owner.
+  177 TopicNotRemovable = Condition{"topic not removable"} | DOC TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
+  180 UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"} | DOC UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the request acts as, from a credential that does not hold the person scope.
+BLOCK 7 lines 184-271 specs 34
+  DOC: The conditions of a request body's members.
+  186 ValuePastBound = Condition{"value past its bound"} | DOC ValuePastBound is a request value longer, or holding more items, than its bound.
+  189 DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"} | DOC DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key twice, or naming a waiting key that is not a key of its line.
+  191 BodyHoldsDecisionBlock = Condition{"decision block in a body"} | DOC BodyHoldsDecisionBlock is a post's body that holds a decision block.
+  196 CommentInvalid = Condition{"comment input invalid"} | DOC CommentInvalid is a comment's body or thread members the write refuses: no body, a reply that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner, a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words given outside their form (replyQuoteRefusal).
+  199 MentionInvalid = Condition{"mentions invalid"} | DOC MentionInvalid is a comment's mentions, a delivery mode, or a mention target the write refuses, or a mention reply's blank body.
+  201 AskIDShort = Condition{"ask id not a full id"} | DOC AskIDShort is a comment's ask_id that is no full ask id.
+  204 AnchorInvalid = Condition{"anchor invalid"} | DOC AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a document of another owner.
+  206 TurnWithoutAsk = Condition{"turn without an ask"} | DOC TurnWithoutAsk is a comment's turn on a comment that answers no ask.
+  208 AskKindRefused = Condition{"ask kind refused"} | DOC AskKindRefused is an ask's kind that is not question.
+  210 AskInvalid = Condition{"ask input invalid"} | DOC AskInvalid is an ask's question, options or urgency the write refuses.
+  213 UploadInvalid = Condition{"upload invalid"} | DOC UploadInvalid is an upload with no name, no file or a content type that does not parse, or a new name or key past its bound.
+  216 UploadInputRefused = Condition{"upload input refused"} | DOC UploadInputRefused is an upload naming primary, giving content beside a file, giving no content under an existing document's name, or putting a document into a conversation.
+  218 UploadKindMismatch = Condition{"upload of another kind than its artifact"} | DOC UploadKindMismatch is an upload under the name of an artifact of another kind.
+  221 RoleDocumentName = Condition{"name of a role document"} | DOC RoleDocumentName is a file, or a document with no content, under the name of an issue's plan or Verification document, or a title giving another document one.
+  223 ArtifactNameInvalid = Condition{"artifact name invalid"} | DOC ArtifactNameInvalid is a title that is empty or past its bound.
+  225 ArtifactNameHeld = Condition{"artifact name taken"} | DOC ArtifactNameHeld is a title another artifact of the owner holds by name or slug.
+  227 SummaryBlank = Condition{"summary blank"} | DOC SummaryBlank is an approval request's summary given blank.
+  229 ReviewInvalid = Condition{"review input invalid"} | DOC ReviewInvalid is a review's state or version the write refuses.
+  231 ReasonMissing = Condition{"reason missing"} | DOC ReasonMissing is a request for changes that gives no reason.
+  233 VersionSummaryBlank = Condition{"version summary blank"} | DOC VersionSummaryBlank is a named version's summary given blank.
+  235 EditOpInvalid = Condition{"edit op invalid"} | DOC EditOpInvalid is an edit op the document service refuses.
+  237 ReplaceFieldsInvalid = Condition{"replace op fields invalid"} | DOC ReplaceFieldsInvalid is a replace op that names no with or a member a replace does not take.
+  240 PreconditionMalformed = Condition{"precondition malformed"} | DOC PreconditionMalformed is a precondition: one naming blocks on an upload, or one on an upload stored as a file.
+  243 SuggestionActionInvalid = Condition{"suggestion action invalid"} | DOC SuggestionActionInvalid is an accept of an unanchored suggestion, or an accept or a reject of a comment that holds no suggestion.
+  246 MessageInvalid = Condition{"message input invalid"} | DOC MessageInvalid is a message's body given blank, an in_reply_to_block the write refuses, or a quote or an occurrence of that block's words given outside their form (replyQuoteRefusal).
+  249 MessageInputRefused = Condition{"message target or delivery refused"} | DOC MessageInputRefused is a message's target, delivery mode or in_reply_to the write refuses, or a delivery reply's blank body.
+  251 BroadcastInputInvalid = Condition{"broadcast input invalid"} | DOC BroadcastInputInvalid is a broadcast's delivery mode or sessions the write refuses.
+  254 HandoffInputInvalid = Condition{"handoff input invalid"} | DOC HandoffInputInvalid is a handoff's phase that is no lowercase slug, or a body that is not one JSON object as a string.
+  256 AgentTokenNameBlank = Condition{"agent token name blank"} | DOC AgentTokenNameBlank is a personal token's name given blank.
+  259 TokenScopesInvalid = Condition{"token scopes invalid"} | DOC TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a scope the deployment does not know or the caller does not hold.
+  261 MarkKindUnknown = Condition{"mark kind unknown"} | DOC MarkKindUnknown is a mark's kind that is none a mark has.
+  263 MarkStateInvalid = Condition{"mark state invalid"} | DOC MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
+  265 SnoozeInvalid = Condition{"snooze invalid"} | DOC SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
+  270 RoleHoldersInvalid = Condition{"role holders invalid"} | DOC RoleHoldersInvalid is a role-holder set the write refuses: holders left out, a session that is no session id, a session or a claim named twice, a claim that is no claim token of the issue, works_step with no claim, or a role named twice where the route folds to one session per role.
+BLOCK 8 lines 274-319 specs 15
+  DOC: The conditions of who the caller is, where the route takes only some callers.
+  277 ActingSessionMismatch = Condition{"acting session other than the one the credential proved"} | DOC ActingSessionMismatch is a request naming, in its body's actor or its session parameter, a session other than the one its credential proved.
+  280 ReplyNotTheRecipient = Condition{"reply from a caller that may not answer the attempt"} | DOC ReplyNotTheRecipient is a delivery reply from a cookie caller, from a session the attempt is not for, or naming neither or both of body and error.
+  283 AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"} | DOC AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt is not for.
+  285 HandoffFromCookie = Condition{"handoff from a cookie caller"} | DOC HandoffFromCookie is a handoff a cookie caller writes.
+  288 RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"} | DOC RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion daemon session.
+  291 ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"} | DOC ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any credential but its project's Legion daemon's and a person's.
+  294 RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"} | DOC RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions setting is on, by a credential that does not prove the daemon's session.
+  298 IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"} | DOC IssueCreateWithoutScope is issue creation under enforcement by a credential holding neither person nor issue-create, or holding issue-create but not person and naming a project other than the create's, independent of the actor the request body names.
+  301 AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"} | DOC AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images, the form that names no slug, read by a credential that does not hold the person scope.
+  304 PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"} | DOC PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
+  308 DeployInputInvalid = Condition{"deploy input invalid"} | DOC DeployInputInvalid is a deploy's repository, program, commit or deployed_at that the record does not take, or a list of deploys whose repository is no owner/repo (recordDeploy, currentDeploysIn).
+  310 DeployCommitAbsent = Condition{"deploy commit absent from its repository"} | DOC DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
+  312 DeployOlderThanCurrent = Condition{"deploy older than its program's current one"} | DOC DeployOlderThanCurrent is a deploy older than the program's current deploy.
+  315 DirectThreadWithoutSession = Condition{"direct conversation read with no session named"} | DOC DirectThreadWithoutSession is a direct conversation read by a credential without the person scope that names no session.
+  318 DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"} | DOC DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed to and that has not replied in it.
+BLOCK 9 lines 323-334 specs 10
+  DOC: The conditions of the delivery attempt an accept names (PUT / /api/v2/messages/{id}/deliveries/{attempt}/state).
+  324 AcceptOfIndirectMessage = Condition{"accept of a message not sent directly to the session"}
+  325 AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
+  326 AcceptOfAgentWrittenMessage = Condition{"accept of a message an agent wrote for its person"}
+  327 AcceptOfOtherMode = Condition{"accept of a message sent neither as a Send nor as an Aside"}
+  328 AcceptOfOlderAttempt = Condition{"accept of an attempt that is not the message's latest"}
+  329 AcceptAfterAccept = Condition{"accept of a message accepted before"}
+  330 AcceptOfAttemptNoPersonAsked = Condition{"accept of an attempt no person requested"}
+  331 AcceptOfAttemptAnotherAsked = Condition{"accept of an attempt another than the author requested"}
+  332 AcceptOfFailedAttempt = Condition{"accept of a failed attempt"}
+  333 AcceptOfStaleAttempt = Condition{"accept of an attempt older than a minute"}
+BLOCK 10 lines 337-362 specs 9
+  DOC: The conditions of a write another write changed the ground under.
+  340 DocumentPreconditionUnmet = Condition{"document precondition unmet"} | DOC DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or one on a first upload of a name, which replaces no version.
+  343 EditLost = Condition{"edit lost to a concurrent change"} | DOC EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before it could be versioned.
+  346 QuoteAmbiguous = Condition{"quote ambiguous"} | DOC QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several places, or a quote a reply names that its block holds more than once, with no occurrence.
+  348 RouteMoved = Condition{"delivery route changed"} | DOC RouteMoved is a comment whose issue's delivery route changed while it was being written.
+  350 MessageTargetMoved = Condition{"message target changed"} | DOC MessageTargetMoved is a message whose target changed while its delivery was being recorded.
+  353 DeleteRacedSend = Condition{"send moved under a delete"} | DOC DeleteRacedSend is a delete of a post whose pending send its own sender moved while the delete was being written.
+  356 SuggestionDecided = Condition{"suggestion already decided"} | DOC SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already accepted or rejected.
+  358 MarkStateMoved = Condition{"mark state moved"} | DOC MarkStateMoved is a mark write under a token or version the mark no longer stands at.
+  361 CommentBodyMoved = Condition{"comment body moved"} | DOC CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the comment holds now: another save, or an index of its blocks, changed it after the editor read it.
+BLOCK 11 lines 365-409 specs 17
+  DOC: The conditions of what a request names that nothing holds, or that names more than one thing.
+  367 CorrectionOfDirectMessage = Condition{"correction of a direct message"} | DOC CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
+  369 BroadcastReachesNobody = Condition{"broadcast reaches no session"} | DOC BroadcastReachesNobody is a broadcast none of whose sessions can take it.
+  371 ReferenceNodeMissing = Condition{"reference node missing"} | DOC ReferenceNodeMissing is a reference read of a node nothing holds.
+  374 ReferencedBlockIndexOwed = Condition{"referenced block index owed"} | DOC ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is owed, one no node of a decision or a reading the store holds answers for.
+  376 RefPrefixAmbiguous = Condition{"reference prefix ambiguous"} | DOC RefPrefixAmbiguous is a reference's id written short that two items or more carry.
+  378 QuestionSourceWithoutDocument = Condition{"question source on no document"} | DOC QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
+  381 CheckMissing = Condition{"check missing"} | DOC CheckMissing is a result's check that names no check block of the issue's Verification document or of an ancestor's.
+  383 CheckRefAmbiguous = Condition{"check reference ambiguous"} | DOC CheckRefAmbiguous is a result's check named by a block id that is not unique among them.
+  385 IssueRefAmbiguous = Condition{"issue reference ambiguous"} | DOC IssueRefAmbiguous is an issue reference that names more than one issue.
+  387 ResultCommitUnheld = Condition{"result commit held by no repository"} | DOC ResultCommitUnheld is a result's commit that no repository it may be of holds.
+  390 GitHubReadFailed = Condition{"github read failed"} | DOC GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport failure.
+  392 SessionNotFollowing = Condition{"session not following"} | DOC SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
+  396 TargetMissing = Condition{"target missing"} | DOC TargetMissing is a quote, a heading or a block that an edit or an anchor names and the document does not hold, or a quote a reply names that its block does not hold at the occurrence it names.
+  399 AskBlockMissing = Condition{"ask block missing"} | DOC AskBlockMissing is an answer, a resolution, a decline or a reword of a block ask whose block its document no longer holds, which settlement has not retracted the ask for yet.
+  402 AnchorMarkMissing = Condition{"anchor mark missing"} | DOC AnchorMarkMissing is an anchor's mark_id that its document does not hold when the wait for it ends.
+  405 AnchorDocumentMissing = Condition{"anchor document missing"} | DOC AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the issue the write is on.
+  408 SuggestionMarkGone = Condition{"suggestion mark gone"} | DOC SuggestionMarkGone is an accept or a reject of a suggestion whose mark is no longer in its document.
+BLOCK 12 lines 412-455 specs 13
+  DOC: The conditions of what a write puts into a document, or of the document it writes into.
+  416 MarkdownRefused = Condition{"markdown refused"} | DOC MarkdownRefused is markdown a write puts into a document that is no Proof document, that repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a block pointer it introduces that names a block the pointer may not name.
+  419 AskBlockRefused = Condition{"ask block refused"} | DOC AskBlockRefused is an ask block a write puts into a document that does not read as an ask, or a write that changes or drops the block of an open ask.
+  423 CICheckRuleBroken = Condition{"ci check rule broken"} | DOC CICheckRuleBroken is a check block a write puts into a document that carries ci_check and breaks one of the rules of a check CI proves, or that carries ci_repo with a value that is not one GitHub owner/repo. Repository applicability needs no ci_check.
+  426 CheckBranchesInvalid = Condition{"check branches invalid"} | DOC CheckBranchesInvalid is a check block a write puts into a document, or changes, whose branches attribute names no branch or a name git does not take as a branch name.
+  429 DocumentPastSizeBound = Condition{"document past its size bound"} | DOC DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its text larger than the server stores.
+  432 AskBlockUnrepresentable = Condition{"ask block unrepresentable"} | DOC AskBlockUnrepresentable is a reword of an ask that its block in the document cannot carry as written.
+  435 AcceptRefused = Condition{"accept refused"} | DOC AcceptRefused is an accept of a suggestion whose replacement the document cannot hold where the suggestion stands.
+  437 QuoteSpansBlocks = Condition{"quote spans blocks"} | DOC QuoteSpansBlocks is an edit's quote whose match runs past one textblock.
+  439 TableRowsTooWide = Condition{"table rows too wide"} | DOC TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
+  444 FindCrossesMarkedSpan = Condition{"find crosses a marked span"} | DOC FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling the span's markup, that would leave a bold or italic span ending or starting on a space beside the written text, or that spells a link with another URL or title where the edit removes the link whole.
+  448 InsertParentCannotHold = Condition{"insert its parent cannot hold"} | DOC InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content rule of its anchor's parent, the innermost typed block, list item or blockquote holding the anchor, cannot hold there.
+  452 EditPreconditionMalformed = Condition{"edit precondition malformed"} | DOC EditPreconditionMalformed is an edit's precondition that names neither or both of document and blocks, a block without its id or token or twice, or no token for a block or a quote spanning blocks that its operations resolve.
+  454 ConditionalEditsQueued = Condition{"conditional edits queued"} | DOC ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
+BLOCK 13 lines 458-525 specs 37
+  DOC: The conditions of an issue's write and of the members of an issue's body.
+  459 AdvancesInvalid = Condition{"advances invalid"}
+  460 AdvancesRevisionMoved = Condition{"advances revision moved"}
+  461 AssigneeNotSignedIn = Condition{"assignee nobody signed in as"}
+  462 BlockedByInvalid = Condition{"blocked_by invalid"}
+  463 NeedsInvalid = Condition{"needs invalid"}
+  464 ComponentsInvalid = Condition{"components invalid"}
+  465 DueDateInvalid = Condition{"due_date invalid"}
+  466 IssueInputInvalid = Condition{"issue input invalid"}
+  467 PriorityInvalid = Condition{"priority invalid"}
+  468 LabelsInvalid = Condition{"labels invalid"}
+  469 ParentInvalid = Condition{"parent invalid"}
+  470 ParentChainTooDeep = Condition{"parent chain too deep"}
+  471 IssueRefInvalid = Condition{"issue reference invalid"}
+  472 ExternalOfAnotherProject = Condition{"external reference linked to another project"}
+  473 TitleNearCopy = Condition{"title a near copy of another issue's"}
+  478 IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"} | DOC IssueProjectOutOfReach is the project a create names (POST /api/v2/issues) when the request's credential names one project and the named project is another: one that does not exist, or a private one the credential does not name, which is refused as a project that does not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (issue_create.go, projectVisibility).
+  483 GoingProjectOutOfReach = Condition{"project of a going request that the credential does not reach"} | DOC GoingProjectOutOfReach is the project a going request asks its question of (POST /api/v2/going-requests) when the request's credential names one project and the named project does not exist, or is a private one the credential does not name: 404 PROJECT_NOT_FOUND, and the run is recorded nowhere.
+  484 ExternalLinkHeld = Condition{"external link held by another issue"}
+  487 IssueStatusInvalid = Condition{"issue status invalid"} | DOC IssueStatusInvalid is an issue status a patch or a search names that is none of the statuses.
+  488 ExternalURLInvalid = Condition{"external url invalid"}
+  489 IssueSequenceMoved = Condition{"issue sequence moved"}
+  490 ParentLockContended = Condition{"parent lock contended"}
+  491 ParentStatusRuleBroken = Condition{"parent status would be out of line with child status"}
+  492 StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+  497 StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"} | DOC StatusWriteInputInvalid is a marked status write's body (POST /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id is no UUID: the write stores write_id on its own event, so it writes nothing without the three.
+  501 WriteIDCarried = Condition{"marked status write whose uuid an event already carries"} | DOC WriteIDCarried is a marked status write whose write_id an event already carries, on that issue or another: the unique key of event_write_ids, which the write's own transaction meets, refuses it, so the transaction writes no event.
+  504 RankInvalid = Condition{"rank invalid"} | DOC RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour or one it cannot land beside.
+  508 RankPlacementContended = Condition{"rank placement contended"} | DOC RankPlacementContended is a board move refused with nothing applied: one between equal neighbours while a process of an earlier release serves, or any move whose placement changed three times under it (apicode.RankContended).
+  509 IssueRouteInvalid = Condition{"issue route invalid"}
+  510 AdvancesFilterInvalid = Condition{"advances filter invalid"}
+  511 ClosedWindowInverted = Condition{"closed window inverted"}
+  513 ClaimHolderMoved = Condition{"claim holder moved"} | DOC ClaimHolderMoved is a claim write whose holder changed twice while it ran.
+  515 IssueHeldByAnother = Condition{"issue held by another"} | DOC IssueHeldByAnother is a claim or a release the caller may not make over the holder.
+  518 ForceWithoutPersonScope = Condition{"forced claim without the person scope"} | DOC ForceWithoutPersonScope is a forced claim from a credential that does not hold the person scope.
+  520 DecisionTextMoved = Condition{"decision text moved"} | DOC DecisionTextMoved is a keep of a decision whose text changed since the caller read it.
+  522 KeepWithoutDigest = Condition{"keep without a digest"} | DOC KeepWithoutDigest is a keep of a decision that names no text_sha256.
+  524 ReferencesBudgetSpent = Condition{"references read budget spent"} | DOC ReferencesBudgetSpent is a read of an issue's references that spent its statement budget.
+BLOCK 14 lines 528-544 specs 13
+  DOC: The conditions of a check result's record and retraction, and of a step's and a plan's write.
+  529 ResultInputInvalid = Condition{"result input invalid"}
+  530 ResultCountsContradict = Condition{"result counts contradict its verdict"}
+  531 ResultOfCICheck = Condition{"result of a check CI proves"}
+  534 ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"} | DOC ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is absent, empty or whitespace alone.
+  535 CheckReworded = Condition{"check reworded while its result was written"}
+  536 ResultRetractedBefore = Condition{"result retracted before"}
+  537 RetractionByOther = Condition{"retraction by a caller the result is not open to"}
+  538 RetractionReasonBlank = Condition{"retraction reason blank"}
+  539 StepInputInvalid = Condition{"step input invalid"}
+  540 StepOfAnotherIssue = Condition{"step of another issue"}
+  541 StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
+  542 PlanInputInvalid = Condition{"plan input invalid"}
+  543 PlanOfAnotherIssue = Condition{"plan of another issue"}
+BLOCK 15 lines 548-566 specs 15
+  DOC: The conditions of an ask's write: its reword, its answer, its decline and resolution, its / followers.
+  549 AskNotOpenToEdit = Condition{"reword of an ask that is not open"}
+  550 AskKindChange = Condition{"reword of an approval ask"}
+  552 AskAnsweredBefore = Condition{"ask answered before"} | DOC AskAnsweredBefore is a resolve or a decline of an ask already answered.
+  554 AnsweredFirstByAnother = Condition{"ask answered first by another"} | DOC AnsweredFirstByAnother is a first answer to an ask somebody answered first.
+  555 AskResolvedBefore = Condition{"ask resolved before"}
+  556 AnswerMoved = Condition{"answer changed since it was read"}
+  557 ApprovalAnsweredBefore = Condition{"answer change of an approval"}
+  558 QuestionEditedSinceRead = Condition{"question edited since it was read"}
+  559 ApprovalDeclined = Condition{"decline of an approval request"}
+  560 RevisionMissing = Condition{"answer naming no revision"}
+  561 AnswerInvalid = Condition{"answer invalid"}
+  562 ResolutionInvalid = Condition{"resolution invalid"}
+  563 NotTheAnswerer = Condition{"answer change by another than the answerer"}
+  564 FollowerSessionBlank = Condition{"follower session blank"}
+  565 FollowOfAnotherSession = Condition{"follow of another session without the person scope"}
+BLOCK 16 lines 569-613 specs 15
+  DOC: The conditions of what a search, a going request, a related search and an opened hit name.
+  571 SearchAuthorInvalid = Condition{"search author invalid"} | DOC SearchAuthorInvalid is a search's author filter that is no one actor id.
+  573 NumberProjectMalformed = Condition{"number project malformed"} | DOC NumberProjectMalformed is a search's number_project that is no project key.
+  575 SearchCoverageTimedOut = Condition{"search coverage timed out"} | DOC SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
+  578 SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"} | DOC SearchCoverageCountsUnfilled is a search coverage asked before the server's first fill of the counts it reads has ended.
+  581 SearchCoverageCountsBehind = Condition{"search coverage counts behind"} | DOC SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded into the counts it reads than the read reads.
+  585 SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"} | DOC SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every project: the report counts the items of every project, so it is answered only to a caller that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
+  588 SearchAtCapacity = Condition{"meaning search at capacity"} | DOC SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose keyword search alone found nothing, so its result is unknown.
+  592 SearchItemsUnfilled = Condition{"search items unfilled"} | DOC SearchItemsUnfilled is a search of the present asked while search_items, the table it reads, is not ready to read: its fill has not finished, or the fill's record is missing. A search index still being built is no refusal: the search reads around it.
+  594 SearchTimedOut = Condition{"search timed out"} | DOC SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
+  597 CredentialNamesNobody = Condition{"going credential names nobody"} | DOC CredentialNamesNobody is a going request from a credential that names nobody, whose run no reader would be served.
+  599 GoingWordsBlank = Condition{"going words blank"} | DOC GoingWordsBlank is a going request whose words are blank.
+  602 BodyProjectMalformed = Condition{"body project malformed"} | DOC BodyProjectMalformed is a project a request's body names that is no project key: POST /api/v2/going-requests.
+  605 ExcludeIssueInvalid = Condition{"excluded issue invalid"} | DOC ExcludeIssueInvalid is an issue a related search excludes that is no issue key of the project, or a list of them longer than the bound.
+  608 OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"} | DOC OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+  612 SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"} | DOC SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records) whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours after from.
+BLOCK 17 lines 617-650 specs 12
+  DOC: The conditions of what a session group, a project, an architecture source and a priority write / refuses.
+  620 SessionGroupInvalid = Condition{"session group invalid"} | DOC SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit that would leave it empty.
+  622 SessionAlreadyGrouped = Condition{"session already grouped"} | DOC SessionAlreadyGrouped is a session another group holds.
+  624 SessionGroupNameHeld = Condition{"session group name held"} | DOC SessionGroupNameHeld is a session group's name another group has.
+  627 SessionGroupNameTitled = Condition{"session group name is a session title"} | DOC SessionGroupNameTitled is a session group's name that is the title of a session outside the group.
+  630 ProjectInputInvalid = Condition{"project input invalid"} | DOC ProjectInputInvalid is a project's key, name, default assignee, gated steps or default repository the write refuses, or a patch that names none of them.
+  632 ProjectKeyHeld = Condition{"project key held"} | DOC ProjectKeyHeld is a project's key another project has.
+  635 ProjectHasNoSource = Condition{"project has no architecture source"} | DOC ProjectHasNoSource is a read or a sync of every architecture source of a project that has none.
+  638 SourceInputInvalid = Condition{"source input invalid"} | DOC SourceInputInvalid is a repository that is no owner/name, or a blank branch, an architecture source's route names.
+  641 SourceUnreadable = Condition{"source unreadable"} | DOC SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App key, no installation, no contents read, or no such branch.
+  644 PriorityInputInvalid = Condition{"priority input invalid"} | DOC PriorityInputInvalid is a priority's title, id or write that names nothing the write refuses, and an expected naming an attribute the same write does not write.
+  646 PriorityIDHeld = Condition{"priority id held"} | DOC PriorityIDHeld is a priority's id the store already holds.
+  649 PriorityWrittenSinceRead = Condition{"priority written since the edit began"} | DOC PriorityWrittenSinceRead is a priority write whose expected title or description is no longer the one the priority stores: somebody wrote it after the writer's edit began.
+BLOCK 18 lines 653-674 specs 8
+  DOC: The conditions of the GitHub App's repository reads and of the secrets broker's relays.
+  655 RepositoryPathInvalid = Condition{"repository path invalid"} | DOC RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
+  657 GitHubAppKeyMissing = Condition{"github app key missing"} | DOC GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
+  659 ForwardMergeQueryInvalid = Condition{"forward merge query invalid"} | DOC ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+  662 CIVerificationQueryInvalid = Condition{"ci verification query invalid"} | DOC CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+  665 CIVerificationNotFound = Condition{"ci verification context or head not found"} | DOC CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+  667 BrokerUnreachable = Condition{"secrets broker unreachable"} | DOC BrokerUnreachable is a credential route's call the secrets broker did not answer.
+  670 ServiceAccountTokenUnreadable = Condition{"service account token unreadable"} | DOC ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own ServiceAccount token, which it cannot read.
+  673 BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"} | DOC BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a code, or at a status, that the call does not declare (brokerCall in the api package).
+BLOCK 19 lines 678-683 specs 1
+  DOC: The condition of the routes that read a person's linked GitHub account, which belongs to the / immutable account a verified browser sign-in named.
+  682 BrowserPrincipalMissing = Condition{"no verified browser principal"} | DOC BrowserPrincipalMissing is a request whose credential names no verified browser principal: a machine credential (a personal or broker-issued token, the shared token), a header identity, or a session cookie no verified sign-in bound a principal to.
+BLOCK 20 lines 688-734 specs 45
+  DOC: The conditions of the refusals the secrets broker answers on the routes Dispatch's credential / routes call. Its / 404 NOT_FOUND is the condition of the object the route's path names.
+  689 BrokerAccountLacksPower = Condition{"ACCOUNT_LACKS_POWER relayed from the secrets broker"}
+  690 BrokerAccountNotListed = Condition{"ACCOUNT_NOT_LISTED relayed from the secrets broker"}
+  691 BrokerAccountTokenExpired = Condition{"ACCOUNT_TOKEN_EXPIRED relayed from the secrets broker"}
+  692 BrokerAccountTokenInvalid = Condition{"ACCOUNT_TOKEN_INVALID relayed from the secrets broker"}
+  693 BrokerAccountTokenTooLongLived = Condition{"ACCOUNT_TOKEN_TOO_LONG_LIVED relayed from the secrets broker"}
+  694 BrokerAccountTokensOff = Condition{"ACCOUNT_TOKENS_OFF relayed from the secrets broker"}
+  695 BrokerApproverAccountInput = Condition{"APPROVER_ACCOUNT_INPUT relayed from the secrets broker"}
+  696 BrokerApproverIsGroup = Condition{"APPROVER_IS_GROUP relayed from the secrets broker"}
+  697 BrokerApproverReplaced = Condition{"APPROVER_REPLACED relayed from the secrets broker"}
+  698 BrokerApproverRequired = Condition{"APPROVER_REQUIRED relayed from the secrets broker"}
+  699 BrokerBrowserSignInRequired = Condition{"BROWSER_SIGN_IN_REQUIRED relayed from the secrets broker"}
+  700 BrokerCodeMismatch = Condition{"CODE_MISMATCH relayed from the secrets broker"}
+  701 BrokerCodeRequired = Condition{"CODE_REQUIRED relayed from the secrets broker"}
+  702 BrokerCredentialIDInput = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
+  703 BrokerDecideOnBrokerPage = Condition{"DECIDE_ON_BROKER_PAGE relayed from the secrets broker"}
+  704 BrokerDispatchSigninOff = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
+  705 BrokerGrantIDInput = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}
+  706 BrokerGrantMoving = Condition{"GRANT_MOVING relayed from the secrets broker"}
+  707 BrokerInternal = Condition{"INTERNAL relayed from the secrets broker"}
+  708 BrokerInvalidDecision = Condition{"INVALID_DECISION relayed from the secrets broker"}
+  709 BrokerInvalidDismissal = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
+  710 BrokerInvalidLookup = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
+  711 BrokerInvalidRevoke = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+  712 BrokerIssuerUnavailable = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
+  713 BrokerJudgeDecides = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
+  714 BrokerKeyBindsReadToken = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
+  715 BrokerKeyHoldsLiveCredential = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
+  716 BrokerMemberKindUncheckable = Condition{"MEMBER_KIND_UNCHECKABLE relayed from the secrets broker"}
+  717 BrokerNoSuchCode = Condition{"NO_SUCH_CODE relayed from the secrets broker"}
+  718 BrokerNotApprover = Condition{"NOT_APPROVER relayed from the secrets broker"}
+  719 BrokerPersonRequired = Condition{"PERSON_REQUIRED relayed from the secrets broker"}
+  720 BrokerProjectAccessUnavailable = Condition{"PROJECT_ACCESS_UNAVAILABLE relayed from the secrets broker"}
+  721 BrokerRateLimited = Condition{"RATE_LIMITED relayed from the secrets broker"}
+  722 BrokerRecordIDInput = Condition{"RECORD_ID_INPUT relayed from the secrets broker"}
+  723 BrokerRecordPending = Condition{"RECORD_PENDING relayed from the secrets broker"}
+  724 BrokerRecordTerminal = Condition{"RECORD_TERMINAL relayed from the secrets broker"}
+  725 BrokerRequestEnded = Condition{"REQUEST_ENDED relayed from the secrets broker"}
+  726 BrokerRequestTooLarge = Condition{"REQUEST_TOO_LARGE relayed from the secrets broker"}
+  727 BrokerScopeNotAsked = Condition{"SCOPE_NOT_ASKED relayed from the secrets broker"}
+  728 BrokerScopeNotConsentable = Condition{"SCOPE_NOT_CONSENTABLE relayed from the secrets broker"}
+  729 BrokerScopesOnDenial = Condition{"SCOPES_ON_DENIAL relayed from the secrets broker"}
+  730 BrokerScopesRequired = Condition{"SCOPES_REQUIRED relayed from the secrets broker"}
+  731 BrokerServiceLogsInWithToken = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
+  732 BrokerSigninIDInput = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
+  733 BrokerStateInput = Condition{"STATE_INPUT relayed from the secrets broker"}
+BLOCK 21 lines 737-768 specs 11
+  DOC: The conditions of a service Dispatch relies on.
+  740 EnvoyUnreachable = Condition{"envoy listener unavailable"} | DOC EnvoyUnreachable is a route that needs the Envoy listener, on a Dispatch configured with none or whose listener did not answer.
+  743 EnvoyListRefilling = Condition{"envoy listener refilling"} | DOC EnvoyListRefilling is a route that needs the listener's agent list while the listener refills it.
+  745 EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"} | DOC EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
+  747 FileStoreDown = Condition{"file store unavailable"} | DOC FileStoreDown is a file the file store did not take or did not return.
+  749 FileBytesMissing = Condition{"file bytes missing"} | DOC FileBytesMissing is a file version whose bytes the file store does not hold.
+  752 FileStoreNotConfigured = Condition{"file store not configured"} | DOC FileStoreNotConfigured is a file version whose bytes are in a file store this server is not configured to read.
+  755 DocumentServiceDown = Condition{"document service down"} | DOC DocumentServiceDown is a document the document service cannot serve now: its room failed, the service is shutting down, or a rebuild holds it.
+  758 DocumentHistoryUnloadable = Condition{"document history unloadable"} | DOC DocumentHistoryUnloadable is a document whose stored history does not load, the state a rebuild repairs.
+  761 DocumentNewerContent = Condition{"document holds newer content"} | DOC DocumentNewerContent is a document holding an element that a newer build wrote and this build does not know.
+  763 DocumentOutsideSchema = Condition{"document outside the schema"} | DOC DocumentOutsideSchema is a document whose tree is outside the Proof schema.
+  767 SourceMapReadsAtCapacity = Condition{"source map reads at capacity"} | DOC SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none of the slots of the reads one process runs at once within its wait, or whose read of the store, in a slot, did not end within its bound while its caller still waited.
+BLOCK 22 lines 771-789 specs 8
+  DOC: The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
+  773 PathUnknown = Condition{"path unknown"} | DOC PathUnknown is a path under /api/v2 that no route serves.
+  775 QueryKeyUndeclared = Condition{"query key undeclared"} | DOC QueryKeyUndeclared is a query key the route does not declare.
+  777 LimitOutOfBounds = Condition{"limit out of bounds"} | DOC LimitOutOfBounds is a limit that is no integer within the route's bound.
+  779 OffsetOutOfBounds = Condition{"offset out of bounds"} | DOC OffsetOutOfBounds is an offset that is no integer within the route's bound.
+  781 PositionMalformed = Condition{"position malformed"} | DOC PositionMalformed is a position parameter that is not one of the route's position field.
+  783 ParentLoop = Condition{"parent loop"} | DOC ParentLoop is a parent that would make an issue its own ancestor.
+  785 DependencyLoop = Condition{"dependency loop"} | DOC DependencyLoop is a dependency that would make an issue wait on itself.
+  788 OpenForeignChild = Condition{"open foreign child"} | DOC OpenForeignChild is an acceptance write that asked for the open-child check while a child of another project is open (refuseOpenForeignChildren, #4884).
+BLOCK 23 lines 792-820 specs 8
+  DOC: The conditions of what a request names outside its path.
+  796 QueryVersionMissing = Condition{"query version missing"} | DOC QueryVersionMissing is a version a request's query names that the document holds no version of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET /api/v1/artifacts/{id}/changes answers its from and to, since the path names no version.
+  801 QueryVersionStoresFile = Condition{"query version stores a file"} | DOC QueryVersionStoresFile is a version a request's query names that stores a file's bytes and no Markdown, one a document holds from before a Markdown upload made the file or the image it was that document: GET /api/v2/artifacts/{id}/changes's version_from and version_to, which compare two versions' Markdown.
+  803 ArtifactNotDocument = Condition{"artifact not a document"} | DOC ArtifactNotDocument is an artifact a route reads as a document that is a file or an image.
+  806 QueryProjectMalformed = Condition{"query project malformed"} | DOC QueryProjectMalformed is a project a request's query names that is no project key: the project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
+  810 ReferenceQueryInvalid = Condition{"reference query invalid"} | DOC ReferenceQueryInvalid is a reference read that names no reference, names neither or both of to and from, or names one that is no dispatch:// reference: GET /api/v2/references, /reference-targets and /block-links.
+  813 ReferenceReadsUnnamed = Condition{"reference reads naming no read"} | DOC ReferenceReadsUnnamed is a read of several records that names no single read: GET /api/v2/reference-reads with no read.
+  816 MergeBotDayInvalid = Condition{"merge bot day invalid"} | DOC MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET /api/v2/merge-bot/groups and /shadow.
+  819 DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"} | DOC DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no UTC date, YYYY-MM-DD.
+BLOCK 24 lines 823-841 specs 4
+  DOC: The conditions of what the caller's credential covers.
+  828 DeploymentMemberScoped = Condition{"deployment member written under a project scope"} | DOC DeploymentMemberScoped is a body member that belongs to the deployment rather than to a project, written by a credential scoped to one project through a row whose own class is a project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write belongs to the deployment is refused the same code in front of its handler, from its class.
+  833 CallerProvesNoService = Condition{"caller proves no service"} | DOC CallerProvesNoService is a read only a service may make, from an authenticated caller whose credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the repositories of private projects. The handler decides it from the caller it resolves, by the api package's provesServiceAlone, before it reads anything.
+  838 CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"} | DOC CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler decides it from the caller it resolves, by the api package's readsProjectRepositories, before it reads anything.
+  840 AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"} | DOC AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+BLOCK 25 lines 844-858 specs 2
+  DOC: The conditions of who wrote what a request's path names.
+  853 NotTheAuthor = Condition{"caller not the author"} | DOC NotTheAuthor is a write only the author of the post or the ask the path names may make, from a caller that is not that author: the edit and the delete of a comment and of an issue message (PATCH and DELETE /api/v2/comments/{id} and /api/v2/messages/{id}), another session's reword of an ask (PATCH /api/v2/asks/{id}), and another session's resolve or retraction of an approval request, from a credential without the person scope (POST /api/v1/asks/{id}/resolve, and PUT /api/v2/asks/{id}/state with resolved or retracted). Whether the caller wrote the post or the ask is read from its row, so the handler decides it, after the row is found.
+  857 SearchRecordOfAnotherCaller = Condition{"search record of another caller"} | DOC SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's access-log line named them, are not those of the caller that reports the hit.
+BLOCK 26 lines 861-870 specs 2
+  DOC: The conditions of who may see a node a write makes.
+  866 VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"} | DOC VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility predicate.
+  869 AuthorProvedByNobody = Condition{"author proved by nobody"} | DOC AuthorProvedByNobody is a write that keeps a node for its author, from a credential that proves no author: the deployment's shared agent bearer.
+BLOCK 27 lines 873-894 specs 7
+  DOC: The conditions of what a deployment configures.
+  876 BrokerUnconfigured = Condition{"secrets broker unconfigured"} | DOC BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch configured with none (DISPATCH_AGENT_SECRETS_URL unset).
+  879 DeliveryUnconfigured = Condition{"delivery settings unconfigured"} | DOC DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings, on a Dispatch that holds none (no delivery_settings row).
+  882 MergeBotUnconfigured = Condition{"merge bot unconfigured"} | DOC MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+  884 MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"} | DOC MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+  888 RewriteModelUnconfigured = Condition{"model group of Rewrite unconfigured"} | DOC RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
+  889 DefineModelUnconfigured = Condition{"model group of Define unconfigured"}
+  893 TestModelUnserved = Condition{"test model not served"} | DOC TestModelUnserved is a request whose Dispatch-Test-Model header names a test model, on a Dispatch that runs without its test hooks or that lists no test model of that name (DISPATCH_TEST_MODELS).
+BLOCK 28 lines 897-916 specs 6
+  DOC: The conditions of a person's Define and of the words a person asked about.
+  902 DefinitionInvalid = Condition{"definition input invalid"} | DOC DefinitionInvalid is a Define body no definition can be made of: no words, too many selections or one too long, neither or both of an ask and a document, an id of neither, a document that holds no words of an issue or a project, or a version with an ask that is no decision block's.
+  905 DefinitionMissing = Condition{"definition missing"} | DOC DefinitionMissing is a definition's {id} (GET /api/v2/definitions/{id}) that names none of the caller's own definitions: another person's reads as none.
+  908 DefinedAskMissing = Condition{"ask of a definition missing"} | DOC DefinedAskMissing and DefinedDocumentMissing are the ask or the document a Define body names (ask_id, document) that Dispatch does not hold.
+  909 DefinedDocumentMissing = Condition{"document of a definition missing"}
+  912 ReaderUnnamed = Condition{"reader unnamed"} | DOC ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with no reader).
+  915 ReaderWordsOfAnotherPerson = Condition{"reader words of another person"} | DOC ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words of another person.
+BLOCK 29 lines 919-928 specs 8
+  DOC: Conditions specific to the lens write and its whole-chain read.
+  920 LensInputInvalid = Condition{"lens input invalid"}
+  921 LensKindMissing = Condition{"lens kind missing"}
+  922 LensPointerInvalid = Condition{"lens pointer invalid"}
+  923 LensPointerAlreadyHeld = Condition{"lens pointer already held"}
+  924 LensTargetGone = Condition{"lens target gone"}
+  925 LensVisibilityWider = Condition{"lens visibility wider than parent"}
+  926 LensVisibilityInvalid = Condition{"lens visibility invalid"}
+  927 LensReadSelectorInvalid = Condition{"lens read selector invalid"}
