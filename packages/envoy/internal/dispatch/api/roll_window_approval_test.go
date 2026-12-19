@@ -22,8 +22,8 @@ import (
 // a process below the decision type's since as a build whose pages read an ask's state from its
 // block (docs' anotherBuildServes), so it then keeps every ask block in step with its asks row
 // (docs' rollWindowAskAttributes), the earlier release's second copy of the answer. A test's editor
-// presents no schema_creatable, so its creatable version is 1, at most the lowest version the
-// fleet reads, and its document socket stays writable beside the earlier build (docs'
+// presents that release's creatable version (browserPageQuery), at most the lowest version the
+// fleet reads, so its document socket stays writable beside the earlier build (docs'
 // schemaFleet.admits), as a page creating nothing past that build's version is in a roll.
 func registerTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
