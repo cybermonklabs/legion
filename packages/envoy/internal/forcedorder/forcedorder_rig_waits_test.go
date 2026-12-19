@@ -23,11 +23,12 @@ const lateBy = 31 * time.Second
 
 // releaseWhileWaiting lets holds go once the test's goroutine has waited for after inside the
 // forcedorder helper whose frame is in, and not inside the one whose frame is out, through the
-// shared wait (testwait's poll). With parked, the goroutine must be parked in poll itself, between
-// two reads of the helper's fact (parkedInPoll), so only after a read that did not find it; without
-// it, poll need only be on the stack, for a helper whose read of the fact itself waits while the fact
-// is held. A helper that waits any other way is never let go, so it fails on its own. A cleanup
-// stops the release and waits for it to end, and a release that ends lets every hold go.
+// shared wait (testwait's poll). With parked, the goroutine must be asleep in testwait's asked
+// between two reads of the helper's fact (parkedInPoll), which it reaches only after a read that
+// did not find it. Without it, poll need only be on the stack, for a row that holds its fact for
+// after once the helper waits, past a fixed give-up. A helper that waits any other way is never let
+// go, so it fails on its own. A cleanup stops the release and waits for it to end, and a release
+// that ends lets every hold go.
 func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.Duration, holds ...*testnats.Hold) {
 	t.Helper()
 	header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
@@ -75,18 +76,22 @@ func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.D
 	}()
 }
 
-// parkedInPoll reports whether trace's goroutine is parked in the shared wait itself, between two
-// reads of its fact: the first frame the trace names outside the runtime and time.Sleep is
-// testwait's asked, the loop poll reads through, or poll when asked is inlined into it.
+// parkedInPoll reports whether trace's goroutine is asleep in the shared wait between two reads of
+// its fact: the trace's state is sleep, and its first two frames outside the runtime are time.Sleep
+// and testwait's asked, which sleeps only after its read reported the fact missing.
 func parkedInPoll(trace string) bool {
-	for _, line := range strings.Split(trace, "\n")[1:] {
-		if line == "" || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") || strings.HasPrefix(line, "time.Sleep(") {
-			continue
-		}
-		return strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/testwait.asked(") ||
-			strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/testwait.poll(")
+	lines := strings.Split(trace, "\n")
+	if !strings.Contains(lines[0], " [sleep") {
+		return false
 	}
-	return false
+	var frames []string
+	for _, line := range lines[1:] {
+		if line != "" && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "runtime.") {
+			frames = append(frames, line)
+		}
+	}
+	return len(frames) >= 2 && strings.HasPrefix(frames[0], "time.Sleep(") &&
+		strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.asked(")
 }
 
 // createConsumer creates consumer on stream through js on a goroutine of its own, and answers its
@@ -131,8 +136,10 @@ func TestForcedOrderHostsWaitsForAReplicaGroupThatFormsLate(t *testing.T) {
 	for _, hold := range holds {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	// Hosts's read of the consumer's info itself waits while every member is held (testnats.ReadAgain
-	// sends it again until a member answers), so the row needs only Hosts's poll on the stack.
+	// Hosts's read of the consumer's info is answered "consumer not found" after the server's
+	// half-second delay while every member is held, so its goroutine spends most of each pass in a
+	// read and is rarely asleep between two. The row needs only Hosts's poll on the stack: it holds
+	// every member for lateBy once Hosts waits, so a helper that gives up at a fixed 30 s fails it.
 	releaseWhileWaiting(t, "forcedorder.(*Servers).Hosts(", "", false, lateBy, holds...)
 	if hosts := servers.Hosts(t, conn, stream, consumer); len(hosts) != 3 {
 		t.Fatalf("Hosts answered %d hosts of %s, want 3", len(hosts), consumer)
@@ -185,6 +192,9 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 	t.Logf("held %s", hold.Reached(t))
 	releaseWhileWaiting(t, "forcedorder.(*Servers).AwaitStoredFloor(", "forcedorder.(*Servers).Hosts(", true, lateBy, hold)
 	servers.AwaitStoredFloor(t, conn, stream, consumer, 2)
+	if state := forcedorder.StoredState(t, store.Server, stream, consumer); state == nil || state.AckFloor.Stream != 2 {
+		t.Fatalf("AwaitStoredFloor returned, but %s's o.dat holds %+v, not ack floor 2", consumer, state)
+	}
 }
 
 // On R3, forcedorder.Stores answers a store on every host of a consumer when one follower loads its

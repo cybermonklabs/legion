@@ -596,12 +596,12 @@ exports_files(
 # rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
 # (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env): every row of internal/bus and consumernames
-# runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them, took 249 to 281 s
-# in four four-CPU build Jobs, with internal/forcedorder's 71 to 78 s in the same runs.
+# 10-minute GO_TEST_TIMEOUT the target sets (env): most rows of internal/bus and consumernames
+# run on one copy, an R1 cluster and R3, and internal/bus, the longest package, took BUSREADING
+# in this target's own run of all seven packages in four-CPU build Jobs, where
+# internal/forcedorder took RIGREADING.
 # The 10-minute package deadline fits the target's 900-second bound when compilation and listing
-# take at most five minutes; on an empty Go cache the forced-order targets' builds ended at 334 s
-# in such a Job, so Bazel can end a hung run before Go prints its timeout dump.
+# take at most five minutes; on an empty Go cache they took COMPILEREADING in those Jobs.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window

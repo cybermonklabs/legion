@@ -30,7 +30,7 @@ The leg reads the service settings back and checks the connection ceiling before
 An absent database must not turn this proof into skipped tests.
 
 Each of the four targets sets a 10-minute `GO_TEST_TIMEOUT`.
-Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+Most rows of `internal/bus` and `consumernames` run on one copy, an R1 cluster and R3; a few run on one topology each.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
 
