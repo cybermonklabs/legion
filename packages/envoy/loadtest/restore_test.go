@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -111,10 +112,7 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 			include = append(include, "--table=public."+table)
 		}
 	}
-	// The test server's superuser installed vector and pg_textsearch in template1, which every
-	// database here is made from, and the test's login owns neither, so it could not comment on
-	// them; the pod restores as its superuser, which can.
-	args := append([]string{"--format=custom", "--exclude-extension=vector", "--exclude-extension=pg_textsearch", "--file=" + filepath.Join(dir, "dispatch.pgdump")}, exclude...)
+	args := append([]string{"--format=custom", "--file=" + filepath.Join(dir, "dispatch.pgdump")}, exclude...)
 	if err := src.run(ctx, logger, "pg_dump", args...); err != nil {
 		t.Fatal(err)
 	}
@@ -345,6 +343,73 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 	}
 	if recorded.SnapshotTime != src.SnapshotTime || recorded.ManifestSHA256 != src.ManifestSHA256 {
 		t.Errorf("the recorded source %+v is not the one restoreDump returned %+v", recorded, src)
+	}
+}
+
+// TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone restores a seed's dump into a
+// database made from template0, which holds no extension, as a server whose template1 holds none
+// of Dispatch's would make it: the restore creates the dump's vector, pg_textsearch and btree_gin
+// before the masked tables' structure, and every table holds the source's rows. vector and
+// pg_textsearch are not trusted extensions, so only a superuser creates them, and the test skips
+// where its login is not one.
+func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.T) {
+	admin, _ := restoreTestServer(t)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var superuser bool
+	err = conn.QueryRow(ctx, `select rolsuper from pg_roles where rolname = current_user`).Scan(&superuser)
+	_ = conn.Close(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !superuser {
+		t.Skip("the test's login is no superuser, so it cannot create vector or pg_textsearch, which are not trusted")
+	}
+	dump := writeRestoreTestDump(t, time.Now().Add(-time.Hour).UTC())
+	target := testdb.DatabaseOn(t, admin, "template0", "restore_test")
+	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: time.Now().UTC(), Jobs: 2}, newLogger("restore")); err != nil {
+		t.Fatalf("restoreDump into a database with no extension: %v", err)
+	}
+	restored, err := store.Open(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Pool.Close()
+	var extensions []string
+	if err := restored.Pool.QueryRow(ctx, `select coalesce(array_agg(extname::text order by extname), '{}') from pg_extension
+		where extname in ('btree_gin', 'pg_textsearch', 'vector')`).Scan(&extensions); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"btree_gin", "pg_textsearch", "vector"}; !slices.Equal(extensions, want) {
+		t.Errorf("the restored database holds the extensions %v; want %v", extensions, want)
+	}
+	want := restoreTestTableDigests(t, dump.srcDSN, true)
+	got := restoreTestTableDigests(t, target, false)
+	for table, w := range want {
+		if got[table] != w {
+			t.Errorf("table %s: restored %q, want the source's (masked) %q", table, got[table], w)
+		}
+	}
+}
+
+// missingExtensions, which the restore reads before it creates or loads anything, names the
+// extension the target's server does not offer and none of those it offers.
+func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, restoreTestTarget(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	missing, err := missingExtensions(ctx, conn, []string{"btree_gin", "no_such_extension", "vector"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(missing, []string{"no_such_extension"}) {
+		t.Errorf("the server offers no extension %v; want only no_such_extension", missing)
 	}
 }
 

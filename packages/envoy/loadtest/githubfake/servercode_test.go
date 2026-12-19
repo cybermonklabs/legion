@@ -141,8 +141,8 @@ func proxyReads(code *serverCode) ([]string, error) {
 
 // patternExamples is one string re matches for each way through its alternatives: a group's text
 // where groups names it, by its name or its number, and otherwise each literal, one character of
-// each class (7 where it holds digits, a where it holds lower-case letters), and each repeated
-// part as often as its least count, once where that is 0.
+// each class (7 where it holds digits, a where it holds lower-case letters), a for any character,
+// and each repeated part as often as its least count, or both not at all and once where that is 0.
 func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
@@ -156,6 +156,8 @@ func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 			}
 		}
 		return []string{string(re.Rune[0])}
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return []string{"a"}
 	case syntax.OpCapture:
 		if text, ok := groups[re.Name]; ok && re.Name != "" {
 			return []string{text}
@@ -167,13 +169,7 @@ func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 	case syntax.OpConcat:
 		examples := []string{""}
 		for _, sub := range re.Sub {
-			var next []string
-			for _, prefix := range examples {
-				for _, part := range patternExamples(sub, groups) {
-					next = append(next, prefix+part)
-				}
-			}
-			examples = next
+			examples = followedBy(examples, patternExamples(sub, groups))
 		}
 		return examples
 	case syntax.OpAlternate:
@@ -183,24 +179,36 @@ func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 		}
 		return examples
 	case syntax.OpPlus, syntax.OpStar, syntax.OpQuest, syntax.OpRepeat:
-		count := 1
-		if re.Op == syntax.OpRepeat {
-			count = max(re.Min, 1)
+		least := 1
+		switch re.Op {
+		case syntax.OpStar, syntax.OpQuest:
+			least = 0
+		case syntax.OpRepeat:
+			least = re.Min
 		}
-		examples := []string{""}
-		for range count {
-			var next []string
-			for _, prefix := range examples {
-				for _, part := range patternExamples(re.Sub[0], groups) {
-					next = append(next, prefix+part)
-				}
-			}
-			examples = next
+		parts := patternExamples(re.Sub[0], groups)
+		repeated := []string{""}
+		for range max(least, 1) {
+			repeated = followedBy(repeated, parts)
 		}
-		return examples
+		if least == 0 {
+			return append([]string{""}, repeated...)
+		}
+		return repeated
 	default:
 		return []string{""}
 	}
+}
+
+// followedBy is each of prefixes followed by each of parts.
+func followedBy(prefixes, parts []string) []string {
+	var out []string
+	for _, prefix := range prefixes {
+		for _, part := range parts {
+			out = append(out, prefix+part)
+		}
+	}
+	return out
 }
 
 type serverReading struct {

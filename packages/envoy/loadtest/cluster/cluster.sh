@@ -134,9 +134,11 @@
 #       run's loadgen into it and runs loadgen restore there, with the copy's DSN on the exec's
 #       standard input. loadgen restore refuses, before it loads anything, a manifest that lacks a
 #       field, has another format or names other masked columns than the masking decision's, a part
-#       whose SHA-256 or size differs (naming it), and a dump whose snapshot is more than 24 hours
-#       before --run-start (default now), printing both times; it then loads the parts in the
-#       manifest's load order and records the dump as the copy's source in the database. restore
+#       whose SHA-256 or size differs (naming it), a dump whose snapshot is more than 24 hours
+#       before --run-start (default now), printing both times, and an extension the dump creates
+#       that the pod's Postgres does not offer; it then creates the dump's extensions, loads the
+#       parts in the manifest's load order and records the dump as the copy's source in the
+#       database. restore
 #       deletes its Job, records the dump's snapshot and the database's size in state.json, prints
 #       both times and the size, and refuses a restored database that the claim up sized
 #       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free. Its log is
