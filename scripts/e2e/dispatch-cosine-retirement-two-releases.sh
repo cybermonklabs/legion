@@ -483,6 +483,14 @@ if [ "$control" != rollback-without-rebuild ]; then
     sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
     note "the rollback dropped the graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
   fi
+  # The runbook's step 3: the earlier build starts only once the graph reads valid, ready and live,
+  # with its migration's definition.
+  graph_state=$(scalar -c "select coalesce((select format('valid %s, ready %s, live %s, %s', i.indisvalid, i.indisready, i.indislive, pg_get_indexdef(i.indexrelid))
+    from pg_index i where i.indexrelid = to_regclass('public.embeddings_cosine')), 'absent')")
+  want_state="valid true, ready true, live true, CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)"
+  [ "$graph_state" = "$want_state" ] ||
+    fail "embeddings_cosine reads ($graph_state) before the earlier build starts; the rollback starts it only once the graph reads ($want_state)"
+  note "embeddings_cosine reads valid, ready and live, with its migration's definition, before the earlier build starts"
 fi
 # The corpus is tiny, so the earlier build reads it the way production's size makes it: by an index
 # where one serves, never by a whole read and sort of the table.

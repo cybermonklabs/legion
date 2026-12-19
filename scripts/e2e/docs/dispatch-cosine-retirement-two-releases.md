@@ -77,6 +77,7 @@ A run takes about fifteen minutes, five of them the retirement's lock bound, so 
    The proof stops the head, as a rollback's first step replaces it, and plants a not-valid index named `embeddings_cosine`, as a drop or a build cut short leaves one:
    a unique build on a constant, which fails since `embeddings` holds more than one row.
    Then it runs the rollback the README writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
+   As the README's step 3 asks, it checks that `pg_index` reads the graph valid, ready and live, with its migration's definition, before the earlier build starts.
    It sets `enable_seqscan` and `enable_sort` off on the database, so the tiny corpus is read the way production's size has it read, by an index where one serves.
    It starts the base again, whose search of documents and comments at the cut finds the meaning-only rows, and `pg_stat_user_indexes.idx_scan` of `embeddings_cosine` rises within 30 seconds: the earlier reader reads the graph.
 
@@ -91,8 +92,8 @@ A control succeeds only when its run fails with the check and message below; any
 | --- | --- | --- |
 | `retire-while-earlier-serves` | The base is not stopped at the release gate; its registry row is pruned. | `FAIL release-gate: the earlier reader pid <pid> (instance <instance>) has no termination record; its registry row reads pruned` |
 | `obsolete-graph-left` | After the removal, a copy of the graph that takes writes is built under the name `embeddings_cosine_ccold`. | `FAIL retirement: after the removal embeddings holds [...embeddings_cosine_ccold hnsw valid ready...]; want the three per-kind graphs alone, valid: [...]` |
-| `rollback-without-rebuild` | The rollback starts the base without building the graph again. | `FAIL rollback: the earlier build answered its past-time document search without embeddings_cosine (idx_scan -1 -> -1), reading embeddings by sequential scans (seq_scan <n> -> <m>): it needs the graph rebuilt before it serves` |
-| `rollback-if-not-exists` | The rollback runs `create index concurrently if not exists` alone over the planted not-valid index. | `FAIL rollback: the earlier build answered its past-time document search without embeddings_cosine (idx_scan 0 -> 0)`, since the not-valid index stays and serves no scan |
+| `rollback-without-rebuild` | The rollback starts the base without building the graph again, and without the check before it starts. | `FAIL rollback: the earlier build answered its past-time document search without embeddings_cosine (idx_scan -1 -> -1), reading embeddings by sequential scans (seq_scan <n> -> <m>): it needs the graph rebuilt before it serves` |
+| `rollback-if-not-exists` | The rollback runs `create index concurrently if not exists` alone over the planted not-valid index. | `FAIL rollback: embeddings_cosine reads (valid false, ready false, live true, CREATE UNIQUE INDEX embeddings_cosine ON public.embeddings USING btree ((1))) before the earlier build starts; the rollback starts it only once the graph reads (valid true, ready true, live true, CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL))`, since the not-valid index stays |
 
 The fifth negative control of the retirement, a drop at boot that holds readiness behind maintenance, is a change of code rather than of the fixture: the Go test `TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable` (`packages/envoy/cmd/dispatch`) fails against a build that drops the graph before it serves.
 
