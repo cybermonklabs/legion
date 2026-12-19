@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch's document and issue reads at a past time select matching approval requests
+  from historical events before reconstructing their state. Unrelated requests and their
+  histories are not reconstructed. The historical state, documents, versions and turn
+  stay unchanged, including requests closed today, secondary documents removed by an
+  older writer, and legacy approvals without a documents array.
+  An additive concurrent event index serves both modern and legacy document membership.
+time: 2026-12-08T20:54:06Z
+custom:
+    Issue: INFRA-7290
