@@ -17,8 +17,8 @@
 #
 # It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
 # tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
-# build of the server, `build:contracts` and `build:web`, and then, from packages/dispatch, with
-# the image's PostgreSQL 18:
+# build of the server, `build:contracts` and the test build of the web app (`DISPATCH_TEST_HOOKS=1
+# bun run build:web`), and then, from packages/dispatch, with the image's PostgreSQL 18:
 #
 #   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
 #     --config e2e/playwright.config.ts --project=chromium --workers=1 \
@@ -466,7 +466,9 @@ steps() {
 
   # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
   #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
-  #    command with `go run`; building both here first leaves their packages in the cache.
+  #    command with `go run`; building both here first leaves their packages in the cache. The web
+  #    app is the test build, so the browser rows read the page's query activity (e2e/traffic.ts):
+  #    package.json's build:web:test, spelled out, since the commit checked out may predate it.
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
@@ -474,8 +476,8 @@ steps() {
   cd packages/dispatch
   phase contracts "build:contracts"
   bun run build:contracts
-  phase web "build:web"
-  bun run build:web
+  phase web "build:web (test build)"
+  DISPATCH_TEST_HOOKS=1 bun run build:web
   disk
 
   # 4. The spec, alone.

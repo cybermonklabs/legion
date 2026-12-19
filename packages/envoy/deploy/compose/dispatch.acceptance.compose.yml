@@ -35,6 +35,12 @@ services:
     build:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
+      # The browser suite's test build of the dashboard, the one that
+      # packages/dispatch/package.json's build:web:test makes: the rows read the page's query
+      # activity (packages/dispatch/e2e/traffic.ts), which only a build made with
+      # DISPATCH_TEST_HOOKS=1 reads out.
+      args:
+        DISPATCH_TEST_HOOKS: "1"
     network_mode: host
     entrypoint: ["/usr/local/bin/envoy-dispatch"]
     depends_on:
