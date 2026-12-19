@@ -197,9 +197,8 @@ scheduled full run selects all three lanes. Merge groups and trains select the f
 the pull-request and references shards, because its projects cover those rows. A manual-main full
 dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
 row accounting reads its rows under the `references` lane
-([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets
-under their own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its
-bucket (e2e/harness-pool.ts). This file's full lane runs none of the reference targets.
+([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). This file's full lane runs none
+of the reference targets.
 
 ## Why GOPROXY falls through to direct
 
@@ -592,13 +591,13 @@ held open that sent no request, 2 of 2 took 29.8 s; a SIGKILL took 0.1 s, 2 of 2
 ## Why the store's readiness wait writes, reads and deletes an object
 
 The readiness wait of the target that started the store.
-`one-collection.sh prepare` makes the lane bucket and each stack's own (dispatch-e2e-files-worker-N) with `weed shell`'s s3.bucket.create, and a stack takes its bucket as made when its own PUT of it answers BucketAlreadyExists (e2e/harness-pool.ts).
+`one-collection.sh prepare` makes the lane bucket and each stack's own (dispatch-e2e-files-worker-N) with `weed shell`'s s3.bucket.create, and a stack sends its bucket no PUT and takes it once a HeadBucket of it answers 200 (e2e/harness-pool.ts's stackBucket).
 Then an object is written, read back and deleted, because a bucket is the filer's alone and says nothing about the volume server the objects land in: run 42404500479's job 128499619657 passed this wait with a bucket and then failed ten upload rows nineteen minutes later, every one of them a 502 from the Dispatch server's own PutObject.
 A store that cannot take an object now fails here with the log the shard wrapper redirected -- which is what a job in a container has in place of `docker logs`.
 
 Every collection a write of the run can go into is grown before anything is written, so that no write the run makes grows a collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it is the one implementation of the rule, which the Go tests' SeaweedFS server (tests3.Start) runs too.
 Those collections are the server's own, `dispatch-e2e-objects`, which the target starts it with as its `-filer.collection` and which holds the filer's own files, and one for each bucket the run writes into, which holds that bucket's objects: the lane bucket and the bucket of each of the group's four stacks.
-dispatch-browser-shard-suite.sh names that list in one place, from its worker count and harness-pool.ts's names for the stacks' buckets, and passes it to the wait script (.github/scripts/dispatch-browser-wait-for-store.sh).
+dispatch-browser-shard-suite.sh names the stacks' buckets once, one for each of its workers, and hands them to Playwright as DISPATCH_E2E_FILE_STORE_STACK_BUCKETS, of which each stack takes the one at its index; it builds the list of collections from them and passes it to the wait script (.github/scripts/dispatch-browser-wait-for-store.sh), which refuses a list that names no lane bucket.
 The wait script runs `prepare` once the S3 port answers and before the first write, and `check` after the readiness object; the target's cleanup runs `check` again over its prepared store, and `check` fails on a collection outside the list.
 
 Nothing in `prepare` waits on an event of the filer's metadata subscription.
@@ -812,7 +811,7 @@ would end near 2,170 s (1,025 x 1.75 x 1.21).
 ## File store check
 
 The file store's `check` again, over the target's run: no write of the suite grew storage, and
-the one collection is still the store's only one
+the collections of the list readiness prepared are still the store's only ones
 (packages/envoy/internal/tests3/one-collection.sh). After a failed suite as after a green one,
 since a write that grew storage is what a failed upload row then needs said by name, and only
 when collection preparation passed, since without it there is nothing to check.

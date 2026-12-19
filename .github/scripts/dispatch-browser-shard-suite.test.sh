@@ -225,6 +225,7 @@ printf '%s\n' "$PWD|$PWTEST_CACHE_DIR" > "$CONTROL/browser.checkout"
 printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
   > "$CONTROL/browser.identity"
 printf '%s\n' "${DISPATCH_E2E_FILE_STORE_BUCKET-unset}" > "$CONTROL/bucket"
+printf '%s\n' "${DISPATCH_E2E_FILE_STORE_STACK_BUCKETS-unset}" > "$CONTROL/stack-buckets"
 printf '%s\n' "${DISPATCH_E2E_WEB_DIST-unset}" > "$CONTROL/web-dist"
 printf '%s\n' "${DISPATCH_E2E_STUB_PORT-unset}" > "$CONTROL/stub-port"
 printf '%s\n' "${DISPATCH_E2E_GROUP_BROKER-unset}" > "$CONTROL/group-broker"
@@ -451,10 +452,11 @@ stopped() {
   [ -f "$file" ] && [ -z "$(proc_start "$(cat "$file")")" ] && echo true || echo false
 }
 
-# The lane bucket, and the store's collections a real-stack group of four workers prepares and
-# checks: the filer's own, the lane bucket and each stack's bucket.
+# The lane bucket, the stacks' buckets of a real-stack group of four workers, and the store's
+# collections that group prepares and checks: the filer's own, the lane bucket and the stacks'.
 bucket=dispatch-e2e-files
-collections=dispatch-e2e-objects,$bucket,$bucket-worker-0,$bucket-worker-1,$bucket-worker-2,$bucket-worker-3
+stack_buckets=$bucket-worker-0,$bucket-worker-1,$bucket-worker-2,$bucket-worker-3
+collections=dispatch-e2e-objects,$bucket,$stack_buckets
 
 for lane in full pull-request; do
   echo "case: $lane owns its store and restores all output from its own runtime"
@@ -496,8 +498,10 @@ for lane in full pull-request; do
   check 'grows each collection of the list, the filer'"'"'s own first' \
     "$(is "$(paste -sd, "$dir/control/collections")" "$collections")"
   check 'makes no bucket with an S3 request' \
-    "$(! grep -qx "PUT http://127.0.0.1:21007/$bucket" "$dir/control/s3.calls" && echo true || echo false)"
+    "$(! grep -qE '^PUT http://127\.0\.0\.1:21007/[^/]+$' "$dir/control/s3.calls" && echo true || echo false)"
   check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
+  check 'hands Playwright the stacks'"'"' buckets, the ones its preparation made' \
+    "$(is "$(cat "$dir/control/stack-buckets")" "$stack_buckets")"
   check 'probes that same bucket on its own S3 port' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:21007/$bucket/readiness")"
   check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
   check 'runs four workers over the whole group' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/1 --workers 4')"
@@ -741,6 +745,29 @@ for mode in suite-failure growth failed-growth collection-growth prepare-failure
       ;;
     store-dies) check 'refuses a store that died during the suite' "$(contains "$out" 'file store stopped during the browser run')" ;;
   esac
+done
+
+# A list without the lane bucket, and one that names it only first, as the filer's own collection,
+# of which prepare makes no bucket. The store's log already holds the line readiness waits for, so
+# a readiness that took either list would go on to its requests at once.
+for listed in "dispatch-e2e-objects,$stack_buckets" "$bucket,dispatch-e2e-objects"; do
+  echo "case: readiness refuses the collections $listed, which name no lane bucket, before any request"
+  dir=$(fixture "unlisted-${listed%%,*}")
+  echo 'I0000 Start Seaweed S3 API Server 30GB 3.97 at http port 21007' > "$dir/temp/weed.log"
+  set +e
+  out=$(cd "$dir/repo" &&
+    env PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE=success REAL_TIMEOUT="$real_timeout" \
+      RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" \
+      DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:21007 DISPATCH_E2E_FILE_STORE_BUCKET="$bucket" \
+      .github/scripts/dispatch-browser-wait-for-store.sh "$$" "$listed" 2>&1)
+  status=$?
+  set -e
+  check 'refuses the list' "$(is "$status" 1)"
+  check 'names the list and the lane bucket' \
+    "$(contains "$out" "^::error::the store's collections $listed name no bucket $bucket,")"
+  check 'sends the store no request' \
+    "$([ ! -e "$dir/control/s3.calls" ] && [ ! -e "$dir/control/master.calls" ] &&
+      [ ! -e "$dir/control/store.commands" ] && echo true || echo false)"
 done
 
 echo 'case: the 180 s readiness deadline stops preparation and its nested timeout group'

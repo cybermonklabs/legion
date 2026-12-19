@@ -25,6 +25,13 @@ collections=$2
 case "$server" in '' | *[!0-9]*) echo "::error::invalid file-store PID: $server"; exit 1 ;; esac
 endpoint=${DISPATCH_E2E_FILE_STORE_ENDPOINT:?the target must name its file-store endpoint}
 bucket=${DISPATCH_E2E_FILE_STORE_BUCKET:?the target must name its lane bucket}
+# The list's first entry is the filer's own collection and no bucket; prepare makes the rest.
+buckets=
+case "$collections" in *,*) buckets=${collections#*,} ;; esac
+case ",$buckets," in
+  *",$bucket,"*) ;;
+  *) echo "::error::the store's collections $collections name no bucket $bucket, the lane bucket readiness writes its object into"; exit 1 ;;
+esac
 owned() {
   [ -n "$(proc_start "$server")" ] && return 0
   echo "::error::the target's file store (PID $server) stopped before readiness"

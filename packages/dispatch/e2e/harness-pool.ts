@@ -390,27 +390,21 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
-/** The bucket of stack `index` in a run of more than one stack, beside the caller's `bucket`. The
- *  real-stack browser groups list the file store's buckets by the same names
- *  (`.github/scripts/dispatch-browser-shard-suite.sh`), so the store's preparation makes and grows
- *  the buckets the stacks write into. */
-function stackBucketName(bucket: string, index: number): string {
-  return `${bucket}-worker-${index}`;
-}
+/** The variable that names the stacks' buckets in the file store the caller started, joined by
+ *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
+ *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
+export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
 
-/** The stack's bucket in the file store the caller started, made here with one request. A bucket
- *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket the caller's store preparation made.
+/** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
+ *  would otherwise share; a run of one stack keeps the caller's own.
  *
- *  The store's answer that this very bucket already exists is the bucket the store's preparation
- *  made, and the stack takes it once a HeadBucket finds it there. A real-stack browser group's
- *  preparation (`.github/scripts/dispatch-browser-wait-for-store.sh`, which runs
- *  `packages/envoy/internal/tests3/one-collection.sh`) makes every stack's bucket and grows its
- *  collection before any write, which keeps every write off growing a collection; SeaweedFS 3.97
- *  then refuses this PUT with BucketAlreadyExists, for a bucket that exists and for a name an
- *  existing collection has alike (weed/s3api/s3api_bucket_handlers.go:111-137 at its tag 3.97).
- *  Only that code is taken; every other answer is a refusal. */
-async function stackBucket(
+ *  A bucket `stackBucketsVariable` names is the caller's, and the stack takes it once a HeadBucket
+ *  of it answers 200. It sends that bucket no PutBucket, which SeaweedFS 3.97 answers with
+ *  BucketAlreadyExists for a bucket that exists (weed/s3api/s3api_bucket_handlers.go:111-137 at its
+ *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
+ *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
+ *  not make can hold another run's objects. */
+export async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv
@@ -418,24 +412,33 @@ async function stackBucket(
   const endpoint = (env.DISPATCH_E2E_FILE_STORE_ENDPOINT ?? "").trim().replace(/\/$/, "");
   const bucket = (env.DISPATCH_E2E_FILE_STORE_BUCKET ?? "").trim();
   if (count === 1 || endpoint === "" || bucket === "") return undefined;
-  const own = stackBucketName(bucket, index);
-  const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
-  if (made.ok) return own;
-  const answer = await made.text();
-  // The `Code` of the store's S3 error answer, an XML body.
-  const code = /<Code>([^<]*)<\/Code>/.exec(answer)?.[1];
-  if (made.status === 409 && code === "BucketAlreadyExists") {
+  const listed = (env[stackBucketsVariable] ?? "").trim();
+  if (listed !== "") {
+    const buckets = listed.split(",");
+    if (buckets.length < count) {
+      throw new Error(
+        `${stackBucketsVariable} names ${buckets.length} buckets (${listed}) for ${count} stacks`
+      );
+    }
+    const own = buckets[index];
     const there = await fetch(`${endpoint}/${own}`, { method: "HEAD" });
-    if (there.ok) return own;
+    if (there.status !== 200) {
+      throw new Error(
+        `the file store at ${endpoint} answered a HeadBucket of stack ${index}'s bucket ${own}, ` +
+          `which ${stackBucketsVariable} names, with ${there.status}`
+      );
+    }
+    return own;
+  }
+  const own = `${bucket}-worker-${index}`;
+  const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
+  if (!made.ok) {
     throw new Error(
-      `the file store at ${endpoint} answered that stack ${index}'s bucket ${own} exists, ` +
-        `and a HeadBucket of it answered ${there.status}`
+      `the file store at ${endpoint} refused stack ${index}'s bucket ${own}: ` +
+        `${made.status} ${await made.text()}`
     );
   }
-  throw new Error(
-    `the file store at ${endpoint} refused stack ${index}'s bucket ${own}: ` +
-      `${made.status} ${answer}`
-  );
+  return own;
 }
 
 /** Removes the run's own directory, which holds every stack's data directory. `keepLogs` keeps
@@ -529,8 +532,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the
-      // bus, the bucket the file store makes and the harness - stops it rather than leave it
-      // behind, and stops the bus too once that is up.
+      // bus, the stack's bucket and the harness - stops it rather than leave it behind, and stops
+      // the bus too once that is up.
       let stackOwnBus: StackBus | undefined;
       let harness: Harness | undefined;
       let control: ControlServer | undefined;

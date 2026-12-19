@@ -409,8 +409,7 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
 # The group's Playwright workers (`--workers` below), and so the stacks a real-stack group's
-# globalSetup starts, one a worker, each with a file-store bucket of its own (e2e/global-setup.ts,
-# e2e/harness-pool.ts's stackBucket).
+# globalSetup starts, one a worker (e2e/global-setup.ts).
 workers=4
 
 if [ "$stack" = real ]; then
@@ -419,18 +418,23 @@ if [ "$stack" = real ]; then
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
-# Every collection the store's writes go into, one-collection.sh's list, which readiness prepares
-# before the first write and finish checks after the last: first the server's -filer.collection,
-# no bucket's, which holds the filer's own files; then the lane bucket, which readiness writes its
-# object into, and each stack's bucket, named as harness-pool.ts's stackBucketName names it.
-store_collections=dispatch-e2e-objects,$DISPATCH_E2E_FILE_STORE_BUCKET
+# The collection the filer writes its own files into, which is no bucket's.
+filer_collection=dispatch-e2e-objects
+# A bucket for each stack, which readiness makes with the lane bucket, and which each stack takes
+# from this list by its index and does not make (e2e/harness-pool.ts's stackBucket).
+stack_buckets=
 for ((index = 0; index < workers; index++)); do
-  store_collections+=,$DISPATCH_E2E_FILE_STORE_BUCKET-worker-$index
+  stack_buckets+=${stack_buckets:+,}$DISPATCH_E2E_FILE_STORE_BUCKET-worker-$index
 done
+export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
+# Every collection the store's writes go into, one-collection.sh's list, which readiness prepares
+# before the first write and finish checks after the last: the filer's own first, then the lane
+# bucket, which readiness writes its object into, and the stacks' buckets.
+store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap -filer.collection="${store_collections%%,*}" \
+  -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
   > "$RUNNER_TEMP/weed.log" 2>&1 &
 store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
