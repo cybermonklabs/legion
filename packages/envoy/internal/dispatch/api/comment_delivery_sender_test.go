@@ -62,11 +62,12 @@ type mentionListener struct {
 	landed  func(mentionListenerSend)
 	arrived chan string
 	// lookupsHeld counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
-	// lookups it has answered - every GET it wrote an answer to, a held one once released - both
-	// under mu and read together (lookupCounts), for a test whose server runs on a fake clock: it
-	// moves that clock to the bound of the lookups the listener holds only once each of them has
-	// reached it and every other lookup the comment started has been answered
-	// (awaitLookupsHeldAtTheirBound).
+	// lookups it has answered - every GET it wrote an answer to, a held one once released, but a read
+	// of the Legion agent registry, which a session target's reach makes after its lookup
+	// (sessionReach) and which no lookup of the comment's waits on - both under mu and read together
+	// (lookupCounts), for a test whose server runs on a fake clock: it moves that clock to the bound
+	// of the lookups the listener holds only once each of them has reached it and every other lookup
+	// the comment started has been answered (awaitLookupsHeldAtTheirBound).
 	lookupsHeld     int
 	lookupsAnswered int
 }
@@ -107,6 +108,12 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		arrived:   make(chan string, 64),
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The registry names no session of these tests an agent, as the listener answers a
+		// session it holds no entry of.
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/") {
+			writeLegionAgent(w, strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/"), "", false)
+			return
+		}
 		if r.Method == http.MethodGet {
 			state.mu.Lock()
 			gate := state.heldLookups[r.URL.Path]
