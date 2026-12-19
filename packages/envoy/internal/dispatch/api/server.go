@@ -140,6 +140,24 @@ type Deps struct {
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
+	// deployment of Embedder's model and version on Embedder's endpoint and credential
+	// (cmd/dispatch: DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), whose answer is compared as Embedder's.
+	// The embedding queue never calls it. Nil, which every deployment that has not set it runs,
+	// sends the second call to Embedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval is how long the endpoint's host may go with no embedding call from this
+	// process before the keep-warm sends one to EmbedKeepWarmTarget, on Clock, for the server's
+	// lifetime (cmd/dispatch: DISPATCH_EMBED_KEEP_WARM_INTERVAL; embed.KeepWarm). A keep-warm call
+	// is no search: it stores no search record, takes no meaning slot and is in no count of
+	// searches. Zero, the default, runs no keep-warm.
+	EmbedKeepWarmInterval time.Duration
+	// EmbedKeepWarmTarget is the client of the one deployment the keep-warm calls (cmd/dispatch:
+	// DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT): Embedder's deployment, the arm INFRA-8556's idle bench
+	// calls warm-same, or HedgeEmbedder's, warm-other. It is an Azure client because only that client
+	// keeps the record of its host's calls the keep-warm waits on. Nil, the default, runs no
+	// keep-warm.
+	EmbedKeepWarmTarget *embed.AzureClient
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
@@ -484,6 +502,14 @@ type DepsInput struct {
 	Docs docs.API
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval is DISPATCH_EMBED_KEEP_WARM_INTERVAL. See Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	// EmbedKeepWarmTarget is the client of the deployment the keep-warm calls; nil runs no
+	// keep-warm. See Deps.EmbedKeepWarmTarget.
+	EmbedKeepWarmTarget *embed.AzureClient
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
@@ -675,6 +701,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
+		HedgeEmbedder:            input.HedgeEmbedder,
+		EmbedKeepWarmInterval:    input.EmbedKeepWarmInterval,
+		EmbedKeepWarmTarget:      input.EmbedKeepWarmTarget,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
@@ -858,12 +887,13 @@ type RouteMux interface {
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
-// connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler, every delivery a handler detached from its
-// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
+// connection (test_hooks_fanout.go), started here, also on lifetime, and with
+// Deps.EmbedKeepWarmInterval and Deps.EmbedKeepWarmTarget, the embedder's keep-warm
+// (startEmbedKeepWarm), also on lifetime. The returned Background's Wait blocks until every keyed
+// write's handler, every delivery a handler detached from its request (a broadcast's recipients)
+// and the comment lists' warm-up (WarmCommentLists) have settled, and until the hub, every live
+// socket (and every subscription it ran), the relay, the test hooks' listener and the keep-warm
+// have ended. Call it only after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -944,11 +974,11 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, and for the comment lists' warm-up, then for every live socket and the
 // subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
+// hub's goroutines, the relay's, the test hooks' listener and the embedder's keep-warm. The
+// detached work comes first because lifetime does not stop a keyed handler or a delivery: a keyed
+// handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a receipt
+// timeout. Queued publishes also have the NATS exit deadline, if supplied; no such deadline
+// changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -960,6 +990,9 @@ func (s *server) waitBackground() {
 	s.mentions.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
+	}
+	if s.embedKeepWarm != nil {
+		<-s.embedKeepWarm
 	}
 }
 
@@ -1186,6 +1219,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	s.embedKeepWarm = s.startEmbedKeepWarm()
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a

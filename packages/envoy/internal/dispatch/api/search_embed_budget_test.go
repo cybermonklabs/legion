@@ -44,11 +44,14 @@ const (
 	// neverAnswers is a query embedding's time that no test reaches: the embedding answers only
 	// once the search ends it.
 	neverAnswers = time.Hour
+	// queryEmbeddingCalls is how many calls a query embedding sends at once: one to each of the
+	// server's queryEmbedders, the primary and the hedge target.
+	queryEmbeddingCalls = 2
 )
 
 // clockedQueryEmbedder answers each call for the query embedding of the text it serves after the
 // time a test set in delay, on the server's own fake clock, as `loadgen stub-embed` answers after a
-// time drawn from production's. Both calls a search sends at once (searchEmbedRequests) take the
+// time drawn from production's. Both calls a search sends at once (queryEmbedders) take the
 // same time, as if both landed in the same group, so a test of the budget rests on the budget
 // alone. Each call says on began the moment it began, and on answered that it answered with its
 // vector. Every other text answers at once, as fakeEmbedder does.
@@ -103,7 +106,7 @@ func newBudgetFixture(t *testing.T, tracer pgx.QueryTracer) budgetFixture {
 	embedder := &clockedQueryEmbedder{
 		fakeEmbedder: fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}},
 		clock:        fake, text: "sextant",
-		began: make(chan time.Time, searchEmbedRequests), answered: make(chan struct{}, searchEmbedRequests),
+		began: make(chan time.Time, queryEmbeddingCalls), answered: make(chan struct{}, queryEmbeddingCalls),
 	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: tracer, clock: fake})
 	createInteractionIssue(t, handler, "BUDGET", "Sextant calibration", "The sextant drifts by a degree.")
@@ -121,7 +124,7 @@ func (f budgetFixture) search(t *testing.T, delay time.Duration) (time.Time, <-c
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- serveSearch(f.handler, searchAs("/api/v1/search?q=sextant", "alice", "")) }()
 	began := testwait.Receive(t, "the search's query embedding to begin", f.embedder.began)
-	for range searchEmbedRequests - 1 {
+	for range queryEmbeddingCalls - 1 {
 		if call := testwait.Receive(t, "each call of the search's query embedding to begin", f.embedder.began); call.Before(began) {
 			began = call
 		}
@@ -311,7 +314,7 @@ func (e *firstCallHeldEmbedder) Embed(ctx context.Context, texts []string, kind 
 }
 
 // A search sends its query embedding to the embedder twice at once and takes the first answer
-// (searchEmbedRequests): here the first call does not answer until the search ends it, and the
+// (queryEmbedders): here the first call does not answer until the search ends it, and the
 // second answers at once, so the search answers by meaning, unmarked, and ends the call that did
 // not answer. The server's clock is held, so the embedding's budget never ends the wait: a search
 // that sent one call would wait until only searchEmbedWaitReserve of its bound was left, and answer
@@ -327,7 +330,7 @@ func TestASearchTakesTheFirstOfItsTwoQueryEmbeddingCalls(t *testing.T) {
 	served.detached.Wait()
 	requireByMeaning(t, "a search whose first embedding call ran long", decodeBody[displaymodel.SearchResponse](t, response), oneSearchRecord(t, database, "id = $1::uuid", id))
 	testwait.Receive(t, "the call that did not answer to be ended", e.ended)
-	if got := e.calls.Load(); got != searchEmbedRequests {
-		t.Errorf("the search sent %d calls for its query embedding, want %d", got, searchEmbedRequests)
+	if got := e.calls.Load(); got != queryEmbeddingCalls {
+		t.Errorf("the search sent %d calls for its query embedding, want %d", got, queryEmbeddingCalls)
 	}
 }

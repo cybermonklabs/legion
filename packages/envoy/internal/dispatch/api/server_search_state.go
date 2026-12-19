@@ -32,6 +32,9 @@ type serverSearchState struct {
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
+	// embedKeepWarm closes once the keep-warm register started (startEmbedKeepWarm) has returned,
+	// at the end of the server's lifetime; nil where none runs.
+	embedKeepWarm chan struct{}
 	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
 	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
 	// stands in for that read failing; nil, which every server the deployment builds leaves it,

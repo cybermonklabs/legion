@@ -108,13 +108,6 @@ const (
 	// group's wait alone, and 600 ms leaves R1's second 400 ms for the page statement, whose warm time
 	// is 0.30 to 0.44 s (searchEmbedWaitReserve).
 	searchEmbedBudget = 600 * time.Millisecond
-	// searchEmbedRequests is how many calls a query embedding sends to the embedder at once, taking
-	// the first that answers (embed.FirstOf, embedQueryBounded): of 731 pairs of production's query
-	// embeddings that began within 200 ms of each other, both were in the slow group in 19.2%, where
-	// one alone is in it 38.1% of the time, so two calls halve the searches that searchEmbedBudget
-	// answers by keywords. It costs a second call per query, at most 200 a minute at production's
-	// busiest minute, of the deployment's 1,000 a minute.
-	searchEmbedRequests = 2
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -3789,24 +3782,28 @@ const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavail
 // beside its BM25 read instead (startQueryEmbedding).
 //
 // For a search, whose context carries its trace, the embedding is a step of the search's record,
-// and an embedding that failed names why the search fell back, read from ctx and the bounded
-// context (searchFallbackReason) before the bound is let go. The related-item check embeds through
-// here too, on a context that carries no trace, and records nothing.
+// which lists each call the embedding sent (searchTrace.embedCalls), and an embedding that failed
+// names why the search fell back, read from ctx and the bounded context (searchFallbackReason)
+// before the bound is let go. The related-item check embeds through here too, on a context that
+// carries no trace, and records nothing.
 func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
-	step := searchTraceOf(ctx).start(searchStepEmbed)
-	vector, reason, err := s.embedQueryBounded(ctx, q)
-	step.endEmbedding(reason)
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepEmbed)
+	calls := trace.embedCalls()
+	vector, reason, err := s.embedQueryBounded(embed.WithCallLog(ctx, calls), q)
+	step.endEmbedding(reason, calls)
 	return vector, err
 }
 
-// embedQueryBounded is embedQuery's embedding with nothing recorded: q's vector under
-// searchEmbedTimeout, and the fallback reason a failure names (searchFallbackReason), read from
-// ctx and the bounded context before the bound is let go. It sends searchEmbedRequests calls at
-// once and takes the first that answers (embed.FirstOf).
+// embedQueryBounded is embedQuery's embedding with nothing recorded but the calls listed in the
+// embed.CallLog ctx carries: q's vector under searchEmbedTimeout, and the fallback reason a failure
+// names (searchFallbackReason), read from ctx and the bounded context before the bound is let go.
+// It sends one call to each of queryEmbedders at once and takes the first that answers
+// (embed.FirstOf).
 func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, string, error) {
 	bounded, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
-	vectors, err := embed.FirstOf(s.deps.Embedder, searchEmbedRequests).Embed(bounded, []string{q}, embed.InputQuery)
+	vectors, err := embed.FirstOf(s.queryEmbedders()...).Embed(bounded, []string{q}, embed.InputQuery)
 	if err == nil && len(vectors) != 1 {
 		// Not a timeout: the Embedder interface promises one vector per input text, and this is
 		// a contract violation by whatever implementation answered, never something an actual
@@ -3820,6 +3817,37 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 		return nil, reason, err
 	}
 	return vectors[0], reason, nil
+}
+
+// queryEmbedders are the embedders a query embedding sends its call to at once, taking the first
+// that answers (embed.FirstOf): the primary, Deps.Embedder, whose identity names the vector set
+// either answer is compared in, and the hedge target, Deps.HedgeEmbedder, another deployment of
+// the same model and version (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), or the primary again where
+// none is configured. Of 731 pairs of production's query embeddings that began within 200 ms of
+// each other, both were in the slow group in 19.2%, where one alone is in it 38.1% of the time,
+// so two calls halve the searches that searchEmbedBudget answers by keywords. It costs a second
+// call per query, at most 200 a minute at production's busiest minute, of the deployment's 1,000
+// a minute.
+func (s *server) queryEmbedders() []embed.Embedder {
+	return []embed.Embedder{s.deps.Embedder, cmp.Or(s.deps.HedgeEmbedder, s.deps.Embedder)}
+}
+
+// startEmbedKeepWarm starts the embedder's keep-warm (embed.KeepWarm) on the server's clock for
+// its lifetime, where Deps.EmbedKeepWarmInterval and Deps.EmbedKeepWarmTarget are both set, on the
+// one deployment the target calls. It answers the channel that closes once the keep-warm has
+// returned, nil where it starts none. It calls the embedder directly, so a keep-warm call stores no
+// search record, takes no meaning slot and is in no count of searches.
+func (s *server) startEmbedKeepWarm() chan struct{} {
+	target := s.deps.EmbedKeepWarmTarget
+	if s.deps.EmbedKeepWarmInterval <= 0 || target == nil {
+		return nil
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		embed.KeepWarm(s.lifetime, s.clock(), s.deps.EmbedKeepWarmInterval, target, s.log())
+	}()
+	return ended
 }
 
 // queryEmbedding is a search's query embedding. A search of the present makes it on a goroutine
@@ -3859,14 +3887,16 @@ type queryEmbedding struct {
 }
 
 // startQueryEmbedding starts embedding q beside the rest of the search ctx carries, on a context
-// of its own under ctx that finish ends.
+// of its own under ctx that finish ends, which carries the log of the calls the embedding sends
+// that its reserved step lists (reserveEmbedding).
 func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedding {
 	trace := searchTraceOf(ctx)
+	step, calls := trace.reserveEmbedding()
 	embedding := &queryEmbedding{
-		trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx,
+		trace: trace, step: step, done: make(chan struct{}), search: ctx,
 		clock: s.clock(), started: s.clock().Now(),
 	}
-	ctx, embedding.cancel = context.WithCancel(ctx)
+	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, calls))
 	started := time.Now()
 	go func() {
 		defer close(embedding.done)

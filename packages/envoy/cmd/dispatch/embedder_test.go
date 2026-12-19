@@ -2,14 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testAzureKey is the API key azureEmbedEnvironment sets, which no log line or refusal may carry.
@@ -140,8 +146,8 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	// Every DISPATCH_AZURE_EMBED_ variable, a _FILE form included, is refused under Bedrock,
 	// whether DISPATCH_EMBEDDER says so or is unset.
 	for _, variable := range []string{
-		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
-		"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
+		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT",
+		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 	} {
 		cases = append(cases,
 			refusal{variable + " under the default", signInEnvironment(map[string]string{variable: "x"}),
@@ -251,6 +257,59 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 				t.Errorf("logged %q, want the one line %q", line, want)
 			}
 		})
+	}
+}
+
+// With DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT set, the hedge client newQueryHedge builds beside the
+// primary sends a query's second call to that deployment, on the primary's endpoint with the
+// primary's key: the two calls' bodies name the two deployments. The stand-in for Azure serves
+// plain http, which NewAzure takes and boot refuses, so the test points the resolved settings at it
+// once they have passed boot; it answers neither call until both have come, so the one FirstOf does
+// not take has been sent before FirstOf ends it.
+func TestTheHedgeDeploymentTakesAQuerysSecondCall(t *testing.T) {
+	t.Parallel()
+	type request struct{ model, key string }
+	requests := make(chan request, 2)
+	both := make(chan struct{})
+	var arrived atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		requests <- request{model: body.Model, key: r.Header.Get("api-key")}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		<-both
+		vector := make([]float32, embed.Dimension)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": vector}}})
+	}))
+	t.Cleanup(server.Close)
+	cfg := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "eval-embed-v-4-0"})).Embedder
+	cfg.AzureEndpoint = server.URL + "/models"
+	primary, err := newEmbedder(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("newEmbedder: %v", err)
+	}
+	hedge := newQueryHedge(cfg, primary)
+	if hedge == nil {
+		t.Fatal("newQueryHedge built no hedge client with DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT set")
+	}
+	if _, err := embed.FirstOf(primary, hedge).Embed(t.Context(), []string{"sextant"}, embed.InputQuery); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	var models []string
+	for range 2 {
+		sent := testwait.Receive(t, "each of the query's two calls to reach the stand-in", requests)
+		if sent.key != testAzureKey {
+			t.Errorf("the call to %s sent the key %q, want the primary's", sent.model, sent.key)
+		}
+		models = append(models, sent.model)
+	}
+	slices.Sort(models)
+	if want := []string{"embed-v-4-0", "eval-embed-v-4-0"}; !slices.Equal(models, want) {
+		t.Errorf("the query's two calls named %v, want %v", models, want)
 	}
 }
 

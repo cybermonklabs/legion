@@ -185,6 +185,14 @@ type AppContextOptions struct {
 	Docs docs.API
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// api.Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval is DISPATCH_EMBED_KEEP_WARM_INTERVAL. See api.Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	// EmbedKeepWarmTarget is the client of the deployment the keep-warm calls; nil runs no
+	// keep-warm. See api.Deps.EmbedKeepWarmTarget.
+	EmbedKeepWarmTarget *embed.AzureClient
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer api.Answerer
@@ -373,6 +381,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
+		HedgeEmbedder:            opts.HedgeEmbedder,
+		EmbedKeepWarmInterval:    opts.EmbedKeepWarmInterval,
+		EmbedKeepWarmTarget:      opts.EmbedKeepWarmTarget,
 		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,

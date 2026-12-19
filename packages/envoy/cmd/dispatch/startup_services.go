@@ -101,7 +101,10 @@ func (startup *startupState) configureRuntime() {
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
 	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
 	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
+	// hedge is where a query embedding's second call goes (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT),
+	// nil for embedder itself: the API alone is given it, never the embedding queue, which gets
+	// embedder (startEmbeddingQueue).
+	var embedder, hedge embed.Embedder
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
 	} else {
@@ -111,6 +114,7 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		embedder = client
+		hedge = newQueryHedge(boot.Embedder, client)
 	}
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
@@ -159,30 +163,33 @@ func (startup *startupState) configureRuntime() {
 	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
-		SigningKey:     signingKey,
-		WebDistDir:     webDistDir,
-		AssetStore:     dashboard.NewStore(database.Pool),
-		DashboardEntry: dashboardBuild.Entry,
-		BuildCommit:    buildCommit,
-		People:         people,
-		Sessions:       sessions,
-		Identity:       requestIdentity,
-		SignIn:         signIn,
-		Store:          database,
-		ServerURL:      serverURL,
-		Docs:           documentService,
-		SpecForm:       &specForm,
-		Embedder:       embedder,
-		Events:         broker,
-		App:            appCfg,
-		GitHubRate:     gitHubCalls,
-		AgentStream:    agentStream,
-		AgentPublisher: agentPublisher,
-		Files:          fileStore,
-		Lifetime:       ctx,
-		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
-		AnswersLatency: answersLatency,
+		SigningKey:            signingKey,
+		WebDistDir:            webDistDir,
+		AssetStore:            dashboard.NewStore(database.Pool),
+		DashboardEntry:        dashboardBuild.Entry,
+		BuildCommit:           buildCommit,
+		People:                people,
+		Sessions:              sessions,
+		Identity:              requestIdentity,
+		SignIn:                signIn,
+		Store:                 database,
+		ServerURL:             serverURL,
+		Docs:                  documentService,
+		SpecForm:              &specForm,
+		Embedder:              embedder,
+		HedgeEmbedder:         hedge,
+		EmbedKeepWarmInterval: boot.Embedder.KeepWarmInterval,
+		EmbedKeepWarmTarget:   newKeepWarmTarget(boot.Embedder, embedder),
+		Events:                broker,
+		App:                   appCfg,
+		GitHubRate:            gitHubCalls,
+		AgentStream:           agentStream,
+		AgentPublisher:        agentPublisher,
+		Files:                 fileStore,
+		Lifetime:              ctx,
+		RewriteDefine:         rewriteDefine,
+		TestModels:            testModels,
+		AnswersLatency:        answersLatency,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps

@@ -421,9 +421,16 @@ var (
 )
 
 // embeddingSignals is embeddingHangs that first says on entered that the embedding has started.
+// Each of a query embedding's queryEmbeddingCalls calls says so, so entered needs room for that
+// many; a call that finds no room waits for it only until its context ends, since embed.FirstOf
+// returns only once every call it sent has returned.
 func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float32, error) {
 	return func(ctx context.Context) ([][]float32, error) {
-		entered <- struct{}{}
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -846,15 +853,41 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.take(origin, parameters)
 	// Every other column at the largest value it takes, though no one search reaches all of them at
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
-	// longest fallback reason and its time, the candidate read's with the longer path name, the
-	// longest shape, a vector set beside it, a route's status and the whole time.
+	// longest fallback reason and its time, and each call a query embedding sends (queryEmbedders)
+	// at its largest: a deployment name at the most a call keeps of one (embed.CallDeploymentMax),
+	// the longest outcome, the largest times, every header a call
+	// keeps (embed.CallHeaders) at the most it keeps of one, and the most names of other headers it
+	// keeps, embed.CallOtherHeadersMax names sharing embed.CallOtherHeaderBytes, all random printable
+	// ASCII; the candidate read's with the longer path name, the longest shape, a vector set beside
+	// it, a route's status and the whole time.
+	printable := func(count int) string {
+		var text strings.Builder
+		for range count {
+			text.WriteByte(byte(0x21 + random.IntN(0x7F-0x21)))
+		}
+		return text.String()
+	}
+	worstCalls := make([]searchEmbedCall, len(served.queryEmbedders()))
+	for index := range worstCalls {
+		headers := make(map[string]string, len(embed.CallHeaders))
+		for _, name := range embed.CallHeaders {
+			headers[name] = printable(embed.CallHeaderMax)
+		}
+		others := make([]string, embed.CallOtherHeadersMax)
+		for name := range others {
+			others[name] = printable(embed.CallOtherHeaderBytes / embed.CallOtherHeadersMax)
+		}
+		worstCalls[index] = searchEmbedCall{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: searchOutcomeTimedOut, Taken: true,
+			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
+	}
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		switch step {
 		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
 		case searchStepEmbed:
-			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
+			trace.start(step).endEmbedding(searchFallbackEmbedCancelled, nil)
+			trace.steps[len(trace.steps)-1].Calls = worstCalls
 		case searchStepBM25Read:
 			trace.start(step).end(searchOutcomeTimedOut)
 			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
@@ -886,6 +919,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
+	}
+	if at := slices.IndexFunc(exactRecord.Steps, func(step searchStep) bool { return step.Name == searchStepEmbed }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
+		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {
@@ -1240,7 +1276,8 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "a search with no embedder", record, want, before, after)
 	})
 	const question = "when is the lighthouse lit?"
-	cancelled, overdue := make(chan struct{}, 1), make(chan struct{}, 1)
+	// Each of the query embedding's queryEmbeddingCalls calls signals; the case reads one.
+	cancelled, overdue := make(chan struct{}, queryEmbeddingCalls), make(chan struct{}, queryEmbeddingCalls)
 	deadline := newHeldDeadline()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"lighthouse refused":   embeddingFails,
@@ -1494,7 +1531,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		for index, step := range record.Steps {
 			listed[index] = searchStep{Name: step.Name, Outcome: step.Outcome}
 		}
-		if !slices.Equal(listed, steps) {
+		if !slices.EqualFunc(listed, steps, func(a, b searchStep) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
 			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
 		}
 		requireStepsWithinTotal(t, record.Words, record)

@@ -641,9 +641,11 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is
-// offered costs exactly one call of the embedder. The check runs on the server's held clock
-// (crossProjectCheckHeld), and so do the seed writes' checks (clocktest.Held), so each returns
-// only once its meaning stage has embedded, and none embeds inside the count.
+// offered costs exactly one query embedding, which is queryEmbeddingCalls calls of the embedder
+// (queryEmbedders), so a leg that embedded again would double them. The check runs on the
+// server's held clock (crossProjectCheckHeld), and so do the seed writes' checks
+// (clocktest.Held), so each returns only once its meaning stage has embedded, and none embeds
+// inside the count.
 func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -666,10 +668,10 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
 	}
-	if calls != 1 {
-		t.Fatalf("the check called the embedder %d times, want exactly one: the leg reuses the stage's embedding", calls)
+	if calls != queryEmbeddingCalls {
+		t.Fatalf("the check called the embedder %d times, want one query embedding's %d: the leg reuses the stage's embedding", calls, queryEmbeddingCalls)
 	}
-	t.Logf("measured: one check that offered the ask %s cost %d call of the embedder", offered, calls)
+	t.Logf("measured: one check that offered the ask %s cost %d calls of the embedder, one query embedding", offered, calls)
 }
 
 // With the embedder answering nothing inside the allowance, the check has no vector: it answers
