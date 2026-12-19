@@ -470,6 +470,8 @@ wait_window refused-step "$refused_pid"
 wait "$refused_pid" || true
 expect_record "a step its stack.sh setup refused" "${relay_root}/runs/refused-step.not-run.json" 1 \
   "stack.sh: port 10004 (listener, for envoy-listener) is already in use"
+# A wait that never polled wrote no log: read it as one with no poll.
+: >>"${relay_root}/wait-polls"
 # polls: the wait's polls while the step ran; ended: its polls after the last of them; asked: the
 # seconds it asked to sleep from the start of the last poll while the step ran through its return.
 read -r polls ended asked < <(awk '$1 == "stopped" || $1 == "bad" { next }

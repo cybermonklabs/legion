@@ -6,8 +6,9 @@ body: |-
   for: the wait returns at its first check after the step ended, having asked to sleep under a
   second from its last poll while the step ran. Its stack.sh rows ran each command under a 5 s
   limit, which a busy box exceeded, and their fake postgres ignored stack.sh's SIGINT when the
-  test was started as a background job; they now run with no limit, and the fakes start with
-  SIGINT at its default. No release changes what it ships.
+  test was started as a background job; they now run with no limit, the fakes start with SIGINT
+  at its default, and the stop row requires its fake to end on SIGINT. No release changes what it
+  ships.
 time: 2026-12-19T09:59:53Z
 custom:
   Issue: pr10815
