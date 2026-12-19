@@ -358,10 +358,18 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
+//
+// The refusal rows (A2, A2b, A4 and A6, both words) share one unprovisioned hub: each is refused at
+// its connect under the unlisted token, so none can change the hub another reads, and each takes
+// the shared write watch itself, so a write any of them sent fails that row. A1 and A3 each start a
+// hub of their own, provisioned or not and with A3's refusal interval starting at its calloutd's
+// start, immediately before its command.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
 	// elapsed bounds are wall-clock bounds.
 	binary := calloutBinary(t)
+	refusing := startHub(t, binary, 0, false)
+	refusingWatch := refusing.watchWrites(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
 			for _, row := range []string{"A1", "A2", "A2b", "A3", "A4", "A5", "A6"} {
@@ -372,9 +380,12 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					var h *commandHub
 					var watch *writeWatch
-					if row == "A5" {
+					switch row {
+					case "A5":
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
-					} else {
+					case "A2", "A2b", "A4", "A6":
+						h, watch = refusing, refusingWatch
+					default:
 						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
 						watch = h.watchWrites(t)
 					}
