@@ -562,7 +562,7 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261126050007),
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261218043224),
 // which answers the links of the block_refs rows that name their node, a block's link and an
 // answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
 // store holds with no projection row behind them, a lens's part_of on a block and a risk's
@@ -605,8 +605,9 @@ var edgesBlockArms = []edgesBlockArm{
 			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
 			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true ` +
 			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id OFFSET 0)) ` +
+			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM ( SELECT projected_1.kind, projected_1.to_kind, projected_1.to_id FROM block_refs projected_1 ` +
+			`WHERE projected_1.node_kind = edge.from_kind AND projected_1.node_address = edge.from_id OFFSET 0) projected ` +
+			`WHERE projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id)) ` +
 			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +

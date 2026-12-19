@@ -200,7 +200,9 @@ const edgeSuffix = "_edge"
 // edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's last restatement (store/migrations/20261126050007_graph_edges_store_class_last.up.sql:
+// The view's last restatement (store/migrations/20261219071504_component_depends_kind.up.sql,
+// 20261218043224's definition with dependency_kind as an eighth column; 20261218043224 restated
+// 20261126050007's with the tuple arm's block_ref probe read by the tuple's source alone:
 // 20261125163553's arms with 20261120122700's filter of the tuple arm, and 20261126050002's class
 // `store` and lens_block arm, which answer none of these ties) answers each of these ties from one
 // arm, which the projection row decides. For a row that names its

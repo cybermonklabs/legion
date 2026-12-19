@@ -11,9 +11,9 @@ import (
 
 // componentDependsKindVersion is the migration that gives each component_depends edge its kind,
 // build or runtime, and graph_edges the column dependency_kind.
-const componentDependsKindVersion = 20261204023035
+const componentDependsKindVersion = 20261219071504
 
-// graphEdgesColumnsBefore is graph_edges' column list as 20261126050007 stated it, the newest
+// graphEdgesColumnsBefore is graph_edges' column list as 20261218043224 stated it, the newest
 // restatement before this one, before dependency_kind.
 var graphEdgesColumnsBefore = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "created_at", "source_seq"}
 
@@ -90,7 +90,7 @@ func dependsOnKinds(t *testing.T, store *Store) []string {
 // it by hand.
 func componentDependsKindDown(t *testing.T, store *Store) {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261204023035_component_depends_kind.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261219071504_component_depends_kind.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 }
 
 // The down migration, which an operator runs by hand, gives graph_edges back the definition
-// 20261126050007 stated, seven columns, drops component_depends.kind and keeps every edge, and
+// 20261218043224 stated, seven columns, drops component_depends.kind and keeps every edge, and
 // deletes the migration's version row, so the next migrate applies it again.
 func TestTheComponentDependsKindDownMigrationKeepsEveryEdge(t *testing.T) {
 	t.Parallel()
@@ -186,7 +186,7 @@ func TestTheComponentDependsKindDownMigrationKeepsEveryEdge(t *testing.T) {
 		t.Fatalf("read graph_edges at %d: %v", componentDependsKindVersion-1, err)
 	}
 	if restored != stated {
-		t.Fatalf("graph_edges after the down migration is not the view 20261126050007 stated:\n%s\nwant\n%s", restored, stated)
+		t.Fatalf("graph_edges after the down migration is not the view 20261218043224 stated:\n%s\nwant\n%s", restored, stated)
 	}
 
 	var recorded bool
