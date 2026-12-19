@@ -25,6 +25,9 @@ type GithubRepository struct {
 	FullName      string       `json:"full_name"`
 	Owner         GithubUser   `json:"owner"`
 	DefaultBranch string       `json:"default_branch"`
+	// PushedAt is the time GitHub gives the push a push event carries: Unix seconds there, RFC 3339
+	// text elsewhere (githubTime).
+	PushedAt GithubNumber `json:"pushed_at"`
 }
 
 // GithubUser is an account as a mapper reads it.
