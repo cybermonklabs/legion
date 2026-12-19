@@ -3835,10 +3835,10 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// LEGION 2026-12-19 11:30:16Z, the copy's Faults/ApprovalAfterRejoin.lean: the settle joins c again at its
-			// reviewer, and the rejoin clears that step's round as an entry does, keeping of the row's report only the
-			// completion's time (and verdict), which the settle's rejoin reads; a linked pull request's decision goes
-			// too. A Go whose rejoin keeps the round keeps commit c1, record c-review and the request for changes.
+			// The copy's Faults/ApprovalAfterRejoin.lean: the settle joins c again at its reviewer, and the rejoin
+			// clears that step's round as an entry does, keeping of the row's report only the completion's time (and
+			// verdict), which the settle's rejoin reads; a linked pull request's decision goes too. A Go whose rejoin
+			// keeps the round keeps commit c1, record c-review and the request for changes.
 			name:   "rejoin_clears_round",
 			start:  rejoinRoundBefore(true),
 			events: []workflow.Event{workflow.NewSettle(200)},
@@ -3853,11 +3853,11 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// ClassifyJoinWait's case (ii) through the settle, LEGION's ruling (A) of 2026-12-19 12:50:38Z: after the
+			// A request for changes during the rejoin's join, then a held approval, through the settle: after the
 			// rejoin a maintainer requested changes again (a returned, c waiting for its attestation), then approved c1
 			// while c waited, and a passed again. c's row holds only the kept completion, no report on this join, so the
 			// settle joins c again at attempt 3, the person's approval held on its row. A Go whose settle passes a
-			// person's approval on the kept completion moves c on; one without the ruling leaves c waiting.
+			// person's approval on the kept completion moves c on; one that does not rejoin on it leaves c waiting.
 			name:   "rejoin_unreported_person_approval_rejoins",
 			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 			events: []workflow.Event{workflow.NewSettle(300)},
@@ -3871,8 +3871,8 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// Ruling (A)'s end: after that rejoin c's join ended and its reviewer, on the new join (entry 2), reports at
-			// c1: the held approval decides the round on that report, and c passes.
+			// The held approval's end: after that rejoin c's join ended and its reviewer, on the new join (entry 2),
+			// reports at c1: the held approval decides the round on that report, and c passes.
 			name:   "rejoin_held_approval_decides",
 			start:  rejoinRoundHeld(false),
 			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReport())},
@@ -3895,9 +3895,9 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The control of rejoin_unreported_person_approval_rejoins, trigger (2a)'s recovery: with the second request
-			// for changes as c's decision the settle joins c again on the kept completion, at attempt 3, as before the
-			// ruling, the request for changes cleared.
+			// The control of rejoin_unreported_person_approval_rejoins, the rejoin on a request for changes: with the
+			// second request for changes as c's decision the settle joins c again on the kept completion, at attempt 3,
+			// the request for changes cleared.
 			name:   "rejoin_2a_recovery_control",
 			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "again", Person: true}),
 			events: []workflow.Event{workflow.NewSettle(300)},
@@ -3911,8 +3911,9 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// Case (iv)'s control: c's join ended and its reviewer, on the new join (entry 2), completes at c1 on the
-			// row the rejoin cleared: with no decision the round is undecided, a stays passed, c runs at its reviewer.
+			// The rejoined reviewer's report, control: c's join ended and its reviewer, on the new join (entry 2),
+			// completes at c1 on the row the rejoin cleared: with no decision the round is undecided, a stays passed,
+			// c runs at its reviewer.
 			name:   "rejoined_report_undecided_control",
 			start:  rejoinRoundJoined(workflow.ReviewDecision{}),
 			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
@@ -3923,7 +3924,8 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// Case (iv)'s other control: the reviewer's own approval of c1, then its completion, passes c.
+			// The rejoined reviewer's report, other control: the reviewer's own approval of c1, then its completion,
+			// passes c.
 			name:   "rejoined_own_approval_control",
 			start:  rejoinRoundJoined(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "lgtm"}),
 			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
@@ -4338,9 +4340,9 @@ func rejoinRoundAfter() workflow.State {
 	return s
 }
 
-// rejoinRoundWaiting is rejoinRoundAfter after the engine's writes of case (ii) through the settle: a second request
-// for changes returned a and put c in its attestation wait over its join wait, a review recorded d as c's decision, and
-// a passed again at a1.
+// rejoinRoundWaiting is rejoinRoundAfter after the engine's writes of a request for changes during the rejoin's
+// join: a second request for changes returned a and put c in its attestation wait over its join wait, a review
+// recorded d as c's decision, and a passed again at a1.
 func rejoinRoundWaiting(d workflow.ReviewDecision) workflow.State {
 	s := rejoinRoundAfter()
 	s.Tasks[0].Pass = 2
@@ -4361,10 +4363,10 @@ func rejoinRoundJoined(d workflow.ReviewDecision) workflow.State {
 	return s
 }
 
-// rejoinRoundHeld is the state of rejoinRoundWaiting with a person's approval at c1, as the copy's settle leaves it (c
-// joined again at attempt 3, the approval held on its row: LEGION's ruling (A)), after c's join ended and its reviewer
-// started on the new join (entry 2); moved, the join moved c's pull request's head to c2. The state is the Go step's,
-// as both copies start from it.
+// rejoinRoundHeld is the state of rejoinRoundWaiting with a person's approval at c1, as the copy's settle leaves it
+// (c joined again at attempt 3, the approval held on its row), after c's join ended and its reviewer started on
+// the new join (entry 2); moved, the join moved c's pull request's head to c2. The state is the Go step's, as both
+// copies start from it.
 func rejoinRoundHeld(moved bool) workflow.State {
 	s, _ := workflow.Step(rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 		workflow.NewSettle(300))

@@ -7,8 +7,8 @@ import (
 )
 
 // The rejoin enters its step, so it clears the step's round as an entry does, but for the completion's
-// time and verdict, which only the settle's rejoin of a waiting task reads (LEGION 2026-12-19 11:30:16Z).
-// The copy's Faults/ApprovalAfterRejoin.lean holds the same states.
+// time and verdict, which only the settle's rejoin of a waiting task reads. The copy's
+// Faults/ApprovalAfterRejoin.lean holds the same states.
 //
 // beforeRejoin is the copy's beforeRejoin: a implements and passed again at a1 after the review returned it;
 // c reviews a and implements nothing, and waits for its attestation at its reviewer's place, its join of a
@@ -75,11 +75,11 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 	}
 }
 
-// Ruling (A) reads a reviewer's row alone: a tester's row with a completion and no Commit or Record is no kept
-// completion, so the settle does not rejoin its task. The copy's Witnesses/GateUnreadable.lean readable_close_reads
-// holds the same state (m, a merge task at its test, waiting at its merge's gate, its tester's row completed with a pass
-// and no report): the settle asks the read of m's head and leaves it waiting there. A Go whose unreported reads any
-// role's row joins m again.
+// The settle reads a kept completion on a reviewer's row alone: a tester's row with a completion and no
+// Commit or Record is no kept completion, so the settle does not rejoin its task. The copy's
+// Witnesses/GateUnreadable.lean readable_close_reads holds the same state (m, a merge task at its test,
+// waiting at its merge's gate, its tester's row completed with a pass and no report): the settle asks the
+// read of m's head and leaves it waiting there. A Go whose unreported reads any role's row joins m again.
 func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	t.Parallel()
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t"}
@@ -95,18 +95,18 @@ func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	}
 }
 
-// Case (ii) through the settle: a maintainer requests changes again before c's join ends, which returns a and
-// puts c in its attestation wait over its join wait (the engine's rejectedAttestation and returnAttested,
-// written here as the record they leave); then a maintainer approves c1 (held by the engine while c waits);
-// then a passes again at a1. c's row holds only the completion the rejoin kept, so no report on this join:
-// LEGION's ruling (A) of 2026-12-19 12:50:38Z joins c again, whatever the person decided, and the held
+// A request for changes after the rejoin, then a held approval: a maintainer requests changes again before
+// c's join ends, which returns a and puts c in its attestation wait over its join wait (the engine's
+// rejectedAttestation and returnAttested, written here as the record they leave); then a maintainer approves
+// c1 (held by the engine while c waits); then a passes again at a1. c's row holds only the completion the
+// rejoin kept, so no report on this join: the settle joins c again, whatever the person decided, and the held
 // approval stays on the row (rejoinedRow). Its reviewer then reports on the new join, and the approval decides
-// the round on that report: c passes. The control is (2a)'s recovery: with the second request for changes as
-// c's decision, the settle joins c again on the kept completion, the request for changes cleared. The other
-// control is the head check: the held approval decides only at the head it approved. Where c's new join moves its
-// pull request's head to c2, the reviewer's report at c2 meets an approval of c1, which approves nothing
-// (approvalStands, review.go; the settle's gate reads Decision.Head == PullHead, attest.go): c stays at its reviewer,
-// waiting for a new decision.
+// the round on that report: c passes. The control is the rejoin on a request for changes: with the second
+// request for changes as c's decision, the settle joins c again on the kept completion, the request for
+// changes cleared. The other control is the head check: the held approval decides only at the head it
+// approved. Where c's new join moves its pull request's head to c2, the reviewer's report at c2 meets an
+// approval of c1, which approves nothing (approvalStands, review.go; the settle's gate reads Decision.Head ==
+// PullHead, attest.go): c stays at its reviewer, waiting for a new decision.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
@@ -182,10 +182,10 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 	}
 }
 
-// Case (iv): c's join ends and its reviewer starts on the new join (entry 2); the reviewer then completes at
-// c1. With no new decision, the round is undecided: the maintainer's request for changes from before the
-// rejoin must not reject it again and send a back. The control is the reviewer's own approval of c1 before
-// its completion, which passes c on both sides of the change.
+// The rejoined reviewer's report: c's join ends and its reviewer starts on the new join (entry 2); the
+// reviewer then completes at c1. With no new decision, the round is undecided: the maintainer's request for
+// changes from before the rejoin must not reject it again and send a back. The control is the reviewer's own
+// approval of c1 before its completion, which passes c.
 func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,

@@ -549,8 +549,8 @@ func attestSequences() []sequence {
 				s.MovedAt = 300
 				s.Tasks[0].State, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = TaskPassed, "a2", "a2"
 				s.Tasks[2].Wait, s.Tasks[2].Pass, s.Tasks[2].JoinAttempt = WaitJoin, 1, 2
-				// The rejoin enters c's step: its row keeps of its report the completion's time and verdict alone
-				// (rejoinedRow, LEGION 2026-12-19 11:30:16Z).
+				// The rejoin enters c's step: its row keeps of its report the completion's time and verdict
+				// alone (rejoinedRow).
 				s.Rows[1] = Row{Task: "c", Place: 1, Role: Tester, Claim: cTester, Verdict: VerdictFail, Completed: 200}
 				s.Owed = nil
 				s.LastEffect = 8

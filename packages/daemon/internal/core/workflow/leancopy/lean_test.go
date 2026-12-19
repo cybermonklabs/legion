@@ -162,10 +162,10 @@ func TestLean_Faults_OweLeavesPlace_control_current_b(t *testing.T) {
 	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_b")
 }
 
-// LEGION's ruling of 2026-12-19 11:30:16Z (ClassifyJoinWait's cases (ii) and (iv)) and its ruling (A) of 12:50:38Z: the
-// rejoin clears its entered step's round but for the completion the settle's rejoin reads and a person's approval held
-// on an unreported row, so a person's approval passes a rejoined task only on a report given on the new join, no
-// decision from before the rejoin decides it, and a task waiting on an unreported row is joined again.
+// The rejoin round: the rejoin clears its entered step's round but for the completion the settle's rejoin reads
+// and a person's approval held on an unreported row, so a person's approval passes a rejoined task only on a
+// report given on the new join, no decision from before the rejoin decides it, and a task waiting on an
+// unreported row is joined again.
 var rejoinRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.RejoinRound",
 	"Workflow.RejoinRound.rowOf_map", "Workflow.RejoinRound.rejoin_clears",
 	"Workflow.RejoinRound.pullRound_unreported_person", "Workflow.RejoinRound.unreported_rejoins",
