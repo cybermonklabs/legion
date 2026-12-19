@@ -62,6 +62,6 @@ Each runs this script, with the same driver, over daemon code of its own, and re
 
 - On a checkout of `f446dfae`, whose failed read folds no other read of its issue, with the driver's two files copied onto it, `one-read-per-issue` fails at `folded`: K2 holds two `close_read` rows after the held read ends, and no fold line is logged.
 
-- With the read that folds taking the folded reads' greatest failed attempts in place of the greatest of its own and theirs (`FoldCloseReads`' `greatest(attempts, $2)` made `$2`), `one-read-per-issue` fails at `one-row-climbs`: R counts 1 failed attempt after the fold, so its next start names attempt 2.
+- With the read that folds taking the folded read's failed attempts in place of the greatest of its own and theirs (`FoldCloseReads`' `most = max(most, read.Attempts)` made `most = read.Attempts`), `one-read-per-issue` fails at `one-row-climbs`: R counts 1 failed attempt after the fold, so its next start names attempt 2.
 
 - With the retry due on its backoff whatever the folded reads' due times (`retryCloseRead` passing `retryDue` no folded due time), `one-read-per-issue` fails at `event-read-now`: the event's read waits 2^(a-1) s, 64 s or more.
