@@ -28,6 +28,7 @@ _CI_IMAGES_REACH = [
     "//packages/envoy-client:test/nats-server.ts",
     "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
+    "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
     "//packages/envoy/internal/testpg:testpg.go",
     "//packages/envoy/internal/tests3:seaweedfs.go",
