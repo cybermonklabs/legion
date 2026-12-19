@@ -32,17 +32,18 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
+import type { Drawn } from "./ask-header-geometry";
 import {
-  type Drawn,
   drawnField,
   expectNarrowCard,
   firstLine,
   holds,
   holdsAt,
+  holdsTogether,
   hostWidth,
   NARROWEST,
   readAtHostWidth,
-  SWEPT_WIDTHS,
+  type Sweep,
   WIDEST,
 } from "./ask-header-reader";
 import {
@@ -58,7 +59,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
+import { askCard, DONE, inboxPane, inboxRow, pressChangeAnswer, readingView } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
@@ -263,8 +264,8 @@ async function changing(host: Locator): Promise<Locator> {
   return host.locator("[data-ask-header]").first();
 }
 
-// SLOW(>=2s): six asks seeded, then the Inbox and the Answers page each loaded once and three
-// headers swept through 187 widths each.
+// SLOW(>=2s): six asks seeded, then the Inbox and Done each loaded once and three headers swept
+// through 187 widths each.
 test("the Inbox card's header holds its layout from 216 px to its widest, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }) => {
@@ -283,13 +284,8 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
         `the Inbox card, ${state}`
       );
     }
-    await page.goto("/answers");
-    await page
-      .locator(`[data-answer-row="${answered.id}"]`)
-      .first()
-      .getByRole("button", { name: "Change answer" })
-      .click();
-    const card = page.locator(`[data-answer-card="${answered.id}"]`);
+    await page.goto(DONE);
+    const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     await holds(
       card.locator("[data-ask-header]").first(),
@@ -315,7 +311,7 @@ const LONG_QUESTION =
  * sweep's rules at the same widths (`CARD_HEADER`, `PERSON_CARD`).
  */
 // SLOW(>=2s): two asks seeded, one through a personal token, the Inbox loaded once, and each
-// first line read at the 187 sampled widths, then swept through its host's widest width.
+// header swept once through its 187 widths, its first line read at each of them.
 test("an open ask's header line stands above the question, and the question takes the row's whole width, from 216 px to its widest, for a long and a short header end @phone", async ({
   browser,
 }) => {
@@ -325,17 +321,10 @@ test("an open ask's header line stands above the question, and the question take
   const owned = await createAsk(issue.key, { question: LONG_QUESTION }, { ...asker, token });
   const person = await createAsk(issue.key, { question: LONG_QUESTION }, { login: "bob" });
   const { alice, page } = await alicePage(browser);
-  // Read question width, header clearance and bullet alignment through the same settled reader
-  // as the sweep's other guards, at every original sample before the full sweep.
-  const holdsFirstLine = async (header: Locator, drawn: Drawn, line: string, what: string) => {
-    await holdsAt(
-      header,
-      { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind },
-      SWEPT_WIDTHS,
-      `the Inbox card's question and bullet at ${line}`
-    );
-    await holds(header, drawn, what);
-  };
+  // The question's width, the header's clearance and the bullet's alignment are read by the same
+  // settled reader as the sweep's other guards, in the one sweep of the header, at each width.
+  const holdsFirstLine = (header: Locator, drawn: Drawn, what: string) =>
+    holds(header, { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind }, what);
   try {
     await page.goto("/");
     const ownedHeader = (await askCard(page, owned.id)).locator("[data-ask-header]").first();
@@ -346,7 +335,6 @@ test("an open ask's header line stands above the question, and the question take
     await holdsFirstLine(
       ownedHeader,
       CARD_HEADER,
-      "its long header line",
       "the Inbox card, a long question asked by a long-named agent"
     );
 
@@ -355,7 +343,6 @@ test("an open ask's header line stands above the question, and the question take
     await holdsFirstLine(
       personHeader,
       PERSON_CARD,
-      "a person's short header line",
       "the Inbox card, a long question asked by a person"
     );
   } finally {
@@ -363,8 +350,8 @@ test("an open ask's header line stands above the question, and the question take
   }
 });
 
-// SLOW(>=2s): six asks seeded, the Conversation loaded once, and three headers swept through
-// 187 widths each.
+// SLOW(>=2s): six asks seeded, the Conversation loaded once, and three headers swept together
+// through 187 widths.
 test("the compact Inbox card's header holds its layout from 216 px to its widest, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }) => {
@@ -372,28 +359,33 @@ test("the compact Inbox card's header holds its layout from 216 px to its widest
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}/conversation`);
-    for (const [state, ask] of [
-      ["waiting on you", yours],
-      ["an agent's turn", theirs],
-    ] as const) {
-      await holds(
-        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
-        CARD_HEADER,
-        `the compact card, ${state}`
-      );
-    }
-    await holds(
-      await changing(page.locator(`[data-turn="ask:${answered.id}"]`)),
-      CARD_HEADER,
-      "the compact card, answered, while the answer changes"
-    );
+    // The three cards stand on the page at once, each in a turn of its own, so they are swept
+    // together once the answered one is changing its answer.
+    const changingHeader = await changing(page.locator(`[data-turn="ask:${answered.id}"]`));
+    await holdsTogether([
+      ...(
+        [
+          ["waiting on you", yours],
+          ["an agent's turn", theirs],
+        ] as const
+      ).map(([state, ask]) => ({
+        drawn: CARD_HEADER,
+        header: page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
+        what: `the compact card, ${state}`,
+      })),
+      {
+        drawn: CARD_HEADER,
+        header: changingHeader,
+        what: "the compact card, answered, while the answer changes",
+      },
+    ]);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): six asks seeded, the issue page loaded once, and three headers swept through 187
-// widths each.
+// SLOW(>=2s): six asks seeded, the issue page loaded once, and three headers swept together
+// through 187 widths.
 test("the margin card's header holds its layout from 216 px to its widest, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }, testInfo) => {
@@ -403,21 +395,26 @@ test("the margin card's header holds its layout from 216 px to its widest, whoev
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     await setSheet(page, testInfo.project.name, true);
-    for (const [state, ask] of [
-      ["waiting on you", yours],
-      ["an agent's turn", theirs],
-    ] as const) {
-      await holds(
-        marginCard(page, ask.id).locator("[data-ask-header]").first(),
-        CARD_HEADER,
-        `the margin card, ${state}`
-      );
-    }
-    await holds(
-      await changing(marginCard(page, answered.id)),
-      CARD_HEADER,
-      "the margin card, answered, while the answer changes"
-    );
+    // The margin stacks the three cards at once, so they are swept together once the answered
+    // one is changing its answer.
+    const changingHeader = await changing(marginCard(page, answered.id));
+    await holdsTogether([
+      ...(
+        [
+          ["waiting on you", yours],
+          ["an agent's turn", theirs],
+        ] as const
+      ).map(([state, ask]) => ({
+        drawn: CARD_HEADER,
+        header: marginCard(page, ask.id).locator("[data-ask-header]").first(),
+        what: `the margin card, ${state}`,
+      })),
+      {
+        drawn: CARD_HEADER,
+        header: changingHeader,
+        what: "the margin card, answered, while the answer changes",
+      },
+    ]);
   } finally {
     await alice.close();
   }
@@ -453,7 +450,7 @@ const AGES = [
  * the first line where the complete group fits with the widest badge state.
  */
 // SLOW(>=2s): six asks seeded, four backdated and one answered, the issue page loaded once at
-// 1280 px, and six headers swept from the margin's own width.
+// 1280 px, and six headers swept together from the margin's own width.
 test("the margin card's header from its width at a 1280 px window up keeps kind/state/copy first and provenance in order on open asks of every age and while an answer changes", async ({
   browser,
 }) => {
@@ -515,11 +512,19 @@ test("the margin card's header from its width at a 1280 px window up keeps kind/
       return Math.floor(own);
     };
 
+    // The margin stacks all six cards at once, so their headers are swept together, each from
+    // its own width, once each is read where its host draws it.
+    const sweeps: Sweep[] = [];
     for (const { age, ask } of asks) {
       const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
       await expect(header.locator("[data-ask-state-label]")).toHaveText("Open");
       const own = await drawn(header, ask.created_at, `asked ${age}`);
-      await holds(header, CARD_HEADER, `the margin card asked ${age}, from its ${own} px`, own);
+      sweeps.push({
+        drawn: CARD_HEADER,
+        from: own,
+        header,
+        what: `the margin card asked ${age}, from its ${own} px`,
+      });
     }
 
     const header = await changing(marginCard(page, answered.id));
@@ -531,7 +536,10 @@ test("the margin card's header from its width at a 1280 px window up keeps kind/
     expect(reading.failures, `${what}, at its ${own} px`).toEqual([]);
     expectNarrowCard(reading, what);
     // From there up, provenance may add only its ordered time line.
-    await holds(header, CARD_HEADER, `${what}, from its ${own} px`, own);
+    await holdsTogether([
+      ...sweeps,
+      { drawn: CARD_HEADER, from: own, header, what: `${what}, from its ${own} px` },
+    ]);
   } finally {
     await alice.close();
   }
@@ -794,7 +802,7 @@ const BLOCKS =
   'Intro.\n\n:::ask{#yours urgency="blocking" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#theirs urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- Left\n- Right\n:::\n\n:::ask{#answered urgency="high" multiple="false" state="open"}\nShip it?\n\n- Ship\n- Hold\n:::\n\n:::ask{#declined urgency="high" multiple="false" state="open"}\nWho signs?\n\n- Owner\n- Planner\n:::\n';
 
 // SLOW(>=2s): two issues of decision blocks seeded and indexed, each issue page loaded once, and
-// eleven headers swept through 187 widths each.
+// eleven headers swept through 187 widths, those of each page together.
 test("a decision block's headers hold their layout from 216 px to their widest, open, answered, declined and resolved, and on a closed issue @phone", async ({
   browser,
 }) => {
@@ -823,6 +831,9 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${open.key}`);
+    // The four blocks stand on the page at once, each with its own header and the card or record
+    // under it, so all eight headers are swept together.
+    const openSweeps: Sweep[] = [];
     for (const [id, state, hosted] of [
       ["yours", "waiting on you", "card"],
       ["theirs", "an agent's turn", "card"],
@@ -831,38 +842,44 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     ] as const) {
       const block = documentEditor(page).locator(`[data-dispatch-ask-block="${id}"]`);
       await expectHosted(block);
-      await holds(
-        block.locator("header[data-ask-header]"),
-        CARDED_BLOCK,
-        `the block's header, ${state}`
-      );
-      await holds(
-        block.locator("article [data-ask-header]").first(),
-        hosted === "card" ? CARD_HEADER : recordHeader({ anchored: false, notched: false }),
-        `the block's ${hosted}, ${state}`
+      openSweeps.push(
+        {
+          drawn: CARDED_BLOCK,
+          header: block.locator("header[data-ask-header]"),
+          what: `the block's header, ${state}`,
+        },
+        {
+          drawn:
+            hosted === "card" ? CARD_HEADER : recordHeader({ anchored: false, notched: false }),
+          header: block.locator("article [data-ask-header]").first(),
+          what: `the block's ${hosted}, ${state}`,
+        }
       );
     }
+    await holdsTogether(openSweeps);
 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
     await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
-    await holds(
-      answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
-      "a closed issue's answered block"
-    );
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
-    await holds(
-      resolvedBlock.locator("header[data-ask-header]"),
-      CARDED_BLOCK,
-      "a closed issue's resolved block's header"
-    );
-    await holds(
-      resolvedBlock.locator("article [data-ask-header]").first(),
-      recordHeader({ anchored: false, notched: false }),
-      "a closed issue's resolved block's record"
-    );
+    await holdsTogether([
+      {
+        drawn: ANSWERED_BLOCK,
+        header: answeredBlock.locator("header[data-ask-header]"),
+        what: "a closed issue's answered block",
+      },
+      {
+        drawn: CARDED_BLOCK,
+        header: resolvedBlock.locator("header[data-ask-header]"),
+        what: "a closed issue's resolved block's header",
+      },
+      {
+        drawn: recordHeader({ anchored: false, notched: false }),
+        header: resolvedBlock.locator("article [data-ask-header]").first(),
+        what: "a closed issue's resolved block's record",
+      },
+    ]);
   } finally {
     await alice.close();
   }

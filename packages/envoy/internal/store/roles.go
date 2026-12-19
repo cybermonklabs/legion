@@ -49,10 +49,12 @@ type RoleClaim struct {
 	// never evidence that two claims come from the same process.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 	// RenewedAt is the wall clock in milliseconds at which the holder's process last answered
-	// for this claim; a claim write stamps it with that write's own ClaimedAt. Zero means the
-	// record carries no renewal, which a claim an earlier build wrote does not, and such a
-	// claim is read at the time it was claimed rather than at the epoch: every reader of a
-	// renewal reads it through LastAnsweredAt, which says so.
+	// for this claim: the registration time the request that renewed or wrote it stamped on the
+	// holder's session record, where that request wrote one (Registry.RenewRoleClaims,
+	// RoleClaimRequest.RegisteredAt); a claim write stamps it with that write's own ClaimedAt.
+	// Zero means the record carries no renewal, which a claim an earlier build wrote does not,
+	// and such a claim is read at the time it was claimed rather than at the epoch: every
+	// reader of a renewal reads it through LastAnsweredAt, which says so.
 	RenewedAt int64 `json:"renewed_at,omitempty"`
 	// RenewedWithoutProcess is the note a registration that states no process leaves on a
 	// claim that names none when it renews it (Registry.renewRoleClaim): the claim's holder

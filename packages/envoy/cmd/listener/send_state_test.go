@@ -92,8 +92,8 @@ func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, delive
 }
 
 // backgroundReadsHeld is how long a quiet rig's listener connection sends nothing of its own
-// (newQuietKnownSessionRig): longer than any run of a row, which every lane that runs the package
-// bounds by its -timeout (30m in envoy-go-race).
+// (newQuietKnownSessionRig): longer than any run of a row, which every target that runs the package
+// bounds by its deadline (1800 s at most, that of //packages/envoy/cmd/listener:listener_test).
 const backgroundReadsHeld = time.Hour
 
 // newQuietKnownSessionRig is newKnownSessionRig on a listener connection that, once the rig is

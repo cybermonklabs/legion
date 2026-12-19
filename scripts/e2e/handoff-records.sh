@@ -45,7 +45,7 @@
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
 # database. The broker is the run's own: a
-# nats-server from LEGION_E2E_NATS_BIN, or the pinned one installed with `go install`.
+# nats-server from LEGION_E2E_NATS_BIN, or the one built at packages/envoy's pin.
 # HANDOFF_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is unset,
 # kept and printed) keeps the transcript, the nats-server's log, the daemon's, Dispatch's
 # (dispatch.log) and the driver's output. Nothing reaches github.com or a deployed Dispatch: the run

@@ -244,14 +244,15 @@ func (l *identifierStandInLaunches) passRequests(started identifierClockReading)
 }
 
 // identifierPassStepKey names a request that a delivery reconcile pass's own steps send after the
-// sample (*Reconcile).runOnce takes (delivery/reconcile.go:236), and that nothing else sends: the
-// merged search's GraphQL query, whose merged qualifier holds a window from that sample
-// (delivery/github_prs.go mergedPullRequestQuery, reached only from reconcileMergedPullRequests),
-// and a workflow runs listing with a created window and no event (fetchWorkflowRunsPage, from
-// reconcileWorkflow and backfillWindow), named by a digest of its workflow path. Any other request
-// names none, since another consumer can send it before the sample: the App group's start read
-// sends GET /app/installations, and the permission check's installation lookup is a read other
-// callers make too.
+// clock sample (*Reconcile).runOnce takes (delivery/reconcile.go:236 at W, :239 at B and H), and
+// that nothing else sends: the merged search's GraphQL query, whose merged qualifier holds a window
+// from that sample (delivery/github_prs.go mergedPullRequestQuery, reached only from
+// reconcileMergedPullRequests), and a workflow runs listing with a created window and no event,
+// from reconcileWorkflow and backfillWindow (W's fetchWorkflowRunsPage; B's ListWorkflowRuns and
+// H's listWorkflowRuns, each through githubapp's Client.ListWorkflowRuns), named by a digest of its
+// workflow path. Any other request names none, since another consumer can send it before the
+// sample: the App group's start read sends GET /app/installations, and the permission check's
+// installation lookup is a read other callers make too.
 func identifierPassStepKey(r *http.Request, body []byte) string {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql" && bytes.Contains(body, []byte("is:pr is:merged merged:")):

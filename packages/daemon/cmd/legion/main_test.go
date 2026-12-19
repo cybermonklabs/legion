@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
@@ -247,9 +248,8 @@ func TestMain(m *testing.M) {
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
-	// A test server's Close leaves alone the connections of every request this process sends on
-	// http.DefaultTransport (sharedTransport). A run as `legion`, above, keeps the default as it is.
-	http.DefaultTransport = sharedTransport{http.DefaultTransport}
+	// After the run as `legion` above, which keeps the default transport as it is.
+	testtransport.Install()
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.
 	if err := flag.Set("test.parallel", strconv.Itoa(cmdTestParallelism)); err != nil {
@@ -273,11 +273,34 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// Every run of this binary as `legion` that a test starts from this process's own environment
+	// exits with no sleep of the race detector's (copyGORACE); one started from an environment a
+	// test builds takes it from legionCopyEnviron.
+	if err := os.Setenv("GORACE", copyGORACE); err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
+	}
 	// testpg.Main lets TestPauseCommands clone a migrated database of its own, and drops what it
 	// cloned once the run ends; a run that clones nothing, as every other test here, costs nothing,
 	// and with no LEGION_TEST_PG_DSN the cloning test is skipped (testpg.Clone).
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }
+
+// copyGORACE is the GORACE of every run of this binary as `legion` (or as one of its stand-ins) that
+// a test starts: the GORACE this binary started with, and atexit_sleep_ms=0. A binary built with
+// -race sleeps atexit_sleep_ms, 1 s by default, as it exits, after its work and its output, so each
+// copy held its test a second past what `legion` takes: TestRealGhAndGitSendTheTargetOwnersToken
+// runs about two hundred copies one after another. A race a copy meets is still reported where it
+// meets it and still exits the copy with status 66; only a race met in that last second after its
+// work is not waited for. The race-built helpers of packages/daemon/internal/launcher turn the
+// sleep off the same way (childRaceOptions).
+var copyGORACE = func() string {
+	options := strings.Fields(os.Getenv("GORACE"))
+	if !slices.Contains(options, "atexit_sleep_ms=0") {
+		options = append(options, "atexit_sleep_ms=0")
+	}
+	return strings.Join(options, " ")
+}()
 
 // legionCopy is the path of this test binary, which a test runs as `legion` with testMainEnv=1 in
 // the copy's environment. It fails t where legionCopyRefusal refuses.
@@ -340,55 +363,12 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 // closes. These tests run legion's commands in this process, in parallel beside many test servers,
 // and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
 // (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
-// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
-// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
-// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
-// too short for a test to meet at will, so this test holds what the failure needs: after another
-// server's Close, the next request goes out on the connection the first one left open, not on a
-// new one. Each answer is a 204, which has no body, so the connection is idle again before the
-// request returns. TestMain's sharedTransport is what keeps the connection open.
+// controller start` (cipherclient.HTTPClient). TestMain's testtransport.Install is what keeps the
+// connection open.
 func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	var from []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		from = append(from, r.RemoteAddr)
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	get := func() {
-		t.Helper()
-		response, err := http.DefaultClient.Get(server.URL)
-		if err != nil {
-			t.Fatalf("GET %s: %v", server.URL, err)
-		}
-		_ = response.Body.Close()
-	}
-
-	get()
-	// Another test's server, as that test ends.
-	httptest.NewServer(http.NotFoundHandler()).Close()
-	get()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(from) != 2 || from[0] != from[1] {
-		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
-	}
+	testtransport.RequireCloseLeavesConnectionOpen(t)
 }
-
-// sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
-// transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
-// connections of http.DefaultTransport only when it has a CloseIdleConnections method
-// (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
-// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
-// *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
-// internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
-// variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
-// when it loads a GDCH or an X.509 workload credential, which no test here does.
-type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
 // their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
@@ -421,6 +401,9 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(buildDir)
 	legionBuildDir = buildDir
+	// A run of the whole package builds `legion` beside its serial tests, and waits for that build
+	// before the deferred removal above takes its directory (startLegionBuild).
+	defer startLegionBuild()()
 	roleStateDir, err := os.MkdirTemp("", "legion-test-role-state")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -882,24 +865,59 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	}
 }
 
+// releaseCommit and releaseVersion are the commit and the version releaseBuild links.
+const (
+	releaseCommit  = "0123456789abcdef0123456789abcdef01234567"
+	releaseVersion = "v9.9.9"
+)
+
+// releaseStamp is the contract-order stamp of this build's own entries: `v1:` and their ids,
+// comma-separated, as scripts/daemon-contract-order.sh --stamp prints a commit's (`v1:` alone for a
+// build of no entries).
+func releaseStamp() string {
+	entries := api.NumberedEntries()
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, strconv.Itoa(entry.ID))
+	}
+	return "v1:" + strings.Join(ids, ",")
+}
+
+// releaseBuild is a `legion` linked as the release links its own (release-build-legion.sh's
+// release_ldflags): its commit (releaseCommit), its version (releaseVersion) and the contract-order
+// stamp of its own entries (releaseStamp), but no plugin pair, of which `legion version` would
+// print a line. TestVersionPrintsTheReleaseTheLinkerSets reads its version and
+// TestVersionContractsPrintsTheBuildsEntriesAndItsOrder its contract, so one link of the package
+// serves both, each of which ran a link of its own: each is about 17 s of CPU (legionBuildProcs).
+var releaseBuild = sync.OnceValues(func() (string, error) {
+	binary := filepath.Join(legionBuildDir, "legion-release")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	ldflags := "-X main.revision=" + releaseCommit + " -X main.release=" + releaseVersion +
+		" -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=" + releaseStamp()
+	if err := goBuildLegion(dir, binary, ldflags); err != nil {
+		return "", err
+	}
+	return binary, nil
+})
+
 // The legion release links its version and commit as release.yaml does
 // (`-ldflags "-X main.revision=<commit> -X main.release=v<version>"`), and the built binary's
 // `legion version` prints both: a variable renamed without the workflow would leave every
 // release binary printing the module version instead.
 func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	t.Parallel()
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	binary := filepath.Join(t.TempDir(), "legion")
-	build := exec.Command("go", "build", "-ldflags", "-X main.revision="+commit+" -X main.release=v9.9.9", "-o", binary, ".")
-	build.Dir = testcheckout.Dir(t)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	binary, err := releaseBuild()
+	if err != nil {
+		t.Fatal(err)
 	}
 	out, err := exec.Command(binary, "version").Output()
 	if err != nil {
 		t.Fatalf("%s version: %v", binary, err)
 	}
-	if got, want := string(out), "legion v9.9.9 commit "+commit+"\n"; got != want {
+	if got, want := string(out), "legion "+releaseVersion+" commit "+releaseCommit+"\n"; got != want {
 		t.Fatalf("legion version = %q, want %q", got, want)
 	}
 }
@@ -943,9 +961,9 @@ func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
 // order. This test binary carries no stamp, so it prints `order id`. A build linked with the
 // stamp of its own entries, as the release and the worker image link theirs (`-ldflags "-X
 // github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:<ids>"`), prints `order stamped`
-// and the same lines — the stamp `v1:` of a build of no entries among them. A build linked with a
-// stamp that names an entry it does not register runs no command, `legion version` included: it
-// exits non-zero and names the id.
+// and the same lines — the stamp `v1:` of a build of no entries among them; that build is the
+// release's (releaseBuild). A build linked with a stamp that names an entry it does not register
+// runs no command, `legion version` included: it exits non-zero and names the id.
 func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	t.Parallel()
 	entries := api.NumberedEntries()
@@ -968,16 +986,16 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 		t.Errorf("legion version --contracts of a build with no stamp = %q, want %q", got, want("id"))
 	}
 
-	stamp := "v1:" + strings.Join(ids, ",")
+	stamp := releaseStamp()
 	const stray = "20990101000000"
 	strayStamp := "v1:" + strings.Join(append(slices.Clone(ids), stray), ",")
-	stamped, refused := filepath.Join(t.TempDir(), "legion"), filepath.Join(t.TempDir(), "legion")
-	for binary, linked := range map[string]string{stamped: stamp, refused: strayStamp} {
-		build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+linked, "-o", binary, ".")
-		build.Dir = testcheckout.Dir(t)
-		if built, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("go build stamped %q: %v\n%s", linked, err, built)
-		}
+	refused := filepath.Join(t.TempDir(), "legion")
+	if err := goBuildLegion(testcheckout.Dir(t), refused, "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+strayStamp); err != nil {
+		t.Fatalf("go build stamped %q: %v", strayStamp, err)
+	}
+	stamped, err := releaseBuild()
+	if err != nil {
+		t.Fatalf("go build stamped %q: %v", stamp, err)
 	}
 	printed, err := exec.Command(stamped, "version", "--contracts").Output()
 	if err != nil {
@@ -1009,46 +1027,12 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 		t.Fatalf("write the config: %v", err)
 	}
 
-	address, err := stateAddress(path, 0)
+	address, _, err := stateAddress(path, 0)
 	if err != nil {
 		t.Fatalf("stateAddress: %v", err)
 	}
 	if address != "127.0.0.1:13370" {
 		t.Fatalf("address = %q, want 127.0.0.1:13370", address)
-	}
-}
-
-// Every Go role prompt tells a worker to re-read its issue record with `legion state` on relaunch.
-// A pane has no legion.yaml; it has the daemon's URL (LEGION_DAEMON_URL) and its issue
-// (LEGION_ISSUE), which the daemon names on every pane. From there `legion state` reads the state
-// the daemon serves and prints the pane's issue record. The state carries no admission block: the
-// record is all this reads, and an issue at testing holds a slot (record.PhaseKeepsSlot), which an
-// empty `active` would deny.
-func TestStateInAPaneReadsTheDaemonItNamesAndPrintsTheIssueRecord(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
-	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":2,"phase":"testing","status":"testing","workers":{}}},"pendingStatusWrites":[]}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(served))
-	}))
-	defer server.Close()
-	t.Chdir(t.TempDir())
-	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "LEGION-208")
-
-	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-		t.Fatalf("legion state in a pane = %d, stderr %q", code, errb.String())
-	}
-	for _, want := range []string{"LEGION-208", `"phase": "testing"`, `"generation": 2`} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("legion state printed %q, want the pane's issue record naming %s", out.String(), want)
-		}
 	}
 }
 
@@ -1561,7 +1545,7 @@ func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
 }
 
 // Every broken variant is refused naming its key, and the command exits non-zero — including a
-// key only boot read before (the Dispatch bearer's file, internal/daemon/workflow.go bind).
+// key only boot read before (the Dispatch bearer's file, internal/daemon/bootreads.go readBoot).
 func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -2605,7 +2589,6 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2661,7 +2644,6 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2744,7 +2726,6 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2803,7 +2784,6 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -2984,7 +2964,6 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3036,7 +3015,6 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3263,7 +3241,6 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3310,7 +3287,6 @@ func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3359,7 +3335,7 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", tc.url)
-			t.Setenv("LEGION_ISSUE", "")
+
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
 			if code != tc.code || !strings.Contains(out.String()+errb.String(), tc.want) {
@@ -3381,7 +3357,7 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 		const head = "madeUpStateHead0123"
 		t.Chdir(t.TempDir())
 		t.Setenv("LEGION_DAEMON_URL", "http://legion:"+head+"/tail@127.0.0.1:1")
-		t.Setenv("LEGION_ISSUE", "")
+
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
 		if want := "legion state: read the daemon: its address does not parse as a URL\n"; code != 1 || errb.String() != want {
@@ -3509,7 +3485,6 @@ func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) 
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3559,7 +3534,6 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3630,7 +3604,6 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -3650,8 +3623,11 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // The state body names no claim's suspender — every plugin parses it with the schema of its own
 // contract, and one whose answer side predates INFRA-1048 refuses a key it does not know — so the
 // command reads that from the operator claim list, with the bearer
-// --operator-token-file names (strandedSuspenders). Read without that flag, as a pane reads,
-// there is no bearer and a released claim reads as the suspended worker it is.
+// --operator-token-file names (strandedSuspenders). Read without that flag, the command presents no
+// bearer: a daemon of this release refuses the state read itself, and a daemon of the release
+// before serves the state and refuses the claim list, so a released claim reads as the suspended
+// worker it is. The stand-in serves the state to every caller, as that earlier daemon does, and
+// the claim list to the operator's bearer alone.
 //
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's
@@ -3729,7 +3705,8 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		// claims is the record the case serves, which the operator claim list names too.
 		claims []recorded
 		// bearer reads the daemon with --operator-token-file, as an operator does; otherwise the
-		// command reads it as a pane does, with no bearer to name a suspender with.
+		// command presents no bearer, as against a daemon of the release before, and has none to
+		// name a suspender with.
 		bearer bool
 	}{
 		{
@@ -3804,7 +3781,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_ISSUE", "")
+
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
 
 			args := []string{"legion", "state"}
@@ -3866,7 +3843,6 @@ func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -4030,7 +4006,6 @@ func plainStateOf(t *testing.T, served string) string {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -4171,7 +4146,6 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -4253,7 +4227,6 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
@@ -4360,7 +4333,6 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			defer server.Close()
 			t.Chdir(t.TempDir())
 			t.Setenv("LEGION_DAEMON_URL", server.URL)
-			t.Setenv("LEGION_ISSUE", "")
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {

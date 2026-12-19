@@ -65,12 +65,12 @@ const refs = "packages/dispatch/web/src/features/refs";
 
 const TARGETS: readonly ProbeTarget[] = [
   {
-    body: ".replaceChildren()",
+    body: "createDocumentFragment",
     declaration: /^export const paintInlineMarkdown\b/,
     document: 1,
     form: "arrow",
     name: "paintInlineMarkdown",
-    parameters: 4,
+    parameters: 5,
     scope: 3,
     source: `${refs}/paint-inline-markdown.ts`,
   },
@@ -80,7 +80,7 @@ const TARGETS: readonly ProbeTarget[] = [
     document: 1,
     form: "arrow",
     name: "paintBlock",
-    parameters: 4,
+    parameters: 5,
     scope: 3,
     source: `${refs}/MarkdownBody.tsx`,
   },
@@ -90,7 +90,7 @@ const TARGETS: readonly ProbeTarget[] = [
     document: 1,
     form: "function",
     name: "replaceBlockInSlices",
-    parameters: 4,
+    parameters: 5,
     scope: 3,
     source: `${refs}/MarkdownBody.tsx`,
   },

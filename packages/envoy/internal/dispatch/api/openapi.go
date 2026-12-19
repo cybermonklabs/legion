@@ -1692,8 +1692,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
 	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
 	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody
-	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
+	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
+	// analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
@@ -1728,6 +1728,29 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		response, err := at.response(status)
 		if err != nil {
 			return nil, err
+		}
+		if status == shape.Status && len(shape.Headers) != 0 {
+			// Add standard Header Objects while retaining all modeled response fields.
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				return nil, err
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				return nil, err
+			}
+			headers := map[string]any{}
+			for name, description := range shape.Headers {
+				headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			}
+			fields["headers"] = headers
+			encoded, err = json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(encoded, response); err != nil {
+				return nil, err
+			}
 		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})

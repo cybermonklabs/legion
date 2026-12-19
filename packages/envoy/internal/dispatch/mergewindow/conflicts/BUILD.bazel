@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "conflicts_test",
     srcs = [
+        "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
@@ -28,7 +29,6 @@ go_test(
         "worker_test.go",
     ],
     embed = [":conflicts"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

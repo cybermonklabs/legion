@@ -153,7 +153,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	reached := map[string]bool{}
 	head := ""
 	for _, id := range o.pack {
-		r, err := readRun(o.artifacts, id, "workflow_dispatch")
+		r, err := readRun(o.artifacts, id, "workflow_dispatch", warn)
 		if err != nil {
 			return nil, err
 		}

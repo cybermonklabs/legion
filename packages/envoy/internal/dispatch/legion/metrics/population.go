@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
@@ -228,12 +229,15 @@ type Population struct {
 // the project and so inside that scope. Its phase work is the whole log's (legion.PhaseWorkKeys):
 // it is the read a build makes once per project, and its walks may ask about any issue.
 func ReadProject(ctx context.Context, pool *store.Pool, project string, now time.Time) (*Population, error) {
-	return read(ctx, pool, project, now, func(ctx context.Context, p *Population) error {
-		return p.readFiled(ctx, pool, project, now)
-	}, func(p *Population) []string {
-		return p.Keys
-	}, func(ctx context.Context, _ *Population, _ []string) (map[string]struct{}, error) {
-		return legion.PhaseWorkKeys(ctx, pool)
+	return read(ctx, pool, project, now, nil, readers{
+		filed: func(ctx context.Context, p *Population) error {
+			return p.readFiled(ctx, pool, project, now)
+		},
+		scope:  func(p *Population) []string { return p.Keys },
+		placed: func(*Population, []string) []string { return nil },
+		phaseWork: func(ctx context.Context, _ []string) (map[string]struct{}, error) {
+			return legion.PhaseWorkKeys(ctx, pool)
+		},
 	})
 }
 
@@ -256,30 +260,46 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 // Each issue it reads carries the answer the whole log gives it (legion.PhaseWorkOf), and every
 // question the computation asks of an issue it did not read has the same answer either way
 // (placedKeys), so the facts and the filings are the ones ReadProject computes.
-func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time) (*Population, error) {
-	return read(ctx, pool, project, now, func(ctx context.Context, p *Population) error {
-		return p.readFiledIssues(ctx, pool, project, filed)
-	}, func(p *Population) []string {
-		return p.treeScopeKeys(slices.Concat(keys, p.filerKeys()))
-	}, func(ctx context.Context, p *Population, scope []string) (map[string]struct{}, error) {
-		return legion.PhaseWorkOf(ctx, pool, p.placedKeys(scope))
+//
+// kept is the inputs the consumer holds of each issue between its computations (Kept), nil for a
+// computation that holds none and keeps none. The issues of the scope kept holds are not read:
+// their inputs come from kept, with the observations written since kept's last computation added
+// (readObservationsSince), and each read by key reads the issues kept does not hold that part of.
+// An issue's inputs come out the same either way, so the population, and the facts and filings
+// computed from it, are the ones a computation that keeps nothing reads (Kept, "rows").
+func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
+	return read(ctx, pool, project, now, kept, readers{
+		filed: func(ctx context.Context, p *Population) error {
+			return p.readFiledIssues(ctx, pool, project, filed)
+		},
+		scope:  func(p *Population) []string { return p.treeScopeKeys(slices.Concat(keys, p.filerKeys())) },
+		placed: func(p *Population, scope []string) []string { return p.placedKeys(scope) },
+		phaseWork: func(ctx context.Context, placed []string) (map[string]struct{}, error) {
+			return legion.PhaseWorkOf(ctx, pool, placed)
+		},
 	})
 }
 
-// read is the body the two readers share, from the beginning to `to`. filed reads the
-// population's filings, before the scope is chosen because the scope holds each filer's issue,
-// scope names which issues the six detail reads cover, and phaseWork reads which issues carry
-// Legion phase work, given that scope, for the tree walks (TreeNode).
-func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
-	filed func(ctx context.Context, p *Population) error,
-	scope func(*Population) []string,
-	phaseWork func(ctx context.Context, p *Population, scope []string) (map[string]struct{}, error),
-) (*Population, error) {
+// readers is what the two readers tell their shared body (read): filed reads the population's
+// filings, before the scope is chosen because the scope holds each filer's issue; scope names
+// which issues the detail reads cover; placed names, given that scope, the issues the tree walks
+// can ask whether they carry Legion phase work; and phaseWork reads which of the issues it is
+// given carry it (TreeNode).
+type readers struct {
+	filed     func(ctx context.Context, p *Population) error
+	scope     func(*Population) []string
+	placed    func(p *Population, scope []string) []string
+	phaseWork func(ctx context.Context, placed []string) (map[string]struct{}, error)
+}
+
+// read is the body the two readers share, from the beginning to `to`, keeping what it read in kept
+// where kept is not nil (Kept.plan, Kept.keep).
+func read(ctx context.Context, pool *store.Pool, project string, to time.Time, kept *Kept, of readers) (*Population, error) {
 	population := &Population{Project: project, To: to, Issues: map[string]*Issue{}}
 	if err := population.readIssues(ctx, pool, project); err != nil {
 		return nil, err
 	}
-	if err := filed(ctx, population); err != nil {
+	if err := of.filed(ctx, population); err != nil {
 		return nil, err
 	}
 	// What the Legion intake writes — the project's reported set with its trees and the daemon's
@@ -287,10 +307,12 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// read-only transaction, so the trees, the block and the timelines answer one moment: an intake
 	// commit between two reads would give an issue a tree from a record its timeline does not hold,
 	// or a timeline past its tree. The transaction opens here, on a hold mark of its own
-	// (store.ForConcurrentRead), because the scope is chosen from its first read, and the read
+	// (poolguard.ForConcurrentRead), because the scope is chosen from its first read, and the read
 	// that takes the observations in the group below commits it (readSampled): it holds that one
-	// connection and waits on no other, so it is one of the reads side by side.
-	sampled, err := store.ForConcurrentRead(ctx)
+	// connection and waits on no other, so it is one of the reads side by side. The observations
+	// written since kept's last computation are read in it too, so the marks kept holds and the
+	// marks read whole answer the same moment.
+	sampled, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -310,27 +332,50 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 		return nil, err
 	}
 	population.fillReportedTrees()
-	keys := scope(population)
+	keys := of.scope(population)
+	placed := of.placed(population, keys)
+	// A part of an issue kept read KeptAge or more before this computation's moment is read cold
+	// again (Kept.age), so no input a feed does not name stays in a computation longer than the age.
+	kept.age(project, slices.Concat(keys, placed), to)
+	plan := kept.plan(project, keys, placed)
+	// Each read by key reads the issues plan holds cold for its part, and none where it holds
+	// none: a computation whose consumer holds every input its scope reads sends none of them.
+	cold := func(keys []string, read func(ctx context.Context, keys []string) error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			if kept != nil && len(keys) == 0 {
+				return nil
+			}
+			return read(ctx, keys)
+		}
+	}
+	var since []keptMark
+	var through int64
 	// The nine reads below write disjoint fields — eight take the keys above and write fields of
 	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
-	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
+	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
-	if err := store.ReadSideBySide(ctx,
-		func(ctx context.Context) error { return population.readRoleEvents(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readHandoffs(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readRuns(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readPlans(ctx, pool, keys) },
-		func(ctx context.Context) error { return population.readSampled(ctx, tx, project, keys) },
-		func(ctx context.Context) error { return population.readMergeTimes(ctx, pool, keys) },
+	if err := poolguard.ReadSideBySide(ctx,
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readRoleEvents(ctx, pool, keys) }),
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readStatusMarks(ctx, pool, keys) }),
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readAskTurns(ctx, pool, keys) }),
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readHandoffs(ctx, pool, keys) }),
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readRuns(ctx, pool, keys) }),
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readPlans(ctx, pool, keys) }),
 		func(ctx context.Context) (err error) {
-			population.phaseWork, err = phaseWork(ctx, population, keys)
+			since, through, err = population.readSampled(ctx, tx, project, kept != nil, plan)
 			return err
 		},
+		cold(plan.keyed, func(ctx context.Context, keys []string) error { return population.readMergeTimes(ctx, pool, keys) }),
+		cold(plan.phase, func(ctx context.Context, keys []string) (err error) {
+			population.phaseWork, err = of.phaseWork(ctx, keys)
+			return err
+		}),
 	); err != nil {
 		return nil, err
+	}
+	if kept != nil {
+		kept.keep(project, population, plan, since, through, keys, placed)
 	}
 	population.linkTrees()
 	population.keepTreeAsks()
@@ -884,17 +929,32 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 	return nil
 }
 
-// readSampled reads the scope's observations (readObservations) in the repeatable-read,
-// read-only transaction read opened for the project's reported set (readReported), and commits
-// it, so the timelines and the trees answer one moment. The reported set is read first and alone,
-// because the scope is chosen from it, and it is the short read — on the test Postgres at 3,000
-// issues of 6 fields, 26 ms beside the history's 531 ms over 180,000 rows (dispatch://INFRA-1077's
-// b1d6bd0512) — while the history runs beside read's other reads.
-func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string, keys []string) error {
-	if err := p.readObservations(ctx, tx, project, keys); err != nil {
-		return err
+// readSampled reads the observations of the scope's issues plan holds cold (readObservations) in
+// the repeatable-read, read-only transaction read opened for the project's reported set
+// (readReported), and commits it, so the timelines and the trees answer one moment. The reported
+// set is read first and alone, because the scope is chosen from it, and it is the short read — on
+// the test Postgres at 3,000 issues of 6 fields, 26 ms beside the history's 531 ms over 180,000
+// rows (dispatch://INFRA-1077's b1d6bd0512) — while the history runs beside read's other reads.
+//
+// Where the computation keeps what it read (keeping), it reads in the same transaction the rows
+// written since the consumer's last computation, or the newest id where the consumer holds no
+// mark (readObservationsSince), and answers them, and a computation whose consumer holds the marks
+// of every issue of its scope reads no issue's observations whole.
+func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string, keeping bool, plan keptPlan) ([]keptMark, int64, error) {
+	var since []keptMark
+	var through int64
+	if keeping {
+		var err error
+		if since, through, err = readObservationsSince(ctx, tx, plan); err != nil {
+			return nil, 0, err
+		}
 	}
-	return tx.Commit(ctx)
+	if !keeping || len(plan.observed) > 0 {
+		if err := p.readObservations(ctx, tx, project, plan.observed); err != nil {
+			return nil, 0, err
+		}
+	}
+	return since, through, tx.Commit(ctx)
 }
 
 // readObservations reads every change Dispatch recorded of the issues, whenever it recorded it:

@@ -95,8 +95,8 @@ func TestAWorkflowPathWithALoneCRStaysOutOfFailureOutputs(t *testing.T) {
 			answer: func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"total_count":`))
 			},
-			shown: "decode page 1: GET " + lonecr.LoneCRPathWords,
-			typed: func(err error) bool { return strings.Contains(err.Error(), "decode page 1") },
+			shown: "decode workflow runs (page 1): GET " + lonecr.LoneCRPathWords,
+			typed: func(err error) bool { return strings.Contains(err.Error(), "decode workflow runs (page 1)") },
 		},
 		{
 			name: "dropped",

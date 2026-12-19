@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,6 +49,75 @@ func asJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
+}
+
+// sentSchema is the reply schema a request to the stand-in carried, where its protocol carries
+// one: output_config.format.schema on Anthropic Messages, response_format.json_schema.schema on
+// Chat Completions.
+func sentSchema(t *testing.T, request modeltest.Request) json.RawMessage {
+	t.Helper()
+	var body struct {
+		OutputConfig struct {
+			Format struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"format"`
+		} `json:"output_config"`
+		ResponseFormat struct {
+			JSONSchema struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"json_schema"`
+		} `json:"response_format"`
+	}
+	if err := json.Unmarshal(request.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if request.Protocol == modeltest.Anthropic {
+		return body.OutputConfig.Format.Schema
+	}
+	return body.ResponseFormat.JSONSchema.Schema
+}
+
+// propertyOrder is the names of the properties of the object schema that path leads to in schema,
+// in the order schema writes them, which is the order a structured reply writes them in. Each
+// step of path is the name of a property, or "items" for an array's items.
+func propertyOrder(t *testing.T, schema json.RawMessage, path ...string) []string {
+	t.Helper()
+	for _, step := range path {
+		var node struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Items      json.RawMessage            `json:"items"`
+		}
+		if err := json.Unmarshal(schema, &node); err != nil {
+			t.Fatalf("%s: %v", schema, err)
+		}
+		if step == "items" {
+			schema = node.Items
+		} else {
+			schema = node.Properties[step]
+		}
+	}
+	var object struct {
+		Properties json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &object); err != nil {
+		t.Fatalf("%s: %v", schema, err)
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(object.Properties))
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '{' {
+		t.Fatalf("the schema %s has no object of properties: %v", schema, err)
+	}
+	var names []string
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name.String())
+		if err := decoder.SkipValue(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return names
 }
 
 // The markers of the prompts' own text, by which a stand-in's rule tells the calls apart.

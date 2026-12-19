@@ -26,9 +26,8 @@ This qualifies the listed runtime overlay, not the whole base source.
 An unchanged file, including `ghcredential.go` when it is absent from the change list, remains the checkout's source.
 The script records every overlay path and its base and checkout SHA-256 hashes in `base-overlay-sources.json`.
 It separately records whether the base overlays `ghcredential.go` and the hash of the source it actually uses in `control-sources.json`.
-The script reads the actual merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script reads the actual merge-base SHA with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)) and fetches that commit from `origin` only if the checkout lacks it.
 It refuses an empty change list or a base equal to head; it never selects a historical base.
-A 403 or 429 from the compare ends the run void with exit 2.
 
 | Named remake case on the actual-base runtime overlay | Live arms, in order | Driver expectations |
 | :--- | :--- | :--- |

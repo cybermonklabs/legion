@@ -1017,8 +1017,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon.go) builds, from the same
-// options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
+// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
+// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
 // `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
@@ -1389,7 +1389,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -3022,8 +3022,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

@@ -15,7 +15,7 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 ```
 
 With no `--case` the script makes the whole of K9.
-It reads the merge base of `HEAD` with `main` from GitHub's anonymous compare through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs these cases in order:
+It reads the merge base of `HEAD` with `main` with git through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs these cases in order:
 
 - `candidate-all`: `--case all` against the checkout's daemon code, the sidecars at `--cpus 0.2` with one nginx worker.
 

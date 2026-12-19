@@ -149,9 +149,9 @@ func HeldBefore(word, other HeldReason) bool {
 
 // HeldIssue is one issue the daemon's record holds in the workflow that stands in neither the
 // active set nor the waiting line: its key, the one word for why (HeldReason) and the issues that
-// hold it. It is declared here, below every reader, as BlockedIssue is declared in outbox.go, so
-// the state's admission.held and the controller's tick notice carry one shape rather than two
-// that could drift.
+// hold it. It is declared here, below every reader, as BlockedIssue is declared in
+// outbox_notices.go, so the state's admission.held and the controller's tick notice carry one shape
+// rather than two that could drift.
 //
 // heldBy is absent where no issue holds the one that waits — a root whose label is off, an issue
 // whose task was stopped, or an issue none of the other words is true of — so the field carries
@@ -349,7 +349,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

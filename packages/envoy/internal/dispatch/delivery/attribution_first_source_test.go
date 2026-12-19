@@ -42,15 +42,35 @@ func seedFirstSourceIssues(t *testing.T, ctx context.Context, pool *store.Pool) 
 
 // firstSourcePull is what one pull request says about itself: its title and body, its head
 // branch, its commit messages in commit order, the issue whose external link is its URL, if any,
-// whether it is merged (open where it is not), and its updated_at (firstSourceUpdated where it is
-// empty). A merged one's merge time is firstSourceUpdated whatever its updated_at, so an edit
-// after the merge moves its updated_at and not its merge time.
+// whether it is merged (open where it is not), its updated_at (firstSourceUpdated where it is
+// empty), the repository its head branch lives in (acme/gadgets, its own, where it is empty,
+// and none where forkDeleted: GitHub names no repository for a deleted fork's head), and the
+// repository GitHub names for its base (acme/gadgets where it is empty; another name is what
+// GitHub answers after a rename or a transfer, which Dispatch's stored key does not follow).
+// A merged one's merge time is firstSourceUpdated whatever its updated_at, so an edit after the
+// merge moves its updated_at and not its merge time.
 type firstSourcePull struct {
 	title, body, branch string
 	commits             []string
 	linkedBy            string
 	merged              bool
 	updated             string
+	headRepo            string
+	baseRepo            string
+	forkDeleted         bool
+}
+
+// headRepository is the repository pull's head branch lives in, "" for a deleted fork's.
+func (pull firstSourcePull) headRepository() string {
+	if pull.forkDeleted {
+		return ""
+	}
+	return cmp.Or(pull.headRepo, "acme/gadgets")
+}
+
+// baseRepository is the repository GitHub names for pull's base.
+func (pull firstSourcePull) baseRepository() string {
+	return cmp.Or(pull.baseRepo, "acme/gadgets")
 }
 
 const firstSourceUpdated = "2026-11-28T12:57:00Z"
@@ -93,14 +113,22 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
-			"repo": map[string]any{"full_name": "acme/gadgets"},
+			"repo": headRepositoryJSON(pull.headRepository()),
 		},
-		"base": map[string]any{"ref": "main"},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": pull.baseRepository()}},
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
 	}
 	return answer
+}
+
+// headRepositoryJSON is a pull request's head.repo as GitHub answers it: null for a deleted fork.
+func headRepositoryJSON(repo string) any {
+	if repo == "" {
+		return nil
+	}
+	return map[string]any{"full_name": repo}
 }
 
 // firstSourceEnvelope is the payload the listener's normalizer makes of GitHub's `pull_request`
@@ -155,16 +183,23 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 }
 
 // storeFirstSourceDelivery stores pull as the merged delivery row of pull request number of
-// acme/gadgets, credited to issue (nil for nobody), with the attribution inputs and the session
+// acme/gadgets, credited to issue (nil for nobody), with the attribution inputs, the head
+// repository a read of GitHub stores for it (headRepositoryOf: the row's own key where GitHub
+// names one repository for the head and the base, else the head's own name) and the session
 // trailers a read of pull makes (attributionInputsFrom, sessionTrailers), as completePullRequest
 // stores them: the one setup of a stored delivery row here, so an input a later change adds
 // reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
-	inputs := NewAttributor().attributionInputsFrom(attributionFacts{
+	inputs := attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
 		CommitMessages: pull.commits,
 	})
+	headRepo := pull.headRepository()
+	if strings.EqualFold(headRepo, pull.baseRepository()) {
+		headRepo = "acme/gadgets"
+	}
+	inputs.HeadRepo = &headRepo
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
 		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
@@ -199,7 +234,7 @@ type firstSourcePicks struct {
 // places the pick is made, which must answer alike: the head row the reconcile's refresh writes
 // (RefreshPullRequestHead, through headAttribution and attributeHead, the one path that reads the
 // commit messages from GitHub, and only where it must), one stored pull request's pick
-// (resolveStoredIssueKey), and the stored rows' pick in SQL (AttributePullRequests).
+// (resolvedKey), and the stored rows' pick in SQL (AttributePullRequests).
 func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull) firstSourcePicks {
 	t.Helper()
 	url := firstSourceURL(number)
@@ -229,7 +264,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	picks.stored = firstSourcePick{key: key, source: source}
 
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	var batch *string

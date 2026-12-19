@@ -1,14 +1,14 @@
 // Package accesslog writes Dispatch's one line per served request.
 //
-// Dispatch kept no record of who called it: when its database saturated nobody could name the
-// callers behind the requests it was serving. Handler wraps one route and logs, when the request
-// ends, the method, the route pattern (never a path's ids alone), the caller the authentication
-// layer resolved and the credential behind it, the Host the request was sent to, the address and
-// user agent it came from, the status, the time it took and the bytes of body it wrote, and how
-// much of that time went to the database, to waits for a pooled connection and to reads of the
-// listener's session list (Timing). The Host is how an operator sees which of the server's
-// addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// The line names the callers behind the requests Dispatch serves, and what each request spent.
+// Handler wraps one route and logs, when the request ends, the method, the route pattern (never a
+// path's ids alone), the caller the authentication layer resolved and the credential behind it,
+// the Host the request was sent to, the address and user agent it came from, the status, the time
+// it took and the bytes of body it wrote, how much of that time went to the database, to waits for
+// a pooled connection and to reads of the listener's session list, and how many requests it sent
+// to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
+// still uses before one is retired. A request refused before any route read it writes the same
+// line (Refused).
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
@@ -22,7 +22,9 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// of one search apart from other searches and gives a reader no way back to the text. A read of a
+// route that reads in more than one form carries the form it was read in (NoteReadShape), which
+// the route builds from what it parsed its query into, never from the query's text. A dashboard
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. A replies
 // read's inbox_state and inbox_page are words the route chose from its parsed query, never the
@@ -50,6 +52,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -64,7 +67,9 @@ const (
 	KindSession = "session"
 	// KindToken is a personal agent token with no session named, by its owner's email.
 	KindToken = "token"
-	// KindService is a verified Kubernetes service-account token, by its subject.
+	// KindService is a verified Kubernetes service-account token, by its subject, written
+	// `<issuer name>/<subject>` where Dispatch's service-token issuers are named
+	// (DISPATCH_OIDC_ISSUER), since two trusted clusters can each run a service account of one name.
 	KindService = "service"
 	// KindBrokerToken is an access token the secrets broker issued, presented under the DPoP
 	// scheme and proved against the key it is bound to, by the person its session acts for, by
@@ -156,6 +161,9 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
+	// readShape is the form a route that reads in more than one form read the request in
+	// (NoteReadShape).
+	readShape string
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -180,23 +188,24 @@ func (rec *recorder) log() *slog.Logger {
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
-// waits for a pooled connection, as db_wait_ms (that tracer again), and its reads of the
-// listener's session list, as roster_wait_ms (api's readRouteRoster). They add through the
-// request's context (TimingOf), so work run on another context - the server's lifetime, a
-// background worker's, a context Detached masks - adds nothing to the line. That work is the
-// listener fetch behind roster_wait_ms and its write of the stored copy (api's readRouteRoster),
-// the work a request hands to the background, which is a broadcast's delivery, a question's
-// answering run and the store of display trees (api's detachedFrom, each on a context that
-// masks the request's line), and a websocket's heartbeat checks of its caller (api's
-// whileCallerResolves). Each add is atomic:
-// statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
+// waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
+// session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
+// github_calls (GitHubTransport). They add through the request's context (TimingOf), so work run
+// on another context - the server's lifetime, a background worker's, a context Detached masks -
+// adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
+// the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
+// broadcast's delivery, a question's answering run and the store of display trees (api's
+// detachedFrom, each on a context that masks the request's line), and a websocket's heartbeat
+// checks of its caller (api's whileCallerResolves). Each add is atomic: statements a request runs
+// side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database   atomic.Int64
-	statements atomic.Int64
-	poolWait   atomic.Int64
-	rosterWait atomic.Int64
+	database    atomic.Int64
+	statements  atomic.Int64
+	poolWait    atomic.Int64
+	rosterWait  atomic.Int64
+	githubCalls atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -232,6 +241,33 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	if t != nil {
 		t.rosterWait.Add(int64(waited))
 	}
+}
+
+// GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
+// to base to the github_calls of the request whose line the request's context carries (TimingOf),
+// whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
+// githuboauth.New), so an answer a client serves from its cache, and a request a rate limit holds
+// before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
+// keeps the values of the context of the request that started it (githubapp's ttlCache.get,
+// githubapi's responseCache.read), so its requests count on that request's line alone, and on
+// none of those that wait on it, while that request still waits on it: the fetch runs on after
+// that request stops waiting, and a request it sends once that request's line is written counts
+// on no line. A request githubrate.WithoutCounting marks is no request to GitHub (githubapp's
+// download of an artifact from the storage GitHub redirects to), and adds nothing.
+func GitHubTransport(base http.RoundTripper) http.RoundTripper {
+	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
+}
+
+type gitHubTransport struct {
+	base http.RoundTripper
+}
+
+func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx := request.Context()
+	if timing := TimingOf(ctx); timing != nil && githubrate.Counted(ctx) {
+		timing.githubCalls.Add(1)
+	}
+	return t.base.RoundTrip(request)
 }
 
 func (rec *recorder) WriteHeader(status int) {
@@ -402,7 +438,8 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<person>` (`broker-token:service:<service>`
+// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
+// `broker-token:<person>` (`broker-token:service:<service>`
 // for a broker token that names no person) or `shared-token`. For the first
 // three that session is text the caller wrote, except under a broker-issued token, where the
 // token itself names it.
@@ -564,6 +601,24 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+// NoteReadShape records on its request's line the form a route that reads in more than one form
+// read the request in, which the line names as read_shape: the line holds the path and never the
+// query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
+// has parsed its query, before it reads, so a read that then fails or whose client closes it
+// still names its form; a later call replaces the earlier, and a request nothing was noted on
+// carries no read_shape. The shape is the caller's to build: this package writes it as it is
+// given, so it must hold no text a caller typed, only what the route parsed its query into (api's
+// readShape).
+func NoteReadShape(ctx context.Context, shape string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.readShape = shape
 	rec.mu.Unlock()
 }
 
@@ -825,7 +880,8 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // agent the member's line repeats. route is the single read's registered pattern and path its
 // escaped path, with no query; the line names path and the caller as a request's own line names
 // them (linePath, lineCaller). written is the member's answer in bytes, and elapsed its own time.
-// The member's store time stays on the request's line, which counted it, so this line carries none.
+// The member's store time and its requests to GitHub stay on the request's line, which counted
+// them, so this line carries none.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
 // closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
 // request's line goes to (HandlerOn).
@@ -872,7 +928,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -896,10 +952,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
-	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
-	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
-	// between them.
+	// The four timings and github_calls come right after bytes and before every field a line may
+	// leave out, on every line: a production look reads user_agent, status, elapsed_ms and bytes as
+	// one run of adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so
+	// nothing goes between them. read_shape is the first field a line may leave out, right after
+	// that run.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", rec.route,
@@ -917,6 +974,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		"db_calls", rec.timing.statements.Load(),
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
+		"github_calls", rec.timing.githubCalls.Load(),
+	}
+	if readShape != "" {
+		attrs = append(attrs, "read_shape", readShape)
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)

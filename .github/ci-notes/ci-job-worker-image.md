@@ -20,7 +20,7 @@ ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
 neither ci.yaml route pushes or attests an image.
 Its image target, `//packages/daemon:worker_image`, is tagged `merge-group-placement`, so the graph
-runs it on every route but a pull request: a merge group, a merge-bot staging dispatch and the daily
+runs it on every route but a pull request: a merge group, the merge bot's staging push and the daily
 full run.
 
 The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
@@ -66,7 +66,7 @@ The root `go.work` uses `./tools` beside the daemon and Envoy modules, so the im
 The go-modules stage copies `tools/go.mod` and `tools/go.sum` and drops only `./packages/envoy/infra` from its copy of `go.work`.
 Its one `go mod download` then serves `legion-carry` too, before the stage removes the version lists and the checksum database cache.
 On 2026-12-09 every requirement of `tools/go.mod` was also a requirement of `packages/daemon/go.mod` or `packages/envoy/go.mod` at the same version, so the tools module added no module to that download.
-`.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download in the root workspace needs, and each module's `go.mod` to the workspace's resolution.
+`.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download needs in the root workspace and in this stage's workspace (the root `go.work` less each module that the `go work edit -dropuse` flags in this stage's RUN lines drop, which the check reads from the Dockerfile), and each module's `go.mod` to the root workspace's resolution.
 The go-notices stage reads the carry's licenses in `/src/tools` under the same `go.work`, and the go stage builds it there with `CGO_ENABLED=0`.
 
 The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` from tools.
@@ -75,7 +75,7 @@ Only tests import those two helper packages.
 The registry, README and other tools commands are not image inputs.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
-It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
+It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, does not reach the image target.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
 Its first-party closure contained the command and `internal/{carry,check,gitx,manifest,refuse,transform,tsbridge,vcs}`.
@@ -90,6 +90,16 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
+
+## The tar-build image is published before the worker pins it
+
+`.github/tar-build/tar-build.Dockerfile` carries only the tar stage's Alpine 3.24.4 base and its apk package list.
+The worker keeps source compilation, builder setup and every tar assertion, and its tar stage starts from the tar-build image's digest with no `apk add` of its own.
+So the tar stage fetches no Alpine package, and the packages it builds tar with change only when the row's digest does; the stage still holds the image's `musl-dev` to `ARG MUSL_VERSION`.
+Other stages are unchanged: the go-base stage still installs git with `apk add`.
+`image-publish.yaml`'s `tar-build-image` job calls `.github/workflows/ci-image-build.yaml` as the browser and pgvector-textsearch jobs do, for its one registered platform, `linux/amd64`.
+No test builds the recipe: `//.github/scripts:check_ci_images_package` (rule 10 of `.github/scripts/check-ci-images.sh`) refuses a tree whose recipe hash differs from the label of the image at the row's digest, so a change to the recipe lands only with the digest of an image built from it.
+The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
 
 ## Why the workflow has build-only and attest-only calls
 
@@ -394,7 +404,7 @@ The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (n
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
-A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
+The nightly runs main's head, passes over every `dispatch_only` row and builds no worker image; main's head may have no image yet, because release.yaml's automatic builds depend on the push's paths.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.

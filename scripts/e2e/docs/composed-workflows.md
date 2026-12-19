@@ -15,8 +15,8 @@ bash scripts/e2e/composed-workflows.sh \
 ```
 
 The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
-The existing `dispatch_only` route makes a manual `e2e.yaml` run test the exact branch head, not a synthetic merge.
-The `e2e` label and nightly runs exclude it.
+Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch head.
+The nightly run excludes it.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
@@ -83,3 +83,4 @@ The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.
 Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

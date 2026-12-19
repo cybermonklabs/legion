@@ -174,9 +174,9 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
 	r.boot(func(o *overrides) {
-		// The wall clock, in place of this package's still one (daemon.go's RealClock for a nil
-		// override): the launch the pacing holds runs when its timer fires, and a wake held on a
-		// clock whose timers never fire would never take its turn.
+		// The wall clock, in place of this package's still one (daemon_configuration.go's RealClock
+		// for a nil override): the launch the pacing holds runs when its timer fires, and a wake
+		// held on a clock whose timers never fire would never take its turn.
 		o.clock = nil
 		o.entrySweep = convergeEntrySweep
 	})
@@ -804,7 +804,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 // names from one the daemon has still to reach. No Go unit test reaches that on a booted daemon.
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
 	}

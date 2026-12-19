@@ -48,7 +48,6 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":ompsessions"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -79,5 +78,13 @@ go_test_part(
         "-test.v",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_E2E_PG_DSN"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# PoolImage constant), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["searchpath_test.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

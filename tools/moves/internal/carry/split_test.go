@@ -354,17 +354,6 @@ func checkWholeConflict(t *testing.T, s split, o outcome, run string, whole ...w
 	}
 }
 
-func legionCarryCommand(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../../cmd/legion-carry")
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build legion-carry: %v\n%s", err, out)
-	}
-	return bin
-}
-
 func runCarryCommand(t *testing.T, bin, dir string, args ...string) outcome {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
@@ -410,7 +399,7 @@ func runShell(t *testing.T, dir, bin, command string) {
 // files and splits a clean result, and the tree is the split of the merge before the move.
 // Everywhere else it merges the entries one by one, as before, and says why.
 func wholeFileMerges(t *testing.T) {
-	bin := legionCarryCommand(t)
+	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
 	boundaryMain := edited(t, wholeGuide, "  value 1\n", "  value 1\nentry alpha-two\n")
 	boundaryBranch := edited(t, wholeGuide, "  value 1c\n", "  value 1c by the branch\n")
 	editedMain := edited(t, boundaryMain, "  value 2b\n", "  value 2b on main\n") + "\nentry delta\n  value 4\n"

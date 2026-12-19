@@ -34,9 +34,17 @@ import {
 } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
+import {
+  applyInsertion,
+  pickerWordsFor,
+  REF_PICKER_DEFAULT_WORDS,
+  type RefPickerInsertion,
+  type RefPickerWords,
+} from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { replaceInTextareaOrNote } from "./textarea-edit";
+import { useTextareaHistory } from "./textarea-history";
 import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -72,6 +80,21 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   return minimum;
 }
 
+/** An ask's unsent draft that other mounted boxes may show too: its answer
+ *  (`inbox/answer-drafts.ts`) or its reply (`inbox/reply-drafts.ts`), by its store and its ask.
+ *  Every box that shows one keeps one undo history (`MentionField`'s `sharedDraft`). */
+export interface SharedDraft {
+  readonly askId: string;
+  readonly store: "answer" | "reply";
+}
+
+/** The key every box that shows `draft` keeps its one undo history under (`useTextareaHistory`'s
+ *  `draft`), by which a host that empties the draft from outside its box starts that history
+ *  afresh (`resetTextareaHistory`). */
+export function sharedDraftKey(draft: SharedDraft): string {
+  return `${draft.store}:${draft.askId}`;
+}
+
 /** One edit of the field: the text now, and the edit the browser named, which a host following
  *  block spans maps its spans through (`followEdit`). */
 export interface MentionFieldChange {
@@ -95,7 +118,8 @@ export interface MentionFieldHandle {
  * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
  * The host owns the draft text and sends it. A pick writes a reference into that text,
  * which the field returns through `onChange`. The field holds only the caret and the picker.
- * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`). The box keeps its own undo
+ * history (`useTextareaHistory`), one for every box of a shared draft (`sharedDraft`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
@@ -132,6 +156,7 @@ export function MentionField({
   project,
   readOnly = false,
   rows = 1,
+  sharedDraft,
   targets,
   writing,
 }: {
@@ -204,7 +229,8 @@ export function MentionField({
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
    *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
-   *  none, the picker's own. */
+   *  none, the picker's own. What a stopped role's row says follows the box's write (`writing`,
+   *  `pickerWordsFor`). */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -218,6 +244,11 @@ export function MentionField({
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;
+  /** The ask draft the box shows where other mounted boxes may show it too: the ask's unsent
+   *  answer or reply, by its store and its ask. The box keeps one undo history with every other
+   *  box that shows it (`useTextareaHistory`'s `draft`). None for a box whose text is its own, a
+   *  recorded answer being changed included. */
+  readonly sharedDraft?: SharedDraft;
   /** How the list of who this box's write is delivered to names itself and each of them, where
    *  the host has words of its own (the issue page's box): its accessible name, and each target
    *  by its name rather than its address. With none, the list is "Mention targets" and each
@@ -227,7 +258,8 @@ export function MentionField({
     readonly nameOf: (target: string) => string;
   };
   /** This box's row of the writing list, for the write it is making now: whether a party picked
-   *  in it is told (`delivers`). */
+   *  in it is told (`delivers`), and what the picker says of a role nobody holds, which a comment
+   *  of the issue keeps its mention for (`pickerWordsFor`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -255,6 +287,9 @@ export function MentionField({
   const listboxId = useId();
   const descriptionId = useId();
   const delivered = writing.delivers;
+  // What a stopped role's row says is what this write does with its mention, read off the box's
+  // own row of the writing list, so no host chooses it apart from the write it makes.
+  const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
   const picker = useRefPicker({
     caret,
     delivers: delivered,
@@ -262,7 +297,7 @@ export function MentionField({
     issueKey,
     project,
     text: body,
-    words: pickerWords,
+    words,
   });
   /** Who this box's write is delivered to, read from the text the reader can see
    *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
@@ -287,11 +322,17 @@ export function MentionField({
     undefined
   );
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
-   *  the field writes it. A party's pick writes the link that names it, which is what the body
-   *  is read for; nothing is recorded beside the words. */
+   *  the field writes it as a native edit of the browser's (`replaceInTextarea`), which fires
+   *  `input`, so the box's own undo history records it as one step, and which reaches the host as
+   *  any edit does (`changed`). A party's pick writes the link that names it, which is what the
+   *  body is read for; nothing is recorded beside the words. Where the browser makes no such edit,
+   *  the field writes the same splice itself (`applyInsertion`), noted as an edit of the box's own
+   *  (`replaceInTextareaOrNote`), which the history takes as one step too. */
   const takePick = (insertion: RefPickerInsertion) => {
-    const current = element.current?.value ?? body;
-    const after = applyInsertion(current, insertion);
+    const node = element.current;
+    const { end, start, text } = insertion;
+    if (replaceInTextareaOrNote(node, start, end, text) !== "unavailable") return;
+    const after = applyInsertion(node?.value ?? body, insertion);
     setCaret(after.caret);
     // The host's write of the pick's text into the box moves the box's caret to the end of that
     // text, so the caret this pick owes is set by the layout effect below, in the commit that
@@ -312,6 +353,12 @@ export function MentionField({
     element.current?.focus();
     element.current?.setSelectionRange(owed.caret, owed.caret);
   }, [body]);
+  // The box's undo history, which looks at the box after the caret a pick owes is put back.
+  const attachHistory = useTextareaHistory({
+    draft: sharedDraft === undefined ? undefined : sharedDraftKey(sharedDraft),
+    value: body,
+    write: (text) => onChange({ body: text }),
+  });
   const changed = (value: string, selectionStart: number | null) => {
     owedCaret.current?.acted.abort();
     owedCaret.current = undefined;
@@ -351,28 +398,33 @@ export function MentionField({
   // The body field records each edit from the browser's own `beforeinput`: its type, which tells
   // `mapSpans` a cut or a paste, and the range it replaces. React's `onBeforeInput` is the
   // `textInput` event, which carries no type and which no deletion or cut fires.
-  const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
-    element.current = node;
-    if (node === null) return;
-    const recordEdit = (input: InputEvent) => {
-      let start = node.selectionStart;
-      let end = node.selectionEnd;
-      if (start === end && input.inputType === "deleteContentBackward")
-        start = Math.max(0, start - 1);
-      if (start === end && input.inputType === "deleteContentForward")
-        end = Math.min(node.value.length, end + 1);
-      pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
-    };
-    const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
-    node.addEventListener("beforeinput", recordEdit);
-    node.addEventListener("keydown", pickerKeyDown);
-    return () => {
-      cancelListTabExit(node);
-      node.removeEventListener("beforeinput", recordEdit);
-      node.removeEventListener("keydown", pickerKeyDown);
-      element.current = null;
-    };
-  }, []);
+  const bodyFieldRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      element.current = node;
+      if (node === null) return;
+      attachHistory(node);
+      const recordEdit = (input: InputEvent) => {
+        let start = node.selectionStart;
+        let end = node.selectionEnd;
+        if (start === end && input.inputType === "deleteContentBackward")
+          start = Math.max(0, start - 1);
+        if (start === end && input.inputType === "deleteContentForward")
+          end = Math.min(node.value.length, end + 1);
+        pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
+      };
+      const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
+      node.addEventListener("beforeinput", recordEdit);
+      node.addEventListener("keydown", pickerKeyDown);
+      return () => {
+        cancelListTabExit(node);
+        node.removeEventListener("beforeinput", recordEdit);
+        node.removeEventListener("keydown", pickerKeyDown);
+        attachHistory(null);
+        element.current = null;
+      };
+    },
+    [attachHistory]
+  );
 
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
@@ -495,7 +547,7 @@ export function MentionField({
           layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
-          words={pickerWords}
+          words={words}
         />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
@@ -503,7 +555,7 @@ export function MentionField({
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
       ) : null}
       {description === undefined ? null : (

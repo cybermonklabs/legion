@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -580,11 +581,17 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // broker_schema_migrations, so the step's ALTER TABLE times out at the Store's 100 ms
 // lock_timeout. The test moves the Store's fake clock past the pause of 2 s after the first
 // attempt, ends the holder once the second attempt has timed out too, and wakes the pause of 4 s
-// after it a second late, as a pause on the wall clock wakes after its moment. The pauses then
-// spent 7 s of the budget of 6 s, past its end, so the step makes no third attempt: migrate
-// returns its second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts, and the next start
-// applies the migrations. The table still lacks the identity columns the ALTER adds, the set's
-// table does not exist, and broker_schema_migrations records nothing.
+// after it a second late, as a pause on the wall clock wakes after its moment: once the runner has
+// armed that pause, the test sets the runner's clock a second ahead of the fake
+// (clocktest.WithNow), then moves the fake to the pause's moment, 6 s, so the runner reads 7 s
+// whenever it wakes. The pauses then spent 7 s of the budget of 6 s, past its end, so the step
+// makes no third attempt: migrate returns its second attempt's lock timeout (SQLSTATE 55P03),
+// after 2 attempts, and the next start applies the migrations. The table still lacks the identity
+// columns the ALTER adds, the set's table does not exist, and broker_schema_migrations records
+// nothing. The row once moved the fake alone to 7 s, which flaked: that move fires the pause at
+// 6 s, and the runner can read the fake there before the move goes on to 7 s, so on a loaded
+// machine the pause was charged 4 s, the budget was spent exactly, and the step made a third
+// attempt.
 //
 // In the second row a holder takes the broker's migration lock (holdMigrationLock), which the step
 // waits for without bound; once the step waits behind it, the test moves the fake clock ten
@@ -614,7 +621,9 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		ctx := context.Background()
 		s := emptySchemaStore(t)
 		fake := clocktest.New(time.Unix(0, 0).UTC())
-		s.locking = pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: fake}
+		var late atomic.Int64
+		runner := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
+		s.locking = pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: runner}
 		if _, err := s.Pool.Exec(ctx, "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())"); err != nil {
 			t.Fatalf("create an earlier runner's version table: %v", err)
 		}
@@ -642,7 +651,8 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		if err := held.Rollback(ctx); err != nil {
 			t.Fatalf("end the holder's transaction: %v", err)
 		}
-		fake.Set(start.Add(7 * time.Second))
+		late.Store(int64(time.Second))
+		fake.Set(start.Add(6 * time.Second))
 		err = testwait.Receive(t, "migrate to return once the pause after its second attempt woke past the budget", done)
 		t.Logf("migrate returned: %v", err)
 		var pgErr *pgconn.PgError

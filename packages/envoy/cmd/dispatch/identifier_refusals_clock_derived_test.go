@@ -749,10 +749,10 @@ type identifierPassOutput struct {
 }
 
 // identifierPassFailureLine is a line (*Reconcile).runOnce logs only after a step it runs after its
-// clock sample (delivery/reconcile.go:236) has returned: record's "dispatch delivery: <step>" for
-// a step that reads GitHub, logEarlyFailures' for the head refresh and the close, and the
-// permission check's, each with the step's error. Nothing else logs these messages; the two
-// recorded steps whose names other files use as well are left out.
+// clock sample (delivery/reconcile.go:236 at W, :239 at B and H) has returned: record's
+// "dispatch delivery: <step>" for a step that reads GitHub, logEarlyFailures' for the head refresh
+// and the close, and the permission check's, each with the step's error. Nothing else logs these
+// messages; the two recorded steps whose names other files use as well are left out.
 var identifierPassFailureLine = regexp.MustCompile(`^time=\S+ level=ERROR msg="dispatch delivery: (` +
 	`reconcile merged pull requests|reconcile partial pull requests|reconcile pull request heads|close pull requests|` +
 	`reconcile deploy workflow runs|reconcile PR-checks workflow runs|read attribution inputs of stored pull requests|` +
@@ -1294,9 +1294,10 @@ func identifierFragmentWalks(text string, pass *identifierReconcilePass) ([]iden
 	return walks, nil
 }
 
-// identifierRunsTargetPattern is a workflow runs listing's request target as fetchWorkflowRunsPage
-// (delivery/github_runs.go) writes it, alone or inside a diagnostic's URL: the workflow path
-// PathEscape wrote and the raw created value, which QueryEscape leaves with no colon.
+// identifierRunsTargetPattern is a workflow runs listing's request target, alone or inside a
+// diagnostic's URL, as W's fetchWorkflowRunsPage (delivery/github_runs.go) and B's and H's githubapp
+// Client.ListWorkflowRuns (githubapp/pages.go) write it: the workflow path PathEscape wrote and the
+// raw created value, which QueryEscape leaves with no colon.
 var identifierRunsTargetPattern = regexp.MustCompile(`/repos/[^/\s?"]+/[^/\s?"]+/actions/workflows/([^/\s?"]+)/runs\?(?:[^\s&"]+&)*created=([^&\s:"]+)`)
 
 // identifierTargetCreated is one created qualifier of a workflow runs request target: the
@@ -1572,7 +1573,7 @@ func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass
 	var sources []string
 	if windowed {
 		sources = append(sources, "delivery/windowed.go walkWindowed's window from delivery/reconcile.go stepSince over the pass sample, and the created "+
-			"windows delivery/github_runs.go fetchWorkflowRunsPage asked for")
+			"windows each side's runs listing asked for (delivery/github_runs.go fetchWorkflowRunsPage at W, githubapp/pages.go Client.ListWorkflowRuns at B and H)")
 	}
 	if len(lh) > 0 {
 		sources = append(sources, "the github_rate_limits.updated_at each held request's limit was written with while its pass ran")
@@ -1803,27 +1804,32 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 }
 
 // r4PreparedContributionError is an error the delivery package's reconciliation logs that is, or
-// wraps with fixed text, a named contribution's prepared view of a page GitHub answered. The source
-// lines below are H's; W and B write the same texts at the lines the report lists.
-//   - A workflow's page, "list <kind> workflow runs: <scope> in [<a>, <b>]: page <n> (after <k>
-//     attempts): " from fetchWorkflowRunsPage (delivery/github_runs.go:363, :366) through
-//     reconciledView (:292-297), as reconcileWorkflow (delivery/reconcile.go:949) and
-//     backfillWindow (delivery/reconcile_backfill.go:106) wrap it.
+// wraps with fixed text, a named contribution's prepared view of a page GitHub answered. W words a
+// page as its own page reads do; B and H word it as githubapp's listActionsPages does
+// (githubapp/pages.go), "list <what> (page <n>): ", and name no attempts.
+//   - A workflow's page, "list <kind> workflow runs: <scope> in [<a>, <b>]: " and then W's
+//     "page <n> (after <k> attempts): " (delivery/github_runs.go fetchWorkflowRunsPage) or B's and
+//     H's "list workflow runs (page <n>): ", which H's listViewedWorkflowRuns keeps before
+//     reconciledView's text of the failure, as reconcileWorkflow and backfillWindow wrap it
+//     (delivery/reconcile.go, delivery/reconcile_backfill.go).
 //   - A run's jobs page, "list jobs: list jobs of <repo> run <id> (page <n>[, after <k> attempts]): "
-//     from readRunPages (github_runs.go:498, :501) through githubapp.PreparedError
-//     (reconcile.go:986): as reconcileRun returns it (the reconcile run line, reconcile.go:920), as
-//     backfillWindow wraps it (reconcile_backfill.go:114), and as reconcileWorkflow joins it as the
-//     pass's one run failure (reconcile.go:921, :931, :952).
+//     from W's readRunPages, or B's and H's "list jobs: list jobs of <repo> run <id> (page <n>): "
+//     from githubapp's ListWorkflowRunJobs, with ErrRunRefused's words before "list jobs of" where
+//     GitHub refused the page with a 403 (delivery/github_runs.go readActionsItems), at H through
+//     githubapp.PreparedError: as reconcileRun returns it (the reconcile run line), as
+//     backfillWindow wraps it, and as reconcileWorkflow joins it as the pass's one run failure
+//     (delivery/reconcile.go, delivery/reconcile_backfill.go).
 //
-// The repository token's view (github_runs.go:349-353) is githubapp.PreparedError too, but the
-// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:725) and a
-// mint's (:1243), are text that holds no answer, which PreparedError leaves as it is
-// (githubapp/diagnostic_view.go:29-37), so a line that carries one keeps B's bytes.
+// The repository token's view (delivery/github_runs.go listViewedWorkflowRuns at H) is
+// githubapp.PreparedError too, but the failures RepositoryToken returns, an installation lookup's
+// and a mint's (githubapp/client.go installationID and Client.token), are text that holds no
+// answer, which PreparedError leaves as it is (githubapp/diagnostic_view.go PreparedError), so a
+// line that carries one keeps B's bytes.
 var r4PreparedContributionError = regexp.MustCompile(`^(` +
-	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: page \d+ \(after \d+ attempts\): |` +
-	`(run \d+: )?list jobs: list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): |` +
+	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: (page \d+ \(after \d+ attempts\)|list workflow runs \(page \d+\)): |` +
+	`(run \d+: )?list jobs: (GitHub refused the read of the workflow run: )?list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): |` +
 	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: ` +
-	`list jobs: list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): )`)
+	`list jobs: (GitHub refused the read of the workflow run: )?list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): )`)
 
 // r4PreparedContributionLine names entry where the delivery package's reconciliation logs it with a
 // contribution's prepared view as its error (r4PreparedContributionError).
@@ -2248,7 +2254,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	// the walk's failure, which names its request's URL beside its window.
 	diagnostic := func(sample, requested time.Time) string {
 		return "reconcile deploy workflow runs: list deploy workflow runs: " + runsScope + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
-			"]: page 1 (after 1 attempts): GET http://github-stand-in" + target(requested.Add(-28*24*time.Hour), requested, 1) + ": status 404: x"
+			"]: list workflow runs (page 1): GET http://github-stand-in" + target(requested.Add(-28*24*time.Hour), requested, 1) + ": status 404: x"
 	}
 	runsObservation := func(role string, sample time.Time, rows *identifierBackfillRows, change func(columns map[string]map[string]any)) r4Observation {
 		since := rows.After.Through
@@ -2420,7 +2426,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			until = rows.After.BeganAt
 		}
 		return r4LogEntry{Attrs: map[string]any{"level": "WARN", "msg": "dispatch delivery: backfill runs: window", "step": "backfill/runs/deploy",
-			"error":        "list deploy workflow runs: " + runsScope + " in [" + bound(since) + ", " + bound(until.Add(-time.Second)) + "]: page 1 (after 1 attempts): " + failure,
+			"error":        "list deploy workflow runs: " + runsScope + " in [" + bound(since) + ", " + bound(until.Add(-time.Second)) + "]: list workflow runs (page 1): " + failure,
 			"window_start": bound(since), "window_end": bound(until)}}
 	}
 	// unlisted is the backfill's warning for a window whose runs listed and whose next read failed
@@ -2510,12 +2516,19 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		return map[string]any{"level": "ERROR", "msg": "dispatch delivery: reconcile deploy workflow runs", "error": failure}
 	}
 	const jobs = "list jobs: list jobs of acme/r4widgets run 7001 (page 1): status 422: "
+	// refusedJobs is a jobs page GitHub refused with a 403, whose ErrRunRefused words B and H put
+	// before the listing's (delivery/github_runs.go readActionsItems).
+	const refusedJobs = "list jobs: GitHub refused the read of the workflow run: list jobs of acme/r4widgets run 7001 (page 1): status 403: "
+	// runsFailure is the deploy step's failure of its listing's page 1: the page's words, then the
+	// failure.
+	runsFailure := func(page string) string {
+		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) + "]: " + page
+	}
 	// tokenFailure is a listing's failure to mint its repository token, whose text holds no answer
 	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709 and
-	// :1227 at W, :725 and :1243 at B and H).
+	// :1227 at W, installationID and Client.token at B and H).
 	tokenFailure := func(failure string) string {
-		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) +
-			"]: page 1: mint installation token: POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure
+		return runsFailure("mint installation token for workflow runs (page 1): POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure)
 	}
 	t.Run("contribution-views-of-every-reconciliation-line-convert", func(t *testing.T) {
 		for _, form := range []struct {
@@ -2525,6 +2538,11 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			{"per-run-read-on-its-run-line", runLine(jobs + "R4A\rB"), runLine(jobs + "R4A\nB")},
 			{"per-run-read-joined-on-its-step-line", stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\rB"), stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\nB")},
 			{"repository-token-failure-keeps-its-bytes", stepLine(tokenFailure("R4A\rB")), stepLine(tokenFailure("R4A\rB"))},
+			{"workflow-page-on-its-step-line", stepLine(runsFailure("list workflow runs (page 1): status 422: R4A\rB")), stepLine(runsFailure("list workflow runs (page 1): status 422: R4A\nB"))},
+			{"per-run-read-refused-on-its-run-line", runLine(refusedJobs + "R4A\rB"), runLine(refusedJobs + "R4A\nB")},
+			// W words a workflow's page as its fetchWorkflowRunsPage does, and production mode, which
+			// runs no B, compares H with W.
+			{"w-workflow-page-on-its-step-line", stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\rB")), stepLine(runsFailure("page 1 (after 3 attempts): status 422: R4A\nB"))},
 		} {
 			t.Run(form.name, func(t *testing.T) {
 				if result := compareLines(form.left, form.right); !result.Equal {
@@ -2731,7 +2749,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	stepError := func(step string, sample time.Time, github string) string {
 		runs := func(kind, listed string) string {
 			return "list " + kind + " workflow runs: " + listed + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
-				"]: page 1 (after 1 attempts): status 422: " + github
+				"]: list workflow runs (page 1): status 422: " + github
 		}
 		switch step {
 		case deployStep:

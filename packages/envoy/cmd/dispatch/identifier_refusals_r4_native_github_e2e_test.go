@@ -934,7 +934,10 @@ func (l *r4NativeFreshnessListener) close() {
 }
 
 var (
-	r4NativePageFetchPrefixRE = regexp.MustCompile(`^(?:page \d+ \(after \d+ attempts\): |decode page \d+: )`)
+	// r4NativePageFetchPrefixRE is the words githubapp's listActionsPages puts before a failed page
+	// of a workflow's runs and before a page that does not decode, which B's listing writes and H's
+	// listViewedWorkflowRuns keeps before its bounded view.
+	r4NativePageFetchPrefixRE = regexp.MustCompile(`^(?:list workflow runs \(page \d+\): |decode workflow runs \(page \d+\): )`)
 	r4NativeResponseLimitRE   = regexp.MustCompile(`exceeds the (\d+)-byte limit`)
 	r4NativeAnsweredStatusRE  = regexp.MustCompile(`^(?:GET \S+: )?status (\d{3})\b`)
 )
@@ -2200,7 +2203,24 @@ type r4NativeGitHubInstallationWaiter struct {
 	block []byte
 }
 
-func r4NativeGitHubInstallationWaiters(profile []byte) ([2]r4NativeGitHubInstallationWaiter, bool) {
+// r4NativeNamedListingFrame is the frame under which role's named reconcile pass mints the token
+// of its workflow runs listing (delivery/github_runs.go): W's fetchWorkflowRunsPage; B's
+// ListWorkflowRuns, which reconcileWorkflow and backfillWindow call and whose window fetcher asks
+// githubapp's Client.ListWorkflowRuns; and H's listViewedWorkflowRuns, which only the
+// reconciliation's own reads call. The frame of B's window fetcher, a closure, is named by where
+// the compiler inlines it, so B's is read at the named function that makes the fetcher.
+func r4NativeNamedListingFrame(role string) []byte {
+	const pkg = "\ngithub.com/sjawhar/envoy/internal/dispatch/delivery."
+	switch role {
+	case "H":
+		return []byte(pkg + "listViewedWorkflowRuns(")
+	case "B":
+		return []byte(pkg + "ListWorkflowRuns(")
+	}
+	return []byte(pkg + "fetchWorkflowRunsPage(")
+}
+
+func r4NativeGitHubInstallationWaiters(profile, listing []byte) ([2]r4NativeGitHubInstallationWaiter, bool) {
 	const app = "github.com/sjawhar/envoy/internal/dispatch/githubapp."
 	var waiters [2]r4NativeGitHubInstallationWaiter
 	for block := range bytes.SplitSeq(profile, []byte("\n\n")) {
@@ -2229,7 +2249,7 @@ func r4NativeGitHubInstallationWaiters(profile []byte) ([2]r4NativeGitHubInstall
 		if !bytes.Contains(stack, []byte("\n"+app+"(*Client).installationID(")) {
 			continue
 		}
-		named := bytes.Contains(stack, []byte("\ngithub.com/sjawhar/envoy/internal/dispatch/delivery.fetchWorkflowRunsPage("))
+		named := bytes.Contains(stack, listing)
 		proxy := bytes.Contains(stack, []byte("\ngithub.com/sjawhar/envoy/internal/dispatch/githubapi.proxyREST("))
 		if named == proxy {
 			continue
@@ -2436,6 +2456,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			t.Fatalf("%s create private profile evidence directory: %v", role, err)
 		}
 		sample := 0
+		namedFrame := r4NativeNamedListingFrame(role)
 		r4NativeWaitUntil(t, 10*time.Second, role+" distinct named and proxy installation-cache waiters", func() bool {
 			select {
 			case <-release:
@@ -2462,12 +2483,12 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 				t.Fatalf("%s retain private goroutine profile: %v", role, err)
 			}
 			profileSHA := hashFileSHA256(t, profileFile)
-			waiters, ready := r4NativeGitHubInstallationWaiters(profile)
+			waiters, ready := r4NativeGitHubInstallationWaiters(profile, namedFrame)
 			controls := map[string]any{}
 			if ready {
 				for index, name := range []string{"named", "proxy"} {
 					without := bytes.Replace(profile, waiters[index].block, nil, 1)
-					_, accepted := r4NativeGitHubInstallationWaiters(without)
+					_, accepted := r4NativeGitHubInstallationWaiters(without, namedFrame)
 					controlName := fmt.Sprintf("goroutine-%04d.without-%s.debug2.txt", sample, name)
 					controlFile := filepath.Join(profileDir, controlName)
 					if err := os.WriteFile(controlFile, without, 0o600); err != nil {
@@ -2741,7 +2762,7 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		switch stage {
 		case "installation-lookup":
 			underlying := "GET " + eph.Stack.Probes.GitHubURL + installPath + ": status 422: " + body
-			wrapping = wrapping && strings.HasSuffix(message, "page 1: mint installation token: "+underlying)
+			wrapping = wrapping && strings.HasSuffix(message, "mint installation token for workflow runs (page 1): "+underlying)
 		case "workflow-page-response":
 			// The route names a JSON refusal by its message member, not its body (api's gitHubErrorText).
 			var refusal struct {
@@ -2750,7 +2771,7 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			if err := json.Unmarshal([]byte(body), &refusal); err != nil {
 				t.Fatalf("decode the supplied workflow page refusal: %v", err)
 			}
-			wrapping = wrapping && strings.Contains(message, "page 1 (") && strings.HasSuffix(message, ": status 422: "+refusal.Message)
+			wrapping = wrapping && strings.Contains(message, "list workflow runs (page 1): ") && strings.HasSuffix(message, ": status 422: "+refusal.Message)
 			var bearer string
 			for _, call := range gh.exchanges() {
 				if routeExchange(call) {
@@ -2848,21 +2869,24 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 }
 
 // r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B b8d58194 and H, the tree under test, with paths under
+// run (W 6cece6d2, B b53a7a8d and H, the tree under test, with paths under
 // packages/envoy/internal/dispatch), why none of the values their tables hold derives from a
 // reconcile window, so that those need no pass witness; their windows' passes are witnessed
 // (identifierObservePassWindow). r4NativeRequireNoPassValue checks it against the values each case
 // captures.
 var r4NativePerRunReadFinding = []string{
 	"delivery_runs.jobs_unfetchable_reason: reconcileRun marks a run whose jobs listing GitHub answers 404 with that listing's error " +
-		"(delivery/reconcile.go MarkRunJobsUnfetchable, H :981 through githubapp.PreparedError, W and B :991), which readRunPages writes as " +
-		`"list %s (page %d): %w" (delivery/github_runs.go H :501, B :463, W :405) with what "jobs of %s/%s run %d" (H :456, B :418, W :360) ` +
-		`over checkActionsAnswer's not-found error (H :411, B :373, W :317) and StatusError's "status <n>: <body>" (githubapp/deliveries.go:469 and :671 at W, :493 and :695 at B and H): ` +
+		"(delivery/reconcile.go MarkRunJobsUnfetchable: :991 at W, with the listing's own text at B, through githubapp.PreparedError at H). " +
+		`At W readRunPages writes it as "list %s (page %d): %w" (delivery/github_runs.go :405) with what "jobs of %s/%s run %d" (:360) ` +
+		`over checkActionsAnswer's not-found error (:317); at B and H githubapp's listActionsPages writes "list %s (page %d): %w" ` +
+		`with what "jobs of %s/%s run %d" (githubapp/pages.go ListWorkflowRunJobs) over its refusal of the page, and delivery's readActionsItems ` +
+		`puts classifyActionsRead's not-found error before it (delivery/github_runs.go). StatusError's "status <n>: <body>" ends it ` +
+		`(githubapp/deliveries.go:469 and :671 at W, StatusError.Error and StatusText at B and H): ` +
 		"a repository, a run id, a page, a status and GitHub's body, no window and no clock value",
-	"nil_return.last_error and .cause: reconcileRun returns nil after the mark (delivery/reconcile.go H :984, W and B :994), so the jobs failure reaches neither; " +
+	"nil_return.last_error and .cause: reconcileRun returns nil after the mark (delivery/reconcile.go :994 at W, reconcileRun at B and H), so the jobs failure reaches neither; " +
 		"H must hold neither, and B and W compare to H exactly",
-	`unlisted_default_renderer.error: the GitHub proxy route's "GitHub installation token: " + err.Error() (githubapi/proxy.go:275 at W, B and H) over the token mint's ` +
-		`"POST %s: %s" (githubapp/client.go:1227 at W, :1243 at B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
+	`unlisted_default_renderer.error: the GitHub proxy route's "GitHub installation token: " + err.Error() (githubapi/proxy.go:275 at W, proxyREST at B and H) over the token mint's ` +
+		`"POST %s: %s" (githubapp/client.go:1227 at W, Client.token at B and H): a URL, a status and GitHub's body, written by a route outside any reconcile pass`,
 	"jobs_requests: a count of the jobs requests the stand-in received",
 }
 
@@ -3309,7 +3333,7 @@ func TestIdentifierR4NativeTextsNameTheirOwnGitHubFrontAsOne(t *testing.T) {
 		short  = "http://127.0.0.1:5813"
 	)
 	text := func(front string) string {
-		return "page 1: mint installation token: GET " + front + `/repos/acme/r4unlisted/installation: status 422: {"message":"UNLISTAA",` + "\r" + `"errors":[]}`
+		return "mint installation token for workflow runs (page 1): GET " + front + `/repos/acme/r4unlisted/installation: status 422: {"message":"UNLISTAA",` + "\r" + `"errors":[]}`
 	}
 	b, bErr := r4NativeFrontText(text(bFront), bFront, []string{hFront})
 	h, hErr := r4NativeFrontText(text(hFront), hFront, []string{bFront})
@@ -3428,9 +3452,9 @@ func TestIdentifierR4NativePermissionsReachTheirWindowCopies(t *testing.T) {
 	t.Parallel()
 	const (
 		key   = "repo=acme/r4permjobs,run_id=8101"
-		bText = "list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\rPERMJOBBB"
-		hText = "list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\nPERMJOBBB"
-		other = "list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA PERMJOBBB"
+		bText = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\rPERMJOBBB"
+		hText = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\nPERMJOBBB"
+		other = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA PERMJOBBB"
 	)
 	// observe is one side's observation: the reason it stored under the case's key, and the window
 	// row of the run holding copied after the window and, where prior is not empty, prior before it.

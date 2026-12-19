@@ -572,7 +572,7 @@ func (r *handoffRecordsLive) completionHead() {
 		}
 	}
 	c := none[claim.RoleTester]
-	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed},
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
 		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role))
 	if code != 1 || len(out.stdout) != 0 || !strings.Contains(string(out.stderr), "names no completionPhase for this claim") {
 		t.Fatalf("completion-head.ts on %s naming %s's claim exited %d: %s%s, want no report and the missing completionPhase refusal",
@@ -905,7 +905,7 @@ type completionHeadReport struct {
 func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phase) (string, completionHeadReport) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + c.Issue + "/record?claim=" + string(c.Token)
-	status, body := r.d.request(http.MethodGet, path, nil, false)
+	status, body := r.d.request(http.MethodGet, path, nil, true)
 	var current api.Issue
 	if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
 		current.Key != c.Issue || current.Generation != c.ServingGeneration || current.Phase != phase.Done || current.CompletionPhase != want {
@@ -913,7 +913,7 @@ func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phas
 			path, status, body, err, c.Issue, c.ServingGeneration, want)
 	}
 	r.note("GET %s: issue %s generation %d stands in %s; this claim completes %s", path, current.Key, current.Generation, current.Phase, current.CompletionPhase)
-	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue},
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
 		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role))
 	line := strings.TrimSpace(string(out.stdout))
 	if code != 0 || line == "" {

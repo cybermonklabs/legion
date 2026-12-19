@@ -463,7 +463,7 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 		t.Fatalf("pause_stop rows waiting = %d, want the implementer's, held for its turn", got)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass: %v", err)
 	}
 
@@ -501,7 +501,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass with a live claim of another project's issue: %v", err)
 	}
 	asked := r.lines("pause: the boot asked the stop of the live roles the project's pause has not stopped")
@@ -1510,5 +1510,37 @@ func (r *pauseRig) declineRelease(role claim.Role) {
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {
 		r.t.Fatalf("the declines recorded of %s's release = %d, want 1", pauseIssue, n)
+	}
+}
+
+// The holder prepareSandbox hands the Sandbox runtime as its pause flag (plan.pauseFlag,
+// sandbox.Options.Paused), which the runtime's repository cache sweep reads, reads the store's
+// pause once the boot has built the daemon's pause with it (newProjectPause, daemon.run) and
+// loaded the pause's flag (supervision.start): the project running while the store holds no pause,
+// and paused, with the pause's id, once it holds one. A holder the build left unbound reads the
+// project running whatever the store holds, so the sweep would keep every cache of a paused
+// project.
+func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := outboxTreeStore(t, isolatedOutboxPool(t))
+	flag := &pauseFlag{}
+	pauses, err := newProjectPause(ctx, config.Config{Project: "LEGION"}, st, "legion", &workflowRuntime{}, stillClock{}, quietLogger(), flag)
+	if err != nil {
+		t.Fatalf("build the project's pause: %v", err)
+	}
+	if id, paused := flag.paused(); paused {
+		t.Fatalf("the runtime's pause flag reads pause %d while the store holds none, want the project running", id)
+	}
+	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+		At: time.Now(), StopRow: pause.StopRow})
+	if err != nil {
+		t.Fatalf("pause LEGION: %v", err)
+	}
+	if _, _, err := pauses.service.Load(ctx); err != nil {
+		t.Fatalf("load the pause's flag as the boot does: %v", err)
+	}
+	if id, paused := flag.paused(); !paused || id != held.ID {
+		t.Fatalf("the runtime's pause flag reads (%d, %t) once the store holds pause %d and the boot loaded it, want (%d, true)", id, paused, held.ID, held.ID)
 	}
 }

@@ -28,7 +28,7 @@ An unresolved or unbound inventory is not a compatibility pass.
 Required host inputs are `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN`, a writable `TMPDIR`, and, for Claude, `LEGION_TEST_CLAUDE`.
 The PostgreSQL server must be loopback PostgreSQL 18 with pgvector and pg_textsearch, with a login that can create the isolated daemon and Dispatch databases.
 The script requires Go, the checkout's Bun and dependencies, jj, git, tmux, psql, jq, awk, tar and Python 3.
-`LEGION_E2E_NATS_BIN` can name a prepared nats-server v2.15.3 or later; otherwise this wrapper selects v2.15.3 under the run's scratch directory.
+`LEGION_E2E_NATS_BIN` can name a prepared nats-server v2.15.3 or later; otherwise this wrapper builds v2.15.4, the version `packages/envoy` pins, into the run's scratch directory.
 The traces share one broker, which the next trace resets only after the preceding trace's clients and daemons have stopped.
 The existing reset refuses an older broker.
 Every model endpoint is the existing local model stand-in, but the daemon, Dispatch, broker, host, plugin and requests are real.
@@ -66,7 +66,7 @@ The original session, launch generation and pane/shim/bridge/host PIDs and host 
 Before stopping H, the proof records unresolved pod-replacement preparations and requires that read to be empty.
 The current daemon must resolve a preparation before downgrade.
 An older daemon does not honor it.
-The proof then stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes.md#the-ways-back-a-rollback-runs) in H's checkout.
+The proof then stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) in H's checkout.
 It substitutes the resolved target tag and private connection inputs, then executes that command against the isolated store.
 The command selects migrations by the store's recorded set minus the target tag's files, in reverse `applied_at` order with version as its tie-breaker.
 The driver does not compare version numbers to infer release membership.

@@ -889,11 +889,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -937,7 +933,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1024,6 +1020,25 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
+// connectEventPublisher is a bus client of the NATS at natsURL for a test that publishes the
+// events a Dispatch process takes, as the listener publishes them, closed when the test ends. Such
+// an event is the test's setup, not what it measures, so each publish on it waits until the test's
+// give-up (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock
+// (publishBound), which a loaded machine's acknowledgement can pass. Publish and a core publish arm
+// that bound on the client's clock, a stored publish on the acknowledgement clock
+// (docs/testing/a-product-bound-a-test-does-not-measure.md).
+func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
+	t.Helper()
+	publisher, err := bus.Connect([]string{natsURL},
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("connect the event publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	return publisher
+}
+
 // A panic in main once the intakes have started runs main's deferred stop of them on its way out
 // (stopIntakesOnExit), and the panic still reaches the runtime, which prints it and ends the
 // process. The intakes' Runs return only once the process context ends, and main's only cancel of
@@ -1046,7 +1061,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -2108,7 +2123,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 				failed = err
 				return true
 			}
-			response, err := http.DefaultClient.Do(request)
+			response, err := dispatchTestClient.Do(request)
 			if err == nil {
 				// A body read to its end puts its connection back in the client's pool before the
 				// caller's next request asks for one. Closed unread, Go's transport drains it after
@@ -2168,7 +2183,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 			failed = err
 			return withOutput[string]{}, true
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			return readWith("GET /healthz: "+err.Error(), p.Output), false
 		}
@@ -2282,6 +2297,15 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 	return answer
 }
 
+// dispatchTestClient sends the package's shared requests to the Dispatch processes its tests start
+// (dispatchProcess's health waits and trySend, the merge bot proof's own requests) on a transport of
+// its own. httptest.Server.Close closes http.DefaultTransport's idle connections, and the package's
+// parallel tests close their servers beside these requests, which an answer with no body would meet
+// as "CloseIdleConnections called"
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). Its transport is a
+// clone of the default, made before TestMain runs.
+var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 // trySend sends body to path as JSON, under header, and answers whatever the process answers. It
 // never fails the test, so a goroutine may call it.
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
@@ -2293,7 +2317,7 @@ func (p *dispatchProcess) trySend(method, path, body string, header http.Header)
 	for name, values := range header {
 		request.Header[name] = values
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return httpAnswer{}, err
 	}

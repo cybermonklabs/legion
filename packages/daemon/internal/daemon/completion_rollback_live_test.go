@@ -493,7 +493,7 @@ func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreeP
 func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, name string) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(r.token(role)))
-	status, body := r.d.request(http.MethodGet, path, nil, false)
+	status, body := r.d.request(http.MethodGet, path, nil, true)
 	r.rollbackCapture(name+".json", body)
 	r.note("GET %s = %d %s", path, status, body)
 	var issue api.Issue
@@ -688,11 +688,11 @@ func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBui
 	if resolved != target.Commit {
 		t.Fatalf("documented rollback: target %s resolves to %s, want %s", target.Ref, resolved, target.Commit)
 	}
-	guide, err := os.ReadFile(filepath.Join(root, "docs/kubernetes.md"))
+	guide, err := os.ReadFile(filepath.Join(root, "docs/kubernetes/the-ways-back-a-rollback-runs.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(guide), "### The ways back a rollback runs\n")
+	_, section, ok := strings.Cut(string(guide), "# The ways back a rollback runs\n")
 	if !ok {
 		t.Fatal("documented rollback: ways-back section is missing")
 	}

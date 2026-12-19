@@ -685,11 +685,16 @@ const stepRunsMigration = 20261207052831
 // after the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
+// generationBoundsMigration bounds step_starts.generation, a column the step runs add
+// (20261215102522_plan_run_generation_bounds), so it applies only after the step runs and the
+// release before holds none of it either.
+const generationBoundsMigration = 20261215102522
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
+// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
 // the test then marks it told on the new columns, as the outbox does at a publish
 // (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
 // the other issue's implementer moves it back to implementing, a new start that resets the told columns.
@@ -708,7 +713,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration || migration.Version == legacyReviewerRunsMigration
+		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
+			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

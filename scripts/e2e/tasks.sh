@@ -194,12 +194,12 @@
 # that is not 127.0.0.1, localhost or ::1 with exit 2, before it builds or starts anything; a
 # TASKS_CONTROL that names no control is refused with exit 2 before that. This script starts no
 # database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. TASKS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp
-# when it is unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's,
-# Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a deployed
-# Dispatch. The run around the driver is lib/live-daemon-proof.sh's, in a subshell of its own, so
-# this script's own EXIT trap puts back a source edit; the driver's deadline is 30m, not that run's
-# 20m, since the joined case boots a second daemon and restarts it four times.
+# built into a directory of the run's own. TASKS_EVIDENCE_DIR (default a fresh directory under
+# TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log,
+# the daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
+# deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's, in a subshell of its
+# own, so this script's own EXIT trap puts back a source edit; the driver's deadline is 30m, not
+# that run's 20m, since the joined case boots a second daemon and restarts it four times.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -247,7 +247,7 @@ control_edit() {
       # another agent's instead: the outbox suspends the live claim for that agent's step
       # (prepareClaimForStep), and the resume leaves its session behind for a new one (supervise's
       # revive).
-      edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
+      edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
       edit_old=$'\tstart := startRequest(s, role, worker, task, entry, marks)'
       edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\tstart.Agent += "#fresh-session"\n\t}'
       ;;
@@ -292,7 +292,7 @@ control_edit() {
     joined-merger-start-lost)
       # workflow's started, which enqueues every start of a phase worker: no merger's start of a
       # plan of several tasks is enqueued, while the move into merging is written as before.
-      edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
+      edit_file=packages/daemon/internal/workflow/effects_start_requests.go edit_function=started
       edit_old=$'\tstart.StartAt = startAtOf(s)'
       edit_new=$'\tstart.StartAt = startAtOf(s)\n\tif role == claim.RoleMerger && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\treturn nil\n\t}'
       ;;

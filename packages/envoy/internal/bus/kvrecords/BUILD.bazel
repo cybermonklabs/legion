@@ -26,7 +26,6 @@ go_test(
         "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":kvrecords"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",

@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
 # keep
 ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
 
@@ -37,7 +37,6 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

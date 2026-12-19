@@ -4799,6 +4799,50 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
+  // A handoff the issue's Legion daemon wrote for a step names the daemon as its writer and, after
+  // it, the session of the step it reports (step_session), so the line reads who sent it and whose
+  // step it is; a handoff a session wrote of its own step names its writer alone.
+  test("T2b: a handoff the daemon wrote for a step names the step's session after the daemon", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(stepsOf([]));
+    handoffsRead().mockResolvedValue([
+      {
+        ...listedHandoff("by-daemon", 60),
+        author: { id: "legion-daemon:LEG", kind: "session", proven: true },
+        step_session: "fedcba9876543210",
+      },
+      listedHandoff("by-session", 30, 2),
+    ]);
+    const near = installIntersectionObserver();
+    const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() =>
+        expect(document.querySelector('[data-handoff-line="by-daemon"]')).not.toBeNull()
+      );
+      const daemon = document.querySelector<HTMLElement>('[data-handoff-line="by-daemon"]');
+      const step = daemon?.querySelector<HTMLElement>(
+        '[data-handoff-step-session="fedcba9876543210"]'
+      );
+      expect(step, "the daemon's handoff names no step session").not.toBeNull();
+      expect(step?.textContent?.startsWith(`${CONTROL_LABELS.handoff_for_step} `)).toBe(true);
+      expect(step?.querySelector("[data-agent-name]")).not.toBeNull();
+      expect(daemon?.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+      expect(
+        document
+          .querySelector('[data-handoff-line="by-session"]')
+          ?.querySelector("[data-handoff-step-session]"),
+        "a session's own handoff names a step session"
+      ).toBeNull();
+    } finally {
+      unmount?.();
+      near.restore();
+      bodies.mockRestore();
+      restoreReads();
+    }
+  });
+
   // A read of the runs Dispatch refused says so at once under the heading, with its Retry, and
   // every other entry stays drawn. The read has no retry policy of its own, so nothing asks again
   // before Retry or the catch-up's next read, though the client's policy would ask twice within

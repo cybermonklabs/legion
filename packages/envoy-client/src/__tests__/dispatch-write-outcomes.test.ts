@@ -36,6 +36,7 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
@@ -1214,8 +1215,8 @@ test.each([
 });
 
 // The named callers read these fields: the dispatch command's duplicate list and docEdit's
-// callers read `candidates`, pi-envoy's typed-input reply falls back on a `fromDispatch` refusal,
-// and AskGate's decision record reads `422 KEY_REUSED` from Dispatch as "another writer made it".
+// callers read `candidates`, and pi-envoy's typed-input reply falls back on a `fromDispatch`
+// refusal.
 test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
   const duplicate = await drive([
     kind("502 page"),
@@ -1238,10 +1239,6 @@ test("after a gateway page, the callers' stored refusals keep what their callers
       fromDispatch: true,
       message: "a block is longer than a comment takes",
     })
-  );
-  const reused = await drive([kind("502 page"), kind("422 KEY_REUSED exact echo")]);
-  expect(reused.error).toEqual(
-    expect.objectContaining({ code: IDEMPOTENCY_KEY_REUSED, status: 422, fromDispatch: true })
   );
 });
 
@@ -1340,28 +1337,34 @@ const ENDINGS: readonly Kind[] = [
   kind("stop"),
 ];
 
-test("every sequence of events up to the client's limits goes as the rule says", async () => {
-  const findings = new Set<string>();
-  let runs = 0;
-  let longest = 0;
-  const explore = async (prefix: readonly Kind[]): Promise<void> => {
-    const { run, findings: found } = await judge(prefix);
-    runs += 1;
-    longest = Math.max(longest, run.consumed.length);
-    for (const one of found) findings.add(one);
-    if (!run.wantedMore || found.length > 0) return;
-    for (const [index, choices] of ASKING_AGAIN.entries()) {
-      const pick = choices[(prefix.length + index) % choices.length] as Kind;
-      await explore([...prefix, pick]);
-    }
-    for (const ending of ENDINGS) {
-      const { findings: endFound } = await judge([...prefix, ending]);
+// More than a thousand sequences, each run against the client (16,383 ms under package.json's
+// calibrated load), so the row takes test:long's guard of its own and a bare `bun test` holds it.
+test(
+  "every sequence of events up to the client's limits goes as the rule says",
+  async () => {
+    const findings = new Set<string>();
+    let runs = 0;
+    let longest = 0;
+    const explore = async (prefix: readonly Kind[]): Promise<void> => {
+      const { run, findings: found } = await judge(prefix);
       runs += 1;
-      for (const one of endFound) findings.add(one);
-    }
-  };
-  await explore([]);
-  expect(runs).toBeGreaterThan(1_000);
-  expect(longest).toBeGreaterThan(5);
-  expect([...findings].slice(0, 40)).toEqual([]);
-});
+      longest = Math.max(longest, run.consumed.length);
+      for (const one of found) findings.add(one);
+      if (!run.wantedMore || found.length > 0) return;
+      for (const [index, choices] of ASKING_AGAIN.entries()) {
+        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        await explore([...prefix, pick]);
+      }
+      for (const ending of ENDINGS) {
+        const { findings: endFound } = await judge([...prefix, ending]);
+        runs += 1;
+        for (const one of endFound) findings.add(one);
+      }
+    };
+    await explore([]);
+    expect(runs).toBeGreaterThan(1_000);
+    expect(longest).toBeGreaterThan(5);
+    expect([...findings].slice(0, 40)).toEqual([]);
+  },
+  TEST_LONG_GUARD_MS
+);

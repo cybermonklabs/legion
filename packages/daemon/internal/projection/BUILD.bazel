@@ -60,12 +60,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":projection"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [

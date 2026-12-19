@@ -10,11 +10,14 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
   tagged,
   timingFileWithoutProject,
+  verifiedGithubSpecs,
   viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
@@ -42,6 +45,8 @@ const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
+// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
+// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
 // run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
@@ -136,12 +141,13 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
+    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
         : [
             signInSpecs,
+            verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
@@ -172,18 +178,21 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, stub and nesting-layout rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -193,12 +202,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -210,12 +221,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -257,12 +270,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -297,6 +312,16 @@ const parallelProjects = [
     },
   },
 ] satisfies Project[];
+
+// The complete nesting-layout specs in a project of their own, in the default selection so the
+// duplicate-row and no-browser listings still read them; the regular shards name their projects
+// and omit it (e2e/README.md, "The Playwright configuration").
+const nestingLayoutProject = {
+  name: nestingLayoutProjectName,
+  testMatch: nestingLayoutSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  retries: 0,
+} satisfies Project;
 
 /** Wall-clock projects with `default: false`, `workers: 1` and `retries: 0` so timing rows run
  * alone without retrying past regressions (e2e/README.md, "The Playwright configuration"). */
@@ -553,6 +578,7 @@ export default defineConfig({
       ? multiprocessProjects
       : [
           ...parallelProjects,
+          nestingLayoutProject,
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,

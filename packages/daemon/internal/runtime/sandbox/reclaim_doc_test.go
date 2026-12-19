@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
-// near full, and its claim is an accounting one: every directory this layout puts on the volume is
-// on its delete list or in one of its exemptions. A path the renderer creates and neither list
-// carries is the failure this guards — the operator deletes the five paths, the volume is still
-// full, and the bytes are in a directory nobody wrote down. Six fixes to this paragraph in one
-// review were each a rendered path missing from it, found by a reader rather than by a check.
+// The reclaim paragraph of docs/kubernetes/configuration.md is an operator's whole remedy for an
+// issue volume near full, and its claim is an accounting one: every directory this layout puts on
+// the volume is on its delete list or in one of its exemptions. A path the renderer creates and
+// neither list carries is the failure this guards — the operator deletes the five paths, the volume
+// is still full, and the bytes are in a directory nobody wrote down. Six fixes to this paragraph in
+// one review were each a rendered path missing from it, found by a reader rather than by a check.
 //
 // This test reads reclaim_doc_extract.txt, this package's copy of the paragraph's two lists,
 // not the guide. It parses paths under two headings, not the paragraph's prose.

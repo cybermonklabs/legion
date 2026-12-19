@@ -14,7 +14,6 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=contro
 
 Its registry row sets `dispatch_only: true` and `head_worker_image: true`.
 The workflow builds or reuses the worker image of that branch's exact head before the proof starts.
-Do not use a PR label's merge-commit run as evidence for the branch head.
 Record the resulting run's full `head_sha` with its result.
 
 To run on an execution host instead:
@@ -102,6 +101,7 @@ The worker image and the driver's assertions remain unchanged.
 The patch is reversed before the next control, and every arm gets its own namespace and broker database.
 A build failure, skip, missing test name, unrelated setup failure or arbitrary nonzero exit does not count as a caught mutation.
 Each control must first pass a real service check and configuration 1, then produce the live test's failure line at its intended assertion.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Mutation | Required first failure |
 | --- | --- | --- |

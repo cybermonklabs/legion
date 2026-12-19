@@ -911,8 +911,9 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
   }
 })
 
-// The daemon failing this role's claim is its word that this session is finished, and the daemon
-// answers that the failed claim owes nothing.
+// The daemon failing this role's claim is its word that this session is finished. The daemon
+// answers that the failed claim owes nothing, so the owed check drops the reminder: nothing is
+// written into a session nobody can act on, and the reminding ends.
 // It is what ends the reminding here, since this host sees a refused turn only as the
 // `StopFailure` of the turn it refused: the timer that turn arms asks the daemon, and reminds
 // nothing.

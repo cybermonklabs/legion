@@ -17,6 +17,13 @@ go_library(
     ],
 )
 
+# The tests model_check_states_test runs; model_test skips them.
+CHECK_STATES_TESTS = [
+    "TestCheckStateChangedEventPayloadGolden",
+    "TestCheckStateChangedEventPayloadWritesEachListAsAList",
+    "TestTheCICaseTagIsContractsList",
+]
+
 go_test(
     name = "model_test",
     srcs = [
@@ -31,27 +38,31 @@ go_test(
         "issue_relations_test.go",
         "reference_changes_test.go",
     ],
+    # It skips model_check_states_test's tests, which that target runs, so a run of the package
+    # runs each once.
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = [
+        "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
-    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The check-states job's unit (envoy-go/check-states): the payload tests a check names that job
-# for, under one name at every head. model_test runs them too.
+# The payload tests a check names, under one name at every head, and their one run in a CI run:
+# model_test skips them. Its data is the check.state_changed contract, the two files model_test
+# names, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",
     of = "model_test",
     args = [
         "-test.run",
-        anchored([
-            "TestCheckStateChangedEventPayloadGolden",
-            "TestCheckStateChangedEventPayloadWritesEachListAsAList",
-            "TestTheCICaseTagIsContractsList",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
+    data = ["//packages/contracts:check_state_contract"],
 )

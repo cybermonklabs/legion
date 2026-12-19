@@ -56,6 +56,7 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 // whose claim write failed, and a line written after the write would leave exactly that decision
 // silent.
 func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
+	t.Parallel()
 	// The first path: an agent_start this daemon read in a ready claim, which is the task's own
 	// turn, so the line names the delivery. Its end closes the pair under the same task.
 	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {

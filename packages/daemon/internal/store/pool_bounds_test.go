@@ -20,6 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
+const (
+	idleBoundParam = "idle_in_transaction_session_timeout"
+	idleBound      = 30 * time.Second
+)
+
 // storeWith is emptyStore with query written into the DSN: a database of this test's own, opened
 // through Open itself, with the pool parameters or connection settings the test needs. Open takes
 // nothing but a DSN, so the DSN is where a test says what it wants.

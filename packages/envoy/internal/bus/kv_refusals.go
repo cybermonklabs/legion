@@ -24,16 +24,16 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 
 // watchRefused is watch, the construction of a watcher whose consumer create has the shape create
 // describes, made under ctx and held to the request wait of the client that owns kv's connection
-// (watchWithin), read for the server's refusal of a create of that shape as it arrives
-// (refusedByRecord), in that client's record: a watch the grant refuses ends at once naming its
-// refusal, and one the grant allows returns its own watcher whatever other request on the
-// connection the server refuses meanwhile. A refusal that answers the watch before its
-// construction returns leaves that construction running to its own end, which the request wait
-// bounds too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a
-// grant that refuses a consumer by name is the one way to get there: watchCreate.matches). A
-// handle on a connection no client owns watches as watch does, under ctx. The watcher is the bus's
-// own (KeyWatcher), on kv's connection, so its stop, a retirement's among them, ends at that
-// connection's loss.
+// or else to the handle's default wait (watchWithin), read for the server's refusal of a create of
+// that shape as it arrives (refusedByRecord), in that client's record: a watch the grant refuses
+// ends at once naming its refusal, and one the grant allows returns its own watcher whatever other
+// request on the connection the server refuses meanwhile. A refusal that answers the watch before
+// its construction returns leaves that construction running to its own end, which the wait bounds
+// too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a grant
+// that refuses a consumer by name is the one way to get there: watchCreate.matches). A handle on a
+// connection no client owns watches as watch does, under ctx, held only to the handle's default
+// wait (watchWithin), with no record to read. The watcher is the bus's own (KeyWatcher), on kv's
+// connection, so its stop, a retirement's among them, ends at that connection's loss.
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
 	keyWatcher := func(watcher jetstream.KeyWatcher, err error) (*KeyWatcher, error) {
 		if err != nil {
@@ -42,7 +42,7 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 		return &KeyWatcher{KeyWatcher: watcher, owner: kv.owner, conn: kv.Conn()}, nil
 	}
 	if kv.owner == nil {
-		return keyWatcher(watch(ctx))
+		return keyWatcher(kv.watchWithin(ctx, watch))
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
 	held := func() (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }

@@ -48,12 +48,6 @@
 //
 // A pre-push hook calls RecheckPushRefs once, after Push and any push step, and refuses a push
 // whose source moved; a source may still move after that read and before the transport sends it.
-//
-// The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
-// shared check. That is a decision of this issue's approved spec, not an omission: with those two
-// switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository that the guard checks would be refused.
-// A later reader who wants either switch is changing that decision, not filling a gap.
 package leakguard
 
 import (
@@ -212,6 +206,15 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
+	// the package's bound of the same name in this guard's reads alone (ownBound, and
+	// Guard.ghReadContext for curlReserve). processTempDir, where it is not empty, stands in for
+	// os.TempDir() as the directory of the fork parent's scratch repository when Env names no
+	// TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that shortens
+	// a bound or moves the process's temporary directory does so for its own guard and not for the
+	// tests that run beside it.
+	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
+	processTempDir                                         string
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
 	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
 	// A text file above it refuses the push: a file passed over, or read in part, would publish

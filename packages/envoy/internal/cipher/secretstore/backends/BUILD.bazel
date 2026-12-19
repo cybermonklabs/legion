@@ -33,14 +33,7 @@ go_test(
         "-test.skip",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
-    # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
-    # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
-    # module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -62,10 +55,10 @@ go_test(
     ],
 )
 
-# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...` in
-# the checkout (loadListing), so it reads the module's whole tree and the root go.work. It runs as
-# a part of its own, so the store contract tests above do not start on every change under
-# packages/envoy.
+# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...`, the
+# declared go and module proxy, in the tree of the files declared here (loadListing, source_tree,
+# testcheckout): the module's whole tree and the root go.work, in the sandbox. It runs as a part of
+# its own, so the store contract tests above do not start on every change under packages/envoy.
 # keep
 go_test_part(
     name = "backends_listing_test",
@@ -74,8 +67,14 @@ go_test_part(
         "-test.run",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    tags = [],  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
 )

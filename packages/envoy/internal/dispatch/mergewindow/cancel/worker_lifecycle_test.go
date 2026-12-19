@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +21,9 @@ import (
 
 var lifeRows = []traceCase{
 	{"all-pages-read", func(t *testing.T, r *rig) {
+		// No run's delivery reached Dispatch, so each event lists the runs at its asking run's last
+		// look, three minutes after its receipt.
+		r.loseWebhooks()
 		for i := range 23 {
 			run := groupRun(int64(2000+i), 100+i, 1, 2000+i, t0.Add(-30*time.Minute+time.Duration(i)*time.Minute))
 			run.Status = "queued"
@@ -35,9 +38,9 @@ var lifeRows = []traceCase{
 			f.fault = func(req request, attempt int) int {
 				switch {
 				case req.Kind != "list":
-				case req.At.Before(t0.Add(time.Minute)) && req.Query.Get("status") == "queued" && req.Query.Get("page") == "2" && attempt == 1:
+				case req.At.Before(t0.Add(4*time.Minute)) && req.Query.Get("status") == "queued" && req.Query.Get("page") == "2" && attempt == 1:
 					return http.StatusInternalServerError
-				case !req.At.Before(t0.Add(time.Minute)) && req.Query.Get("status") == "in_progress" && req.Query.Get("event") == "merge_group":
+				case !req.At.Before(t0.Add(4*time.Minute)) && req.Query.Get("status") == "in_progress" && req.Query.Get("event") == "merge_group":
 					return http.StatusBadGateway
 				}
 				return 0
@@ -57,7 +60,7 @@ var lifeRows = []traceCase{
 		}
 		r.requirePosts(2100)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
-		r.clock.Set(t0.Add(time.Minute))
+		r.clock.Set(t0.Add(4 * time.Minute))
 		failed := r.record(startedOf("guid-d", asking))
 		r.drain(w)
 		r.requirePosts(2100)
@@ -70,6 +73,7 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"thousand-results-split", func(t *testing.T, r *rig) {
+		r.loseWebhooks()
 		for i := range 1003 {
 			run := groupRun(int64(100000+i), 1000+i, 1, 100000+i, t0.Add(-100*time.Minute+time.Duration(i)*5*time.Second))
 			run.Status = "queued"
@@ -103,6 +107,7 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"oversized-page-fails", func(t *testing.T, r *rig) {
+		r.loseWebhooks()
 		_, b := r.olderAndAsking(2801, 2802)
 		r.gh.change(func(f *fakeGitHub) {
 			f.fault = func(req request, _ int) int {
@@ -172,8 +177,8 @@ var lifeRows = []traceCase{
 		r.drain(w)
 		r.requirePosts(3001, 3002, 3002)
 		reread := 0
-		for _, req := range r.gh.of("list") {
-			if !req.At.Before(t0.Add(30 * time.Second)) {
+		for _, req := range r.gh.sent() {
+			if (req.Kind == "list" || req.Kind == "run") && !req.At.Before(t0.Add(30*time.Second)) {
 				reread++
 			}
 		}
@@ -250,10 +255,10 @@ var lifeRows = []traceCase{
 		r.requireOutcome(destroyedID, "guid-removed", cancel.OutcomeCancelled)
 	}},
 	{"healthy-owner-keeps-its-event", func(t *testing.T, r *rig) {
-		// Worker one's checks_requested event waits for the asking run, listed from 30 s, across
-		// two deferred passes. Worker two, alive beside it, passes first at each due time and
-		// claims and sends nothing, and worker one takes its event back at each due time under the
-		// token of its first claim, no takeover.
+		// Worker one's checks_requested event waits for the asking run, whose delivery reaches
+		// Dispatch at 30 s, across two deferred passes. Worker two, alive beside it, passes first at
+		// each due time and claims and sends nothing, and worker one takes its event back at each due
+		// time under the token of its first claim, no takeover.
 		a, b := r.olderAndAsking(3301, 3302)
 		b.ListedFrom = t0.Add(30 * time.Second)
 		id := r.record(startedOf("guid-b", b))
@@ -287,8 +292,11 @@ var lifeRows = []traceCase{
 				t.Fatalf("worker two sent %s while worker one held the event", req)
 			}
 		}
-		if got := moments(r.lookups()); !slices.Equal(got, every(0, 30*time.Second, 15*time.Second)) {
-			t.Fatalf("the asking run was read at %v, want at 0s, 15s and 30s", got)
+		if reads := r.readsOfRun(b.ID); len(reads) != 1 || reads[0].Worker != "one" || !reads[0].At.Equal(t0.Add(30*time.Second)) {
+			t.Fatalf("the asking run was read by %v, want once, by worker one at 30s", reads)
+		}
+		if lists := r.gh.of("list"); len(lists) != 0 {
+			t.Fatalf("listings %v, want none: the look at 30s found the asking run recorded", lists)
 		}
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
@@ -403,7 +411,7 @@ var lifeRows = []traceCase{
 		held := make(chan struct{}, 1)
 		r.gh.change(func(f *fakeGitHub) {
 			f.hold = func(req request) bool {
-				if req.Worker != "lapsed" || req.Kind != "list" {
+				if req.Worker != "lapsed" || req.Kind != "run" {
 					return false
 				}
 				select {
@@ -416,7 +424,7 @@ var lifeRows = []traceCase{
 		id := r.record(startedOf("guid-b", b))
 		done := make(chan time.Time, 1)
 		go func() { done <- lapsed.Pass(context.WithoutCancel(t.Context())) }()
-		testwait.Receive(t, "the lapsed worker's held listing", held)
+		testwait.Receive(t, "the lapsed worker's held read of the asking run", held)
 		next := r.worker("next", r.db.Pool)
 		if due := next.Pass(t.Context()); !due.Equal(t0.Add(time.Minute)) {
 			t.Fatalf("beside a live claim the next worker answered %s, want the claim's expiry and request deadline, 1m0s", due.Sub(t0))
@@ -439,17 +447,17 @@ var lifeRows = []traceCase{
 				}
 			}
 		}
-		if lists := slices.DeleteFunc(lapsedSent, func(req request) bool { return req.Kind != "list" }); len(lists) != 1 {
-			t.Fatalf("the lapsed worker listed %v, want the one listing its expired claim ended", lists)
+		if reads := slices.DeleteFunc(lapsedSent, func(req request) bool { return req.Kind != "run" }); len(reads) != 1 || reads[0].Run != b.ID {
+			t.Fatalf("the lapsed worker read %v, want the one read of the asking run its expired claim ended", reads)
 		}
-		// The listing the claim's request deadline cut has no answer, so its line names its answer
-		// and every rate header unknown.
+		// The read the claim's request deadline cut has no answer, so its line names its answer and
+		// every rate header unknown.
 		cut, ok := logtest.LineWhere(r.lines(requestLine, "guid-b"), func(line map[string]any) bool {
-			return line["worker"] == "lapsed" && line["call"] == "asking_lookup"
+			return line["worker"] == "lapsed" && line["call"] == "stored_run_read"
 		})
 		if !ok || cut["answer"] != "unknown" || cut["rate_remaining"] != "unknown" || cut["rate_limit"] != "unknown" ||
 			cut["rate_resource"] != "unknown" || cut["installation"] != float64(testInstallation) {
-			t.Fatalf("the cut listing's request line is %v, want its installation and an unknown answer and rate headers", cut)
+			t.Fatalf("the cut read's request line is %v, want its installation and an unknown answer and rate headers", cut)
 		}
 		r.requirePosts(a.ID)
 		for _, req := range r.gh.of("cancel") {
@@ -466,7 +474,7 @@ var lifeRows = []traceCase{
 	}},
 	{"shutdown-releases-event", func(t *testing.T, r *rig) {
 		// Worker one takes the destroyed group's first snapshot in a pass of its own; its next pass
-		// takes the second, and its process stops while the fake holds the runs' listing.
+		// takes the second, and its process stops while the fake holds the read of the group's run.
 		a := r.removal(3901)
 		id := r.record(destroyedOf("guid-a", a, "dequeued"))
 		one := r.worker("one", r.db.Pool)
@@ -474,7 +482,7 @@ var lifeRows = []traceCase{
 			t.Fatalf("the first snapshot's pass answered %s, want the second snapshot due at 10s", next.Sub(t0))
 		}
 		r.clock.Set(t0.Add(12 * time.Second))
-		r.stopMidRequest(one, "one", func(req request) bool { return req.Kind == "list" })
+		r.stopMidRequest(one, "one", func(req request) bool { return req.Kind == "run" })
 		released := r.requireReleased(id, "guid-a")
 		if released.First == nil || released.Second == nil || !released.Second.At.Equal(t0.Add(12*time.Second)) {
 			t.Fatalf("the released event holds snapshots %+v and %+v, want both, the second taken at 12s by the stopped pass", released.First, released.Second)
@@ -605,9 +613,10 @@ var lifeRows = []traceCase{
 	{"unrecorded-202-lapses", func(t *testing.T, r *rig) {
 		// GitHub takes worker one's force-cancel of run a, and the store refuses the record of
 		// its 202, so the row stays attempting under worker one's token; the run has completed by
-		// the time the next worker reads it.
+		// the time the next worker reads it, and the runs' recorded deliveries are gone, so the
+		// next worker lists the runs, as they list a still unfinished, and judges the earlier
+		// result by its read of the run.
 		a, b := r.olderAndAsking(4301, 4302)
-		a.ReadStatus = "completed"
 		id := r.record(startedOf("guid-b", b))
 		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}
 		if due := r.worker("one", failing).Pass(t.Context()); !due.Equal(t0.Add(time.Minute)) {
@@ -620,6 +629,8 @@ var lifeRows = []traceCase{
 		if rows := calls(t, r.db.Pool, a.ID); len(rows) != 1 || rows[0].State != cancel.CallAttempting || rows[0].Owner != held.Owner {
 			t.Fatalf("the call after the refused record is %+v, want it attempting under worker one's token %s", rows, held.Owner)
 		}
+		r.gh.change(func(f *fakeGitHub) { a.ReadStatus = "completed" })
+		r.forgetDeliveries()
 		next := r.worker("next", r.db.Pool)
 		r.takeOverAfterLapse(next, "next", t0.Add(time.Minute))
 		r.requirePosts(a.ID)
@@ -667,7 +678,7 @@ var lifeRows = []traceCase{
 		if outcome := decision(t, r.db.Pool, id); outcome != "" {
 			t.Fatalf("a held event is decided %q, want it open", outcome)
 		}
-		githubapptest.PassLimits(t, r.db)
+		ratelimittest.PassLimits(t, r.db)
 		r.clock.Set(next)
 		r.drain(w)
 		r.requirePosts(3801)
@@ -732,13 +743,13 @@ func restartRow(status int) func(t *testing.T, r *rig) {
 
 // unknownRow is the row of a worker that stops after GitHub took its force-cancel and before
 // Postgres recorded the answer: the worker that takes the event over reads the run, and makes the
-// force-cancel again only while the run is unfinished.
+// force-cancel again only while the run is unfinished. Where the run has completed since GitHub
+// took the force-cancel, the next worker's read of it as a recorded run finds it completed, and its
+// decision keeps it; where it is still unfinished, the decision cancels it, and the run is read
+// once more to judge the earlier result before it is asked again.
 func unknownRow(completed bool) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		a, b := r.olderAndAsking(3401, 3402)
-		if completed {
-			a.ReadStatus = "completed"
-		}
 		r.gh.change(func(f *fakeGitHub) { f.cancels[a.ID] = []int{http.StatusAccepted, http.StatusConflict} })
 		crashing := r.otherPool()
 		var crashed sync.Once
@@ -750,35 +761,38 @@ func unknownRow(completed bool) func(t *testing.T, r *rig) {
 		if rows := calls(t, r.db.Pool, a.ID); len(rows) != 1 || rows[0].State != cancel.CallAttempting {
 			t.Fatalf("the stopped worker's call is %+v, want left attempting", rows)
 		}
+		if completed {
+			r.gh.change(func(f *fakeGitHub) { a.ReadStatus = "completed" })
+		}
 		r.clock.Set(t0.Add(61 * time.Second))
 		next := r.worker("next", r.db.Pool)
 		r.drain(next)
-		if completed {
-			r.requirePosts(a.ID)
-		} else {
-			r.requirePosts(a.ID, a.ID)
-			if cancels := r.gh.of("cancel"); cancels[1].Worker != "next" || cancels[1].Status != http.StatusConflict {
-				t.Fatalf("the repeat is %s, want the next worker's, answered 409", cancels[1])
-			}
-		}
-		var reads []request
-		for _, req := range r.gh.of("run") {
-			if req.Run == a.ID && req.Worker == "next" {
-				reads = append(reads, req)
-			}
-		}
-		if len(reads) != 1 {
-			t.Fatalf("the next worker read run %d %d times, want once before it judged a repeat", a.ID, len(reads))
-		}
-		earlier := "result is unknown and the run is unfinished"
-		if completed {
-			earlier = "result is unknown and the run has completed"
-		}
-		if lines := r.logs.Lines(earlier); !strings.Contains(lines, "guid-b") {
-			t.Fatalf("no line naming the earlier result unknown:\n%s", r.logs.String())
-		}
 		if lines := r.logs.Lines("took the event over"); !strings.Contains(lines, `"worker":"next"`) {
 			t.Fatalf("no takeover line:\n%s", r.logs.String())
+		}
+		if reads := r.storedReads("next"); !slices.Equal(reads, []int64{b.ID, a.ID}) {
+			t.Fatalf("the next worker read the recorded runs %v, want the asking run %d and run %d", reads, b.ID, a.ID)
+		}
+		if completed {
+			r.requirePosts(a.ID)
+			if why := r.why("guid-b", a.ID); why != "the run has completed" {
+				t.Fatalf("run %d, completed since GitHub took its force-cancel, is judged %q, want kept as completed", a.ID, why)
+			}
+			if reads := r.runReads("next"); len(reads) != 0 {
+				t.Fatalf("the next worker read runs %v to judge them, want none: its decision cancels no run", reads)
+			}
+			r.requireOutcome(id, "guid-b", cancel.OutcomeKept)
+			return
+		}
+		r.requirePosts(a.ID, a.ID)
+		if cancels := r.gh.of("cancel"); cancels[1].Worker != "next" || cancels[1].Status != http.StatusConflict {
+			t.Fatalf("the repeat is %s, want the next worker's, answered 409", cancels[1])
+		}
+		if reads := r.runReads("next"); !slices.Equal(reads, []int64{a.ID}) {
+			t.Fatalf("the next worker read runs %v to judge them, want run %d once, before it judged a repeat", reads, a.ID)
+		}
+		if lines := r.logs.Lines("result is unknown and the run is unfinished"); !strings.Contains(lines, "guid-b") {
+			t.Fatalf("no line naming the earlier result unknown:\n%s", r.logs.String())
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}
