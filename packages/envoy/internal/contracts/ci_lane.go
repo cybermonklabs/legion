@@ -11,10 +11,11 @@ import (
 // on one.
 const CITopicPrefix = "notifications.ci."
 
-// GithubWorkflowJob and GithubWorkflowRun are the GitHub events the CI lane carries.
+// GithubWorkflowJob, GithubWorkflowRun and GithubCheckRun are the GitHub events the CI lane carries.
 const (
 	GithubWorkflowJob = "workflow_job"
 	GithubWorkflowRun = "workflow_run"
+	GithubCheckRun    = "check_run"
 )
 
 // IsCILaneEvent reports whether event is one the CI lane carries: GithubWorkflowJob or
