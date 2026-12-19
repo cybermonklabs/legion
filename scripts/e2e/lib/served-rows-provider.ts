@@ -26,8 +26,10 @@ export type Plan =
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
   | { kind: "large"; bytes: number }
   // A text answer whose first bytes go at once and whose end waits until the row releases the
-  // token, so the model's answer has started and its step has not ended.
-  | { kind: "stall" };
+  // token, so the model's answer has started and its step has not ended. With `blockEnded` the
+  // wait comes once the answer's only content block has ended: Claude Code 2.1.310 and 2.1.311
+  // show the answer's first assistant line, and with it the Send's echo, only then.
+  | { kind: "stall"; blockEnded?: boolean };
 
 export interface ProviderRequest {
   seq: number;
@@ -321,6 +323,7 @@ export class Provider {
       recordText();
       return new Response(body, { headers: { "content-type": "application/json" } });
     }
+    const blockEnded = plan.kind === "stall" && plan.blockEnded === true;
     const encoder = new TextEncoder();
     const write = this.write.bind(this);
     const hasher = new Bun.CryptoHasher("sha256");
@@ -352,10 +355,11 @@ export class Provider {
             if (index === 0 && at === 0) {
               record.answeredAt = Date.now();
               write({ kind: "answered", seq: record.seq, answeredAt: record.answeredAt });
-              if (stalled) await stalled;
+              if (stalled && !blockEnded) await stalled;
             }
           }
           send("content_block_stop", { index });
+          if (index === 0 && stalled && blockEnded) await stalled;
         }
         send("message_delta", {
           delta: { stop_reason: stopReason, stop_sequence: null },

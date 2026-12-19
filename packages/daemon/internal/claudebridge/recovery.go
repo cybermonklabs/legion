@@ -1170,9 +1170,12 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
-		// restart (Journal.Receipts); the decided record keeps the restart's decision.
+		// restart (Journal.Receipts); the decided record keeps the restart's decision. A later
+		// row is no evidence that takenOf names, so a transcript_unread line of a take whose own
+		// row is missing carries no report.
 		found := read.holds(handoverRow(h))
 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
+		b.recordRowless(s, d, found)
 	// A UserPromptSubmit hook removed the frame from Claude Code's queue, so it never ran, whatever
 	// output of another turn follows its handover. Its client offers a line of it again after the
 	// restart, as it does after a live drop, and that line goes to Claude Code as a new frame does.
@@ -1257,7 +1260,8 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 // began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
 // (repair.go). The log says why it is not handed over again. A person's Send whose client takes
 // receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
-// (incompleteTake), which its cannot-tell answer and line carry.
+// (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
+// told so at once where its client holds its line (recordRowless).
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why := b.replayBar(s, read)
 	if why == "" && s.stopTarget != nil {
@@ -1287,6 +1291,20 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	}
 	s.outcome = recoveredTaken
 	b.recordDecided(s, d, whole && read.holds(row))
+	b.recordRowless(s, d, read.holds(row))
+}
+
+// recordRowless records the take of attempt s, d's, which the restart keeps, unsynced where its
+// client holds its line for a receipts line (an owed or undecided mark) and the restored
+// transcript holds no row of it (found), whatever its turn reached and whether a repair of its
+// rows is owed: this start's repairs wrote before Claude Code started (Run), and that Claude Code
+// resumed without the frame, so no sync of this start can cover the row its settled line waits
+// for. Only its transcript_unread line, with the report of the take where takenOf has one, tells
+// that client; the settled line stays owed for a later start whose repair writes the row.
+func (b *bridge) recordRowless(s *attemptState, d delivery, found bool) {
+	if s.marked && d.receipts && !found {
+		b.recordUnsynced(JournalAttempt{ID: d.id, UUID: d.uuid}, unsyncedRestored)
+	}
 }
 
 // incompleteTake is the report of attempt a's take, s, which a restart takes with its turn

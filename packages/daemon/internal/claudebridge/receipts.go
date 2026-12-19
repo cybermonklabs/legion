@@ -342,6 +342,10 @@ func (b *bridge) endAwaitingTake(a JournalAttempt) {
 // its path names another file.
 const unsyncedLost = "no sync of the transcript can cover its row"
 
+// unsyncedRestored is why a take a restart keeps is unsynced where the restored transcript holds
+// no row of it (recordRowless).
+const unsyncedRestored = "the restored transcript holds no row of it, and no sync before the next start can cover one"
+
 // lostNow is whether the take of a, whose row no sync can cover any more where lost, is answered
 // and told so now (refuseUnsynced, recordUnsynced): no evidence apart from that row can still
 // prove the take for its client, or the take is recorded unsynced already (awaitsEcho).
