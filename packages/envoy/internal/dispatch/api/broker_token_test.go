@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"errors"
 	"context"
 	"encoding/base64"
 	"encoding/json"
