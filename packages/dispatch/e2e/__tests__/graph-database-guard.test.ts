@@ -18,7 +18,7 @@ async function drive(driver: string, databaseUrl: string) {
   writeFileSync(join(bin, "curl"), `#!/usr/bin/env bash\n: > '${marker}'\nexit 97\n`, {
     mode: 0o755,
   });
-  for (const command of ["psql", "envoy-dispatch", "jq"]) {
+  for (const command of ["psql", "envoy-dispatch", "jq", "gcloud"]) {
     writeFileSync(join(bin, command), "#!/usr/bin/env bash\nexit 97\n", { mode: 0o755 });
   }
   const result = await runBounded({

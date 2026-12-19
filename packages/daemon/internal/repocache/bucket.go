@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -13,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -21,7 +19,7 @@ import (
 
 	"cloud.google.com/go/compute/metadata"
 	"cloud.google.com/go/storage"
-	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iamcredentials/v1"
 	"google.golang.org/api/iterator"
@@ -77,11 +75,6 @@ const packDir = "objects/pack/"
 // which both Cloud Storage's JSON API and IAM Credentials' signBlob take. What the token may do is
 // bounded by the grants of the bucket and of the account, not by the scope.
 const tokenScope = iamcredentials.CloudPlatformScope
-
-// tokenEarlyExpiry is how long before its expiry the cache asks the metadata server for a token
-// in place of the one it holds: 225 s, as oauth2/google's ComputeTokenSource does, whose note says
-// the metadata server's shortest token cache is 4 minutes, so that an earlier refresh is wasted.
-const tokenEarlyExpiry = 225 * time.Second
 
 // castagnoli is the table of the Castagnoli polynomial: the CRC32C Cloud Storage keeps of each
 // object, which put states for each upload so that Cloud Storage refuses bytes that changed on the
@@ -182,10 +175,10 @@ type bucketAccess struct {
 // In production only the cache pod's own Google identity reaches the bucket and IAM Credentials:
 // the service account the GKE metadata server names (instance/service-accounts/default/email),
 // which every address is signed as, and the access token the metadata server issues that account
-// (metadataTokens), refreshed before it expires, which every Storage and IAM Credentials request
-// carries. No credential is looked for anywhere else: no application default credentials, which
-// would read the key file GOOGLE_APPLICATION_CREDENTIALS names or gcloud's, no key file of any
-// kind and no impersonation chain; and nothing is uploaded through a signed address. A signed
+// (google.ComputeTokenSource), refreshed before it expires, which every Storage and IAM Credentials
+// request carries. No credential is looked for anywhere else: no application default credentials,
+// which would read the key file GOOGLE_APPLICATION_CREDENTIALS names or gcloud's, no key file of
+// any kind and no impersonation chain; and nothing is uploaded through a signed address. A signed
 // download is HTTPS on workspace.CloudStorageHost, path style.
 //
 // Where STORAGE_EMULATOR_HOST is set, it must be a loopback host:port (emulatorHost), refused
@@ -219,15 +212,18 @@ func openBucketAt(ctx context.Context, name string, repo ghrepo.Repository, at g
 			iam:      []option.ClientOption{option.WithoutAuthentication(), option.WithEndpoint("http://" + host + "/")},
 		})
 	}
-	identity := metadata.NewWithOptions(&metadata.Options{})
-	email, err := identity.EmailWithContext(ctx, "default")
+	email, err := metadata.EmailWithContext(ctx, "default")
 	if err != nil {
 		return nil, fmt.Errorf("read the cache's Google service account from the metadata server: %w", err)
 	}
 	if email == "" {
 		return nil, errors.New("the metadata server names no Google service account for the cache")
 	}
-	tokens := option.WithTokenSource(oauth2.ReuseTokenSourceWithExpiry(nil, metadataTokens{identity}, tokenEarlyExpiry))
+	// ComputeTokenSource asks for a token only once metadata.OnGCE answers true, and the process
+	// keeps OnGCE's first answer for its whole life. The email read above has already reached the
+	// metadata server, so that first probe meets a server that answers, not a pod network that is
+	// still starting.
+	tokens := option.WithTokenSource(google.ComputeTokenSource("", tokenScope))
 	// The address's Hostname is set, so that no environment variable moves a production address
 	// elsewhere: storage.SignedURL takes STORAGE_EMULATOR_HOST's host where no Hostname is set.
 	production := bucketAccess{email: email, hostname: workspace.CloudStorageHost, storage: []option.ClientOption{tokens}, iam: []option.ClientOption{tokens}}
@@ -289,36 +285,6 @@ func emulatorHost(value string) (string, error) {
 		return "", refuse()
 	}
 	return value, nil
-}
-
-// metadataTokens is a production bucket's token source, which oauth2.ReuseTokenSourceWithExpiry
-// keeps and refreshes: the access token of the pod's Google service account, which the GKE
-// metadata server issues (instance/service-accounts/default/token), asked of the metadata client
-// that read the account's email. It is oauth2/google's ComputeTokenSource without that source's
-// gate, metadata.OnGCE, which probes the metadata server's address and DNS name once per process
-// and keeps its first answer for the process's life, so a cache whose first probe lost to a DNS
-// answer not yet ready at its pod's start would be refused every token until the pod was replaced.
-// Each request is bounded by the metadata client: 5 s an attempt, at most 5 retries.
-type metadataTokens struct {
-	client *metadata.Client
-}
-
-// Token asks the metadata server for the account's token, for tokenScope. Its error never quotes
-// the answer, which may hold a token.
-func (m metadataTokens) Token() (*oauth2.Token, error) {
-	answer, err := m.client.GetWithContext(context.Background(), "instance/service-accounts/default/token?scopes="+url.QueryEscape(tokenScope))
-	if err != nil {
-		return nil, fmt.Errorf("read the cache's access token from the metadata server: %w", err)
-	}
-	var token struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		TokenType   string `json:"token_type"`
-	}
-	if err := json.Unmarshal([]byte(answer), &token); err != nil || token.AccessToken == "" || token.ExpiresIn <= 0 {
-		return nil, errors.New("the metadata server answered no access token with a lifetime")
-	}
-	return &oauth2.Token{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)}, nil
 }
 
 // iamSigner signs as email through IAM Credentials' signBlob (projects.serviceAccounts.signBlob),
