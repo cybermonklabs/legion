@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -158,8 +160,11 @@ func ReferencedByCount(ctx context.Context, q store.Queryer, who model.Actor, qu
 	if err != nil {
 		return 0, err
 	}
+	// Planned with its values (QueryExecModeDescribeExec), as the checks are: on a preview seeded
+	// to production's links, the generic plan a connection keeps went from about 150 ms to about
+	// 240 ms at p90 after one analyze of three, and the plan made with the issue's id held.
 	var count int
-	if err := q.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
+	if err := q.QueryRow(ctx, statement, append([]any{pgx.QueryExecModeDescribeExec}, args...)...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
 	}
 	return count, nil

@@ -681,6 +681,21 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
+		if len(query.onlyEdges) > 0 {
+			// The restriction below tests other_id, which is edgeFrom over g.from_id, and the
+			// tuple arm's kind is computed, so neither test passes the distinct on of that arm:
+			// it would sort out the current tuple, join its node and probe its block for every
+			// tuple into the issue before the batch kept a few. This test names the sources on
+			// g.from_id itself, a key of that distinct on, so Postgres tests it there. Its other_id
+			// is g.from_id for every source but a document, whose ref_key edgeFrom reads back as
+			// a uuid, so a document keeps the test below alone and the test drops no row it keeps.
+			ids := make([]string, len(query.onlyEdges))
+			for index, edge := range query.onlyEdges {
+				ids[index] = edge.fromID
+			}
+			args = append(args, ids)
+			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
+		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
 		switch {
@@ -785,15 +800,16 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
 		// an array. Each column's test of its array is a condition on one column of e, which
-		// Postgres pushes into every arm of graph_edges as it pushes to_kind and to_id, so each arm
-		// reads only the rows of the sources named, by an index of its own where it has one, and an
-		// arm whose literal kind no named edge has reads nothing. The test of the three together,
-		// above the arms, keeps the named edges alone: each row's three columns are one text,
-		// written with a space after the kind and after the source's kind, neither of which holds
-		// one, and Postgres tests a text against an array of nine or more known values by a hash
-		// of the array. A semi-join over the three arrays instead was planned as a nested loop over
-		// every pair of a row and an edge named, the arms read as 8 rows: measured on a seed of
-		// 8,160 links into an issue, 16 of the 22 ms of a batch of 300.
+		// Postgres pushes into each arm of graph_edges whose column it is, so such an arm reads
+		// only the rows of the sources named, by an index of its own where it has one, and an arm
+		// whose literal kind no named edge has reads nothing; the tuple arm, which computes its
+		// kind under a distinct on, takes the test of g.from_id the in arm adds above. The test of
+		// the three together, above the arms, keeps the named edges alone: each row's three
+		// columns are one text, written with a space after the kind and after the source's kind,
+		// neither of which holds one, and Postgres tests a text against an array of nine or more
+		// known values by a hash of the array. A semi-join over the three arrays instead was
+		// planned as a nested loop over every pair of a row and an edge named, the arms read as 8
+		// rows: measured on a seed of 8,160 links into an issue, 16 of the 22 ms of a batch of 300.
 		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
 			make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges))
 		for index, edge := range query.onlyEdges {

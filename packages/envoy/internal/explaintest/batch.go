@@ -143,6 +143,14 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
 	}
+	// A statement recorded as sent may lead its arguments with the pgx.QueryExecMode it was sent
+	// under, an option of pgx's Query and no parameter of the statement; the plan is read under
+	// mode here.
+	if len(args) > 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
+			args = args[1:]
+		}
+	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
 	description, err := conn.Prepare(ctx, name, statement)

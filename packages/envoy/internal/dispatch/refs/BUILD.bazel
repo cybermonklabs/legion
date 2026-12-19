@@ -142,6 +142,7 @@ go_test(
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
         "rebuild_race_test.go",
+        "referenced_by_check_test.go",
         "referenced_by_count_probe_test.go",
         "referenced_by_test.go",
         "refs_decisions_forms_owed_test.go",
