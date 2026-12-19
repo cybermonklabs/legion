@@ -616,8 +616,7 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 
 // A stopped refresh must log every affected pull request even when no stored cause changes.
 // Keep updated_at unchanged: this mark is not a read or event for fencing. It takes no fence of its
-// own, as markReviewsUnread takes none: a late mark leaves the reviews unread until the next read,
-// which holds the pull request out of the window and never merges it.
+// own, for markReviewsUnread's reason.
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()

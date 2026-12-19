@@ -36,6 +36,11 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune",
 	}
+	// The merge bot's landing borrows the merge window's lease caller (startGitHubLoops), which a
+	// process holds only where it runs the merge window.
+	if bot, window := jobs[jobMergeBot].roles, jobs[jobMergeWindow].roles; bot != window {
+		t.Fatalf("the merge bot runs in %s and the merge window, whose caller it borrows, in %s", bot, window)
+	}
 	for _, tc := range []struct {
 		set  roles.Set
 		want []string

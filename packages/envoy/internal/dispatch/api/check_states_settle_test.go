@@ -645,28 +645,31 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 // changes k1 and B, the successor that took the issue's lease, computes from the newer reads. A
 // settle the fence refuses appends no check.state_changed and raises no serial.
 //
-// In the first two rows A computes yes from writer 1's pass, writer 2 retracts it, and B computes
-// no from the marks of both writes. Where B commits first, A, released, finds a mark it read
-// deleted: its settle answers failed, the published state of k1 at H1 stays B's no, and no mark is
-// left. With no fence A stores its stale yes over B's no. Where A commits first (one round, so A
-// does not settle writer 2's mark itself), B finds A's mark gone and stores nothing; writer 2's
-// mark, which A never read, is left, and the next settle stores no and leaves no mark.
+// In "the successor commits first" and "the late holder commits first" A computes yes from writer
+// 1's pass, writer 2 retracts it, and B computes no from the marks of both writes. Where B commits
+// first, A, released, finds a mark it read deleted: its settle answers failed, the published state
+// of k1 at H1 stays B's no, and no mark is left. With no fence A stores its stale yes over B's no.
+// Where A commits first (one round, so A does not settle writer 2's mark itself), B finds A's mark
+// gone and stores nothing; writer 2's mark, which A never read, is left, and the next settle stores
+// no and leaves no mark.
 //
-// In the third row A's round reads no mark: k1's row at H1 is a state no event carried (event_seq
-// 0), and A computes no for no_result from it. Writer 1 then passes k1, and B settles that mark,
-// publishing yes and every state no event carried. A, released, finds no state left to publish:
-// its settle answers failed and k1 stays yes. With no fence A, which has no mark for a successor to
-// delete, appends its stale no over B's yes, and no mark is left to correct it.
+// In "a round with no mark, the successor commits first" k1's row at H1 is a state no event carried
+// (event_seq 0), which is why A's round runs with no mark, and A computes no for no_result, as no
+// result is recorded. Writer 1 then passes k1, and B settles that mark, publishing yes and every
+// state no event carried. A, released, finds no state no event published: its settle answers
+// failed and k1 stays yes. With no fence A, which has no mark for a successor to delete, appends
+// its stale no over B's yes, and no mark is left to correct it.
 func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		lateFirst bool
-		noMark    bool
+		name              string
+		lateFirst, noMark bool
+		// endState and endReason are k1's published state at H1 once both settles are done.
+		endState, endReason string
 	}{
-		{"the successor commits first", false, false},
-		{"the late holder commits first", true, false},
-		{"a round with no mark, the successor commits first", false, true},
+		{"the successor commits first", false, false, "no", "no_result"},
+		{"the late holder commits first", true, false, "no", "no_result"},
+		{"a round with no mark, the successor commits first", false, true, "yes", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -730,10 +733,6 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 				bDone <- err
 			}()
 			holdB.await(t, "B's round")
-			wantState, wantReason := "no", "no_result"
-			if row.noMark {
-				wantState, wantReason = "yes", ""
-			}
 			if row.lateFirst {
 				holdA.release()
 				if outcome := <-settled; outcome != [3]bool{true, false, true} {
@@ -757,7 +756,7 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 				if err := <-bDone; err != nil {
 					t.Fatalf("B's round answered %v, want the marks it read settled", err)
 				}
-				wantK1("after B's commit", wantState, wantReason)
+				wantK1("after B's commit", row.endState, row.endReason)
 				refused("A", func() {
 					holdA.release()
 					if outcome := <-settled; outcome != [3]bool{true, true, false} {
@@ -765,7 +764,7 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 					}
 				})
 			}
-			wantK1("at the end", wantState, wantReason)
+			wantK1("at the end", row.endState, row.endReason)
 			if marks := marksHeld(t, rig.database, rig.issue); len(marks) != 0 {
 				t.Fatalf("%d marks of %s are left, want none", len(marks), rig.issue)
 			}
