@@ -119,6 +119,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 **A request runs as `dispatch_app` under the viewer its context carries.**
 `Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
 `OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses unless that role is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Each request connection runs as `dispatch_app` from its startup message, so a `RESET ROLE` on it returns to `dispatch_app`, not to the owner.
 Under a viewer (`WithViewer`), the request pool begins each transaction with one settings statement (`ViewerSettingsSQL`), which sets the role and the six `dispatch.viewer_*` settings, each local to the transaction.
 A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection.
 A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings, two round trips more than on the system pool, as each statement at a cut does.

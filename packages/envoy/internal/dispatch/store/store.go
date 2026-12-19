@@ -315,7 +315,16 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, forTe
 	config.MinIdleConns = min(config.MinIdleConns, size)
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
-		config.AfterConnect = runAsRequestRole
+		// The role is a parameter of the connection's startup message, which PostgreSQL applies
+		// as the session's default once it has checked the login may SET it: a new connection
+		// sends no statement for it, and a RESET ROLE on one returns to RequestRole rather than
+		// to the login that owns the tables. A statement sent past the pool's wrapper runs as
+		// RequestRole with no viewer setting, under which each viewer reader answers its
+		// fail-closed default.
+		if config.ConnConfig.RuntimeParams == nil {
+			config.ConnConfig.RuntimeParams = map[string]string{}
+		}
+		config.ConnConfig.RuntimeParams["role"] = RequestRole
 	}
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -339,19 +348,6 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, forTe
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
 	return pool, nil
-}
-
-// runAsRequestRole is the request pool's AfterConnect: set role RequestRole for the session, so a
-// statement sent on its connection past the pool's wrapper runs as RequestRole with no viewer
-// setting, under which each viewer reader answers its fail-closed default.
-func runAsRequestRole(ctx context.Context, conn *pgx.Conn) error {
-	if err := scanTimestampsInUTC(ctx, conn); err != nil {
-		return err
-	}
-	if _, err := conn.Exec(ctx, "set role "+RequestRole); err != nil {
-		return fmt.Errorf("store: run the request pool's connection as %s: %w", RequestRole, err)
-	}
-	return nil
 }
 
 // RequestRoleFacts is what OpenRequestPool read, on one of its connections, of the role they run

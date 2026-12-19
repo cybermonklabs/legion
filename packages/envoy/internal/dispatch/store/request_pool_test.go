@@ -109,9 +109,8 @@ func readingOfRows(rows pgx.Rows, err error) (viewerReading, error) {
 }
 
 // bareRequestConnection is one connection opened from the request pool's own configuration, with
-// the AfterConnect the pool runs on each connection it opens and no viewer setting: what a
-// statement sent past the pool's wrapper would run on. It is released, and its pool closed, when t
-// ends.
+// the role its startup message sets and no viewer setting: what a statement sent past the pool's
+// wrapper would run on. It is released, and its pool closed, when t ends.
 func bareRequestConnection(t *testing.T, ctx context.Context, request *Pool) *pgxpool.Conn {
 	t.Helper()
 	config := request.Config()
@@ -554,7 +553,10 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("a_reset_role_is_put_back_by_the_next_viewer_transaction", func(t *testing.T) {
+	// A RESET ROLE on a request connection returns to the session's default, which is the role
+	// its startup message set, so a statement that resets the role still runs as dispatch_app, and
+	// so does the next viewer transaction on that connection.
+	t.Run("a_reset_role_returns_to_the_request_role", func(t *testing.T) {
 		viewed := WithViewer(ctx, seesPublic)
 		tx, err := request.Begin(viewed)
 		if err != nil {
@@ -574,8 +576,8 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if err := tx.Commit(viewed); err != nil {
 			t.Fatal(err)
 		}
-		if reset != login {
-			t.Fatalf("after reset role the transaction runs as %s, want the login %s: the row resets nothing", reset, login)
+		if reset != requestRole {
+			t.Fatalf("after reset role the transaction runs as %s, want %s: the connection's role is not its startup default", reset, requestRole)
 		}
 		for range 2 * int(request.Config().MaxConns) {
 			var backend uint32

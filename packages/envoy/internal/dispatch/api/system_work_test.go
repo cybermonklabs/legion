@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +29,7 @@ import (
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, envoyURL: listener.URL})
 	if !deps.Store.Pool.IsRequest() {
 		t.Fatal("the test server's Store is no request store, so no row here could fail")
@@ -76,11 +77,18 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { defer close(done); background.RunCheckStates(ctx, nil, make(chan struct{})) }()
-			first := testwait.Receive(t, "the settler's first pass to end", waits)
+			// The loop reports its boot attempt before the boot pass, armed for at once (the zero
+			// time); the next report follows that pass: a rest where nothing is owed, a retry where
+			// the pass failed.
+			boot := testwait.Receive(t, "the settler to arm its boot pass", waits)
+			after := testwait.Receive(t, "the settler's boot pass to end", waits)
 			cancel()
 			testwait.Receive(t, "the settler to stop", done)
-			if first.armed {
-				return errors.New("its first pass armed a retry at " + first.at.Format(time.RFC3339Nano) + " where nothing is owed: the read of the owed marks failed")
+			if !boot.armed || !boot.at.IsZero() {
+				return errors.New("the settler's first report is not its boot attempt armed for at once")
+			}
+			if after.armed {
+				return errors.New("its boot pass armed a retry at " + after.at.Format(time.RFC3339Nano) + " where nothing is owed: the read of the owed marks failed")
 			}
 			return nil
 		}},

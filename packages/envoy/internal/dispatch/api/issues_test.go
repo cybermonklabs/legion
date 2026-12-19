@@ -1271,8 +1271,8 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
-// A URL another issue takes after the patch read the links' owners and before its insert is the
-// unique index's refusal (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
+// A URL another issue takes after the patch read the links' owners and before its insert is one
+// the insert skips at the unique index (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
 // URL, with none of the patch's links written. The other issue's insert is held uncommitted while
 // the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
 // commit is the race.
@@ -1319,8 +1319,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the unique index refused, read from the violation's detail
-	// (takenExternalLink), not every URL the patch named.
+	// The message names the URL the insert skipped, not every URL the patch named.
 	want := raced + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
