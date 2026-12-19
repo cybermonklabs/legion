@@ -306,12 +306,12 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 // calls of two other issues' rounds fail, so their records stand, and each read of their acts
 // fails at once until Q's round is recorded open; from then each read waits until Q's effective
 // bound plus three minutes and fails, as reads of an API server that does not answer would. Q's A
-// and B answer; Q's late role C is resumed once a held read is in flight and stays Q's only
-// unanswered hold. C's ask and Q's decision must come on time, each finish of a standing issue's
-// records must log its duration, and neither standing issue may be decided while its record
-// stands. The within-30s checks judge the control built from the change before its finish of
-// standing records left the walk's turn: it must miss C's ask and Q's runtime call by at least
-// 30 s.
+// and B answer, B with a turn held open as the main case's barrier until C is ready; Q's late role
+// C is resumed once a held read is in flight and stays Q's only unanswered hold. C's ask and Q's
+// decision must come on time, each finish of a standing issue's records must log its duration,
+// and neither standing issue may be decided while its record stands. The within-30s checks judge
+// the control built from the change before its finish of standing records left the walk's turn:
+// it must miss C's ask and Q's runtime call by at least 30 s.
 func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live restores the process environment and this proof measures wall-clock deadlines.
 	fixtureenv.Live(t)
@@ -358,6 +358,14 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 		t.Fatalf("setup: the replacement calls of %v failed with their records standing at %v, want each", standing, failedAt)
 	}
 
+	// B keeps a turn open as the main case's setup barrier, so Q's round cannot end while its
+	// released C has no process: a released claim holds no round, and A and B alone answer.
+	for _, role := range []claim.Role{a, b} {
+		r.tell(r.token(q, role), schedulingPlan{Turn: "open"})
+	}
+	if !r.until(time.Now().Add(time.Minute), func() bool { return r.stored(r.token(q, b)).State == supervise.StateWorking }) {
+		t.Fatal("setup: B's turn barrier did not start")
+	}
 	qr, qo, qb := r.open(q)
 	holdStart := time.Now().UTC()
 	held := qb.Add(3 * time.Minute)
@@ -371,7 +379,11 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	for _, role := range []claim.Role{a, b} {
 		token := r.token(q, role)
 		r.checkAsk(r.selectClaim(token, qr, qo, qb), qo.Add(schedulingLimit))
-		r.tell(token, schedulingPlan{Answer: qr, Report: true})
+		plan := schedulingPlan{Answer: qr, Report: true}
+		if role == b {
+			plan.Turn = "open"
+		}
+		r.tell(token, plan)
 	}
 
 	cToken := r.token(q, c)
@@ -390,7 +402,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	r.action(cToken, "resume")
 	var cRow map[string]any
 	var cDeadline time.Time
-	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked := false, false, false, false
+	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked, cEnded := false, false, false, false, false
 	for end := held.Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		now := time.Now().UTC()
 		if cRow == nil {
@@ -398,7 +410,16 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 				cRow = r.selectClaim(cToken, qr, qo, qb)
 				cDeadline = x.LastReady.Add(schedulingLimit)
 				r.require("setup-margin/"+q, !x.LastReady.After(qb.Add(-2*time.Minute)), "late C eligibility missed the required prebound setup margin")
+				r.tell(r.token(q, b), schedulingPlan{Answer: qr, Report: true})
+				r.tell(cToken, schedulingPlan{Turn: "open"})
+			}
+		}
+		if cRow != nil && !cEnded {
+			bc := r.stored(r.token(q, b))
+			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled && r.stored(cToken).UpdateTaskedAt != nil {
+				// C ends its turn without answering and reports, as Q's C does in the main case.
 				r.tell(cToken, schedulingPlan{Report: true})
+				cEnded = true
 			}
 		}
 		if qRow["soleUnansweredSnapshotAt"] == nil && cRow != nil && !now.After(qb) && r.settled(q, qr, cToken) {

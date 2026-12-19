@@ -113,8 +113,8 @@ P's separately logged operation duration must span Q's bound plus two minutes.
 The replacement calls of two other issues' rounds fail before they reach the cluster, so each round's record stands, and each read of whether their act was made fails at once.
 Once Q's round is recorded open, each such read waits until Q's effective bound plus three minutes and then fails, as reads of an API server that does not answer would.
 The wrapper holds reads of those two issues only and never takes the runtime's pod turn.
-Q's A and B are asked and answer.
-Q's C resumes once the wrapper records a held read in flight, must be ready and round-bearing at least two minutes before Q's bound, and reports settled without answering, so it is Q's only hold.
+Q's A and B are asked and answer; B holds its turn open, as in the main case, so the round cannot end while the released C has no process.
+Q's C resumes once the wrapper records a held read in flight, must be ready and round-bearing at least two minutes before Q's bound, and then B ends its turn; C ends its turn and reports settled without answering, so it is Q's only hold.
 
 Each of Q's asks must come within two minutes of `max(openedAt, LastReady)`, and Q's decision within two minutes of its bound, judged as in the main case.
 Neither standing issue may be decided again after its failed call while its record stands.
