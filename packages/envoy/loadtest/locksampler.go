@@ -9,21 +9,35 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// lockWait is one ungranted heavyweight lock in pg_locks: what the waiter runs and what its
-// blocker runs (a granted holder of the same lock, ungrantedLocksQuery). Waits group by lock type, target and mode. The
-// target is a label for the two locks this harness tracks (commit_order_lock: Dispatch's
-// commit-order advisory lock; notify_commit_lock: Postgres's NOTIFY commit lock, the database-0
-// object lock PreCommit_Notify takes), a relation name, row_wait for a transaction-id wait (a row
-// lock held by another transaction), and the raw ids otherwise.
+// lockWait is one ungranted heavyweight lock in pg_locks: the waiting backend, what it runs and
+// what its blocker runs (a granted holder of the same lock, ungrantedLocksQuery). Waits group by
+// lock type, target and mode. The target is a label for the three locks this harness tracks
+// (commit_order_lock: Dispatch's commit-order advisory lock; deploy_lock: the advisory lock a
+// deploy write takes, told by its waiter's statement, deployLockMarker; notify_commit_lock:
+// Postgres's NOTIFY commit lock, the database-0 object lock PreCommit_Notify takes), a relation
+// name, row_wait for a transaction-id wait (a row lock held by another transaction), and the raw
+// ids otherwise.
 type lockWait struct {
+	pid                    int32
 	locktype, mode, target string
-	relDB                  string // a relation or tuple outside the connection's database: its database,
-	relOID                 uint32 // and relation oid, which resolveRelations names
+	relDB                  string // the lock's database (a relation or tuple outside the connection's
+	relOID                 uint32 // database, with its relation oid, is what resolveRelations names)
 	query                  string
 	blockerQuery           string
 }
+
+// deployLockTarget is the target of a wait on a deploy write's lock.
+const deployLockTarget = "deploy_lock"
+
+// deployLockMarker is what the statement of a deploy write's lock holds, and no other advisory
+// lock's: the key's prefix in the statement of internal/dispatch/delivery/deploys.go's lock
+// (TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage holds the two together). A waiter
+// whose statement holds it waits on a deploy lock.
+const deployLockMarker = "hashtextextended('deploy:'"
 
 // ungrantedSample is one look at every ungranted lock.
 type ungrantedSample struct {
@@ -32,7 +46,19 @@ type ungrantedSample struct {
 
 type lockSampler struct {
 	samples []ungrantedSample
-	errors  int // failed reads (pollPG)
+	errors  int // failed reads (pollPGOn)
+	// clock is what the loop's reads, ungrantedLockInterval apart, run on. Nil, unless a test sets
+	// it, is clock.Real(); a test hands a clocktest.Fake and moves it to each read once the loop
+	// has armed it.
+	clock clock.Clock
+}
+
+// clk is the clock the loop's reads run on: clock, or clock.Real() where that is nil.
+func (p *lockSampler) clk() clock.Clock {
+	if p.clock == nil {
+		return clock.Real()
+	}
+	return p.clock
 }
 
 // ungrantedLockInterval is how often the sampler reads. Each read costs Postgres CPU on the box it
@@ -44,7 +70,8 @@ const ungrantedLockInterval = time.Second
 // ungrantedLocksQuery reads pg_locks once per sample, in one materialized CTE, and names each
 // waiter's blocker from that same scan: a granted holder of the same lock (the lowest pid). It
 // never calls pg_blocking_pids, which takes exclusive access to the lock manager's shared state.
-// $1 and $2 are the commit-order lock's classid and objid.
+// $1 and $2 are the commit-order lock's classid and objid, $3 the deploy lock's marker
+// (deployLockMarker), which the waiter's own statement holds.
 const ungrantedLocksQuery = `
 with l as materialized (
   select locktype, mode, pid, granted, database, relation, page, tuple, virtualxid, transactionid,
@@ -65,9 +92,10 @@ w as (
   from l
   where not l.granted
 )
-select w.locktype, w.mode,
+select coalesce(w.pid, 0), w.locktype, w.mode,
   case
     when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
+    when w.locktype = 'advisory' and strpos(a.query, $3) > 0 then 'deploy_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text
@@ -83,28 +111,32 @@ left join pg_database d on d.oid = w.database
 left join pg_stat_activity a on a.pid = w.pid
 left join pg_stat_activity b on b.pid = w.blocker`
 
-// loop samples every ungrantedLockInterval from from to to over a direct Postgres connection.
+// loop samples every ungrantedLockInterval from from to to, on p's clock, over a direct Postgres
+// connection.
 func (p *lockSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
-	p.errors = pollPG(ctx, url, from, to, ungrantedLockInterval, "locksampler", lg, func(ctx context.Context, conn *pgx.Conn) error {
-		rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID)
-		if err != nil {
+	p.errors = pollPGOn(ctx, p.clk(), url, from, to, ungrantedLockInterval, "locksampler", lg, p.sample)
+}
+
+// sample reads every ungranted lock once on conn and appends the look to p's samples.
+func (p *lockSampler) sample(ctx context.Context, conn *pgx.Conn) error {
+	rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID, deployLockMarker)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var s ungrantedSample
+	for rows.Next() {
+		var w lockWait
+		if err := rows.Scan(&w.pid, &w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery); err != nil {
 			return err
 		}
-		defer rows.Close()
-		var s ungrantedSample
-		for rows.Next() {
-			var w lockWait
-			if err := rows.Scan(&w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery); err != nil {
-				return err
-			}
-			s.waits = append(s.waits, w)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		p.samples = append(p.samples, s)
-		return nil
-	})
+		s.waits = append(s.waits, w)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	p.samples = append(p.samples, s)
+	return nil
 }
 
 // resolveRelations names the relations the sampling connection could not, because they live in
@@ -172,6 +204,11 @@ type ungrantedSummary struct {
 	// ShareWithAny is the share of samples that saw at least one ungranted lock.
 	ShareWithAny float64          `json:"share_of_samples_with_any_ungranted"`
 	Groups       []ungrantedGroup `json:"groups"`
+	// DeployLockLongestWaitS is the longest run of consecutive samples in which one backend waited
+	// on a deploy lock (deployLockTarget), in seconds, a run of n samples being n intervals: a
+	// once-a-second sample misses a wait under 1 s, so it bounds each wait of 1 s or more. 0 when
+	// no sample saw such a wait.
+	DeployLockLongestWaitS float64 `json:"deploy_lock_longest_wait_s"`
 }
 
 // ungrantedGroup is the waits on one (lock type, target, mode).
@@ -253,5 +290,25 @@ func summarizeUngranted(samples []ungrantedSample, failedReads int) ungrantedSum
 		})
 	}
 	out.ShareWithAny = float64(anyWaiter) / float64(len(samples))
+	out.DeployLockLongestWaitS = float64(longestDeployLockRun(samples)) * ungrantedLockInterval.Seconds()
 	return out
+}
+
+// longestDeployLockRun is the most consecutive samples in which one backend, by its pid, waited on a
+// deploy lock.
+func longestDeployLockRun(samples []ungrantedSample) int {
+	longest := 0
+	runs := map[int32]int{}
+	for _, s := range samples {
+		next := map[int32]int{}
+		for _, w := range s.waits {
+			if w.target != deployLockTarget || next[w.pid] > 0 {
+				continue
+			}
+			next[w.pid] = runs[w.pid] + 1
+			longest = max(longest, next[w.pid])
+		}
+		runs = next
+	}
+	return longest
 }

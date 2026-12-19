@@ -1,0 +1,18 @@
+[
+  {
+    "insertId": "y08aqolfu2o0sfsp",
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "ERROR",
+    "textPayload": "time=2026-11-30T12:00:04.067Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=token caller=person-1@example.com host=dispatch.example.internal address=2001:db8::1 peer=192.0.2.1 user_agent=\"dispatch/21.39.0 (@sjawhar/pi-envoy)\" status=200 elapsed_ms=64 bytes=7530 db_ms=63 db_calls=15 db_wait_ms=0 roster_wait_ms=0",
+    "timestamp": "2026-11-30T12:00:04.068097077Z",
+    "receiveTimestamp": "2026-11-30T12:00:05.051545117Z"
+  }
+]

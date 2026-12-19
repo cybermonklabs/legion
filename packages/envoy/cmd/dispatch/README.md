@@ -2563,10 +2563,11 @@ What the two processes share, and what each keeps to itself:
   Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
   `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
+- The delivery live hub, the event-stream relay, the events outbox and the commit stamps' listener run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`, `events/live_delivery.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production:
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  those four, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  The commit stamps' listener (`dispatch_event_commits`, [The load test's series](#the-load-tests-series) below) is held from the process's start until its final metrics lines, past the shutdown's wait for the live sockets, so it is not a registration on the listener hub, which ends with the process context.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -8545,6 +8546,52 @@ On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tabl
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
 Those synthetic-corpus times searched every kind with the document and comment meaning arms that a search at a cut no longer runs.
+
+## The load test's series
+
+Four series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
+Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
+A series exists only once what it counts has happened.
+
+- `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, mounted around the router by `dispatchHandler`'s caller).
+  A reply is timed from the route taking it to the end of its last write: the last `Write`, `ReadFrom` or `Flush`, or the `WriteHeader` of an answer with no body.
+  It is observed once the handler returns, so work after the answer is not counted.
+  A response that streams is observed at its first byte instead, as it is sent: an upgrade's `101`, a `text/event-stream`, or an attachment (`Content-Disposition: attachment`, which every file version and download sets, a file stored as JSON included).
+  The response decides, not the route: `GET /api/v1/artifacts/{id}/versions/{number}` answers a document's JSON and a file's bytes under one label.
+  `route` is the pattern the request line names, `unmatched` and `refused` included.
+  `method` is one the router mounts (`HEAD` beside `GET`) or `other`.
+  `code` is the status class (`1xx` to `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`.
+
+- `envoy_dispatch_db_pool_acquire_seconds{pool}` is every wait for a connection of each of the store's pools, a failed one included, on any context (`store.Pool.ObserveAcquires`).
+  `pool` is `shared`, or the name a separate pool is opened with: `document rooms`, `document room appends`, `health probe`, `listener`, `loop leases`, `events outbox`, `document compaction`, `display tree fill` or `event horizon`.
+  A pool opened from `store.Pool.Config`, the process registry's among them, observes none.
+
+- `envoy_dispatch_outbox_oldest_unsent_seconds` is the age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included until it is published.
+  The process that holds the publisher hold reads it at most every 5 s, on a ticker of its own beside its publish loop, so a send waiting for its acknowledgement does not stop the read.
+  It reads through the shared pool, which leaves the outbox's own two connections to its publishing and its hold's renewal, and through `events_outbox_fresh` and `events_outbox_retry`, never on a scrape.
+  It is `0` when the outbox owes none, and there is no sample on a process that does not hold the hold, after a read that failed, or once the last read is older than 30 s.
+
+- `envoy_dispatch_live_delivery_seconds{path}` is the time from an event's commit to its delivery.
+  `path` is `socket` for a fresh frame of it written to a live socket (a replayed or caught-up frame is not observed, nor is a write that failed), and `bus` for its publish acknowledged by Envoy's bus, once, after its retries.
+  The commit time is the moment the committing process's `Commit` returned, which the broker stamps (`events.Broker.Publish`).
+  The process sends each write's event ids with that time in one statement, `select pg_notify('dispatch_event_commits', …)`, at most 7,000 bytes a notification.
+  Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), and keeps each stamp an hour or 262,144 events.
+  It times a delivery made before its stamp once the stamp arrives, on its own clock less the committing process's: the pods' clocks are taken to agree.
+  A delivery whose stamp has not come within 60 s is observed in `+Inf`.
+  The running total of such deliveries is logged within a second of each change and at most once a second (`dispatch: live delivery unstamped` with `total`).
+
+Two test hooks serve the load test's arms.
+Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API table does not mount, and production sets neither.
+
+- `DISPATCH_TEST_ROUTE_DELAY=<METHOD> <pattern>=<Go duration>`: that route waits the duration before its handler, inside the time its line and its series record.
+
+- `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, whoever asked.
+  The item is a member `planted` of an object answer, or one element more of an array answer.
+
+With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with the four series in the log.
+Once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need.
+It observes each delivery still waiting in `+Inf`, and writes one `dispatch: final metrics <line>` per line of the four series' text.
+Then it writes `dispatch: final metrics end` with `lines` and `complete`, which is `false` when the database stopped answering or the outbox missed its stop budget.
 
 ## Dispatch topics
 

@@ -122,9 +122,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
+// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three
+// loaders share one, the migration runners' four writers of their version tables share another,
+// the broker's hold store's five writers share a third and the load test's copy's four writers
+// share a fourth - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
 // holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
@@ -295,6 +296,14 @@ var ItemRowWriters = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
 		"RunIdentityChecks":              versionTableException,
 	},
+	"loadtest/copy_multiply.go": {
+		"replicaInsertSQL": copyScratchException,
+		"shiftTableTimes":  copyScratchException,
+		"writeDeferred":    copyScratchException,
+	},
+	"loadtest/copy_scrub.go": {
+		"scrubTableTextCols": copyScratchException,
+	},
 }
 
 // seedLoaderException is why the seed's three loaders are on the census with no lock, written so
@@ -367,6 +376,18 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+// copyScratchException is why the load test's copy writers are on the census with no lock. The
+// copy writes item rows - a replica's comment, ask and message, their shifted times, the foreign
+// keys deferred past a cycle, and the scrubbed text of private and author-visibility rows - into
+// a scratch database no Dispatch process serves, so there is no second writer for an owner lock
+// to serialise them against: cluster.sh copy keeps the copy's Dispatch at 0 replicas through the
+// multiply and scales it up only afterwards, and loadgen copy migrates with no server loop,
+// scrubs, then multiplies (copy_cmd.go's copyDatabase).
+const copyScratchException = "none, and none to take: the load test's copy writes these item " +
+	"rows into a scratch database no Dispatch process serves while its Dispatch runs no replica, " +
+	"so no second writer exists for an owner lock to serialise these against; run against a " +
+	"database a server serves, they would take the owner lock like every serving writer"
 
 // located is one write the rule finds in a function: where it is, the function by its own name,
 // and the statement as the rule reads it.

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -208,10 +207,10 @@ func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 }
 
 func runSeedRefs(args []string) error {
-	fs := flag.NewFlagSet("seed-refs", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-refs", "[flags]", "Adds production-shaped dispatch:// references to the seed through the Dispatch API.\nPrints counts of target documents, versions and citations. The stack and seed default to $LOADTEST_ROOT.")
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -256,7 +255,7 @@ func refSourceKey(issue string) string { return "refs-s-" + issue }
 // does not finish alone at the end: g.Go blocks while the limit is reached, so the targets start
 // in that order. One target's versions are written in order by one goroutine.
 func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
-	start := time.Now()
+	start, lg := time.Now(), newLogger("seed-refs")
 	total := 0
 	for _, t := range p.targets {
 		total += t.versions
@@ -311,7 +310,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					return fmt.Errorf("write %s version %d on %s: no artifact id in %s", name, v+1, t.issue, trunc(res.body))
 				}
 				if n := written.Add(1); n%refProgressEvery == 0 {
-					log.Printf("seed-refs: %d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
+					lg.Printf("%d/%d versions, %d targets done, %s", n, total, done.Load(), time.Since(start).Round(time.Second))
 				}
 			}
 			done.Add(1)
@@ -321,7 +320,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 	if err := g.Wait(); err != nil {
 		return 0, err
 	}
-	log.Printf("seed-refs: wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
+	lg.Printf("wrote %d targets, %d versions in %s", len(p.targets), written.Load(), time.Since(start).Round(time.Second))
 	return int(written.Load()), nil
 }
 
@@ -332,9 +331,7 @@ func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, e
 	if res.err != nil || res.status != http.StatusOK {
 		return "", fmt.Errorf("read %s before its next version: %d %s %v, want 200", artifactID, res.status, trunc(res.body), res.err)
 	}
-	var doc struct {
-		Token string `json:"token"`
-	}
+	var doc documentText
 	if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
 		return "", fmt.Errorf("read %s before its next version: no document token in %s (%v)", artifactID, trunc(res.body), err)
 	}
@@ -350,10 +347,7 @@ func refReadBack(ctx context.Context, a *api, issue, name string) (string, error
 	if !res.ok() {
 		return "", fmt.Errorf("read back %s on %s: %d %s %v, want 200", name, issue, res.status, trunc(res.body), res.err)
 	}
-	var rows []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+	var rows []servedArtifact
 	if err := json.Unmarshal(res.body, &rows); err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}
@@ -396,12 +390,12 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	if err := g.Wait(); err != nil {
 		return 0, 0, err
 	}
-	log.Printf("seed-refs: wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
+	newLogger("seed-refs").Printf("wrote %s on %d of %d LGA issues, citing %d targets in %s", refSourceName, issues, len(p.lga), cites, time.Since(start).Round(time.Second))
 	return issues, cites, nil
 }
 
 // refsAnswer is what the shape check reads of a references answer: the author list of every
-// version row of every member.
+// version row of every member, as the answer's own bytes.
 type refsAnswer struct {
 	Members []struct {
 		Artifact struct {
@@ -413,10 +407,13 @@ type refsAnswer struct {
 }
 
 func runRefsShape(args []string) error {
-	fs := flag.NewFlagSet("refs-shape", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-shape", "[flags]", `Compares the seeded LGA issues' references responses with production's shape.
+Prints response sizes, version counts, author-list statistics and PASS or FAIL.
+Exits 1 on a failed check. Run after stack.sh reset, with Dispatch running.
+The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -452,10 +449,9 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 		r, ab := 0, 0
 		for _, m := range answer.Members {
 			for _, v := range m.Artifact.Versions {
-				var compact bytes.Buffer
-				_ = json.Compact(&compact, v.Authors)
-				seen[compact.String()] = true
-				ab += compact.Len()
+				authors, _ := json.Marshal(v.Authors)
+				seen[string(authors)] = true
+				ab += len(authors)
 				r++
 			}
 		}
@@ -494,11 +490,12 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 }
 
 func runRefsFetch(args []string) error {
-	fs := flag.NewFlagSet("refs-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-fetch", "-out <file> [flags]", `Writes one TSV row per seeded issue: key, HTTP status, ETag, body SHA-256 and byte count.
+Run after stack.sh reset, with Dispatch running. The stack and seed default to $LOADTEST_ROOT.`)
 	var f refsFlags
 	f.register(fs)
 	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

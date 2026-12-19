@@ -287,9 +287,7 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 			continue
 		}
 		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(local)+"/text", who{}, nil)
-		var got struct {
-			Markdown string `json:"markdown"`
-		}
+		var got documentText
 		if !res.ok() || json.Unmarshal(res.body, &got) != nil {
 			rec.Unread++
 			rr.lg.Printf("replay: base text of document %s not read: status %d %s %v", logged, res.status, res.errorCode(), res.err)
@@ -591,15 +589,19 @@ type replayActionState struct {
 	token string
 }
 
+// observedAnswer is what an action reads of the answers of its earlier requests: an issue's
+// last_seq (GET /api/v1/issues/{key}), a document text's token (GET /api/v1/artifacts/{id}/text),
+// and an ask's edited_at, under ask (GET /api/v1/asks/{id}) or at the top of an answer that is the
+// ask or the comment itself.
+type observedAnswer struct {
+	LastSeq  *int64          `json:"last_seq"`
+	EditedAt json.RawMessage `json:"edited_at"`
+	Token    string          `json:"token"`
+	Ask      *servedAsk      `json:"ask"`
+}
+
 func (s *replayActionState) observe(body []byte) {
-	var r struct {
-		LastSeq  *int64          `json:"last_seq"`
-		EditedAt json.RawMessage `json:"edited_at"`
-		Token    string          `json:"token"`
-		Ask      *struct {
-			EditedAt json.RawMessage `json:"edited_at"`
-		} `json:"ask"`
-	}
+	var r observedAnswer
 	if json.Unmarshal(body, &r) != nil {
 		return
 	}
@@ -611,25 +613,33 @@ func (s *replayActionState) observe(body []byte) {
 	if r.Token != "" {
 		s.token = r.Token
 	}
-	if r.Ask != nil && len(r.Ask.EditedAt) > 0 {
-		s.editedAt = r.Ask.EditedAt
+	if r.Ask != nil {
+		s.editedAt = json.RawMessage("null")
+		if r.Ask.EditedAt != nil {
+			s.editedAt, _ = json.Marshal(*r.Ask.EditedAt)
+		}
 	} else if len(r.EditedAt) > 0 && s.editedAt == nil {
 		s.editedAt = r.EditedAt
 	}
 }
 
-// responseField is a created object's id (idOf), key or primary_artifact_id in a response.
+// responseField is a created object's id (idOf), or the key or primary_artifact_id of the issue a
+// POST /api/v1/issues answers (model.Issue).
 func responseField(body []byte, field string) string {
 	if field == "id" {
 		return idOf(body)
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(body, &m) != nil {
+	var is servedIssue
+	if json.Unmarshal(body, &is) != nil {
 		return ""
 	}
-	var s string
-	_ = json.Unmarshal(m[field], &s)
-	return s
+	switch field {
+	case "key":
+		return is.Key
+	case "primary_artifact_id":
+		return is.PrimaryArtifactID
+	}
+	return ""
 }
 
 // send renders one request (path, body, file) with the local ids and sends it.
@@ -660,7 +670,7 @@ func renderArg(a replayArg, local map[replayRef]string, state *replayActionState
 		if state.lastSeq == nil {
 			return "0"
 		}
-		return strconv.FormatInt(max(0, *state.lastSeq-10), 10)
+		return strconv.FormatInt(max(0, *state.lastSeq-replayReadEventLimit), 10)
 	case a.URI && a.Sub != nil:
 		return url.QueryEscape("dispatch://" + local[*a.Ref] + "/comment/" + local[*a.Sub])
 	case a.URI:

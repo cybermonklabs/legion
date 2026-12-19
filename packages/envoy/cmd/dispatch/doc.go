@@ -310,6 +310,9 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// It also serves the four series of the load test and production's reads of the server
+// (README.md, "The load test's series").
+//
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
 // before it builds any GitHub client or starts any loop that calls GitHub, so the series hold

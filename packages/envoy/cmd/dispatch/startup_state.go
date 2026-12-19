@@ -83,6 +83,10 @@ type startupState struct {
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
+	// liveDelivery times each live frame and publish from its event's commit (configureRuntime);
+	// stopCommitStamps ends its stamp listener and sender, which main defers past serving.
+	liveDelivery     *events.LiveDelivery
+	stopCommitStamps func()
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases

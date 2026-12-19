@@ -4,9 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -81,13 +79,19 @@ var seedProjects = []struct {
 }{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := flag.NewFlagSet("seed", flag.ExitOnError)
+	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API.
+Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
+
+JSON fields:
+  projects lists project keys.
+  issues lists issues sorted by key. Each has key, project, artifact_id, spec_name,
+  spec_bytes, quotes, anchored_comment_ids, plain_comment_ids and route.`)
 	var ef endpointFlags
 	ef.register(fs)
 	out := fs.String("out", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	comments := fs.Int("comments", 8, "comments per issue, every second one anchored")
 	workers := fs.Int("workers", 8, "concurrent writers")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -140,7 +144,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	jobs := make(chan job)
 	var mu sync.Mutex
 	var created atomic.Int64
-	start := time.Now()
+	start, lg := time.Now(), newLogger("seed")
 	g, gctx := errgroup.WithContext(ctx)
 	for w := range workers {
 		g.Go(func() error {
@@ -154,7 +158,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 				sf.Issues = append(sf.Issues, is)
 				mu.Unlock()
 				if n := created.Add(1); n%50 == 0 {
-					log.Printf("seeded %d issues in %s", n, time.Since(start).Round(time.Second))
+					lg.Printf("seeded %d issues in %s", n, time.Since(start).Round(time.Second))
 				}
 			}
 			return nil
@@ -176,7 +180,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	if err := g.Wait(); err != nil {
 		return sf, err
 	}
-	log.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
+	lg.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
 
 	// Second pass, in the order run maps sessions onto issues, so no step spends its warm-up on
 	// route PATCHes.
@@ -197,7 +201,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	if err := g.Wait(); err != nil {
 		return sf, err
 	}
-	log.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
+	lg.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
 	return sf, nil
 }
 

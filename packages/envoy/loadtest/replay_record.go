@@ -470,7 +470,7 @@ func endStateDigest(docs []replayEndDoc) string {
 // endStateBlockIndexes is, by block id, where each of a document's blocks stands in document
 // order: "<i>" for the i-th top-level block, "<i>.<r>" for its r-th table row and "<i>.<r>.<c>"
 // for that row's c-th cell. A block the live document has not stamped with an id is left out.
-func endStateBlockIndexes(served []servedBlock) map[string]string {
+func endStateBlockIndexes(served []servedArtifactBlock) map[string]string {
 	ix := make(map[string]string, len(served))
 	for i, b := range served {
 		top := strconv.Itoa(i)
@@ -538,7 +538,7 @@ func readEndStateBlocks(ctx context.Context, a *api, docs []replayEndDoc, local 
 		if !res.ok() {
 			return fmt.Errorf("artifact %s blocks: status %d %s: %v", d.ArtifactID, res.status, res.errorCode(), res.err)
 		}
-		var served []servedBlock
+		var served []servedArtifactBlock
 		if err := json.Unmarshal(res.body, &served); err != nil {
 			return fmt.Errorf("artifact %s blocks: %w", d.ArtifactID, err)
 		}

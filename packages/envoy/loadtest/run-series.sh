@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# run-series.sh: the load series, 0.25x to 10x, each step a fresh reset (README.md).
+# run-series.sh: run the load series, 0.25x to 10x, with a fresh reset for each step.
 #
+#   run-series.sh -h | --help
 #   run-series.sh [step flags]
 #
 # Runs six steps with run-step.sh, in order, into $LOADTEST_ROOT/runs/series-<UTC time>/step-<f>x/,
-# then one TABLES.md across them in the series directory:
+# then one TABLES.md across them in the series directory. These rates are set for a 2-vCPU
+# machine, the shape of a Legion issue pod:
 #
 #   step        events/s  sessions  requests/s  live sockets
 #   step-0.25x         1       100          15             1
@@ -15,11 +17,10 @@
 #   step-10x          40     1,000         600            20
 #
 # Events are 4/s and requests 60/s at 1x, live sockets max(1, round(2·f)); sessions come from
-# `loadgen series-sessions <f>`. Every other flag is passed to every step as given, unscaled, and
-# run-step.sh refuses one it does not know: --duration, --warmup, --grace, --event-mix,
-# --route-mix, --human, --rng-seed, --xact-interval, --schedule, --recovery-ref-p99, --editors,
-# --editor-rate and --editor-docs. With --schedule each step's factors multiply that step's events
-# and requests; its live sockets stay the series' max(1, round(2·f)).
+# `loadgen series-sessions <f>`. The series sets --events, --sessions, --requests, --live
+# and --out; you cannot pass them. It passes other flags to each step unchanged; see
+# `run-step.sh --help` for the generated-load flags. With --schedule each segment factor
+# multiplies that step's events and requests; its live sockets stay the series' max(1, round(2·f)).
 #
 # The series holds LOADTEST_ROOT for its whole run (common.sh); its own run-step.sh calls pass, and
 # keep the lock if the series is killed. It sets up (builds this checkout), starts and seeds the
@@ -27,26 +28,29 @@
 # and dirty flag to every step in LOADTEST_SERIES_BUILD; its steps skip setup, so every step of a
 # series runs one build, even when the checkout changes during the series. A failed step stops the
 # series: the series TABLES.md covers the steps that ran, the failed one included when it wrote
-# summary.json, and the script exits 1 naming the step. A set-aside step (README.md, "The
-# set-aside rule") does not stop it: it is neither a pass nor a failure, and the series TABLES.md
+# summary.json, and the script exits 1 naming the step. A step set aside for missed pacing
+# (see `run-step.sh --help`) does not stop it: it is neither a pass nor a failure, and the series TABLES.md
 # names it before its first table.
 #
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS (common.sh, CPU pinning) are checked before the
 # stack is prepared, and again by each step.
+# LOADTEST_ROOT defaults to ${TMPDIR:-/tmp}/dispatch-loadtest. See `stack.sh --help` for
+# LOADTEST_SRC, LOADTEST_DISPATCH_SRC, LOADTEST_DISPATCH_COMMIT, LOADTEST_GOMAXPROCS and the
+# other stack settings, and `run-step.sh --help` for the quiet-box gate settings.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-resolve_paths
 
 for arg in "$@"; do
   case $arg in
     --events | --sessions | --requests | --live | --out) die "$arg is set by the series for each step; it cannot be passed through" ;;
-    -h | --help) usage ;;
+    -h | --help) help_text ;;
   esac
 done
+resolve_paths
 
 check_cpu_pinning
 lock_root "$ROOT"

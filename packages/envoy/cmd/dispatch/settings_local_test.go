@@ -33,6 +33,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
 	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
+	"DISPATCH_TEST_ROUTE_DELAY":       TestTheRouteDelayHookDelaysOnlyItsRoute,
+	"DISPATCH_TEST_PLANT_ITEM":        TestThePlantHookAddsTheItemToOnlyItsRoute,
+	"DISPATCH_FINAL_METRICS_LOG":      TestTheFinalMetricsLogSettingTurnsOnTheFinalLines,
 	"DISPATCH_API_V1_END": func(t *testing.T) {
 		// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
 		// ignored; unset or empty, /api/v1 has no end.

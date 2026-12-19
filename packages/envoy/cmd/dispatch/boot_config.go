@@ -123,6 +123,12 @@ type bootConfig struct {
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
+	// TestRouteHooks are the load test's route hooks, DISPATCH_TEST_ROUTE_DELAY and
+	// DISPATCH_TEST_PLANT_ITEM, each only under the test hooks (testRouteHooks); zero sets none.
+	TestRouteHooks api.TestRouteHooks
+	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the four load-test
+	// series written to the log (writeFinalMetrics).
+	FinalMetricsLog bool
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.

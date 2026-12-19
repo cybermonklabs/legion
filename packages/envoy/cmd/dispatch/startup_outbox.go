@@ -45,6 +45,7 @@ func (startup *startupState) startOutbox() {
 			os.Exit(1)
 		}
 		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient
 		deps.Broker = broker
 		deps.Listen = database.Pool.Listener

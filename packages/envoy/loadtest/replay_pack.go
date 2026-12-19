@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"hash"
 	"io"
@@ -38,11 +37,30 @@ type packPart struct {
 }
 
 func runReplayPack(args []string) error {
-	fl := flag.NewFlagSet("replay-pack", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-pack", "-in <bundle dir> -out <part prefix> [flags]", `Packs a replay bundle as deterministic zstd tar parts. Writes numbered part files
+and prints the byte counts and SHA-256 checksums as JSON.
+
+To publish a rebuilt bundle and seed:
+  1. Save replay-pack's JSON to pack.json. On the started stack, run
+     stack.sh replay-seed-patch-check BUNDLE, then
+     stack.sh replay-seed --bundle BUNDLE --out SEED_OUT.
+  2. Upload each bundle part (PARTS/*.part*) and seed dump part
+     (SEED_OUT/*.dump.part*) to the replay's issue as a file artifact:
+     dispatch artifact --issue ISSUE --name PART_NAME --path PART_PATH --force
+     Use each part's filename as PART_NAME. --force writes a new version when
+     the issue already has an artifact of the same name.
+  3. Write the manifest. One run of stack.sh replay-manifest applies the
+     same --part-version to every bundle part and every seed part:
+     stack.sh replay-manifest --bundle-pack pack.json --bundle BUNDLE \
+       --seed-dir SEED_OUT --part-version N > MANIFEST
+     If the versions differ, use the bundle's version for N. Set the seed
+     parts' version to their upload version in the final manifest:
+     jq --argjson version SEED_VERSION '.seed.parts[].version = $version' MANIFEST > FINAL_MANIFEST
+     Without --seed-dir, skip the jq step. Commit the manifest with the uploaded part versions.`)
 	in := fl.String("in", "", "bundle directory")
 	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ...")
 	partSize := fl.String("part-size", "24MiB", "largest part, in bytes or with a KiB, MiB or GiB suffix")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *in == "" || *out == "" {
@@ -185,9 +203,9 @@ func (s *splitWriter) abort() {
 }
 
 func runReplayUnpack(args []string) error {
-	fl := flag.NewFlagSet("replay-unpack", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-unpack", "-out <dir> <part file>...", "Unpacks the numbered parts from loadgen replay-pack into -out. Pass the parts in order.")
 	out := fl.String("out", "", "directory to unpack into")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *out == "" || fl.NArg() == 0 {

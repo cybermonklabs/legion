@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -223,6 +224,24 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
+	// The load test's four series (README, "The load test's series"): every pool's waits for a
+	// connection, and every live delivery timed from its commit, which the broker stamps once each
+	// write commits and this process sends to every other on dispatch_event_commits, in one
+	// statement after each committing write. The stamp listener and the sender run on a context
+	// of their own, past the process context's end: a request answered during the drain still
+	// commits and is stamped, and a frame written then still finds its stamp, until the
+	// shutdown's final step is over.
+	database.Pool.ObserveAcquires(met)
+	liveDelivery := events.NewLiveDelivery(met, clock.Real())
+	broker.TimeDelivery(liveDelivery)
+	stamps, stopStamps := context.WithCancel(context.Background())
+	var stamping sync.WaitGroup
+	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
+	stamping.Go(func() { liveDelivery.SendCommits(stamps, sendCommitStamps(database.Pool)) })
+	stopCommitStamps := func() {
+		stopStamps()
+		stamping.Wait()
+	}
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
 	// counter sees before its recorder is set is in no series.
@@ -240,6 +259,8 @@ func (startup *startupState) configureRuntime() {
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
+	startup.liveDelivery = liveDelivery
+	startup.stopCommitStamps = stopCommitStamps
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's
@@ -384,6 +405,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.TestRouteHooks = boot.TestRouteHooks
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound

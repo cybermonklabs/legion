@@ -5,6 +5,7 @@
 # subcommands, the same flag parsing and refusals, the same run directory; only the deployment
 # changes, from a Kubernetes namespace to a set of virtual machines and a managed instance.
 #
+#   vm.sh -h | --help | help
 #   vm.sh up --config FILE [--run ID] [--loadgen PATH]
 #       Starts every container of the deployment by image digest, each on the machine the
 #       deployment file puts it on, with the CPU and memory limits of the specification below
@@ -22,7 +23,7 @@
 #       from the Compute API, every endpoint setting of every container, and that each
 #       production address the deployment file names is refused from every machine. Exit 1 on
 #       any difference.
-#   vm.sh seed --config FILE [--run ID] [--embed-timeout 8h] [--workers 8]
+#   vm.sh seed --config FILE [--run ID] [--loadgen PATH] [--embed-timeout 8h] [--workers 8]
 #       Both seeds a step draws on: loop-seed-plan, loop-seed-write (on the load machine),
 #       loop-seed-check and loop-seed-export, then the baseline population's own seed (`loadgen
 #       seed` on the load machine, into <remote_work>/seed.json), then seed-finish with the
@@ -33,23 +34,31 @@
 #       issues of the production seed, and both seed files on the load machine -- and records
 #       in <run>/seed.json that this run adopted it.
 #   vm.sh reset --config FILE [--run ID]
-#       The whole reset of decision D6, in order, its duration recorded.
-#   vm.sh step --config FILE [--run ID] NAME FACTOR [--duration 10m] [--warmup 30s]
+#       Stops Dispatch and the listeners, recreates the database from the template, restarts NATS
+#       with an empty JetStream store, then starts the listeners and Dispatch and waits for
+#       /healthz. The reset records its duration and clears the previous step's consumers.
+#   vm.sh step --config FILE [--run ID] [--loadgen PATH] NAME FACTOR [--duration 10m] [--warmup 30s]
 #       One step: the reset, the VM sampler, Postgres's own collectors, loadgen run at FACTOR,
 #       cgroup-merge, cloudsql-cpu and tables. Every profile of the window -- its CPU profile
 #       and the three state snapshots at its end -- is `loadgen run`'s own, taken from inside
 #       the run through the step's tunnel, and once the load has started this driver reads
 #       nothing of Dispatch's profiling port. A step that ends before its window is out -- a
 #       refusal, a failure, an operator's interrupt -- takes its remote work with it.
-#   vm.sh series --config FILE [--run ID] [--duration 10m] [--long 60m] [--long-warmup 5m]
+#   vm.sh series --config FILE [--run ID] [--loadgen PATH] [--duration 10m] [--long 60m]
+#                [--long-warmup 5m]
 #       The baseline, 1x and 2x steps at --long after a --long-warmup warm-up, then the grid 3,
 #       4, 6, 8, 12, 16 and 20 at --duration, stopping at the first failing step, then the
 #       refinement loadgen curves asks for, until refine.txt is empty.
-#   vm.sh collect --config FILE [--run ID]
+#   vm.sh collect --config FILE [--run ID] [--loadgen PATH]
 #       loadgen curves -series loop over the run's steps, in the order they ran, into <run>/curves.
 #   vm.sh down --config FILE [--run ID]
 #       Stops every container and the stub embedder. The machines and the instance are left
 #       alone: they are dispatch://INFRA-1051's to create and to remove.
+#
+# --loadgen overrides paths.loadgen in the deployment file for the command that receives it.
+# --workers sets the seed writer's worker count. --embed-timeout bounds the wait for the seed's
+# embeddings. --duration is the measured window; --warmup runs before it. For the series,
+# --long and --long-warmup set the window and warm-up for the baseline, 1x and 2x steps.
 #
 # The container specification (R3 and the plan's departure 7), which up starts and check reads
 # back. Every container is started by image digest, never by a tag:
@@ -79,16 +88,16 @@
 # A container .containers does not place, a machine no container runs on, and a .load_vm that is
 # not one of the machines are each refused by name before anything is started.
 #
-# Dispatch runs with host networking because its profiling port binds 127.0.0.1 only
-# (cmd/dispatch/pprof.go), so that port answers on its own machine's loopback and nowhere else.
+# The profiling tunnel: Dispatch runs with host networking because its profiling port binds
+# 127.0.0.1 only (cmd/dispatch/pprof.go). It answers on its own machine's loopback and nowhere else.
 # Once a step's load has started, one reader reaches it, `loadgen run` on the load machine, and
 # everything a step keeps of that port is what it reads through the tunnel: the CPU profile of
-# the window and the three state snapshots at that window's end (run.go step.profile), and the
-# 5 s sampler's goroutines, pool acquire waiters and heap while the step runs (sample.go:325,
-# :453 and :508). This driver reads nothing of that port from the load's start to its end,
-# which leaves the window one owner (README.md, "The profiling tunnel", says what a reader of
-# the driver's own cost). Its one read of the port is the tunnel's probe below, made before any
-# load is sent. So step opens a tunnel for the life of the load --
+# the window (cpu.pprof) and the three snapshots at its end (goroutines.txt, heap.pprof and
+# heap.txt; see `loadgen run -h`), plus the 5 s sampler's goroutines, pool acquire waiters and
+# heap. Go serves only one CPU profile at a time, and the driver's clock does not know the
+# loadgen window's boundaries, so the driver takes no profiles of its own. The step's profiles.txt
+# reports who wrote each file and what it covers, or why it is absent. The driver's only read
+# of the port is the tunnel's probe, before any load is sent. step opens the tunnel for the load:
 # `ssh -N -L <ports.pprof_tunnel>:127.0.0.1:<ports.pprof> <the machine Dispatch runs on>`, run
 # on the load machine -- and gives loadgen
 # `-pprof http://127.0.0.1:<ports.pprof_tunnel>`. The step proves that tunnel answers
@@ -123,9 +132,10 @@
 # federated Kubernetes principal with no POSIX profile of its own, so no key of this pod's
 # authenticates anywhere. Before it reaches a machine, each subcommand mints an access token for
 # the deployment's login_service_account (which holds roles/compute.osAdminLogin on the
-# machines) with this pod's own metadata token, imports the run's public key for that account
-# with an expiry of a day, reads that account's POSIX user name from its login profile, and runs
-# every ssh as `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
+# machines) with the driver's own Google token (google_token), imports the run's public key for
+# that account with an expiry of a day, reads that account's POSIX user name from its login
+# profile, and runs every ssh as
+# `ssh -F /dev/null -i <the run's private key> <that user>@<the machine's host>`.
 # A process of this script can outlive that day -- a series of hour-long steps, a seed whose
 # embedding gate waits eight hours -- so each step and each seed phase imports the same key
 # again at its start when under two hours of its life is left, reading what is left from the
@@ -149,8 +159,10 @@
 # token, the listener token, the Postgres URL with its password and the embedder's api-key. The
 # seed phases that run on this pod -- loop-seed-check, loop-seed-export and seed-finish -- read
 # theirs from the run's directory here (local_secret), and each is removed when the seed ends,
-# as the passfile is removed with the psql call that read it. `down` removes the load machine's,
-# so a deployment that is turned off leaves no token and no password on a disk that outlives it.
+# as the passfile is removed with the psql call that read it. `down` removes the run's directory
+# and credentials from the load machine. It does not remove the machines or their container
+# environment files (<remote_root>/env/<role>.env). Dispatch's file still holds DATABASE_URL
+# with its password, plus DISPATCH_AGENT_TOKEN, ENVOY_TOKEN and DISPATCH_AZURE_EMBED_KEY.
 #
 # Dispatch's identity is DISPATCH_IDENTITY=header:X-Dispatch-User with
 # DISPATCH_IDENTITY_HEADER_TRUSTED=1 and a shared agent token, as stack.sh's start_dispatch sets
@@ -179,12 +191,16 @@
 # load machine; the run's identity -i, its known_hosts under accept-new, the forward and the
 # machine Dispatch runs on are appended to it, so the file names no key of its own and none of
 # them is a value anybody writes into it), paths.loadgen
-# "$LOADTEST_ROOT/bin/loadgen", paths.remote_loadgen "<remote_root>/loadgen", paths.nats_store
+# "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/bin/loadgen",
+# paths.remote_loadgen "<remote_root>/loadgen", paths.nats_store
 # "<remote_root>/nats", paths.cert "<remote_root>/stub-embed.pem", paths.stateful_dir
 # "<remote_root's own last element>" (the directory under /mnt/stateful_partition that
 # remote_root is a bind mount of), paths.cgroup "/sys/fs/cgroup/system.slice/docker-%s.scope",
-# token_url, sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test
-# server), and the whole of load (below).
+# pprof_url (the sampler's profiling URL without a step tunnel, default
+# "http://<Dispatch machine host>:<ports.pprof>"), embed_tokens_per_minute (embedding token
+# quota per minute, default 1000000),
+# sqladmin, compute, iamcredentials and oslogin (the Google endpoints, for a test server), and the
+# whole of load (below).
 #
 # The load a step sends, from R5 and R7. A step drives two populations at once, because the
 # question this issue asks is whether production Dispatch carries the spec loop's load on top of
@@ -231,11 +247,11 @@
 # instance directly, as cloudsql-cpu does, with the database's URL in a file of mode 600 under the
 # run's directory here that is removed when the step ends (pg_step_secret): `loadgen pg-size`
 # reads the size after the reset of the deployment and before any load, and again once the load
-# has ended, into <step>/pg-size.json; `loadgen pg-statements` starts with that first read, resets
-# pg_stat_statements so the statements the step shows are the step's own writes and not the
-# reset's, samples the lock waits for the length of the step, and writes <step>/pg-statements.json
-# when the step stops it. Each one failing is a note and never a step failure, as cgroup-merge and
-# cloudsql-cpu are: what the step measured stands without them.
+# has ended, into <step>/pg-size.json; `loadgen pg-statements` reads every row of pg_stat_statements
+# at the window's start, samples the lock waits for the length of the step, reads every row again at
+# its end, and ranks each statement by its increase between the two reads -- never a reset -- writing
+# <step>/pg-statements.json when the step stops it. Each one failing is a note and never a step
+# failure, as cgroup-merge and cloudsql-cpu are: what the step measured stands without them.
 #
 # A step's stop takes its remote work with it. ssh carries no signal to the command it runs, so a
 # series stopped on this pod with a TERM left `loadgen run` loading the deployment from the load
@@ -248,9 +264,9 @@
 # returns, which for a step's load is an hour away. run_step traps INT and TERM as well as EXIT,
 # because a bash script with no trap for a signal dies of it and never runs its EXIT trap.
 #
-# The run directory is ${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>: state.json
-# (mode 600, the deployment file's values that the run was started with), the run's OS Login
-# keypair with oslogin.imported, the second that key was last imported at (oslogin_ready),
+# The run directory is ${LOADTEST_VM_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-vm}/<run id>:
+# state.json (mode 600; the input config path, deployment shape and the driver's HOSTNAME if set),
+# the run's OS Login keypair and oslogin.imported (when the key was last imported),
 # cgroup.jsonl, steps/, curves/ and logs/. up names the run in <root>/current, and every
 # later subcommand takes that run unless --run names another.
 #
@@ -263,7 +279,7 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip and loadgen. Every
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, gcloud and loadgen. Every
 # subcommand needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
@@ -320,9 +336,8 @@ PPROF_TUNNEL_COMMAND_DEFAULT="ssh -N -o BatchMode=yes -o ExitOnForwardFailure=ye
 # nothing under it is a device or needs a set-user-id bit.
 STATEFUL_PARTITION=/mnt/stateful_partition
 REMOTE_ROOT_MOUNT_OPTIONS=exec,nosuid,nodev
-# The Google endpoints and the metadata server's token, each overridable in the deployment file
-# so a test server can stand in for them (cloudsqlcpu.go does the same).
-TOKEN_URL_DEFAULT=http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+# The Google endpoints, each overridable in the deployment file so a test server can stand in for
+# them (cloudsqlcpu.go's -api does the same).
 SQLADMIN_DEFAULT=https://sqladmin.googleapis.com
 COMPUTE_DEFAULT=https://compute.googleapis.com
 IAMCREDENTIALS_DEFAULT=https://iamcredentials.googleapis.com
@@ -385,10 +400,9 @@ CERT_IN_CONTAINER=/etc/ssl/stub-embed.pem
 SECRET_VARS=" DISPATCH_AGENT_TOKEN ENVOY_TOKEN ENVOY_API_TOKEN DISPATCH_AZURE_EMBED_KEY DATABASE_URL "
 # Every profile of a step's window is `loadgen run`'s own, in the order it writes them (run.go
 # step.profile): the CPU profile of the window itself, then the three state snapshots it reads
-# at that window's end, heap?debug=1 last because with a heap of tens of GiB it is over 500 MB
-# (README.md, the step directory's table). This driver reads none of them: README.md, "The
-# profiling tunnel", says why. The names are here so that profiles.txt can say of each file
-# whether loadgen wrote it (profiles_keep).
+# at that window's end. See `loadgen run -h` for the files, and `vm.sh --help` under "The
+# profiling tunnel" for why this driver reads none of them. The names let profiles_keep say
+# whether loadgen wrote each file in profiles.txt.
 PPROF_CPU_FILE=cpu.pprof
 PPROF_FILES=("$PPROF_CPU_FILE" goroutines.txt heap.pprof heap.txt)
 
@@ -464,6 +478,9 @@ parse() {
   OPT=() POS=()
   while [ $# -gt 0 ]; do
     case $1 in
+      -h | --help)
+        help_text
+        ;;
       --*)
         flag=${1#--}
         if [[ $vflags == *" $flag "* ]]; then
@@ -475,7 +492,7 @@ parse() {
           OPT[$flag]=1
           shift
         else
-          die "$CMD takes no $1 (vm.sh with no arguments prints the usage)"
+          die "$CMD takes no $1 (see vm.sh --help)"
         fi
         ;;
       *)
@@ -912,13 +929,13 @@ docker_on() {
 
 # ---- Google's APIs ------------------------------------------------------------------------------
 
-# google_token: an access token for this pod's Google identity, from the metadata server.
+# google_token: an access token for the driver's own Google identity, as gcloud gives it: the
+# account gcloud is signed in as, or this pod's workload identity where none is.
 google_token() {
-  local url token
-  url=$(cfg .token_url "$TOKEN_URL_DEFAULT")
-  token=$(curl -fsS --max-time 30 -H 'Metadata-Flavor: Google' "$url" | jq -r '.access_token // empty') ||
-    die "reading an access token from $url failed"
-  [ -n "$token" ] || die "the metadata server at $url answered no access_token"
+  local token
+  token=$(gcloud auth print-access-token) ||
+    die "gcloud auth print-access-token gave no access token for the driver's Google identity"
+  [ -n "$token" ] || die "gcloud auth print-access-token answered no access token"
   printf '%s\n' "$token"
 }
 
@@ -1001,8 +1018,8 @@ oslogin_key_left() {
 # anywhere; these four steps are what does:
 #
 #   1. an access token of the deployment's login service account, which holds
-#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the pod's own
-#      metadata token;
+#      roles/compute.osAdminLogin on the machines, minted at iamcredentials with the driver's own
+#      Google token (google_token);
 #   2. the run's public key imported for that account at oslogin, with an expiry of
 #      OSLOGIN_KEY_SECONDS, so a key this run imports does not outlive it by more than a day,
 #      and the second it was imported at recorded beside the keypair (oslogin_key_left);
@@ -2425,7 +2442,7 @@ pg_step_secret_remove() {
 
 # pg_collect_start NAME DIR: the database's size before any load, and the collector that reads the
 # statements and the lock waits over the step. Both run after the reset of the deployment, so the
-# size the step starts from is the size the reset left and the statements are the step's own.
+# size the step starts from is the size the reset left and the window's statements are the step's own.
 #
 # The extension comes first. pg_stat_statements.track and .max are flags of the instance, but the
 # view itself lives in the database the extension was created in, and the reset makes the step's
@@ -2445,8 +2462,9 @@ pg_collect_start() {
 }
 
 # pg_watch_start NAME DIR: loadgen pg-statements for the length of the step, its pid in
-# PG_WATCH_PID. It resets pg_stat_statements at its start, reads pg_locks while the load runs and
-# writes DIR/pg-statements.json when it is stopped.
+# PG_WATCH_PID. It reads every row of pg_stat_statements at the window's start, reads pg_locks while
+# the load runs, reads every row again at its end, and writes the ranked increases to
+# DIR/pg-statements.json when it is stopped.
 #
 # The binary is started here rather than through loadgen_local for the reason sampler_start gives:
 # a shell function backgrounded with & runs in a subshell of its own, $! is that subshell's pid and
@@ -2969,6 +2987,7 @@ main() {
   CMD=${1:-}
   [ $# -eq 0 ] || shift
   case $CMD in
+    -h | --help | help) help_text ;;
     up) cmd_up "$@" ;;
     check) cmd_check "$@" ;;
     seed) cmd_seed "$@" ;;

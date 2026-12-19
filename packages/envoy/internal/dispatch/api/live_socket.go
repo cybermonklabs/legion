@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -153,6 +154,10 @@ type liveSocket struct {
 	// test holds the writer there to put a frame on each queue while it waits
 	// (server.liveWriterBeforePick).
 	beforePick func(socket *liveSocket, takesStream bool)
+	// delivery times each fresh event frame the socket writes (liveDeliveredFrame), from its
+	// event's commit (events.LiveDelivery): the server's broker's, nil where the broker was given
+	// none, which times nothing.
+	delivery *events.LiveDelivery
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -455,8 +460,14 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 }
 
 // writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
-// not encode closes it, and a failed write ends its reads.
+// not encode closes it, and a failed write ends its reads. A fresh frame of an event
+// (liveDeliveredFrame) that was written is observed as that event's delivery on the socket path
+// (events.DeliveredSocket), at the moment its write returned; one whose write failed is not.
 func (socket *liveSocket) writeFrame(frame any) bool {
+	var delivered int64
+	if fresh, ok := frame.(liveDeliveredFrame); ok {
+		frame, delivered = fresh.frame, fresh.event
+	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
@@ -473,6 +484,9 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 	if err := socket.conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.endReads(0)
 		return false
+	}
+	if delivered != 0 {
+		socket.delivery.Delivered(events.DeliveredSocket, delivered, socket.delivery.Now())
 	}
 	if measured && socket.relayLatency != nil {
 		socket.relayLatency.Observe(float64(relayMillis) / 1000)
@@ -510,6 +524,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.delivery = s.deps.Events.Delivery()
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
 		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound

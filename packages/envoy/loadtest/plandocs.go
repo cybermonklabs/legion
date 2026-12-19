@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +29,7 @@ type docVersions struct {
 // on the seed file, -sessions, -events, -warmup, -duration, -schedule, -event-mix and -rng-seed.
 // They include planned writes even if the run loses those writes to an error.
 func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
-	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
+	st := newStep(cfg, sf, newLogger("plan-docs", io.Discard), 0)
 	// Any start gives the same plan: every arrival is start plus a sum of drawn nanoseconds, and
 	// the window is start plus the warm-up, so the in-window arrivals are the same ones.
 	st.openWindow(time.Time{})
@@ -68,7 +67,7 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 // runPlanDocs prints the documents a step's in-window edits and uploads write the most versions
 // to, without a stack: the choice cluster.sh's browser typing needs before the step starts.
 func runPlanDocs(args []string) error {
-	fs := flag.NewFlagSet("plan-docs", flag.ExitOnError)
+	fs := newCommandFlagSet("plan-docs", "-events <rate> -sessions <n> [flags]", "Plans a step's in-window edits and uploads without connecting to a stack.\nPrints the busiest documents by version count, or JSON with -json.\nThe seed defaults to $LOADTEST_ROOT/seed.json.")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")
@@ -79,7 +78,9 @@ func runPlanDocs(args []string) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "the step's seed of the event schedule")
 	top := fs.Int("top", 20, "documents to print, the most written first")
 	asJSON := fs.Bool("json", false, "print a JSON array: each document's artifact id and its planned edits, uploads and versions")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

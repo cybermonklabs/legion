@@ -9,7 +9,6 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
@@ -18,7 +17,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -195,7 +193,7 @@ func planComments(is *replayIssue) commentPlan {
 
 // splitAtAnswer splits an ask's thread at its answer: the comments made before the answer, then
 // the rest. Without an answer every comment comes before it.
-func splitAtAnswer(thread []commentStep, answer *replayAskAnswer) (before, after []commentStep) {
+func splitAtAnswer(thread []commentStep, answer *servedAskAnswer) (before, after []commentStep) {
 	if answer == nil {
 		return thread, nil
 	}
@@ -211,7 +209,7 @@ func splitAtAnswer(thread []commentStep, answer *replayAskAnswer) (before, after
 
 // loggedQuote is the logged quote an anchor is recreated on, when it can hold it: it is not
 // orphaned and occurs exactly once in the document's text.
-func loggedQuote(text string, a *replayAnchor) (string, bool) {
+func loggedQuote(text string, a *servedAnchor) (string, bool) {
 	if a == nil || a.Orphaned || a.Quote == "" || strings.Count(text, a.Quote) != 1 {
 		return "", false
 	}
@@ -358,7 +356,7 @@ func approvalSummary(question string) string {
 }
 
 // reviewFor maps an approval ask's answer onto POST /api/v1/artifacts/{id}/reviews.
-func reviewFor(ans *replayAskAnswer) (map[string]any, error) {
+func reviewFor(ans *servedAskAnswer) (map[string]any, error) {
 	if ans == nil || len(ans.Selected) != 1 {
 		return nil, fmt.Errorf("an approval answer selects exactly one option")
 	}
@@ -380,23 +378,10 @@ func reviewFor(ans *replayAskAnswer) (map[string]any, error) {
 
 // --- issue fields --------------------------------------------------------------------------------
 
-// liveIssue is the part of GET /api/v1/issues/{key} the closing PATCH compares.
-type liveIssue struct {
-	Status    string   `json:"status"`
-	Priority  *int     `json:"priority"`
-	Labels    []string `json:"labels"`
-	Parent    *string  `json:"parent"`
-	BlockedBy []string `json:"blocked_by"`
-	Route     *string  `json:"route"`
-	Claim     *struct {
-		Actor replayActor `json:"actor"`
-		At    time.Time   `json:"at"`
-	} `json:"claim"`
-}
-
 // issuePatch is the closing PATCH body: each field of want that differs from the issue as it
-// stands, nil when none does. A placeholder wants only status done.
-func issuePatch(cur liveIssue, want *replayIssue) map[string]any {
+// stands (GET /api/v1/issues/{key}'s answer, which embeds model.Issue), nil when none does. A
+// placeholder wants only status done.
+func issuePatch(cur servedIssue, want *replayIssue) map[string]any {
 	body := map[string]any{}
 	if want == nil {
 		if cur.Status != "done" {
@@ -453,7 +438,7 @@ func sameSet(a, b []string) bool {
 
 // claimWanted says whether the issue still needs its logged claim: it had one at the instant and
 // the claim in force is not that actor's.
-func claimWanted(cur liveIssue, want *replayIssue) bool {
+func claimWanted(cur servedIssue, want *replayIssue) bool {
 	if want == nil || want.Claim == nil {
 		return false
 	}
@@ -523,11 +508,8 @@ func countWindowWrites(window []replayEvent) windowWrites {
 		case evArtifactVersion:
 			ww.Writes[*ev.IssueKey]++
 		case evCommentCreated:
-			var p struct {
-				Anchor  *replayAnchor `json:"anchor"`
-				ReplyTo *string       `json:"reply_to"`
-			}
-			if json.Unmarshal(ev.Payload, &p) != nil || (p.Anchor == nil && p.ReplyTo == nil) {
+			var p servedCommentEventPayload
+			if decodePayload(ev, &p) != nil || (p.Anchor == nil && p.ReplyTo == nil) {
 				continue
 			}
 			ww.Writes[*ev.IssueKey]++

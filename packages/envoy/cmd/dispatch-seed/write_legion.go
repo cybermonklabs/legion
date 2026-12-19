@@ -103,9 +103,9 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-// legionWaitingReasons are the waiting reasons the open rows take in turn: none, where the issue
-// works, and each of the four the board draws.
-var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
+// legionWaitingReasons are the waiting reasons the open rows take in turn: none (""), where the
+// issue works, and each of the four the board draws.
+var legionWaitingReasons = []string{"", legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 // legionPlan is the Legion history of the big project, settled before anything is written: which
 // issues Legion worked, the tree each stands in, which stored rows are open and which issues a
@@ -643,26 +643,34 @@ var (
 )
 
 // workflowAttribute is one field one write of a node states: its name, the value the node row
-// holds and the text its value tuple holds (workflowstore's attribute).
+// holds, as JSON, and the text its value tuple holds (workflowstore's attribute).
 type workflowAttribute struct {
 	name  string
-	value any
+	value json.RawMessage
 	text  string
 }
 
 // textAttribute, numberAttribute and momentAttribute state a text, a number and a moment as
 // workflowstore's writes state them: a moment in UTC as RFC 3339 with its fraction.
 func textAttribute(name, value string) workflowAttribute {
-	return workflowAttribute{name, value, value}
+	return workflowAttribute{name, jsonString(value), value}
 }
 
 func numberAttribute(name string, value int64) workflowAttribute {
-	return workflowAttribute{name, value, strconv.FormatInt(value, 10)}
+	text := strconv.FormatInt(value, 10)
+	return workflowAttribute{name, json.RawMessage(text), text}
 }
 
 func momentAttribute(name string, value time.Time) workflowAttribute {
 	formatted := value.UTC().Format(time.RFC3339Nano)
-	return workflowAttribute{name, formatted, formatted}
+	return workflowAttribute{name, jsonString(formatted), formatted}
+}
+
+// jsonString is value as a JSON string. json.Marshal refuses no string, since it replaces
+// invalid UTF-8, so the error is dropped.
+func jsonString(value string) json.RawMessage {
+	encoded, _ := json.Marshal(value)
+	return encoded
 }
 
 // workflowNode is one node of the workflow store as the writes that made and moved it leave it:
@@ -677,7 +685,7 @@ type workflowNode struct {
 // sets and the relations it states. The first write makes the node, so the row's attributes are
 // every write's and its made_at is the first write's.
 func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
-	attributes := map[string]any{}
+	attributes := map[string]json.RawMessage{}
 	var tuples [][]any
 	for _, write := range writes {
 		for _, attribute := range write.attributes {
@@ -891,11 +899,14 @@ func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts
 	if err != nil {
 		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
 	}
-	var closedAt, reason any
+	var closedAt *time.Time
+	var reason *string
 	if worked.open {
-		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
+		if waiting := legionWaitingReasons[w%len(legionWaitingReasons)]; waiting != "" {
+			reason = &waiting
+		}
 	} else {
-		closedAt = end
+		closedAt = &end
 	}
 	depth, children := int32(1), int32(0)
 	if tree.root == w {

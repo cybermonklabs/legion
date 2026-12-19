@@ -114,7 +114,7 @@ func TestOnlyAnAnswerThatIsNoOutageMovesAnAnchor(t *testing.T) {
 			}
 			blockID := "p1"
 			d := &issueDoc{a: &replayArtifact{ID: "d1", Kind: "doc"}, local: "local-d1", text: block + "\n"}
-			_, err := s.anchored(ctx, "comment", "PRJ-1", d, "c1", &replayAnchor{ArtifactID: "d1", Quote: loggedQuote, BlockID: &blockID},
+			_, err := s.anchored(ctx, "comment", "PRJ-1", d, "c1", &servedAnchor{ArtifactID: "d1", Quote: loggedQuote, BlockID: &blockID},
 				who{}, "/api/v1/issues/PRJ-1/comments", map[string]any{"body": "x"})
 			mu.Lock()
 			defer mu.Unlock()

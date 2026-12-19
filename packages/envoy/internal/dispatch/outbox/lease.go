@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -157,6 +158,11 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	// unsent is the holder's read of its oldest owed event, which OldestUnsentMetric serves:
+	// read on a ticker of its own beside serve's loop (oldestUnsent.readEvery), at once and then
+	// at most every oldestUnsentReadEvery, so a send waiting for its acknowledgement does not stop
+	// the read. A test may replace its clock, which that ticker runs on, before Run starts.
+	unsent *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -184,12 +190,23 @@ func New(deps Deps) *Outbox {
 		wake:        make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+		unsent:      newOldestUnsent(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.Metrics != nil {
+		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
+			"The age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			func() (int64, bool) {
+				if !o.Publishing() {
+					return 0, false
+				}
+				return o.unsent.value()
+			})
 	}
 	return o
 }
@@ -573,6 +590,21 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
+	// The oldest owed event is read on a goroutine of its own, at once and then at most every
+	// oldestUnsentReadEvery (oldestUnsent.readEvery), and not on this loop: a scan returns only
+	// once every batch it started has, so a send waiting for its acknowledgement would hold the
+	// read back for as long as it waits. The reader runs beside the batches' statements, not
+	// between them, so it reads on a hold mark of its own (poolguard.ForConcurrentWorker), and through
+	// Deps.UnsentReads rather than the outbox's pool. Deferred calls run last first: the reader is
+	// stopped and waited for before serve(false), so no read of this hold ends after it, nor after
+	// the next hold's serve(true).
+	o.unsent.serve(true)
+	defer o.unsent.serve(false)
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer endReads()
+	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {

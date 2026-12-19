@@ -28,14 +28,19 @@ type api struct {
 	client *http.Client
 }
 
+const (
+	apiDialTimeout    = 5 * time.Second
+	apiRequestTimeout = 30 * time.Second
+)
+
 func newAPI(base, token string, maxIdle int) *api {
 	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
 }
 
 // who is a request's identity: a person through the identity header when person is set, the
@@ -261,14 +266,20 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 // retry of a write whose answer was lost adds no second version. An empty key sends none, which
 // is what every unkeyed caller does.
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return a.callJSON(ctx, method, path, w, body, key, sendOptions{})
+}
+
+// callJSON marshals body (none when nil) and sends it under key and opts; the one JSON send that
+// callKeyed and callMix share.
+func (a *api) callJSON(ctx context.Context, method, path string, w who, body any, key string, opts sendOptions) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.send(ctx, method, path, w, "", nil, key, opts)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.send(ctx, method, path, w, "application/json", payload, key, opts)
 }
 
 // callRaw sends one request whose body is payload under contentType (a multipart upload, say);
@@ -279,6 +290,24 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 
 // callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
+}
+
+// sendOptions are what a request of the mix replay sends beside the rest: the validator of its
+// reader's last 2xx answer (If-None-Match, "" for none), and no credential at all for a caller the
+// request line names anonymous.
+type sendOptions struct {
+	ifNoneMatch string
+	anonymous   bool
+}
+
+// callMix sends one request of the mix replay with a JSON body (none when body is nil) under opts.
+func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
+	return a.callJSON(ctx, method, path, w, body, "", opts)
+}
+
+// send sends one request and reads the whole response.
+func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -313,10 +342,15 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case opts.anonymous:
+	case w.person != "":
 		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)

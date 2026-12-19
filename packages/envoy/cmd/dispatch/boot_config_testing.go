@@ -73,6 +73,16 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
 		return bootConfig{}, err
 	}
+	routeHooks, err := testRouteHooks(env, boot.TestHooksEnabled)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.TestRouteHooks = routeHooks
+	finalLog, err := finalMetricsLog(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.FinalMetricsLog = finalLog
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)

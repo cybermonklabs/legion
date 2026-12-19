@@ -160,6 +160,16 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
+	// The load test's copy writers, whose table is a loop variable over the copy's own tables and
+	// so can be a projected one (comments among them). They write a scratch database with no graph
+	// store, while its Dispatch runs no replica, outside any node-write transaction, so the
+	// projection rule, a projection row written only beside the store write of its node, is the
+	// server's and does not reach them, as the owner lock does not (itemwriters'
+	// copyScratchException).
+	{Function: Function{"loadtest/copy_multiply.go", "main.*copyTableMeta.replicaInsertSQL"}, Verb: "insert into", Table: "quoteIdent(meta.Name)"},
+	{Function: Function{"loadtest/copy_multiply.go", "main.shiftTableTimes"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_multiply.go", "main.*copyMultiplier.writeDeferred"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a

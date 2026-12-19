@@ -66,21 +66,22 @@
 # production's, and a projection from a thin corpus would pass whatever production does. So the
 # driver also reads production's own growth: the daily series of
 # `cloudsql.googleapis.com/database/disk/bytes_used` for the Cloud SQL instance Dispatch runs on,
-# from Cloud Monitoring through this pod's own Google identity (the metadata server's token, which
-# is never printed, written to a file in the repository, or logged). It prints the window, the
-# count of points it read and the slope in bytes a day, and it fails when the series holds no
-# point, when the filter matches nothing, and when a page carries a `nextPageToken` it did not
-# follow: an absent reading is a failure and never a pass, because a check an empty answer
-# satisfies proves nothing. It states the slope it used and what it left out, since an instance
-# filling for the first time is not organic growth.
+# from Cloud Monitoring through this pod's own Google identity (the access token
+# `gcloud auth print-access-token` prints for it, which is never printed, written to a file in the
+# repository, or logged). It prints the window, the count of points it read and the slope in bytes
+# a day, and it fails when the series holds no point, when the filter matches nothing, and when a
+# page carries a `nextPageToken` it did not follow: an absent reading is a failure and never a
+# pass, because a check an empty answer satisfies proves nothing. It states the slope it used and
+# what it left out, since an instance filling for the first time is not organic growth.
 #
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), DATABASE_URL (the database that
 # server serves, which `envoy-dispatch census` reads from its own environment: no bearer reaches
-# the command and no route serves it), `envoy-dispatch` on PATH, and optionally DEV_SIGNIN_LOGIN
-# (default alice), a person the server's dev sign-in route signs in, who writes the comment that
-# gives the census's person kind a row. A missing DATABASE_URL and a missing command are each
-# exit 2, as every unmet input of this driver is. The production reading
+# the command and no route serves it), `envoy-dispatch` on PATH, `gcloud` on PATH with this pod's
+# own Google identity as its active account (an issue pod's gcloud takes the metadata server's), and
+# optionally DEV_SIGNIN_LOGIN (default alice), a person the server's dev sign-in route signs in, who
+# writes the comment that gives the census's person kind a row. A missing DATABASE_URL and a missing
+# command are each exit 2, as every unmet input of this driver is. The production reading
 # takes two more required inputs: PRODUCTION_PROJECT, the Google Cloud project whose Cloud
 # Monitoring holds the series, and PRODUCTION_DATABASE_ID, the Cloud SQL instance the series is
 # read for, which the negative control points at an instance no project carries. This repository
@@ -108,8 +109,8 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db DISPATCH_URL=http://127.0.
          DISPATCH_TOKEN=e2e-token PROJECT=CORE PRODUCTION_PROJECT=<gcp-project> \
          PRODUCTION_DATABASE_ID=<gcp-project>:<instance> graph-sizing.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the built
-       `envoy-dispatch` must be on PATH, and DATABASE_URL must name the database that server
-       serves, on this machine. PRODUCTION_PROJECT is the Google Cloud project whose Cloud
+       `envoy-dispatch` and gcloud must be on PATH, and DATABASE_URL must name the database that
+       server serves, on this machine. PRODUCTION_PROJECT is the Google Cloud project whose Cloud
        Monitoring holds production's disk use, and PRODUCTION_DATABASE_ID the Cloud SQL instance
        it reads; PRODUCTION_WINDOW_DAYS, at least 14, is the window that reading covers, 21 unset.)
 USAGE
@@ -118,7 +119,7 @@ USAGE
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_env DISPATCH_URL PROJECT DATABASE_URL PRODUCTION_PROJECT PRODUCTION_DATABASE_ID
-require_commands awk curl envoy-dispatch jq psql
+require_commands awk curl envoy-dispatch gcloud jq psql
 read_bearer
 
 # The production reading's one optional input. A window shorter than a fortnight is no reading of
@@ -163,8 +164,6 @@ readonly production_database_id="$PRODUCTION_DATABASE_ID"
 # bound is here so a series that does not end is a failure naming the token it did not follow,
 # rather than a loop.
 readonly production_pages=20
-# Where this pod's own Google credential comes from: the metadata server, and no broker.
-readonly metadata_token_url="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 # The corpus the reconciliation is measured over: documents enough for one tick to carry the whole
 # batch, so the drain measured is one pass's and not a queue of passes a wait apart.
 readonly drain_documents=8
@@ -446,21 +445,20 @@ since() {
   awk -v from="$1" -v to="${2:-$(date +%s.%N)}" 'BEGIN { printf "%.2f", to - from }'
 }
 
-# google_identity SECTION: this pod's own Google credential, from the metadata server, which no
-# broker and no account key is part of. The credential reaches a file of this run alone, which
-# curl is given as it is given the agent bearer's; it never reaches the output, a file of this
-# repository, or a log, and the check below states its length and its first characters alone.
+# google_identity SECTION: this pod's own Google credential, the access token gcloud's active
+# account holds, which no broker and no account key is part of. The credential reaches a file of
+# this run alone, which curl is given as it is given the agent bearer's; it never reaches the
+# output, a file of this repository, or a log, and the check below states its length and its first
+# characters alone. gcloud's own message is not printed either: a refused refresh can repeat the
+# token service's answer.
 google_identity() {
-  local status
-  status="$(curl -sS -m 20 -H 'Metadata-Flavor: Google' -o "$work/metadata" -w '%{http_code}' \
-    "$metadata_token_url" 2>"$work/curl")" ||
-    fail "$1" "read this pod's own Google identity" "curl: $(<"$work/curl")"
-  [[ "$status" == 200 ]] ||
-    fail "$1" "read this pod's own Google identity" "the metadata server answered HTTP $status"
-  jq -er '.access_token | select(length > 0)' "$work/metadata" >"$work/google-token" ||
-    fail "$1" "read this pod's own Google identity" "the metadata server answer carries no access_token"
+  gcloud auth print-access-token --quiet >"$work/google-token" 2>/dev/null ||
+    fail "$1" "read this pod's own Google identity" \
+      "gcloud auth print-access-token failed; run it yourself to read gcloud's message"
+  grep -q '[^[:space:]]' "$work/google-token" ||
+    fail "$1" "read this pod's own Google identity" "gcloud auth print-access-token printed no access token"
   { printf 'Authorization: Bearer '; cat "$work/google-token"; } >"$work/google-auth"
-  pass "$1" "the metadata server gave this pod its own access token, $(($(wc -c <"$work/google-token") - 1)) characters beginning $(head -c 4 "$work/google-token")"
+  pass "$1" "gcloud gave this pod its own access token, $(($(wc -c <"$work/google-token") - 1)) characters beginning $(head -c 4 "$work/google-token")"
 }
 
 # read_production_series SECTION: every page of the daily series, as `<epoch> <timestamp> <bytes>`

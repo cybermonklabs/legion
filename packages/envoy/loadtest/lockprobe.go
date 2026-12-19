@@ -9,10 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// lockSample is one 20 ms look at Dispatch's database-wide commit-order advisory lock
-// (internal/dispatch/events/broker.go:18, taken at :85; key 0x4449535041544348 = classid
-// 1145656144, objid 1096041288): who holds it, what that backend is doing, and how many backends
-// wait for it. pid is 0 when nobody holds it.
+// lockSample is one look, every lockProbeInterval, at the database-wide commit-order advisory lock
+// that older Dispatch builds took (key 0x4449535041544348 = classid 1145656144, objid 1096041288):
+// who holds it, what that backend is doing, and how many backends wait for it. pid is 0 when nobody
+// holds it. This tree's Dispatch takes no such lock (internal/dispatch/events/broker.go), so on it
+// every sample finds no holder and no waiter.
 type lockSample struct {
 	at      time.Time
 	pid     int32

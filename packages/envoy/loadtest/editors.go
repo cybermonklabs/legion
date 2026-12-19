@@ -1,6 +1,6 @@
 package main
 
-// The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
+// The browser-editor workload (loadgen run -h): N Yjs peers on the document websocket of the
 // first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
 // measures the relay latency (one editor's send to another editor's receipt on the same document)
 // and the durable latency (send to the marker's row in doc_updates), and counts what the rooms
@@ -55,6 +55,16 @@ const (
 // editorReconnectDelay is the wait before an editor reconnects after its connection ended or
 // failed.
 const editorReconnectDelay = time.Second
+
+// hocuspocusFrame is one Hocuspocus frame for the named document: VarString(document name),
+// VarUint(tag), then the tag's payload.
+func hocuspocusFrame(document string, tag uint64, payload []byte) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(document)
+		e.WriteVarUint(tag)
+		e.WriteRaw(payload)
+	})
+}
 
 type editorConfig struct {
 	editors int
@@ -221,11 +231,7 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 
 // write sends one frame; ack, when not nil, is what the room's SyncStatus for it will answer.
 func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
-	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(c.doc.artifactID)
-		e.WriteVarUint(tag)
-		e.WriteRaw(payload)
-	})
+	frame := hocuspocusFrame(c.doc.artifactID, tag, payload)
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if ack != nil {
@@ -504,10 +510,10 @@ type editorWorkload struct {
 
 // startEditors starts the browser editors (nil in a step without editors): it connects
 // cfg.editors editors, editor i to the (i mod D)-th of the first D seeded specs in key order, as
-// person-<i>, and runs each one's schedule from the step's start to the window's end: updates at
-// cfg.rate a second, open-loop on stream 3+i of the step's RNG seed (openLoop). An update is
-// scheduled whether or not its editor is connected; one whose editor is not connected and synced
-// is counted as not sent. The durable probe reads its floors before the first editor connects.
+// person-<i>, and sends each one's schedule from the step's start to the window's end
+// (planEditor). An update is scheduled whether or not its editor is connected; one whose editor
+// is not connected and synced is counted as not sent. The durable probe reads its floors before
+// the first editor connects.
 func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	cfg := st.cfg.editors
 	if cfg.editors == 0 {
@@ -562,22 +568,21 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
-			// The schedule and the words come from one stream, which every scheduled update
-			// draws from whether or not it is sent, so two runs offer the same arrivals; where an
-			// update lands in the document comes from another. An editor types at its own rate
-			// from the step's start to the window's end: a -schedule's factors multiply the
-			// events and the requests, not the editors (README.md, "Load schedule and recovery").
-			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
+			// Where an update lands in the document comes from a stream of its own (range
+			// editorPositionStreams), which only a sent update draws from, so an update that is
+			// not sent moves neither the schedule nor the words.
+			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, instanceStream(editorPositionStreams, i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: cfg.rate}}
-			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
-				word := words[r.IntN(len(words))]
+			st.planEditor(i, func(next time.Time, in bool, word string) bool {
+				if !sleepUntil(ctx, next) {
+					return false
+				}
 				c := current.Load()
 				if c == nil || !c.synced.Load() {
 					if in {
 						w.stats.add(func(s *editorStats) { s.notSent["disconnected"]++ })
 					}
-					return
+					return true
 				}
 				updates++
 				text, marker := " "+word, ""
@@ -593,10 +598,26 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 				if in {
 					w.stats.recordSend(err, marker != "")
 				}
+				return true
 			})
 		})
 	}
 	return w
+}
+
+// planEditor walks editor i's schedule without a clock and calls fn with each update's arrival,
+// whether it is in the window, and its word: updates at the editors' rate a second, open-loop
+// from the step's start to the window's end on the editor's own stream of the step's RNG seed
+// (range editorUpdateStreams), which also draws each word. Every scheduled update draws its word
+// whether or not it is sent, so one -rng-seed gives one schedule and one sequence of words; fn
+// returns false to end the walk. An editor types at its own rate throughout: a -schedule's
+// factors multiply the events and the requests, not the editors (loadgen run -h, "Schedule and
+// recovery").
+func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
+	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}
+	openLoopPlan(st.cfg.rngSeed, instanceStream(editorUpdateStreams, i), typing, st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
+		return fn(at, in, words[r.IntN(len(words))])
+	})
 }
 
 type editorsSummary struct {
@@ -668,10 +689,13 @@ func (w *editorWorkload) wait() { w.all.Wait() }
 // durableProbeQuery finds a marker's row: $1 the document, $2 the version floor, $3 the marker.
 const durableProbeQuery = `select version from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
 
-// durableGiveUp is how long the probe looks for a marker before it counts it not found.
-const durableGiveUp = 60 * time.Second
+const (
+	durableProbeInterval = 10 * time.Millisecond
+	// durableGiveUp is how long the probe looks for a marker before it counts it not found.
+	durableGiveUp = 60 * time.Second
+)
 
-// durableProbe finds each marker's row in doc_updates, every 10 ms, over its own direct
+// durableProbe finds each marker's row in doc_updates, every durableProbeInterval, over its own direct
 // connection, on the documents that have a marker pending only. A marker's floor is the highest
 // version the probe has seen on its document before the marker was sent: a row that committed
 // before the send cannot hold it.
@@ -731,11 +755,11 @@ func (p *durableProbe) add(doc, marker string, sent time.Time, inWindow bool) {
 	p.mu.Unlock()
 }
 
-// loop looks for the pending markers every 10 ms, one pipelined batch of durableProbeQuery per
+// loop looks for the pending markers every durableProbeInterval, one pipelined batch of durableProbeQuery per
 // look, until ctx ends.
 func (p *durableProbe) loop(ctx context.Context) {
 	defer p.conn.Close(context.Background())
-	t := time.NewTicker(10 * time.Millisecond)
+	t := time.NewTicker(durableProbeInterval)
 	defer t.Stop()
 	for {
 		select {

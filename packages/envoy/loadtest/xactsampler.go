@@ -29,8 +29,8 @@ type xactSample struct {
 }
 
 // xactSamplerQuery reads pg_stat_activity once per sample, for database $1: the client backends in
-// a transaction, the sampler's own backend excluded. It reads no pg_locks, whose cost the 20 ms
-// ungranted-lock sampler had (ungrantedLockInterval).
+// a transaction, the sampler's own backend excluded. It does not read pg_locks.
+// The ungranted-lock sampler reads that view every ungrantedLockInterval.
 const xactSamplerQuery = `
 select pid, xact_start, backend_xid is not null, coalesce(state, ''), coalesce(left(query, 80), '')
 from pg_stat_activity

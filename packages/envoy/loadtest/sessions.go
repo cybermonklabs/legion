@@ -79,17 +79,15 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 }
 
 // envelopeEvent is the id and the type of the Dispatch event an envelope carries, as a session
-// reads them off a relay frame of its own consumer; ok is false when the bytes are no envelope,
-// or its payload is no event of Dispatch's (internal/contracts envelope.go).
+// reads them off a relay frame of its own consumer: the server's envelope (contracts.Envelope)
+// and the server's event in it (framedEvent, its payload passed over); ok is false when the bytes
+// are no envelope, or its payload is no event of Dispatch's (internal/contracts envelope.go).
 func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
 	var env contracts.Envelope
 	if json.Unmarshal(data, &env) != nil {
 		return 0, "", false
 	}
-	var ev struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"`
-	}
+	var ev framedEvent
 	if json.Unmarshal([]byte(env.Payload), &ev) != nil {
 		return 0, "", false
 	}

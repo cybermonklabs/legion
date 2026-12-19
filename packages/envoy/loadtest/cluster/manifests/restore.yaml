@@ -1,0 +1,71 @@
+# restore.yaml: the Job whose one pod restores a dump of production's dispatch database into the
+# copy's Postgres pod (cluster.sh restore). It runs as the restore identity's ServiceAccount, the one
+# account of the namespace that may read the dump's bucket, and mounts the dump's prefix alone
+# (only-dir) read-only through the GKE Cloud Storage FUSE CSI driver at /dump. The prefix's colons
+# (dumps/2026-12-19T03:00:00Z) are safe there: the driver takes an option holding "=" as a flag and
+# only one without "=" as a config-file key. The pod's role label is what the namespace's network
+# policy admits to Cloud Storage. Its container is the copy's Postgres image, which carries the
+# pg_restore and psql of production's major; cluster.sh copies the run's loadgen into its /work and
+# runs loadgen restore there, with the copy's DSN on the exec's standard input.
+# A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline; cluster.sh
+# deletes it once the restore ends, and down deletes it by the run label. cluster.sh fills every
+# placeholder from validated values.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: restore
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: __RESTORE_DEADLINE__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: restore
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        # The Cloud Storage FUSE CSI driver injects its sidecar into a pod that asks for it.
+        gke-gcsfuse/volumes: "true"
+    spec:
+      serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: restore
+          image: __PG_IMAGE__
+          command: [sleep, "__RESTORE_DEADLINE__"]
+          workingDir: /work
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+              ephemeral-storage: 2Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: dump
+              mountPath: /dump
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: dump
+          csi:
+            driver: gcsfuse.csi.storage.gke.io
+            readOnly: true
+            volumeAttributes:
+              bucketName: __DUMP_BUCKET__
+              mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"

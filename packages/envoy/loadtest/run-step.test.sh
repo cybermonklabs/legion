@@ -54,7 +54,8 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process is gone. The four local commands print help before touching
+# the root, even with invalid CPU lists.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -78,6 +79,20 @@ cleanup() {
   rm -rf "$temporary_dir"
 }
 trap cleanup EXIT
+
+# Help must precede resolve_paths (which creates the root), CPU checks and the not-run trap.
+for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step" \
+  "$here/polls-limits.sh" "$here/polls-check.sh" "$here/results-load.sh"; do
+  for flag in --help -h; do
+    LOADTEST_ROOT=$temporary_dir/help-root LOADTEST_SERVER_CPUS=invalid \
+      "$script" "$flag" >"$temporary_dir/help.out" 2>"$temporary_dir/help.err" ||
+      { cat "$temporary_dir/help.err" >&2; exit 1; }
+    [ -s "$temporary_dir/help.out" ] && [ ! -s "$temporary_dir/help.err" ] &&
+      [ ! -e "$temporary_dir/help-root" ] ||
+      { printf 'FAIL: %s %s did not print clean help before touching the root\n' "$script" "$flag" >&2; exit 1; }
+  done
+done
+printf 'PASS: stack, step, series, restart, polls and results-load help exits 0 on stdout without touching the root\n'
 
 mkdir -p "$fake_bin_dir"
 cat >"${fake_bin_dir}/go" <<'EOF'

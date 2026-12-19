@@ -9,6 +9,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -18,8 +19,8 @@ const liveSub = "events"
 
 // liveFrame is one event frame a dashboard live socket received. Dispatch sends each event of an
 // events subscription as {"type":"event","sub":...,"id":"<n>","event":<the event's JSON>}
-// (internal/dispatch/api/live_frames.go LiveEventFrame); every other frame type (events_start,
-// heartbeat, a delivery view's frames, ended, error) is not an event frame.
+// (dispatchwire/live's LiveEventFrame); every other frame type (events_start, heartbeat, a
+// delivery view's frames, ended, error) is not an event frame.
 type liveFrame struct {
 	at         int64 // Unix ns when the frame's message arrived
 	id         int64 // the event's id (the frame's decimal id)
@@ -30,6 +31,10 @@ type liveFrame struct {
 	// replay is set by a resuming socket (-live-resume) on a frame its subscription replayed: one
 	// whose id is at or below the event log's max(id) read just before the socket opened.
 	replay bool
+	// ownerOutOfOrder is set when the frame's event id is not above the previous frame's of the
+	// same owner (its issue, else its document, else its project) on the same connection: the
+	// order a reader of one owner's events is owed.
+	ownerOutOfOrder bool
 }
 
 // liveFrames builds the frames of one connection in order: each frame's marker and created_at come
@@ -39,6 +44,21 @@ type liveFrames struct {
 	nonce    int64
 	prevID   int64
 	havePrev bool
+	// lastByOwner is each owner's highest event id so far on the connection.
+	lastByOwner map[string]int64
+}
+
+// framedEvent is what a frame reader reads of one event of the feed as the server writes it: its
+// id, type, time and owner. Its payload and its ProseMirror trees are passed over rather than
+// decoded, since a frame reader reads every frame of a run. The decoder inventory holds its fields
+// to the server's event (TestTheReplayDecodesOnlyFieldsOfTheServersShapes).
+type framedEvent struct {
+	ID         int64     `json:"id"`
+	IssueKey   *string   `json:"issue_key"`
+	ArtifactID *string   `json:"artifact_id"`
+	Project    string    `json:"project"`
+	Type       string    `json:"type"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // frame is the frame of one event JSON that arrived at at, with id the connection's own id for it.
@@ -47,21 +67,40 @@ type liveFrames struct {
 func (fs *liveFrames) frame(at, id int64, event []byte, idFromEvent bool) liveFrame {
 	f := liveFrame{at: at, id: id}
 	f.marker, _ = findMarker(event, fs.nonce)
-	var ev struct {
-		ID        *int64    `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-	}
+	var ev framedEvent
 	if json.Unmarshal(event, &ev) == nil {
-		if idFromEvent && ev.ID != nil {
-			f.id = *ev.ID
+		if idFromEvent && ev.ID != 0 {
+			f.id = ev.ID
 		}
 		if !ev.CreatedAt.IsZero() {
 			f.created = ev.CreatedAt.UnixNano()
+		}
+		if owner := eventOwner(ev); owner != "" {
+			if fs.lastByOwner == nil {
+				fs.lastByOwner = map[string]int64{}
+			}
+			last, seen := fs.lastByOwner[owner]
+			f.ownerOutOfOrder = seen && f.id <= last
+			fs.lastByOwner[owner] = max(last, f.id)
 		}
 	}
 	f.outOfOrder = fs.havePrev && f.id <= fs.prevID
 	fs.prevID, fs.havePrev = f.id, true
 	return f
+}
+
+// eventOwner is the owner whose order an event keeps: its issue, else its document, else its
+// project; "" for none.
+func eventOwner(ev framedEvent) string {
+	switch {
+	case ev.IssueKey != nil && *ev.IssueKey != "":
+		return "issue:" + *ev.IssueKey
+	case ev.ArtifactID != nil && *ev.ArtifactID != "":
+		return "artifact:" + *ev.ArtifactID
+	case ev.Project != "":
+		return "project:" + ev.Project
+	}
+	return ""
 }
 
 // parseLiveID is a live frame's decimal id, 0 when it names none.
@@ -80,20 +119,10 @@ func liveSubscribe(since int64) map[string]any {
 	return frame
 }
 
-// liveMessage is the part of any frame Dispatch sends that the reader reads.
-type liveMessage struct {
-	Type           string          `json:"type"`
-	Sub            string          `json:"sub"`
-	ID             string          `json:"id"`
-	Event          json.RawMessage `json:"event"`
-	ReplayComplete bool            `json:"replay_complete"`
-	Reason         string          `json:"reason"`
-	Code           string          `json:"code"`
-	Message        string          `json:"message"`
-}
-
 // readLive subscribes conn to the events view, resuming after the event since (0: from the feed's
-// head), and reads it until the socket ends. onStart gets the arrival of each events_start frame
+// head), and reads it until the socket ends. Every frame is read as the server's event frame
+// (api.LiveEventFrame), whose type and sub every frame carries, and a frame of another type as its
+// own server type. onStart gets the arrival of each events_start frame
 // and its replay_complete, the subscription's word that it replayed every event after the resume
 // it was sent; onFrame gets each event frame with at set from now(), its message's bytes and the
 // marker of the run with this nonce. The order check starts over with each call, one socket. A
@@ -118,17 +147,23 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 		}
 		at := now().UnixNano()
 		n += int64(len(data))
-		var m liveMessage
+		var m dispatchlive.LiveEventFrame
 		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub {
 			continue
 		}
 		switch m.Type {
 		case "events_start":
+			var start dispatchlive.LiveEventsStart
+			if json.Unmarshal(data, &start) != nil {
+				continue
+			}
 			started = true
-			onStart(at, m.ReplayComplete)
+			onStart(at, start.ReplayComplete)
 		case "ended":
+			var ended dispatchlive.LiveEnded
+			_ = json.Unmarshal(data, &ended)
 			if !started {
-				return n, fmt.Errorf("the events subscription ended before it started (%s)", m.Reason)
+				return n, fmt.Errorf("the events subscription ended before it started (%s)", ended.Reason)
 			}
 			started = false
 			next := int64(0)
@@ -139,7 +174,9 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 				return n, err
 			}
 		case "error":
-			return n, fmt.Errorf("the events subscription was refused: %s: %s", m.Code, m.Message)
+			var refusal dispatchlive.LiveError
+			_ = json.Unmarshal(data, &refusal)
+			return n, fmt.Errorf("the events subscription was refused: %s: %s", refusal.Code, refusal.Message)
 		case "event":
 			f := fr.frame(at, parseLiveID(m.ID), m.Event, false)
 			f.bytes = int64(len(data))

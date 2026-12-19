@@ -376,6 +376,15 @@ exports_files(
     ],
 )
 
+# The deploy lock's statement, which //packages/envoy/loadtest's
+# TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage reads by relative path, named in that
+# test's data.
+# keep
+exports_files(
+    ["deploys.go"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
 # The file the Bun tests of //packages/contracts read by relative path
 # (src/github-addresses.test.ts holds the TypeScript table to it), named in their data.
 # keep

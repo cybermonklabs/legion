@@ -22,6 +22,7 @@ func runDispatch(startup *startupState) {
 	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
+	defer startup.stopCommitStamps()
 	// Deferred before the later cleanup defers so the close runs after them, on every return
 	// including a boot return before the server starts. Dispatch's GitHub loops are not waited
 	// for, so an attempt one of its installation-token clients makes after the close is refused

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -115,7 +114,7 @@ func serverLatencyOver(t *testing.T, log string, args ...string) latencyResult {
 	t.Helper()
 	path := writeTemp(t, "dispatch.log", log)
 	var out strings.Builder
-	err := serverLatency(append([]string{"--log", path}, args...), &out, io.Discard)
+	err := serverLatency(append([]string{"--log", path}, args...), &out)
 	return latencyResult{out: out.String(), rows: reportRows(out.String()), err: err}
 }
 

@@ -245,8 +245,13 @@ type liveSockets struct {
 	// frame receives every frame of every socket, replayed ones marked.
 	frame func(liveFrame)
 	bytes atomic.Int64
-	mu    sync.Mutex
-	recs  []reconnectRec
+	// open is how many of these sockets are open now, and reconnected how many reopened after an
+	// earlier socket of the same viewer ended: the mix record reads them beside the doc sockets'
+	// (mixSocketCounts).
+	open        atomic.Int64
+	reconnected atomic.Int64
+	mu          sync.Mutex
+	recs        []reconnectRec
 	// clock is what a socket's wait before its next attempt runs on (nextDelay). Nil, unless a
 	// test sets it, is clock.Real(); a test hands a clocktest.Fake and moves it past each wait once
 	// the socket has armed it. A reconnect's times (reconnectRec) stay on the wall clock: they time
@@ -267,7 +272,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
-	jitter := rand.New(rand.NewPCG(s.seed, uint64(i)))
+	jitter := s.jitter(i)
 	clk := s.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -313,6 +318,10 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 					return
 				}
 				started = true
+				s.open.Add(1)
+				if opened {
+					s.reconnected.Add(1)
+				}
 				if !reconnect {
 					return
 				}
@@ -338,6 +347,9 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		_ = conn.Close()
 		s.bytes.Add(n)
 		sockEnd = time.Now()
+		if started {
+			s.open.Add(-1)
+		}
 		if !started {
 			failed++
 			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
@@ -359,6 +371,12 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		opened = true
 		sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
+}
+
+// jitter is socket i's reconnect jitter, drawn on the socket's own stream of the step's RNG seed
+// (range socketJitterStreams), which no schedule of the step draws.
+func (s *liveSockets) jitter(i int) *rand.Rand {
+	return rand.New(rand.NewPCG(s.seed, instanceStream(socketJitterStreams, i)))
 }
 
 // nextDelay is the wait before a socket's next attempt: retry without resume, the dashboard's

@@ -6,9 +6,9 @@ package main
 //
 // Dispatch's own client is the contract (internal/dispatch/embed/azure.go): the stub serves the
 // route and api-version that client posts to (azureEmbeddingsRoute, azureAPIVersion), answers one
-// vector per input text of embed.Dimension floats, and refuses what Azure refuses - a batch past
-// 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other than
-// 1536, and a request whose api-key header is not the key the stub was given. Each vector is
+// vector per input text of embed.Dimension (1536) floats, and refuses what Azure refuses - a batch
+// past 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other
+// than 1536, and a request whose api-key header is not the key the stub was given. Each vector is
 // derived from its text alone (stubEmbedVectorOf), so the same text has the same vector in every
 // process and on every machine: a seed embedded twice ranks the same both times.
 //
@@ -37,7 +37,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -53,12 +52,12 @@ import (
 )
 
 // What Dispatch's Azure client sends and accepts, held here because the client holds them
-// unexported: the route and api-version it posts to
+// unexported and the load test does not import the server: the route and api-version it posts to
 // (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
-// header it sets for the key form of credential (azure.go:211), the batch limits it is built
-// with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every
-// vector has (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of
-// embeddings.embedding and its HNSW index).
+// header it sets for the key form of credential (azure.go:211), the batch limits it is built with
+// (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every vector has
+// (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of embeddings.embedding and its
+// HNSW index), which TestStubEmbedAnswersDispatchsOwnAzureClient holds the stub's to.
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"
@@ -81,13 +80,13 @@ const stubEmbedCertLife = 30 * 24 * time.Hour
 // names a Dispatch on the same box dials.
 var stubEmbedDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
 
-// stubEmbedRequest is the body Dispatch's client sends (azure.go:azureEmbedRequest).
+// stubEmbedRequest is what the stub reads of the body Dispatch's client sends: Azure's
+// embeddings request, which the decoder inventory holds to the client's own type
+// (embed.AzureEmbedRequest).
 type stubEmbedRequest struct {
-	Model          string   `json:"model"`
-	Input          []string `json:"input"`
-	InputType      string   `json:"input_type"`
-	Dimensions     int      `json:"dimensions"`
-	EncodingFormat string   `json:"encoding_format"`
+	Input      []string `json:"input"`
+	InputType  string   `json:"input_type"`
+	Dimensions int      `json:"dimensions"`
 }
 
 // stubEmbedVector is one answered vector: the index of the text it embeds, which the client
@@ -378,7 +377,7 @@ func (h *stubEmbedHosts) Set(value string) error {
 // caller sets lg. It is a function of its own so a test reads the options a command line resolves
 // to without serving on them.
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
-	fs := flag.NewFlagSet("stub-embed", flag.ExitOnError)
+	fs := newCommandFlagSet("stub-embed", "", "")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
 	var key string
 	var keyGiven removedFlag
@@ -389,12 +388,12 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0]")
-		fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
-		fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
+		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return stubEmbedOptions{}, err
 	}
 	// The key is a credential, so it is read from its file before anything else is judged
@@ -425,7 +424,7 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg = log.New(os.Stderr, "loadgen stub-embed: ", log.LstdFlags)
+	opts.lg = newLogger("stub-embed")
 	stub, err := newStubEmbed(opts)
 	if err != nil {
 		return err
