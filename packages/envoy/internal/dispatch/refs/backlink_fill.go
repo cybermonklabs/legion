@@ -312,6 +312,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer tx.Rollback(context.Background())
+	issue, ok := cursor.take()
 	var slot int
 	switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -319,7 +320,6 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	case err != nil:
 		return 0, fmt.Errorf("take a fill slot of backlink count definition %s: %w", w.Definition, err)
 	}
-	issue, ok := cursor.take()
 	if !ok || backlinkIssueHeld(issue) {
 		return backlinkFillSkipped, nil
 	}
