@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createIssue, createProject } from "./api";
+import { createIssue, createProject, sessionCookie } from "./api";
 import {
   admittedSocket,
   attachFrames,
@@ -21,6 +21,7 @@ import {
   lastSocket,
   paragraphText,
   parksOn,
+  pinContext,
   QUIET_MS,
   refusalCloses,
   refusalLogLines,
@@ -40,6 +41,7 @@ import {
   typeAtEnd,
   updateHolds,
 } from "./editor";
+import type { DispatchProcess } from "./harness-processes";
 import {
   keptEditsPanel,
   openKeptEditsFromInbox,
@@ -49,7 +51,9 @@ import {
 } from "./kept-edits";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { resetDatabase } from "./reset";
+import { throwIfRowStopped, untilRowStops, withRowSignal } from "./row-signal";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
+import { signIn } from "./users";
 
 /**
  * The document page's pending rows under the page-update check. Each row opens one document as
@@ -75,10 +79,6 @@ type Stage = "admitted" | "reloaded" | "admitted again" | "reloaded again" | "di
 /** What a row's flow waits on at a stage: the end of that stage's window (`SharedQuiet`). */
 type Quiet = (stage: Stage) => Promise<void>;
 
-/** What a row's flow opens its browser context with: one pinned to Dispatch A, which the shared
- *  group's hook closes once it has kept what the row needs of it (`runRow`). */
-type Open = () => Promise<BrowserContext>;
-
 /** What a flow attaches through. The shared group's hook keeps each row's attachments until that
  *  row's own test attaches them (`runRow`, `replay`). */
 type Attach = Pick<TestInfo, "attach">;
@@ -94,9 +94,11 @@ type Latch = { readonly promise: Promise<void>; readonly resolve: () => void };
  * least `QUIET_MS` after its own re-admission or reload, and its sends are counted to the window's
  * end (`sentInWindow`). A flow alone at a stage has a window of its own: the refused row's page
  * alone goes on to a second refusal and a Discard, each after the window before it. Every flow
- * reaches its stages in `Stage`'s order.
+ * reaches its stages in `Stage`'s order. The windows are the group's: a row's stop ends only that
+ * row's waits for them (`runRow`), and `close` ends their timers once every row has ended.
  */
 class SharedQuiet {
+  readonly #timers = new AbortController();
   readonly #stages = new Map<
     Stage,
     { expected: Set<string>; begun: boolean; starts: Latch; ends: Latch }
@@ -137,6 +139,11 @@ class SharedQuiet {
     }
   }
 
+  /** Every row has ended: no window's timer outlives the hook. */
+  close(): void {
+    this.#timers.abort();
+  }
+
   #start(stage: Stage): void {
     const window = this.#stages.get(stage);
     if (window === undefined || window.begun || window.expected.size > 0) return;
@@ -144,7 +151,10 @@ class SharedQuiet {
     window.starts.resolve();
     // The stage's window, QUIET_MS of real time in which no page of the stage may send any row
     // it set aside: a span of the real clock is what the check counts a page's sends over.
-    void sleep(QUIET_MS).then(() => window.ends.resolve());
+    void sleep(QUIET_MS, undefined, { signal: this.#timers.signal }).then(
+      () => window.ends.resolve(),
+      () => undefined
+    );
   }
 }
 
@@ -152,7 +162,8 @@ class SharedQuiet {
  * A row's own time in the shared group, the bound its test gave its flows when it ran them alone.
  * It runs while one of the row's flows works or watches a window, and stands still while each of
  * the row's flows still running waits for another row's flow to reach a stage, so no row spends
- * its time on another's work. `expired` answers once the row has spent it all.
+ * its time on another's work. `expired` answers once the row has spent it all, unless the row has
+ * stopped first.
  *
  * At every moment one row's time runs: of the flows waiting at a stage, those at the earliest one
  * wait for a flow that is still working, or are in its window. The rows' bounds together are then
@@ -166,6 +177,7 @@ class RowClock {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running = 0;
   #waiting = 0;
+  #stopped = false;
 
   constructor(bound: number) {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -186,7 +198,14 @@ class RowClock {
     this.#tick();
   }
 
+  /** The row has stopped: its time runs no longer. */
+  stop(): void {
+    this.#stopped = true;
+    clearTimeout(this.#timer);
+  }
+
   #tick(): void {
+    if (this.#stopped) return;
     const runs = this.#waiting < this.#running;
     if (runs && this.#since === undefined) {
       this.#since = performance.now();
@@ -210,6 +229,19 @@ function sentInWindow(
   const all = transport.clientSendCounts(range, after);
   const later = transport.clientSendCounts(range, through);
   return { step2: all.step2 - later.step2, update: all.update - later.update };
+}
+
+/** `expect.poll` for a row's flow. Its body throws the row's stop reason once the row has stopped,
+ *  before it reads and after, so a body that turns a failed read into "not yet" retries no read
+ *  past the stop: Playwright ends a poll at once when its body throws (`invokePollMatcher` awaits
+ *  the body outside its try). */
+function rowPoll<T>(body: () => T | Promise<T>, options: { message?: string; timeout?: number }) {
+  return expect.poll(async () => {
+    throwIfRowStopped();
+    const value = await body();
+    throwIfRowStopped();
+    return value;
+  }, options);
 }
 
 const SEED = fixture("editor-frames-requirement").markdown;
@@ -508,15 +540,13 @@ async function refusalLogLine(
   count = 1
 ): Promise<string> {
   let lines: string[] = [];
-  await expect
-    .poll(
-      () => {
-        lines = refusalLogLines("a", room);
-        return lines.length;
-      },
-      { message: `Dispatch A logged refusal ${count} in ${room}`, timeout: 15_000 }
-    )
-    .toBe(count);
+  await rowPoll(
+    () => {
+      lines = refusalLogLines("a", room);
+      return lines.length;
+    },
+    { message: `Dispatch A logged refusal ${count} in ${room}`, timeout: 15_000 }
+  ).toBe(count);
   const line = lines.at(-1) ?? "";
   expect(line, "the line names the connection").toMatch(/ connection=\d+(?:\s|$)/u);
   expect(line, "the line names the refused Yjs client").toMatch(
@@ -557,8 +587,13 @@ async function storedSetAside(
 /** Opens the kept-edits panel of document `artifactId` from the Inbox's line in a new tab of
  *  `page`'s context, so the Inbox lists the document, and checks that an entry of it shows the
  *  text each row of `setAside` inserts; answers the tab and the panel. */
-async function listedSetAside(page: Page, artifactId: string, setAside: readonly Row[]) {
-  const tab = await page.context().newPage();
+async function listedSetAside(
+  life: RowLife,
+  page: Page,
+  artifactId: string,
+  setAside: readonly Row[]
+) {
+  const tab = await life.own(() => page.context().newPage(), { late: (late) => late.close() });
   const panel = await openKeptEditsFromInbox(tab, artifactId);
   for (const row of setAside) {
     if (row.words === undefined) continue;
@@ -587,23 +622,21 @@ async function holdsWhatTheServerKept(
 ): Promise<void> {
   // The editor the refusal replaced held the set-aside rows: only the editor of the admission
   // after it can pass this.
-  await expect
-    .poll(
-      async () => {
-        const memory = await editorMemory(page).catch(() => undefined);
-        if (memory === undefined) return "no editor is mounted";
-        const held = setAside.filter((row) => memoryHolds(memory, row.range));
-        const missing = kept.filter((row) => !memoryHolds(memory, row.range));
-        return held.length === 0 && missing.length === 0
-          ? "as the server kept it"
-          : { held, missing };
-      },
-      {
-        message: "the page's memory holds what the server kept and nothing set aside",
-        timeout: 30_000,
-      }
-    )
-    .toBe("as the server kept it");
+  await rowPoll(
+    async () => {
+      const memory = await editorMemory(page).catch(() => undefined);
+      if (memory === undefined) return "no editor is mounted";
+      const held = setAside.filter((row) => memoryHolds(memory, row.range));
+      const missing = kept.filter((row) => !memoryHolds(memory, row.range));
+      return held.length === 0 && missing.length === 0
+        ? "as the server kept it"
+        : { held, missing };
+    },
+    {
+      message: "the page's memory holds what the server kept and nothing set aside",
+      timeout: 30_000,
+    }
+  ).toBe("as the server kept it");
   for (const row of setAside) {
     if (row.words === undefined || row.drawn !== true) continue;
     await expect(
@@ -613,25 +646,21 @@ async function holdsWhatTheServerKept(
   }
   for (const row of kept) {
     if (row.words === undefined) continue;
-    await expect
-      .poll(() => storedMarkdown(artifactId), {
-        message: `the server stores ${JSON.stringify(row.words)}`,
-        timeout: 30_000,
-      })
-      .toContain(row.words);
+    await rowPoll(() => storedMarkdown(artifactId), {
+      message: `the server stores ${JSON.stringify(row.words)}`,
+      timeout: 30_000,
+    }).toContain(row.words);
   }
   await storedSetAside(page, artifactId, setAside);
-  await expect
-    .poll(
-      async () => {
-        const { live } = await yjsStateOn("a", artifactId);
-        return live === null
-          ? "no room"
-          : JSON.stringify(await editorParagraphs(page)) === JSON.stringify(paragraphTexts(live));
-      },
-      { message: "the page shows what Dispatch A's room holds", timeout: 30_000 }
-    )
-    .toBe(true);
+  await rowPoll(
+    async () => {
+      const { live } = await yjsStateOn("a", artifactId);
+      return live === null
+        ? "no room"
+        : JSON.stringify(await editorParagraphs(page)) === JSON.stringify(paragraphTexts(live));
+    },
+    { message: "the page shows what Dispatch A's room holds", timeout: 30_000 }
+  ).toBe(true);
   // The page has settled on what the server kept; what it must not do now is send any of
   // the set-aside rows, which only a watch of this length shows.
   await quiet();
@@ -655,12 +684,7 @@ async function holdsWhatTheServerKept(
  * five together. The update mode goes on to a second refusal and a Discard
  * (`secondRefusalAndDiscard`).
  */
-async function refusedRow(
-  open: Open,
-  testInfo: Attach,
-  mode: "update" | "step2",
-  quiet: Quiet
-): Promise<void> {
+async function refusedRow(life: RowLife, mode: "update" | "step2", quiet: Quiet): Promise<void> {
   const document = await seededDocument(`A refused pending row in ${mode} frames`);
   const x = earlierClient();
   const y = x + 1;
@@ -702,8 +726,10 @@ async function refusedRow(
     true
   );
 
-  const context = await open();
-  const { page, transport } = await routedPage(context);
+  const context = await life.context("a");
+  const { page, transport } = await life.own(() => routedPage(context), {
+    late: (late) => late.page.close(),
+  });
   const refused = () => refusalCloses(transport).length > 0;
   if (mode === "update") {
     transport.holdClientFrames((frame) => !refused() && carriesClocks(frame, rows.d.range));
@@ -720,12 +746,10 @@ async function refusedRow(
 
   let refusedSocket: number;
   if (mode === "update") {
-    await expect
-      .poll(() => refusalCloses(transport).length, {
-        message: "Dispatch A refused",
-        timeout: 30_000,
-      })
-      .toBe(1);
+    await rowPoll(() => refusalCloses(transport).length, {
+      message: "Dispatch A refused",
+      timeout: 30_000,
+    }).toBe(1);
     refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
     // Each row went in an Update frame of its own, as the bytes it was stored as, once: D's
     // was held.
@@ -750,12 +774,10 @@ async function refusedRow(
     expect(answerOf(rows.a), "the server applied A").toBe(1);
     expect(answerOf(rows.invalid), "the server answered the invalid update 0").toBe(0);
   } else {
-    await expect
-      .poll(() => transport.heldClientFrames().length, {
-        message: "the restore sent each of the five rows, held",
-        timeout: 30_000,
-      })
-      .toBe(5);
+    await rowPoll(() => transport.heldClientFrames().length, {
+      message: "the restore sent each of the five rows, held",
+      timeout: 30_000,
+    }).toBe(5);
     for (const row of all) {
       expect(
         transport
@@ -771,12 +793,10 @@ async function refusedRow(
     // severed socket.
     await transport.releaseClientFrames();
     await transport.release();
-    await expect
-      .poll(() => refusalCloses(transport).length, {
-        message: "Dispatch A refused",
-        timeout: 30_000,
-      })
-      .toBe(1);
+    await rowPoll(() => refusalCloses(transport).length, {
+      message: "Dispatch A refused",
+      timeout: 30_000,
+    }).toBe(1);
     refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
     const step2 = transport
       .clientFrames()
@@ -810,7 +830,7 @@ async function refusedRow(
   const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
   await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(3));
   await expect(page.getByTestId("kept-edits-link")).toBeVisible();
-  await testInfo.attach(`${mode}-refusal-notice.png`, {
+  await life.attach(`${mode}-refusal-notice.png`, {
     body: await page.screenshot(),
     contentType: "image/png",
   });
@@ -834,8 +854,8 @@ async function refusedRow(
     dSends.update + dSends.step2,
     "D reached the server after the re-admission"
   ).toBeGreaterThan(0);
-  const readmittedPanel = await listedSetAside(page, document.id, setAside);
-  await testInfo.attach(`${mode}-kept-edits.png`, {
+  const readmittedPanel = await listedSetAside(life, page, document.id, setAside);
+  await life.attach(`${mode}-kept-edits.png`, {
     body: await readmittedPanel.tab.screenshot(),
     contentType: "image/png",
   });
@@ -853,18 +873,18 @@ async function refusedRow(
     quiet: () => quiet("reloaded"),
     setAside,
   });
-  await (await listedSetAside(page, document.id, setAside)).tab.close();
-  await testInfo.attach(`${mode}-after-reload.png`, {
+  await (await listedSetAside(life, page, document.id, setAside)).tab.close();
+  await life.attach(`${mode}-after-reload.png`, {
     body: await page.screenshot(),
     contentType: "image/png",
   });
   expect(refusalCloses(transport), "no later admission met a refusal").toHaveLength(1);
   expect(refusalLogLines("a", document.id), "one refusal line, still").toEqual([line]);
-  await testInfo.attach(`${mode}-refusal.log`, { body: line, contentType: "text/plain" });
+  await life.attach(`${mode}-refusal.log`, { body: line, contentType: "text/plain" });
   if (mode === "update") {
-    await secondRefusalAndDiscard(page, transport, testInfo, document, { line, rows }, quiet);
+    await secondRefusalAndDiscard(page, transport, life, document, { line, rows }, quiet);
   }
-  await attachFrames(testInfo, mode, transport);
+  await attachFrames(life, mode, transport);
 }
 
 /**
@@ -878,7 +898,7 @@ async function refusedRow(
 async function secondRefusalAndDiscard(
   page: Page,
   transport: DocumentTransport,
-  testInfo: Attach,
+  life: RowLife,
   document: { readonly id: string },
   first: { readonly line: string; readonly rows: ReturnType<typeof caseOneRows> },
   quiet: Quiet
@@ -901,21 +921,19 @@ async function secondRefusalAndDiscard(
   await typeAtEnd(page, WORDS.e);
   await expect(documentEditor(page)).toContainText(WORDS.e);
   let e: Row | undefined;
-  await expect
-    .poll(
-      async () => {
-        const to = (await editorMemory(page)).state.get(client) ?? from;
-        const own = (await pendingEditRows(page, document.id)).filter(
-          (row) => row.key[1] === client && row.kind === undefined
-        );
-        if (own.length === 0 || to === from) return false;
-        const update = Y.mergeUpdates(own.map((row) => row.update));
-        e = { range: { client, from, to }, update, words: WORDS.e };
-        return updateHolds(update, { client, from: to - 1, to });
-      },
-      { message: "the store holds E" }
-    )
-    .toBe(true);
+  await rowPoll(
+    async () => {
+      const to = (await editorMemory(page)).state.get(client) ?? from;
+      const own = (await pendingEditRows(page, document.id)).filter(
+        (row) => row.key[1] === client && row.kind === undefined
+      );
+      if (own.length === 0 || to === from) return false;
+      const update = Y.mergeUpdates(own.map((row) => row.update));
+      e = { range: { client, from, to }, update, words: WORDS.e };
+      return updateHolds(update, { client, from: to - 1, to });
+    },
+    { message: "the store holds E" }
+  ).toBe(true);
   if (e === undefined) throw new Error("E is stored");
   const typed = e;
   expect(
@@ -929,12 +947,10 @@ async function secondRefusalAndDiscard(
   expect(buildsOn(typed.update, second.range), "E builds on nothing of the second row").toBe(false);
   await seedPendingEdits(page, document.id, w, [second.update]);
   await page.reload();
-  await expect
-    .poll(() => refusalCloses(transport).length, {
-      message: "Dispatch A refused the second invalid row",
-      timeout: 30_000,
-    })
-    .toBe(refusals + 1);
+  await rowPoll(() => refusalCloses(transport).length, {
+    message: "Dispatch A refused the second invalid row",
+    timeout: 30_000,
+  }).toBe(refusals + 1);
   const refusedSocket = refusalCloses(transport).at(-1)?.socket ?? -1;
   expectRefusalClose(transport, refusedSocket);
   expect(
@@ -950,7 +966,7 @@ async function secondRefusalAndDiscard(
   const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
   await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(1));
   await expect(page.getByTestId("kept-edits-link")).toBeVisible();
-  await testInfo.attach("second-refusal-notice.png", {
+  await life.attach("second-refusal-notice.png", {
     body: await page.screenshot(),
     contentType: "image/png",
   });
@@ -965,17 +981,15 @@ async function secondRefusalAndDiscard(
   expect(await storedMarkdown(document.id)).not.toContain(WORDS.second);
 
   // The server's acknowledgement of E leaves the first refusal's rows set aside and listed.
-  await expect
-    .poll(
-      async () =>
-        (await pendingEditRows(page, document.id)).some(
-          (row) => row.parked !== true && updateHolds(row.update, typed.range)
-        ),
-      { message: "the server's acknowledgement of E retired E's rows", timeout: 30_000 }
-    )
-    .toBe(false);
+  await rowPoll(
+    async () =>
+      (await pendingEditRows(page, document.id)).some(
+        (row) => row.parked !== true && updateHolds(row.update, typed.range)
+      ),
+    { message: "the server's acknowledgement of E retired E's rows", timeout: 30_000 }
+  ).toBe(false);
   await storedSetAside(page, document.id, firstSetAside);
-  await (await listedSetAside(page, document.id, setAside)).tab.close();
+  await (await listedSetAside(life, page, document.id, setAside)).tab.close();
 
   const beforeReload = lastFrameIndex(transport);
   const socketBeforeReload = lastSocket(transport);
@@ -990,13 +1004,13 @@ async function secondRefusalAndDiscard(
   });
   expect(refusalCloses(transport), "no later admission met a refusal").toHaveLength(refusals + 1);
   expect(refusalLogLines("a", document.id), "two refusal lines").toEqual([first.line, line]);
-  await testInfo.attach("second-refusal.log", { body: line, contentType: "text/plain" });
+  await life.attach("second-refusal.log", { body: line, contentType: "text/plain" });
 
   // Discard of the entry that holds the refused update's text: the rows of x left in the store,
   // the invalid update's and C's, follow each other, so they are one entry (`kept-text.ts`,
   // `entriesOf`); B's and the second row's are entries of their own.
   const x = rows.invalid.range.client;
-  const { panel, tab } = await listedSetAside(page, document.id, setAside);
+  const { panel, tab } = await listedSetAside(life, page, document.id, setAside);
   const entries = panel.getByTestId("kept-edit");
   const entry = entries.filter({ hasText: WORDS.listed });
   await expect(entry).toHaveCount(1);
@@ -1017,7 +1031,7 @@ async function secondRefusalAndDiscard(
     keptEditsPanel(tab).getByTestId("kept-edit"),
     "every other entry stays listed"
   ).toHaveText(others);
-  await testInfo.attach("after-discard.png", {
+  await life.attach("after-discard.png", {
     body: await tab.screenshot(),
     contentType: "image/png",
   });
@@ -1042,23 +1056,21 @@ async function secondRefusalAndDiscard(
 /** Two tabs of one context and the refused row the first one stored: the second tab restores it,
  *  sends it once and sets it aside, then the first tab's own frame goes out and is refused on its
  *  socket too, and neither tab sends the row a third time through the stage's window. */
-async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise<void> {
+async function secondTabRow(life: RowLife, quiet: Quiet): Promise<void> {
   const document = await seededDocument("A refused row restored by a second tab");
-  const context = await open();
-  const first = await routedPage(context);
+  const context = await life.context("a");
+  const first = await life.own(() => routedPage(context), { late: (late) => late.page.close() });
   await first.page.goto(`/issues/${document.key}/spec`);
   await expect(documentEditor(first.page)).toContainText(REQUIREMENT_BODY);
   await expect(connectionStatus(first.page)).toHaveAccessibleName("connected");
-  await expect
-    .poll(
-      () =>
-        editorMemory(first.page).then(
-          () => true,
-          () => false
-        ),
-      { message: "the first tab's editor is mounted" }
-    )
-    .toBe(true);
+  await rowPoll(
+    () =>
+      editorMemory(first.page).then(
+        () => true,
+        () => false
+      ),
+    { message: "the first tab's editor is mounted" }
+  ).toBe(true);
   const before = await editorMemory(first.page);
   const client = before.clientID;
   const from = before.state.get(client) ?? 0;
@@ -1116,28 +1128,24 @@ async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise
     return last === undefined ? 0 : last.id.clock + last.length;
   }, WORDS.listed);
   const range = { client, from, to };
-  await expect
-    .poll(
-      async () =>
-        (await pendingEditRows(first.page, document.id)).some(
-          (row) => row.key[1] === client && updateHolds(row.update, range)
-        ),
-      { message: "the first tab stored its row" }
-    )
-    .toBe(true);
+  await rowPoll(
+    async () =>
+      (await pendingEditRows(first.page, document.id)).some(
+        (row) => row.key[1] === client && updateHolds(row.update, range)
+      ),
+    { message: "the first tab stored its row" }
+  ).toBe(true);
   expect(
     first.transport.heldClientFrames().some((frame) => carriesClocks(frame, range)),
     "the first tab's frame is held"
   ).toBe(true);
 
-  const second = await routedPage(context);
+  const second = await life.own(() => routedPage(context), { late: (late) => late.page.close() });
   await second.page.goto(`/issues/${document.key}/spec`);
-  await expect
-    .poll(() => refusalCloses(second.transport).length, {
-      message: "Dispatch A refused the second tab's restore of the row",
-      timeout: 30_000,
-    })
-    .toBe(1);
+  await rowPoll(() => refusalCloses(second.transport).length, {
+    message: "Dispatch A refused the second tab's restore of the row",
+    timeout: 30_000,
+  }).toBe(1);
   const refusedSocket = refusalCloses(second.transport)[0]?.socket ?? -1;
   expect(second.transport.clientSendCounts(range), "the second tab sent the row once").toEqual({
     step2: 0,
@@ -1148,19 +1156,17 @@ async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise
   await admittedSocket(second.transport, refusedSocket);
   const afterSecond = lastFrameIndex(second.transport);
   await expect(connectionStatus(second.page)).toHaveAccessibleName(refusedLabel(1));
-  await testInfo.attach("second-tab-notice.png", {
+  await life.attach("second-tab-notice.png", {
     body: await second.page.screenshot(),
     contentType: "image/png",
   });
-  await expect
-    .poll(
-      async () =>
-        (await pendingEditRows(second.page, document.id)).some(
-          (row) => row.parked === true && updateHolds(row.update, range)
-        ),
-      { message: "the second tab set the row aside in the browser's store" }
-    )
-    .toBe(true);
+  await rowPoll(
+    async () =>
+      (await pendingEditRows(second.page, document.id)).some(
+        (row) => row.parked === true && updateHolds(row.update, range)
+      ),
+    { message: "the second tab set the row aside in the browser's store" }
+  ).toBe(true);
   await storedSetAside(second.page, document.id, [{ range }]);
   expect(
     first.transport.serverFrames().some((frame) => carriesClocks(frame, range)),
@@ -1172,13 +1178,13 @@ async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise
   const firstRefusals = refusalCloses(first.transport).length;
   const released = await first.transport.releaseClientFrames();
   expect(released.sent.some((frame) => carriesClocks(frame, range))).toBe(true);
-  await expect
-    .poll(() => refusalCloses(first.transport).length, { timeout: 30_000 })
-    .toBe(firstRefusals + 1);
+  await rowPoll(() => refusalCloses(first.transport).length, { timeout: 30_000 }).toBe(
+    firstRefusals + 1
+  );
   const firstRefused = refusalCloses(first.transport).at(-1)?.socket ?? -1;
   await admittedSocket(first.transport, firstRefused);
   const afterFirst = lastFrameIndex(first.transport);
-  await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
+  await rowPoll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
   // Both tabs have handled the refusal; only a watch of this length shows that neither
   // tab sends the refused row a third time.
   await quiet("admitted");
@@ -1201,7 +1207,7 @@ async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise
   await storedSetAside(second.page, document.id, [{ range }]);
   expect(await storedMarkdown(document.id)).not.toContain(WORDS.listed);
   expect(refusalCloses(second.transport)).toHaveLength(1);
-  await testInfo.attach("second-tab-refusal.log", {
+  await life.attach("second-tab-refusal.log", {
     body: refusalLogLines("a", document.id).join("\n"),
     contentType: "text/plain",
   });
@@ -1212,19 +1218,14 @@ async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise
     "each refusal names its own tab's connection"
   ).toBe(2);
   for (const logged of lines) expect(logged).toMatch(new RegExp(` client=${client}(?:\\s|$)`, "u"));
-  await attachFrames(testInfo, "first-tab", first.transport);
-  await attachFrames(testInfo, "second-tab", second.transport);
+  await attachFrames(life, "first-tab", first.transport);
+  await attachFrames(life, "second-tab", second.transport);
 }
 
 /** One depth case refused as one pending row with one dependent row of another client after it:
  *  the refusal message, the close, the log line with its cause, the set-aside of both rows, and no
  *  send of either after the re-admission and after a reload. */
-async function refusedDepthRow(
-  open: Open,
-  testInfo: Attach,
-  kind: "7" | "8" | "9",
-  quiet: Quiet
-): Promise<void> {
+async function refusedDepthRow(life: RowLife, kind: "7" | "8" | "9", quiet: Quiet): Promise<void> {
   const document = await seededDocument(`Depth case ${kind} as a pending row`);
   const x = earlierClient();
   const { dependent, refusedAt, row } = depthRows(kind, document.state, x);
@@ -1234,18 +1235,18 @@ async function refusedDepthRow(
     buildsOn(dependent.update, { ...row.range, from: refusedAt }),
     "the second row builds on it"
   ).toBe(true);
-  const context = await open();
-  const { page, transport } = await routedPage(context);
+  const context = await life.context("a");
+  const { page, transport } = await life.own(() => routedPage(context), {
+    late: (late) => late.page.close(),
+  });
   await openWithPendingRows(page, document, [
     [x, [row.update]],
     [x + 1, [dependent.update]],
   ]);
-  await expect
-    .poll(() => refusalCloses(transport).length, {
-      message: `Dispatch A refused case ${kind}`,
-      timeout: 60_000,
-    })
-    .toBe(1);
+  await rowPoll(() => refusalCloses(transport).length, {
+    message: `Dispatch A refused case ${kind}`,
+    timeout: 60_000,
+  }).toBe(1);
   const refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
   expectRefusalClose(transport, refusedSocket);
   const sent = transport
@@ -1265,7 +1266,7 @@ async function refusedDepthRow(
   await admittedSocket(transport, refusedSocket);
   const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
   await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(2));
-  await testInfo.attach(`case-${kind}-notice.png`, {
+  await life.attach(`case-${kind}-notice.png`, {
     body: await page.screenshot(),
     contentType: "image/png",
   });
@@ -1287,8 +1288,8 @@ async function refusedDepthRow(
   });
   expect(refusalCloses(transport)).toHaveLength(1);
   expect(refusalLogLines("a", document.id)).toEqual([line]);
-  await testInfo.attach(`case-${kind}-refusal.log`, { body: line, contentType: "text/plain" });
-  await attachFrames(testInfo, `case-${kind}`, transport);
+  await life.attach(`case-${kind}-refusal.log`, { body: line, contentType: "text/plain" });
+  await attachFrames(life, `case-${kind}`, transport);
 }
 
 /** What a flow attaches beside a name: `TestInfo.attach`'s options. */
@@ -1298,39 +1299,49 @@ interface AttachOptions {
   path?: string;
 }
 
-/** One row's flows as the shared group's hook ran them: what they attached and, for a row that
- *  failed, what Playwright keeps of a failed test's contexts (`keepFailure`); the contexts they
- *  opened; and the row's error: the first one a flow threw, or its running past its time. */
+/** One row's flows as the shared group's hook ran them, read once the row's lifetime has ended
+ *  (`runRow`): what they attached and, for a row that failed, what Playwright keeps of a failed
+ *  test's contexts (`keepFailure`); the contexts they opened; and the row's error. */
 interface Outcome {
   readonly attachments: readonly (readonly [string, AttachOptions])[];
   readonly contexts: readonly BrowserContext[];
   readonly error?: { readonly thrown: unknown };
 }
 
-/** How long a flow of a row that has spent its time has to stop once its contexts are closed: a
- *  little over its longest wait that a closed page does not end, a 30 s poll of a socket's log. */
+/** How long a stopped row's cleanup has, all of it: the screenshots, trace exports and closes of
+ *  its contexts. A step not done by then is the row's cleanup failure, by name. */
+const CLEANUP_MS = 15_000;
+
+/** How long a stopped row's flows and owned tasks have to settle once its cleanup is done. Each of
+ *  them ends at the stop (its requests aborted, its contexts closed, its waits and polls ended), so
+ *  this bounds a defect rather than a wait: a row whose work has not settled by then fails the
+ *  hook, by name. */
 const STOP_MS = 35_000;
+
+/** A cleanup step that did not finish within the row's `CLEANUP_MS`. */
+class CleanupLate extends Error {}
 
 /** Keeps of a failed row's context what Playwright keeps of a failed test's context
  *  (playwright.config.ts's `screenshot` and `trace`), each written to the file `file` names: a
  *  screenshot of each of its pages, and the trace Playwright has recorded of it since it opened.
  *  Playwright records that trace for the test whose hook this is, so the chunk is stopped here and
- *  another started, which Playwright's own stop at the context's close takes. What could not be
- *  kept is noted instead. */
+ *  another started, which Playwright's own stop at the context's close takes. `within` bounds each
+ *  step by the row's cleanup deadline. What could not be kept is noted instead. */
 async function keepFailure(
   context: BrowserContext,
   file: (name: string) => string,
-  attach: Attach["attach"]
+  attach: Attach["attach"],
+  within: <T>(step: string, work: Promise<T>) => Promise<T>
 ): Promise<void> {
   for (const [index, page] of context.pages().entries()) {
     const path = file(`page-${index}.png`);
-    await page.screenshot({ path, timeout: 5_000 }).then(
+    await within(`page ${index}'s screenshot`, page.screenshot({ path, timeout: 5_000 })).then(
       () => attach("screenshot", { contentType: "image/png", path }),
       (error: unknown) => attach("screenshot not kept", { body: String(error) })
     );
   }
   const path = file("trace.zip");
-  const unrecorded = await context.tracing.stopChunk({ path }).then(
+  const unrecorded = await within("trace export", context.tracing.stopChunk({ path })).then(
     () => undefined,
     (error: unknown) => error
   );
@@ -1338,119 +1349,280 @@ async function keepFailure(
     await attach("trace not kept", { body: String(unrecorded) });
     return;
   }
-  await context.tracing.startChunk();
   await attach("trace", { contentType: "application/zip", path });
+  await within("trace restart", context.tracing.startChunk()).catch((error: unknown) =>
+    attach("trace not restarted", { body: String(error) })
+  );
 }
 
 /**
- * Runs one row's flows at once, each under its own name in `quiet` and all within the row's own
- * time (`RowClock`), and keeps for the row's own test what they attach (`replay`). A flow that
- * fails leaves every window it had still to reach, so no other flow waits for it, and its contexts
- * are kept (`keepFailure`) and closed at once. Once the row's time is spent, each of its flows
- * still running is stopped the same way, its waits for a window cut short, and has `STOP_MS` to
- * settle. The other flows' contexts close once every flow has settled, kept first if the row
- * failed. `label` names the row's kept files under the hook's output directory.
+ * One row's lifetime in the shared hook. On `main` the row is a test of its own: the test's end
+ * bounds all of the row's work, and Playwright replaces the worker after a failed one. Here the
+ * lifetime does that. It holds the AbortController its stop aborts, whose signal every request of
+ * the row's work reads (`withRowSignal`, e2e/row-signal.ts), the contexts its flows open, and each
+ * task of theirs still pending, and its flows take every capability from it. Once stopped it
+ * refuses a context, a page and an attachment, and a context or page that arrives late is closed
+ * and never handed on. `runRow` reads the row's outcome only once every flow and task has settled.
+ */
+class RowLife implements Attach {
+  readonly #controller = new AbortController();
+  readonly signal = this.#controller.signal;
+  readonly #browser: Browser;
+  readonly #contexts: BrowserContext[] = [];
+  readonly #tasks = new Set<Promise<unknown>>();
+  readonly #attachments: [string, AttachOptions][] = [];
+  readonly #cleanupFailures: string[] = [];
+
+  constructor(browser: Browser) {
+    this.#browser = browser;
+  }
+
+  /** Keeps `name` for the row's own test (`replay`); refused once the row has stopped. */
+  async attach(name: string, options: AttachOptions = {}): Promise<void> {
+    this.signal.throwIfAborted();
+    this.#attachments.push([name, options]);
+  }
+
+  /** Counts `task` among the row's work, which the row's outcome waits for (`join`). */
+  track(task: Promise<unknown>): void {
+    this.#tasks.add(task);
+    const settled = () => this.#tasks.delete(task);
+    void task.then(settled, settled);
+  }
+
+  /**
+   * Starts `start` as a task the row owns, and answers its value while the row runs. A value that
+   * arrives after the stop is never handed on: `late` disposes of it. `keep` takes a value in the
+   * turn it arrives, before the flow does, so a stop after it finds it.
+   */
+  own<T>(
+    start: () => Promise<T>,
+    { keep, late }: { keep?: (value: T) => void; late?: (value: T) => Promise<unknown> } = {}
+  ): Promise<T> {
+    this.signal.throwIfAborted();
+    const settled = start().then(
+      async (value): Promise<{ value: T } | { late: true }> => {
+        if (!this.signal.aborted) {
+          keep?.(value);
+          return { value };
+        }
+        await late?.(value).catch((error: unknown) => {
+          this.#cleanupFailures.push(`a late context or page did not close: ${String(error)}`);
+        });
+        return { late: true };
+      },
+      (error: unknown) => ({ error })
+    );
+    this.track(settled);
+    return untilRowStops(settled, this.signal).then((result) => {
+      if ("error" in result) throw result.error;
+      if ("late" in result) throw this.signal.reason;
+      return result.value;
+    });
+  }
+
+  /** A context pinned to Dispatch `target` and signed in as alice, as `contextOn` makes one, each
+   *  step a task the row owns. The context is the row's from the moment it exists, before its pin
+   *  and its sign-in, a late one too: one that arrives after the stop is closed and never handed
+   *  on, and so is a page it opens then, and `openContexts` still finds it if its close fails. */
+  async context(target: DispatchProcess): Promise<BrowserContext> {
+    const register = (created: BrowserContext) => {
+      this.#contexts.push(created);
+      created.on("page", (page) => {
+        if (this.signal.aborted) void page.close().catch(() => undefined);
+      });
+    };
+    const context = await this.own(() => this.#browser.newContext(), {
+      keep: register,
+      late: (created) => {
+        register(created);
+        return created.close();
+      },
+    });
+    await this.own(() => pinContext(context, target));
+    await this.own(() => signIn(context, "alice"));
+    return context;
+  }
+
+  /** Stops the row: every request and wait of its work ends with `reason`. */
+  stop(reason: unknown): void {
+    this.#controller.abort(reason);
+  }
+
+  /** Closes every context the row opened, keeping first, of a row that failed, what Playwright
+   *  keeps of a failed test's contexts. The whole of it has `CLEANUP_MS`: a step not done by then
+   *  is the row's cleanup failure, named, and its late answer is caught here. */
+  async close(failed: boolean, file: (context: number, name: string) => string): Promise<void> {
+    const timer = new AbortController();
+    // A bound, not a reading: a context's screenshots, trace export and close take seconds, and a
+    // step still running at the bound is named as the row's cleanup failure.
+    const deadline = sleep(CLEANUP_MS, undefined, { signal: timer.signal }).then(
+      () => undefined,
+      () => undefined
+    );
+    const within = async <T>(step: string, work: Promise<T>): Promise<T> => {
+      const result = await Promise.race([
+        work.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error })
+        ),
+        deadline,
+      ]);
+      if (result === undefined) {
+        const late = `${step} did not finish in ${CLEANUP_MS / 1000} s`;
+        this.#cleanupFailures.push(late);
+        throw new CleanupLate(late);
+      }
+      if ("error" in result) throw result.error;
+      return result.value;
+    };
+    await Promise.all(
+      this.#contexts.map(async (context, index) => {
+        const named = <T>(step: string, work: Promise<T>) =>
+          within(`context ${index}'s ${step}`, work);
+        if (failed) {
+          const keep: Attach["attach"] = async (name, options = {}) => {
+            this.#attachments.push([name, options]);
+          };
+          await keepFailure(context, (name) => file(index, name), keep, named);
+        }
+        await named("close", context.close()).catch((error: unknown) => {
+          if (!(error instanceof CleanupLate)) {
+            this.#cleanupFailures.push(`context ${index}'s close failed: ${String(error)}`);
+          }
+        });
+      })
+    );
+    timer.abort();
+  }
+
+  /** The index of each context of the row that the browser still holds open after its cleanup:
+   *  one whose close has not happened, not one whose close only has not answered. */
+  openContexts(): number[] {
+    const live = this.#browser.contexts();
+    return this.#contexts.flatMap((context, index) => (live.includes(context) ? [index] : []));
+  }
+
+  /** Waits up to `STOP_MS` for every flow and task of the row to settle: true once they have. */
+  async join(): Promise<boolean> {
+    const timer = new AbortController();
+    // A bound, not a reading: at the stop every flow and task of the row ends, so the bound only
+    // names a row whose work did not.
+    const bounded = sleep(STOP_MS, undefined, { signal: timer.signal }).then(
+      () => false,
+      () => false
+    );
+    const joined = await Promise.race([Promise.all([...this.#tasks]).then(() => true), bounded]);
+    timer.abort();
+    return joined;
+  }
+
+  /** The row's outcome with `error`, read once its lifetime has ended: a copy, so nothing late
+   *  changes it. A cleanup failure is the row's error when it has no other, and is attached. */
+  outcome(error: unknown): Outcome {
+    const cleanup =
+      this.#cleanupFailures.length === 0
+        ? undefined
+        : new Error(`the row's cleanup failed: ${this.#cleanupFailures.join("; ")}`);
+    const attachments: (readonly [string, AttachOptions])[] = [...this.#attachments];
+    if (cleanup !== undefined) attachments.push(["cleanup failure", { body: cleanup.message }]);
+    const thrown = error ?? cleanup;
+    return {
+      attachments,
+      contexts: [...this.#contexts],
+      ...(thrown === undefined ? {} : { error: { thrown } }),
+    };
+  }
+}
+
+/**
+ * Runs one row's flows at once, each under its own name in `quiet`, all within the row's own time
+ * (`RowClock`) and its lifetime (`RowLife`). The row ends at the first of three: its first failure,
+ * which is the row's error as the first rejection ended its test on `main`; the end of its time,
+ * whose error names each flow still running and the window it last reached; or every flow done.
+ * Then it stops: its requests and waits end, it leaves every window still ahead, its contexts are
+ * kept (`keepFailure`) if it failed and closed, and its flows and tasks are joined. A failure
+ * after the stop is the stop's doing, and the row absorbs it. The outcome is read after the join.
+ * A row that has not ended by then, its work unsettled after `STOP_MS` or a context of it still
+ * open, has no outcome: it throws, naming what is left, with what it kept attached to the hook.
+ * `label` names its kept files under the hook's output directory.
  */
 async function runRow(
   { browser, testInfo }: { browser: Browser; testInfo: TestInfo },
   quiet: SharedQuiet,
   { bound, label }: { bound: number; label: string },
-  flows: Readonly<Record<string, (open: Open, testInfo: Attach, quiet: Quiet) => Promise<void>>>
+  flows: Readonly<Record<string, (life: RowLife, quiet: Quiet) => Promise<void>>>
 ): Promise<Outcome> {
-  const attachments: (readonly [string, AttachOptions])[] = [];
-  const kept: Attach = {
-    attach: async (name, options = {}) => {
-      attachments.push([name, options]);
-    },
-  };
+  const life = new RowLife(browser);
   const clock = new RowClock(bound);
-  const outOfTime = clock.expired.then(() => {
-    throw new Error(`the row has spent its ${bound / 1000} s`);
+  const running = new Map<string, Stage | undefined>();
+  const ended = Promise.withResolvers<{ error?: unknown }>();
+  void clock.expired.then(() => {
+    const late = [...running].map(
+      ([name, reached]) =>
+        `${name} ${reached === undefined ? "before its first window" : `after it reached the ${reached} window`}`
+    );
+    ended.resolve({
+      error: new Error(`the row ran past its ${bound / 1000} s: ${late.join("; ")}`),
+    });
   });
-  // It ends the wait of a flow that is waiting for a window when the row's time is spent. The row
-  // fails with `late` then, so no flow has to answer the rejection itself.
-  void outOfTime.catch(() => undefined);
-  const contexts: BrowserContext[] = [];
-  const open = new Set<BrowserContext>();
-  let failed = false;
-  let failure: { thrown: unknown } | undefined;
-  const late: string[] = [];
-
-  const close = async (context: BrowserContext) => {
-    if (!open.delete(context)) return;
-    if (failed) {
-      const at = `${label}-${contexts.indexOf(context)}`;
-      await keepFailure(context, (name) => testInfo.outputPath(`${at}-${name}`), kept.attach);
-    }
-    await context.close();
-  };
-
-  await Promise.all(
+  const work = Promise.all(
     Object.entries(flows).map(async ([name, flow]) => {
-      const own: BrowserContext[] = [];
-      let reached: Stage | undefined;
+      running.set(name, undefined);
       clock.running(1);
-      const settled = flow(
-        async () => {
-          const context = await contextOn(browser, "a");
-          contexts.push(context);
-          own.push(context);
-          open.add(context);
-          return context;
-        },
-        kept,
-        async (stage) => {
-          const window = quiet.arrive(name, stage);
-          reached = stage;
-          clock.waiting(1);
-          try {
-            await Promise.race([window.started, outOfTime]);
-          } finally {
-            clock.waiting(-1);
-          }
-          await Promise.race([window.ended, outOfTime]);
-        }
-      ).then(
-        () => ({ thrown: undefined, threw: false }),
-        (thrown: unknown) => ({ thrown, threw: true })
-      );
       try {
-        const first = await Promise.race([settled, clock.expired.then(() => undefined)]);
-        if (first === undefined) {
-          failed = true;
-          quiet.leave(name);
-          for (const context of own) await close(context);
-          // A bound, not a reading: a flow whose contexts are closed has stopped by then unless
-          // something other than its page holds it, which the row's error then names.
-          const bounded = sleep(STOP_MS).then(() => false);
-          const stopped = await Promise.race([settled.then(() => true), bounded]);
-          const where =
-            reached === undefined
-              ? "before its first window"
-              : `after it reached the ${reached} window`;
-          const still = stopped
-            ? ""
-            : `, still running ${STOP_MS / 1000} s after its contexts closed`;
-          late.push(`${name} ${where}${still}`);
-        } else if (first.threw) {
-          failure ??= { thrown: first.thrown };
-          failed = true;
-          quiet.leave(name);
-          for (const context of own) await close(context);
-        }
+        await withRowSignal(life.signal, () =>
+          flow(life, async (stage) => {
+            life.signal.throwIfAborted();
+            const window = quiet.arrive(name, stage);
+            running.set(name, stage);
+            clock.waiting(1);
+            try {
+              await untilRowStops(window.started, life.signal);
+            } finally {
+              clock.waiting(-1);
+            }
+            await untilRowStops(window.ended, life.signal);
+          })
+        );
+      } catch (thrown) {
+        if (!life.signal.aborted) ended.resolve({ error: thrown });
       } finally {
+        running.delete(name);
         quiet.leave(name);
         clock.running(-1);
       }
     })
   );
-  for (const context of contexts) await close(context);
-  const error =
-    failure ??
-    (late.length === 0
-      ? undefined
-      : { thrown: new Error(`the row ran past its ${bound / 1000} s: ${late.join("; ")}`) });
-  return error === undefined ? { attachments, contexts } : { attachments, contexts, error };
+  life.track(work);
+  void work.then(() => ended.resolve({}));
+  const { error } = await ended.promise;
+  clock.stop();
+  life.stop(error ?? new Error("the row has ended"));
+  for (const name of running.keys()) quiet.leave(name);
+  await life.close(error !== undefined, (context, name) =>
+    testInfo.outputPath(`${label}-${context}-${name}`)
+  );
+  const joined = await life.join();
+  const open = life.openContexts();
+  if (!joined || open.length > 0) {
+    for (const [name, options] of life.outcome(error).attachments) {
+      await testInfo.attach(`${label}: ${name}`, options);
+    }
+    const left = [
+      ...(joined
+        ? []
+        : [
+            `its work had not settled ${STOP_MS / 1000} s after its stop ` +
+              `(${[...running.keys()].join(", ") || "a task it owns"})`,
+          ]),
+      ...(open.length === 0
+        ? []
+        : [`its context ${open.join(", ")} was still open after its cleanup`]),
+    ];
+    throw new Error(`row ${label} did not end: ${left.join("; ")}`);
+  }
+  return life.outcome(error);
 }
 
 /** Attaches to the row's own test what its flows kept and fails it with their error; else checks
@@ -1490,11 +1662,16 @@ test.describe(() => {
     // Each row's own time is the timeout its test had when it ran its flows alone.
     const bounds = { depth: 240_000, refused: 540_000, secondTab: 180_000 };
     // At every moment one row's own time runs (`RowClock`), so the rows' bounds together bound
-    // their flows. Each row may then take `STOP_MS` to stop its flows, and a minute holds the
-    // reset and the screenshots and traces of a row that failed.
-    test.setTimeout(bounds.depth + bounds.refused + bounds.secondTab + 3 * STOP_MS + 60_000);
+    // their flows. Each row then has `CLEANUP_MS` for its cleanup and `STOP_MS` for its join, and
+    // 15 s holds the reset and the sign-ins before the rows start.
+    test.setTimeout(
+      bounds.depth + bounds.refused + bounds.secondTab + 3 * (CLEANUP_MS + STOP_MS) + 15_000
+    );
     await resetDatabase();
     await createProject({ key: "REFUSE", name: "Refused updates" });
+    // The sign-ins every row's requests carry, which e2e/api.ts caches and the rows share, made
+    // before any row's work starts: no row's stop may end a sign-in another row waits on.
+    await Promise.all([sessionCookie("alice"), sessionCookie("alice", "a")]);
     const once = ["admitted", "reloaded"] as const;
     const quiet = new SharedQuiet({
       "case 7": once,
@@ -1505,14 +1682,14 @@ test.describe(() => {
       update: [...once, "admitted again", "reloaded again", "discarded"],
     });
     const hook = { browser, testInfo };
-    [refused, secondTab, depth] = await Promise.all([
+    const settled = await Promise.allSettled([
       runRow(
         hook,
         quiet,
         { bound: bounds.refused, label: "refused" },
         {
-          step2: (open, attach, own) => refusedRow(open, attach, "step2", own),
-          update: (open, attach, own) => refusedRow(open, attach, "update", own),
+          step2: (life, own) => refusedRow(life, "step2", own),
+          update: (life, own) => refusedRow(life, "update", own),
         }
       ),
       runRow(
@@ -1526,12 +1703,22 @@ test.describe(() => {
         quiet,
         { bound: bounds.depth, label: "depth" },
         {
-          "case 7": (open, attach, own) => refusedDepthRow(open, attach, "7", own),
-          "case 8": (open, attach, own) => refusedDepthRow(open, attach, "8", own),
-          "case 9": (open, attach, own) => refusedDepthRow(open, attach, "9", own),
+          "case 7": (life, own) => refusedDepthRow(life, "7", own),
+          "case 8": (life, own) => refusedDepthRow(life, "8", own),
+          "case 9": (life, own) => refusedDepthRow(life, "9", own),
         }
       ),
     ]);
+    quiet.close();
+    // A row that did not end (`runRow`) leaves no outcome to report: the hook fails, naming it, once
+    // the other rows have ended too.
+    const unsettled = settled.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
+    if (unsettled.length > 0) {
+      throw new AggregateError(unsettled, unsettled.map((reason) => String(reason)).join("; "));
+    }
+    [refused, secondTab, depth] = settled.flatMap((row) =>
+      row.status === "fulfilled" ? [row.value] : []
+    );
   });
 
   test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({

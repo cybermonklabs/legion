@@ -7,13 +7,14 @@
  *  (`routes/devsignin.go`, `requireHost`), and the proxy's origin is the dashboard's, so each
  *  request here carries the proxy's host. Node's `fetch` drops a `Host` header, so the requests go
  *  through `node:http`. */
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import { baseUrl, userHeaders } from "./api";
 import { harnessPorts } from "./harness-ports";
 import type { DispatchProcess } from "./harness-processes";
+import { rowSignal, untilRowStops } from "./row-signal";
 
 /** One process's answer: its status and its body as text. */
 export interface ProcessAnswer {
@@ -22,7 +23,9 @@ export interface ProcessAnswer {
 }
 
 /** Sends one request as alice to Dispatch `target` at its own port, with the dashboard's host and
- *  origin, and answers what it said. */
+ *  origin, and answers what it said. Made by the work of a row that runs beside others in one hook,
+ *  it ends when that row stops (e2e/row-signal.ts): the request and its answer are destroyed and
+ *  the call rejects with the row's stop reason. */
 export async function processRequest(
   target: DispatchProcess,
   method: "GET" | "POST",
@@ -37,9 +40,11 @@ export async function processRequest(
         "process's own port, which only two-process mode (DISPATCH_E2E_PROCESSES=2) gives."
     );
   }
+  const signal = rowSignal();
+  signal?.throwIfAborted();
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const headers: Record<string, string> = {
-    ...(await userHeaders("alice", target)),
+    ...(await untilRowStops(userHeaders("alice", target), signal)),
     Host: new URL(baseUrl).host,
     ...(payload === undefined
       ? {}
@@ -48,8 +53,11 @@ export async function processRequest(
           "Content-Type": "application/json",
         }),
   };
+  signal?.throwIfAborted();
   const { promise, reject, resolve } = Promise.withResolvers<ProcessAnswer>();
+  let answer: IncomingMessage | undefined;
   const sent = httpRequest({ headers, host: "127.0.0.1", method, path, port }, (response) => {
+    answer = response;
     const chunks: Buffer[] = [];
     response.on("data", (chunk: Buffer) => chunks.push(chunk));
     response.on("end", () =>
@@ -57,9 +65,19 @@ export async function processRequest(
     );
     response.on("error", reject);
   });
+  const stop = () => {
+    answer?.destroy(signal?.reason);
+    sent.destroy(signal?.reason);
+    reject(signal?.reason);
+  };
+  signal?.addEventListener("abort", stop, { once: true });
   sent.on("error", reject);
   sent.end(payload);
-  return promise;
+  try {
+    return await promise;
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /** What `GET /api/v1/artifacts/{id}/_test/yjs-state` answers of one process, decoded: its resident

@@ -22,6 +22,7 @@ import {
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";
+import { throwIfRowStopped } from "./row-signal";
 import { expect } from "./test";
 import { signIn } from "./users";
 
@@ -205,12 +206,14 @@ export function refusalCloses(transport: DocumentTransport) {
 
 /** The first socket after `after` (all of them, without it) that the server admitted and synced:
  *  it sent the page its Authenticated answer and its SyncStep2, which is what the page's
- *  admission waits for (`transport.ts`, `notifyAdmitted`). */
+ *  admission waits for (`transport.ts`, `notifyAdmitted`). Called by a row that runs beside others
+ *  in one hook, the wait ends when that row stops (e2e/row-signal.ts). */
 export async function admittedSocket(transport: DocumentTransport, after = -1): Promise<number> {
   let admitted: number | undefined;
   await expect
     .poll(
       () => {
+        throwIfRowStopped();
         const servers = transport.serverFrames().filter((frame) => frame.socket > after);
         admitted = [...new Set(servers.map((frame) => frame.socket))].find(
           (socket) =>

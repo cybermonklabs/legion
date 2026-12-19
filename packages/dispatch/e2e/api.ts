@@ -25,6 +25,7 @@ import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { rowSignal, untilRowStops } from "./row-signal";
 import {
   cookieHeader,
   forgetVerifiedSessions,
@@ -267,6 +268,10 @@ async function request<T>(
   body?: object,
   options: ApiOptions = {}
 ): Promise<T> {
+  // A call made by the work of a row that runs beside others in one hook ends when that row stops
+  // (e2e/row-signal.ts): its wait for a sign-in, the request and the reading of its body.
+  const signal = rowSignal();
+  signal?.throwIfAborted();
   const as = options.as ?? "user";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
@@ -279,7 +284,10 @@ async function request<T>(
   if (as === "agent") {
     headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
   } else {
-    Object.assign(headers, await userHeaders(options.login, options.process));
+    Object.assign(
+      headers,
+      await untilRowStops(userHeaders(options.login, options.process), signal)
+    );
   }
   if (options.idempotencyKey !== undefined) {
     headers["Idempotency-Key"] = options.idempotencyKey;
@@ -291,6 +299,7 @@ async function request<T>(
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
+    signal,
   });
 
   if (!response.ok) {
