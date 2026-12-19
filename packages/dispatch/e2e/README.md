@@ -1130,7 +1130,7 @@ bunx playwright test --config=e2e/playwright.config.ts --project=chromium --work
 bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
 ```
 
-The multiprocess file runs every page on Dispatch A of the suite's two processes, whatever Dispatch B runs, and holds the head to itself.
+The multiprocess file runs when both processes serve this tree, as in CI's dashboard run; the compact comparison contexts are pinned to Dispatch A, while shared row helpers may use either process.
 A compact surface's words must equal the head's drawing of a copy of its own answer with exactly one identified comment atom removed, and that atom's ordinal taken out of a cut's eligible ordinals beside it (`serveReference`, `e2e/task-drawing/builds.ts`), so the copy hides nothing: the card question in one piece and in slices, the Inbox short row and its title and control name, the palette's document and ask hits with an answer's start, a reference's hover card and the `[[` picker's ask row.
 A negative shape or a control, of which the reference takes nothing out, must draw as the reference does.
 The graph-excerpt and editor rows keep their checks of the head; the server leaves a graph excerpt's hidden comment out of its tree, so a reference copy would take nothing out of it.

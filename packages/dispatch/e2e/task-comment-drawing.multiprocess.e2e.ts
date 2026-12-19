@@ -4,8 +4,8 @@
  * method step
  *
  * The rows of the task-comment drawing plan (task `drawing-proof`) that hold more than one surface
- * at a time, each on one production mount of "Drawing surfaces and input modes", with every page
- * on Dispatch A of the suite's two processes (`./task-drawing/builds.ts`):
+ * at a time, each on one production mount of "Drawing surfaces and input modes". The compact
+ * comparison contexts use Dispatch A; both processes serve the head in this run.
  *
  * - **Reference.** A compact surface shows no box, so the head's words are held to the head drawing
  *   a separate copy of the same answer with only the qualifying comment atom removed, and its
@@ -28,6 +28,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl, createIssue } from "./api";
+import { binaryB, webDistOf } from "./harness-processes";
 import { resetDatabase } from "./reset";
 import { searchPath } from "./search";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -101,6 +102,13 @@ import {
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
+
+// Some shared row helpers use the round-robin proxy without pinning a process. Run them only
+// when both processes serve this tree, as in CI's dashboard run, not a cross-build run.
+test.skip(
+  binaryB !== undefined || webDistOf("a") !== webDistOf("b"),
+  "requires both Dispatch processes to serve this tree"
+);
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log,
 // which `expectPageBuild` reads, is not in the database, so it is cleared here.
