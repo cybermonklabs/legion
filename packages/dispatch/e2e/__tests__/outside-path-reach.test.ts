@@ -1,8 +1,8 @@
 /** What `e2e/acceptance/outside-path-reach.sh` decides once it probes: every row here gets past
  *  the inputs and reaches the five rounds of probes, against listeners on this host's loopback.
- *  The inputs it refuses and its classifier are `outside-path-reach-input.test.ts`'s, the two runs
- *  that need a network dropping TEST-NET-1 are `outside-path-reach-blackhole.test.ts`'s, and
- *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
+ *  The two runs that need a network dropping TEST-NET-1 are
+ *  `outside-path-reach-blackhole.test.ts`'s, and `outside-path-reach-fixtures.ts` holds the
+ *  fixtures and says how they work.
  *
  *  The script probes in five rounds 6 s apart, and a probe that connects to a holding listener
  *  ends only at curl's `--max-time` of five seconds, so every row here takes about 29 seconds;

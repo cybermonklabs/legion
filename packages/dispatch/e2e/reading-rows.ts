@@ -36,12 +36,8 @@ import { sessionIds } from "./session-ids";
  * The world reads that from the row its driver's title names, so the text a driver stores holds
  * every form its surface carries and no other.
  *
- * `e2e/__tests__/reading-walk.test.ts` is the gate: it reads Playwright's own listing of the
- * reading specs and fails on a rendered row with no driver, two drivers for one row, a driver
- * for a row the list does not hold or does not render, a driver Playwright would skip, a
- * rendered row that is no record and does not say it carries no question id, or a row that
- * names a form it cannot carry and not why. A row the list excludes carries its reason, which
- * the dashboard's own source test holds (`features/refs/surface-lists.test.ts`).
+ * A row the list excludes carries its reason, which the dashboard's own source test holds
+ * (`features/refs/surface-lists.test.ts`).
  *
  * Each world spec seeds this world in its own rows (`seedReadingWorld`), writes `readingText`
  * into the record its surface shows, and reads it with `expectReadsReferences`.
@@ -139,7 +135,7 @@ async function settledQuestion(artifactId: string): Promise<string> {
 /** The forms the driven row's surface carries: every form but the ones its row of the list
  *  says it cannot (`cannotCarry`), or, for a driver of one of the row's arms, the ones that arm
  *  says it cannot. The row and the arm are the ones the running driver's title names before its
- *  colon (`<surface>:` or `<surface>/<arm>:`), which is the tie the gate holds every driver to. */
+ *  colon (`<surface>:` or `<surface>/<arm>:`). */
 function carriedForms(): DispatchReadingForm[] {
   const { title } = test.info();
   const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];

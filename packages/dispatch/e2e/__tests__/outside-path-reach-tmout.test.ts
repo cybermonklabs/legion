@@ -11,7 +11,6 @@
  *  So the script's one read of the whole list, had it kept TMOUT, fails every row whose TMOUT this
  *  host's bash takes as a read timeout (bash 3.2 ignores a fractional one), however late this host
  *  runs it, on a host whose new pipes hold at most 64 KiB (`drive`'s feeder says where they do).
- *  A TMOUT the script cannot unset is `outside-path-reach-input.test.ts`'s, and
  *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
  */
 

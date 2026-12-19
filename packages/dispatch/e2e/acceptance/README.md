@@ -893,15 +893,12 @@ of them separated by `;` are judged as one target's rounds in order; that mode e
 of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
 sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 `cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
-listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
-`outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
-the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
-network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
-a named pipe or a process substitution under an inherited `TMOUT`. Each row carries its own
-timeout. The row of `outside-path-reach-input.test.ts` that runs the script under zsh skips where
-zsh is missing, so a local run needs zsh for that row; ci.yaml's test-arm64 legs, which run that
-file in //packages/dispatch:bun_test_harness_cached, install it.
+listeners, from four files: `outside-path-reach-input.test.ts` for what it prints about the device
+that runs it, before any probe, `outside-path-reach.test.ts` for the runs that probe,
+`outside-path-reach-blackhole.test.ts` for the two runs that need a network dropping TEST-NET-1,
+which skip with the reason printed where the network refuses that address at once, and
+`outside-path-reach-tmout.test.ts` for a list on a pipe, a named pipe or a process substitution
+under an inherited `TMOUT`. Each row carries its own timeout.
 
 `e2e/acceptance/outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: it asks the
 edge's one IPv4 address, on 443, for each path and Host the edge must not forward, and reads

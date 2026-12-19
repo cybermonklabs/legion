@@ -4311,7 +4311,7 @@ describe("every stored text the contract's scan cannot name keeps what its entry
 describe("every row drawn through the projection names the test that proves it", () => {
   // A rendered row is proved by its browser driver (`e2e/reading-rows.ts`); a row the renderer
   // does not draw and the projection does has no driver, so it names the test that reads its
-  // line (`proof`), which `e2e/__tests__/reading-walk.test.ts` holds to a test that exists.
+  // line (`proof`).
   const projected = DISPATCH_READING_SURFACES.filter(
     (row) =>
       !row.rendered &&

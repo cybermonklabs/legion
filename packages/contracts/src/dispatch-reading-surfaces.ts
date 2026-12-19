@@ -185,10 +185,8 @@ export interface DispatchReadingSurfaceRow {
    *  drawn through the plain-text projection, which reads its text as the one reader does, or a
    *  card a reader of its own draws. Each is a browser driver or a unit test, and a row whose
    *  claim takes more than one test names each of them. Such a row has no driver in the walk,
-   *  which drives the rendered rows alone, so this names what holds it; the walk's gate fails
-   *  when a file does not exist or holds no test of that title
-   *  (`e2e/__tests__/reading-walk.test.ts`), and the source test fails when a row with a mount of
-   *  the projection names none (`surface-lists.test.ts`). */
+   *  which drives the rendered rows alone, so this names what holds it; the source test fails
+   *  when a row with a mount of the projection names none (`surface-lists.test.ts`). */
   readonly proof?: DispatchReadingProof | readonly DispatchReadingProof[];
   /** The kinds of record a rendered surface shows that carry fewer forms than the rest of it -
    *  each with its own driver in the walk, which stores the forms that arm carries. A row's own
