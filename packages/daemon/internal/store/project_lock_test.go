@@ -254,8 +254,9 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 // within letGoBound, well before the idle bound its session carries from the pool's configuration
 // would end a session the take left open.
 //
-// Control: skip the close on the refused path of ProjectLock.take: hold counts two sessions, the
-// refused take's backend stays, and the test fails on both.
+// Control: skip the close on the refused path of ProjectLock.take: hold counts two sessions, and
+// the test fails. The check that the backend ends can still pass, since Go's finalizer may close
+// the leaked socket, so the count is the assertion that catches the leak.
 func TestARefusedTakeOfAProjectClosesItsSession(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
