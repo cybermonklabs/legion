@@ -60,8 +60,7 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	return rules(grant), nil
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id (natsgrant.DispatchDurables).
+// DispatchDurables names the fixed durables Dispatch's grant permits it to delete.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
