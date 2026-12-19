@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../tooltips";
-import { compactAgeWords, relativeTimeLabel } from "./relative-time";
+import { compactAgeWords, type RelativeTimeForm, relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
 
@@ -92,6 +92,11 @@ export interface TimestampProps {
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
    *  drawn one would widen a chip a narrow host - a Board card, a List row - has no room for. */
   exact?: boolean;
+  /** The words of the relative age: `long` ("45 minutes ago") by default, or `short` ("45m
+   *  ago", `relativeTimeLabel`'s `short`) at every width, for a line with no room for the long
+   *  words beside its other facts (a token card's third line, `AgentTokenList.tsx`'s
+   *  `CardFacts`). */
+  form?: RelativeTimeForm;
   /** The clock reading the relative words are measured from, for a host that draws the same
    *  relative time as text of its own beside them (`RefPickerList.tsx`'s `RefRowDetail`): the
    *  host follows the tick (`useRelativeTimeTick`) and hands each render's reading to both, so the
@@ -113,6 +118,7 @@ export function Timestamp({
   className,
   elementTiming,
   exact = false,
+  form = "long",
   now,
   shortUnder,
 }: TimestampProps): ReactNode {
@@ -141,8 +147,8 @@ export function Timestamp({
     );
   }
   const reading = now ?? Date.now();
-  const long = relativeTimeLabel(date, reading);
-  const short = shortUnder === undefined ? long : relativeTimeLabel(date, reading, "short");
+  const words = relativeTimeLabel(date, reading, form);
+  const narrow = shortUnder === undefined ? words : relativeTimeLabel(date, reading, "short");
   return (
     <time
       className={shownClassName}
@@ -153,15 +159,15 @@ export function Timestamp({
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
     >
-      {shortUnder === undefined || short === long ? (
-        long
+      {shortUnder === undefined || narrow === words ? (
+        words
       ) : (
         <>
           <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
-            {long}
+            {words}
           </span>
           <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
-            {short}
+            {narrow}
           </span>
         </>
       )}

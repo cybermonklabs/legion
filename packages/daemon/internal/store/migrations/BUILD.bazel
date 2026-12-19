@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "migrations_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "embed_test.go",
         "next_number_test.go",

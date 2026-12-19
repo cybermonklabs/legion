@@ -530,6 +530,24 @@
       ]
     },
     {
+      "file": "features/settings/AgentTokenList.tsx",
+      "part": "age",
+      "rule": "outside-the-set",
+      "reason": "A token's expiry date and the days left to it, in the table's Expires column and on a card, not an age.",
+      "elements": [
+        {
+          "kind": "JsxOpeningElement",
+          "text": "<time className={soon ? inlineWarningText : undefined} dateTime={token.expires_at} title={at.toLocaleString()} >",
+          "within": "ExpiryCell"
+        },
+        {
+          "kind": "JsxOpeningElement",
+          "text": "<time className={soon ? inlineWarningText : textSecondaryOnSurface} dateTime={token.expires_at} title={at.toLocaleString()} >",
+          "within": "CardFacts"
+        }
+      ]
+    },
+    {
       "file": "features/issue/IssueHeader.tsx",
       "part": "status",
       "rule": "outside-the-set",

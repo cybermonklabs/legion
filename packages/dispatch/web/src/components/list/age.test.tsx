@@ -147,6 +147,25 @@ test("Timestamp with shortUnder draws 'just now' once, since both forms say it",
   }
 });
 
+test("Timestamp with form short says the narrow words at every width, from the clock it is handed, and keeps its instant", () => {
+  const at = new Date(NOW - 45 * MINUTE).toISOString();
+  const view = render(<Timestamp at={at} className="text-xs" form="short" now={NOW} />);
+
+  try {
+    const times = view.container.querySelectorAll("time");
+    expect(times).toHaveLength(1);
+    const time = times[0];
+    expect(time?.textContent).toBe("45m ago");
+    expect(time?.textContent).not.toBe("45 minutes ago");
+    expect(time?.querySelector("[data-time-form]")).toBeNull();
+    expect(time?.getAttribute("dateTime")).toBe(at);
+    expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
+    expect(time?.className).toBe("text-xs");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("one shared tick advances every mounted relative form and stops after the last unmount", async () => {
   await onFakeClock(async () => {
     jest.setSystemTime(NOW);

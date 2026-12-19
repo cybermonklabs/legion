@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The skill scenarios seed one `Checks:` line in the pull request body, which names
+  `dispatch results --issue <issue>` and the pull request's full head commit, in place of a line
+  per result. tester-proof fails a run that records no `dispatch result`, and one that edits the
+  pull request body after its first recorded `dispatch result`.
+time: 2026-12-18T17:24:33Z
+custom:
+  Issue: INFRA-8778
