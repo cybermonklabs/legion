@@ -572,6 +572,24 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a call whose work the module no longer remembers ended with the process has no end time, though the work it holds by id ended at a known time",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "F", child: "first" },
+        ...PAST_MEMORY,
+        { at: 2, call: "F", job: "jf" },
+        { at: 3, ended: "jf", state: "completed" },
+        "processGone",
+      ],
+      calls: { F: "incomplete" },
+      states: { first: undefined, jf: { endedAt: 3, startedAt: 2, state: "completed" } },
+      ends: { F: undefined },
+      kept: ["s4096"],
+      omitted: 4_097,
+    },
+  ],
+  [
     "a link to a thread the session did not start is refused, one to a child it started, kept or forgotten, is made, and a call that only links started no work",
     {
       limit: 1,

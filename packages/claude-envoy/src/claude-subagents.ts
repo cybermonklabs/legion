@@ -416,21 +416,17 @@ export class ClaudeSubagents {
     return this.#callChildren.get(toolCallId)
   }
 
-  /** The child the agent id `value` names, where this session started it, kept or forgotten. */
-  sessionChild(value: unknown): string | undefined {
-    const id = stringOf(value)
-    return id !== undefined && AGENT_ID.test(id) && this.#options.work.linked(id) ? id : undefined
-  }
-
   /**
-   * The call `toolCallId` resumed the child `id` at `at`, as Claude Code's `SendMessage` resumes a
-   * background agent that had finished: the child's next run is that call's work
-   * (`AgentWork`'s `resumed`), and its file is read again from the first row not read before its
-   * end, since the rows of that run follow the end's bound.
+   * The call `toolCallId` resumed the child the agent id `value` names, at `at`, as Claude Code's
+   * `SendMessage` resumes a background agent that had finished: where that child is one this
+   * session started and has ended, its next run is that call's work (`AgentWork`'s `resumed`), and
+   * its file is read again from the first row not read before its end, since the rows of that run
+   * follow the end's bound. The child's id where it moved, else undefined.
    */
-  resumed(id: string, toolCallId: string, at: number | undefined): void {
+  resumed(value: unknown, toolCallId: string, at: number | undefined): string | undefined {
+    const id = stringOf(value)
+    if (id === undefined || !this.#options.work.resumed(id, toolCallId, at)) return undefined
     rememberBoundedEntry(this.#callChildren, toolCallId, id, RECORDS_MAX)
-    if (!this.#options.work.resumed(id, toolCallId, at)) return
     const child = this.#options.work.facts(id)
     if (child !== undefined) {
       child.closedAt = undefined
@@ -440,6 +436,7 @@ export class ClaudeSubagents {
       this.#follow(child)
     }
     this.#options.changed()
+    return id
   }
 
   /**

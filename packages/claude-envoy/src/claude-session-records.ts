@@ -384,10 +384,10 @@ export class ClaudeSessionRecords {
   }
 
   /** The result of the `SendMessage` call `toolCallId`, at `at`, resumed the agent its record names
-   *  (`resumedAgentId`): where the session started that child, the call lists it and runs it
+   *  (`resumedAgentId`): where that is a child the session started, the call runs it and lists it
    *  (`ClaudeSubagents`' `resumed`). */
   #resumed(toolCallId: string, agentId: unknown, at: number | undefined): void {
-    const child = this.#subagents.sessionChild(agentId)
+    const child = this.#subagents.resumed(agentId, toolCallId, at)
     if (child === undefined) return
     rememberBoundedEntry(
       this.#resultViews,
@@ -395,7 +395,6 @@ export class ClaudeSessionRecords {
       agentStreamChildrenView([child]),
       RECORDS_MAX,
     )
-    this.#subagents.resumed(child, toolCallId, at)
   }
 
   /** The call `toolCallId` started a job at `at`, the session's or the child `owner`'s, which its

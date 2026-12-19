@@ -78,6 +78,9 @@ interface CallWork {
    *  end has no known time; one that runs again is read only once it ends again. A run a later
    *  call resumed ends under that call, so this keeps the end before it. */
   readonly ends: Map<string, number | undefined>;
+  /** Whether work of it that the module no longer knew by id ended with the process, an end with
+   *  no known time that no id holds in `ends`. */
+  forgottenEnded: boolean;
 }
 
 /** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
@@ -364,13 +367,15 @@ export class AgentWork<T> {
       work.goneAt = goneAt;
       changed = true;
     }
-    for (const [toolCallId, { counts }] of this.#calls) {
+    for (const [toolCallId, call] of this.#calls) {
+      const { counts } = call;
       const running = counts.pending + counts.running;
       if (running === 0) continue;
       this.#touch(toolCallId);
       counts.incomplete += running;
       counts.pending = 0;
       counts.running = 0;
+      call.forgottenEnded = true;
       changed = true;
     }
     this.#runningOmitted = 0;
@@ -411,7 +416,13 @@ export class AgentWork<T> {
    *  a call that started no work. */
   callEndedAt(toolCallId: string): number | undefined {
     const call = this.#calls.get(toolCallId);
-    if (call === undefined || call.counts.pending + call.counts.running > 0) return undefined;
+    if (
+      call === undefined ||
+      call.forgottenEnded ||
+      call.counts.pending + call.counts.running > 0
+    ) {
+      return undefined;
+    }
     let newest: number | undefined;
     for (const ended of call.ends.values()) {
       if (ended === undefined) return undefined;
@@ -491,6 +502,7 @@ export class AgentWork<T> {
       call = {
         counts: { completed: 0, failed: 0, incomplete: 0, pending: 0, running: 0 },
         ends: new Map(),
+        forgottenEnded: false,
         held: 0,
       };
       this.#calls.set(work.toolCallId, call);

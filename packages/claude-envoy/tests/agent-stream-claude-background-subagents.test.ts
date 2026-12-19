@@ -1141,8 +1141,6 @@ async function resumedTakenUp(change: (row: Row) => Row = (row) => row) {
   return { live, replay }
 }
 
-// A runner that takes the session up draws its calls and their results only from Claude Code's
-// stream, so here the subagents frame alone says under which call the child ran last.
 test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its second run ended, under that call", async () => {
   const { live, replay } = await resumedTakenUp()
   try {
@@ -1166,24 +1164,40 @@ test("from a fixture of user, assistant and queue-operation rows read whole afte
   }
 })
 
-test("from a fixture of user, assistant and queue-operation rows, a SendMessage whose record names an agent this session did not start resumes nothing", async () => {
+const foreignAgent = (row: Row): Row => {
+  const record = row["toolUseResult"] as Row | undefined
   const other = "a0000000000000000"
-  const { live, replay } = await resumedTakenUp((row) => {
-    const record = row["toolUseResult"] as Row | undefined
-    return record?.["resumedAgentId"] === undefined
-      ? row
-      : { ...row, toolUseResult: { ...record, resumedAgentId: other, revivedAgentId: other } }
-  })
-  try {
-    await waitFor(
-      async () => subagentsOf((await replay()).frames)[0]?.activity === "DONE-2",
-      "the subagent's rows read",
+  return record?.["resumedAgentId"] === undefined
+    ? row
+    : { ...row, toolUseResult: { ...record, resumedAgentId: other, revivedAgentId: other } }
+}
+const failedResume = (row: Row): Row => {
+  const content = blocks(row).map((block) =>
+    block["tool_use_id"] === RESUME_E ? { ...block, is_error: true } : block,
+  )
+  return { ...row, message: { ...(row["message"] as Row), content } }
+}
+
+test.each([
+  ["whose record names an agent this session did not start", foreignAgent],
+  ["whose result is an error", failedResume],
+])(
+  "from a fixture of user, assistant and queue-operation rows, a SendMessage %s resumes nothing",
+  async (_case, change) => {
+    const { live, replay } = await resumedTakenUp((row) =>
+      blocks(row).some((block) => block["tool_use_id"] === RESUME_E) ? change(row) : row,
     )
-    expect(subagentsOf((await replay()).frames)).toMatchObject([
-      { id: CHILD_E, toolCallId: STARTED_E },
-    ])
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
+    try {
+      await waitFor(
+        async () => subagentsOf((await replay()).frames)[0]?.activity === "DONE-2",
+        "the subagent's rows read",
+      )
+      expect(subagentsOf((await replay()).frames)).toMatchObject([
+        { id: CHILD_E, toolCallId: STARTED_E },
+      ])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
