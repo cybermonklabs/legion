@@ -331,6 +331,31 @@ async function procTextYielding(pid: number | string, file: ProcFile): Promise<s
   }
 }
 
+/** What `stopTreeYielding` reads of the machine's processes and does to them. Every caller but a
+ *  test reads this machine (`machineReads`); a test hands a machine of its own, since only there
+ *  can a process start or end at a chosen point between two of the kill's reads, which real
+ *  processes do only by chance. */
+interface ProcReads {
+  /** The names one read of the directory `/proc` gives. */
+  readonly names: () => Promise<string[]>;
+  /** The text of `/proc/<entry>/<file>`, or undefined where it cannot be read. */
+  readonly text: (entry: string, file: ProcFile) => Promise<string | undefined>;
+  /** Sends SIGKILL to `pid`, which may have ended already. */
+  readonly kill: (pid: number) => void;
+}
+
+const machineReads: ProcReads = {
+  names: () => readdir("/proc"),
+  text: procTextYielding,
+  kill: (pid) => {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // ESRCH: it ended already.
+    }
+  },
+};
+
 /** What the table lists of the process `pid`, from `stat` and `environ`, the texts of its
  *  `/proc/<pid>/stat` and `/proc/<pid>/environ`, each undefined where its read failed, and from
  *  `again`, its stat read once more after an environ that read empty; or undefined where `stat`
@@ -459,11 +484,14 @@ function listedAt(entry: string): Listed | undefined {
   return step.value;
 }
 
-/** `listedAt`, each file read off this process's event loop (`procTextYielding`). */
-async function listedAtYielding(entry: string): Promise<Listed | undefined> {
+/** `listedAt`, each file read through `text` (`ProcReads`), off this process's event loop. */
+async function listedAtYielding(
+  entry: string,
+  text: ProcReads["text"]
+): Promise<Listed | undefined> {
   const reads = entryReads(entry);
   let step = reads.next();
-  while (step.done !== true) step = reads.next(await procTextYielding(entry, step.value));
+  while (step.done !== true) step = reads.next(await text(entry, step.value));
   return step.value;
 }
 
@@ -491,14 +519,7 @@ async function listedAtYielding(entry: string): Promise<Listed | undefined> {
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
  *  bounded child; Linux lists its processes under `/proc` and never runs it. */
 function processTable(): Listed[] | undefined {
-  if (procfs) {
-    const table: Listed[] = [];
-    for (const entry of new Set(readdirSync("/proc"))) {
-      const listed = listedAt(entry);
-      if (listed !== undefined) table.push(listed);
-    }
-    return table;
-  }
+  if (procfs) return listedAll(new Set(readdirSync("/proc")));
   const ps = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], { stderr: "ignore" });
   if (!ps.success) return undefined;
   return ps.stdout
@@ -513,6 +534,16 @@ function processTable(): Listed[] | undefined {
       tokens: [],
       unknown: false,
     }));
+}
+
+/** What the table lists of each of `entries`, names of `/proc`, in their order (`listedAt`). */
+function listedAll(entries: Iterable<string>): Listed[] {
+  const table: Listed[] = [];
+  for (const entry of entries) {
+    const listed = listedAt(entry);
+    if (listed !== undefined) table.push(listed);
+  }
+  return table;
 }
 
 /** How many entries of `/proc` `processTableYielding` reads at once. Its reads wait off this
@@ -546,15 +577,23 @@ const entriesAtOnce = 16;
  *  entries brought the request to 1 ms to 362 ms; but at about 53 000 processes one synchronous
  *  read of a `/proc/<pid>/environ` took 1.5 s to 2.4 s by itself, and the loop was held 2.9 s to
  *  3.7 s at a stretch. A read that waits off the loop delays the kill alone. */
-async function processTableYielding(): Promise<Listed[] | undefined> {
+async function processTableYielding(proc: ProcReads): Promise<Listed[] | undefined> {
   if (!procfs) return processTable();
-  const entries = [...new Set(await readdir("/proc"))];
+  return listedAllYielding([...new Set(await proc.names())], proc.text);
+}
+
+/** `listedAll`, each entry read through `listedAtYielding` by one of `entriesAtOnce` readers, as
+ *  `processTableYielding` reads them. */
+async function listedAllYielding(
+  entries: readonly string[],
+  text: ProcReads["text"]
+): Promise<Listed[]> {
   const listed: (Listed | undefined)[] = [];
   let next = 0;
   await Promise.all(
     Array.from({ length: entriesAtOnce }, async () => {
       for (let at = next++; at < entries.length; at = next++) {
-        listed[at] = await listedAtYielding(entries[at] as string);
+        listed[at] = await listedAtYielding(entries[at] as string, text);
       }
     })
   );
@@ -612,21 +651,20 @@ function runningAtBound(run: Running, table: readonly Listed[] | undefined): str
   ].join("\n");
 }
 
-/** The most reads of the process table one kill makes. Each read kills what it finds, so only a
- *  tree that keeps forking faster than it is killed reaches this, or an `unknown` process started
- *  since the child in this process's cgroup that stays unsettled, such as one caught in its exec
- *  at every read, or any such process where `/proc` records no environment, as gVisor's writes 0
- *  there (`listedOf`): the reads wait on it, `execPause` apart, until this bound (`ownUnknown`). */
+/** The most reads one kill makes, of the whole table or re-reads (`killSteps`). Each read of the
+ *  table kills what it finds, so only a tree that keeps forking faster than it is killed reaches
+ *  this, or an `unknown` process started since the child in this process's cgroup that stays
+ *  unsettled, such as one caught in its exec at every read, or any such process where `/proc`
+ *  records no environment, as gVisor's writes 0 there (`listedOf`): the re-reads wait on it,
+ *  `execPause` apart, until this bound (`ownUnknown`). */
 const maxReads = 100;
 
-/** How long a kill waits, in milliseconds, before it reads the table again for an `unknown`
- *  process alone (`stopTree`). No verdict rests on it: the reads end at the first one that finds
- *  nothing new and lists no such process, and `maxReads` bounds them. The wait hands the
- *  processor to the exec the kill waits on, which a loaded machine would otherwise share with
- *  this loop. Measured in a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that waits so missed nothing in 500 runs of a child that leaves a `setsid sleep` behind, nor
- *  in 2 000 runs of the same child in one loop, where a kill that read the table once missed 2
- *  and 5 (`stopTree`). */
+/** How long a kill waits, in milliseconds, before each re-read of its `unknown` processes
+ *  (`stopTree`). No verdict rests on it: the reads end at the first one that leaves no such
+ *  process, and `maxReads` bounds them. The wait hands the processor to the exec the kill waits
+ *  on, which a loaded machine would otherwise share with this loop: in a loaded pod, a kill that
+ *  read the table once missed a `setsid sleep` that a child left in its exec, and a kill that
+ *  waited so before each further read missed none (`stopTree`). */
 const execPause = 5;
 
 /** One bounded child being waited for, the token its environment carries, and when it started:
@@ -641,20 +679,32 @@ interface Running {
 }
 
 interface YieldingCollaborators {
-  /** Sees each process table before this kill signals from it. The timeout diagnostic takes the
-   * first one, while every later read remains part of the kill's race-free cleanup. */
+  /** Sees each read of the whole process table before this kill signals from it, and no re-read.
+   * The timeout diagnostic takes the first one, while every later read remains part of the kill's
+   * race-free cleanup. */
   readonly observe?: (table: readonly Listed[] | undefined) => void;
+  /** The machine the kill reads and signals (`ProcReads`), `machineReads` where it is not given. */
+  readonly proc?: ProcReads;
 }
 
-/** One kill's loop, as `stopTree` describes it, which both kills run: it yields `"read"` where it
- *  needs the process table, which its driver hands back to `next`, and `"pause"` where it waits
- *  `execPause` before it reads again. `stopTree` answers each in one synchronous pass, and
- *  `stopTreeYielding` awaits each, so the two kills take the same processes in the same order. */
-function* killSteps({
-  child,
-  start,
-  token,
-}: Running): Generator<"read" | "pause", void, readonly Listed[] | undefined> {
+/** What a kill asks its driver for (`killSteps`): the whole table, a wait of `execPause`, the
+ *  names one read of `/proc` gives, or what the table lists of the entries named. */
+type KillStep = "read" | "pause" | "list" | { readonly entries: readonly string[] };
+
+/** What a driver hands `killSteps` back: the processes a read listed, or the names of `/proc`. */
+interface Reading {
+  readonly listed?: readonly Listed[];
+  readonly names?: readonly string[];
+}
+
+/** One kill's loop, as `stopTree` describes it, which both kills run: it yields each `KillStep`
+ *  it needs, and its driver hands each answer back to `next` (`Reading`). `stopTree` answers each
+ *  in one synchronous pass, and `stopTreeYielding` awaits each, so the two kills take the same
+ *  processes in the same order. Each process it signals goes to `kill`. */
+function* killSteps(
+  { child, start, token }: Running,
+  kill: (pid: number) => void
+): Generator<KillStep, void, Reading | undefined> {
   const alive = child.exitCode === null && child.signalCode === null;
   if (!alive && !procfs) return;
   // Whether `pid`, listed with the start `at` (undefined where the table does not list it), is
@@ -663,8 +713,42 @@ function* killSteps({
     alive && pid === child.pid && (start === 0 || at === undefined || at === 0 || at === start);
   // Each process this kill signalled, as its pid and its start.
   const killed = new Set<string>();
+  // Whether `listed` may be one of the child's processes caught in its exec, whose token a later
+  // read can show.
+  const unsettled = (listed: Listed): boolean =>
+    listed.unknown &&
+    listed.start >= start &&
+    !isChild(listed.pid, listed.start) &&
+    !killed.has(`${listed.pid} ${listed.start}`);
+  // What the next re-read takes: the unknown processes the last read left, and every pid the last
+  // read did not see.
+  let pending: readonly Listed[] = [];
+  let known: ReadonlySet<number> = new Set();
+  // A read of the table never ends the kill, but at the last read: a process the table read as
+  // gone, or read before its exec loaded, may have started one after the table's listing, under
+  // a pid the listing did not name or had passed.
+  let rereading = false;
   for (let reads = 0; reads < maxReads; reads++) {
-    const table = (yield "read") ?? [];
+    if (rereading && reads < maxReads - 1) {
+      yield "pause";
+      // The pending processes before the listing: one gone by its read had started all it ever
+      // started before it went, so the listing after names each of those.
+      const again = (yield { entries: pending.map(({ pid }) => String(pid)) })?.listed ?? [];
+      const names = new Set(
+        ((yield "list")?.names ?? []).filter((name) => /^\d+$/.test(name)).map(Number)
+      );
+      const born = [...names].filter((pid) => !known.has(pid)).map(String);
+      const read = [...again, ...((yield { entries: born })?.listed ?? [])];
+      known = names;
+      // One that carries the token is the child's, and only the whole table shows what it
+      // started below it.
+      rereading = !read.some(({ tokens }) => tokens.includes(token));
+      pending = rereading ? read.filter(unsettled) : [];
+      if (rereading && pending.length === 0) break;
+      continue;
+    }
+    const table = (yield "read")?.listed ?? [];
+    known = new Set(table.map(({ pid }) => pid));
     // The child's pid seeds the first read alone, and only where the child still runs once that
     // read has ended: the runtime may have reaped it while the table was read.
     const runs = child.exitCode === null && child.signalCode === null;
@@ -676,24 +760,12 @@ function* killSteps({
       (pid) => !isChild(pid, startOf.get(pid)) && !killed.has(`${pid} ${startOf.get(pid)}`)
     );
     for (const pid of fresh) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // ESRCH: it ended already.
-      }
+      kill(pid);
       killed.add(`${pid} ${startOf.get(pid)}`);
     }
     if (!procfs) break;
-    if (fresh.length > 0) continue;
-    const pending = table.some(
-      (listed) =>
-        listed.unknown &&
-        listed.start >= start &&
-        !isChild(listed.pid, listed.start) &&
-        !killed.has(`${listed.pid} ${listed.start}`)
-    );
-    if (!pending) break;
-    yield "pause";
+    rereading = fresh.length === 0;
+    pending = rereading ? table.filter(unsettled) : [];
   }
 }
 
@@ -703,29 +775,49 @@ function* killSteps({
  *  `/proc`, every process whose environment carries the child's token, wherever it now stands in
  *  the tree. The token is what reaches a process whose parent ended and left it re-parented: a
  *  Postgres that `pg_ctl` started, or a grandchild that still holds a pipe after the child itself
- *  exited. Each read of the table is followed by SIGKILL to every process it found. The table is
- *  read again, up to `maxReads` times, until a read finds nothing it has not killed already and
- *  lists no `unknown` process that started at or after the child and that this kill has not
- *  signalled (`listedOf`). A process forked between one read and the kill of its parent is
- *  re-parented when that parent dies, and the next read finds it by the token it inherited.
+ *  exited. Each read of the table is followed by SIGKILL to every process it found, and a read
+ *  that killed something is followed by another: a process forked between one read and the kill
+ *  of its parent is re-parented when that parent dies, and the next read finds it by the token it
+ *  inherited. A read that killed nothing is followed by re-reads, and only a re-read ends the
+ *  kill.
  *
- *  An unknown process is read again because it may be one of the child's in the middle of an
- *  exec, whose token reads again once the exec has loaded its program. A child that starts a job
- *  and exits at once, as `bash -c 'setsid sleep 150 &'` does, can end while that job execs
- *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that stopped at its first read missed that sleep in 2 of 500 runs of that child and in 5 of
- *  2 000 runs of it in one loop, and at each of those 5 the sleep's process read
- *  empty, in state `R`, at that read.
- *  A read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
- *  with those reads missed nothing (`execPause`). An unknown process that started before the
- *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
- *  neither keeps the reads going. Nor does a loaded program whose environment is empty, as an
- *  `env -i` program's is, or cannot be read, as a gVisor sandbox's `gvisor_sentry`'s cannot,
- *  since `listedOf` lists neither as unknown: each such program of this process's cgroup that
- *  started since the child would otherwise hold the reads to the last of them, though it is not
- *  the child's at all. Where `/proc` records no environment, as gVisor's writes 0 there, every
- *  process of this process's cgroup whose environ reads empty stays unknown, and the reads wait
- *  on each until `maxReads`, as they do on one caught in its exec.
+ *  An unknown process (`listedOf`) is read again because it may be one of the child's in the
+ *  middle of an exec, whose token reads again once the exec has loaded its program. A child that
+ *  starts a job and exits at once, as `bash -c 'setsid sleep 150 &'` does, can end while that job
+ *  execs `setsid` or `sleep`: in a loaded pod, a kill that stopped at its first read missed that
+ *  sleep in a few of some hundreds of runs, and the sleep's process read empty, in state `R`, at
+ *  that read. Such a process is read again without the rest of the table, which takes seconds on
+ *  a machine of many processes: each re-read, `execPause` after the read before it, reads the
+ *  unknown processes that read left, then lists the names of `/proc`, then reads each process
+ *  named that the read before did not see. A pending process gone by its read had started all it
+ *  ever started before it went, so the listing after names each of those as new, as it does where
+ *  the pending process exec'd again into an environment without the token. A read of the table
+ *  never ends the kill, since a process it read as gone, or read before its exec had loaded, may
+ *  have started one after the table's listing, under a pid the listing did not hold or the read
+ *  had already passed, as where pids wrap round; the re-read after it names that one. A re-read
+ *  that shows a process carrying the token is followed by a read of the whole table, since only
+ *  the table shows what that process started below it, and every kill comes from a read of the
+ *  table. A process a re-read shows unknown, started since the child, is read again; one gone,
+ *  exited, or with an environment without the token is read no more. The kill ends at the first
+ *  re-read that leaves none pending and shows none carrying the token, or after `maxReads` reads
+ *  in all, the last of them of the whole table and most of the others re-reads, which cost a
+ *  listing of `/proc` and a few processes each rather than the whole table: so a kill that reaches
+ *  the bound gives up within seconds, not after `maxReads` reads of the table. Stopping there
+ *  leaves unread only processes still unknown, as the table's reads did: the last read kills each
+ *  process it finds carrying the token, and what it lists below them.
+ *  A re-read misses one thing a read of the table would find: a process with the token that took
+ *  a pid the read before named, inside one interval between reads, since the pid is no new name;
+ *  a pid comes back only once the numbers up to `pid_max` (65 536 under gVisor) have been handed
+ *  out since, or skipped as taken.
+ *  An unknown process that started before the child cannot carry its token, and one this kill
+ *  signalled is exiting, not exec'ing, so neither keeps the reads going. Nor does a loaded
+ *  program whose environment is empty, as an `env -i` program's is, or cannot be read, as a
+ *  gVisor sandbox's `gvisor_sentry`'s cannot, since `listedOf` lists neither as unknown: each
+ *  such program of this process's cgroup that started since the child would otherwise hold the
+ *  reads to the last of them, though it is not the child's at all. Where `/proc` records no
+ *  environment, as gVisor's writes 0 there, every process of this process's cgroup whose environ
+ *  reads empty stays unknown, and the re-reads wait on each until `maxReads`, as they do on one
+ *  caught in its exec.
  *
  *  Nothing is stopped with SIGSTOP first. A child shares this process's group, and where that
  *  group is orphaned - no member's parent stands in another group of the same session, as under
@@ -763,43 +855,52 @@ function* killSteps({
  *  this process's event loop until it ends (`processTableYielding`). The exit and signal
  *  listeners call it (`stopAll`), where nothing may wait; `runBounded` calls `stopTreeYielding`. */
 function stopTree(run: Running): void {
-  const steps = killSteps(run);
+  const steps = killSteps(run, machineReads.kill);
   let step = steps.next();
   while (step.done !== true) {
     if (step.value === "read") {
-      step = steps.next(processTable());
-    } else {
+      step = steps.next({ listed: processTable() ?? [] });
+    } else if (step.value === "pause") {
       Bun.sleepSync(execPause);
       step = steps.next();
+    } else if (step.value === "list") {
+      step = steps.next({ names: readdirSync("/proc") });
+    } else {
+      step = steps.next({ listed: listedAll(step.value.entries) });
     }
   }
 }
 
 /** `stopTree`, run with this process's event loop turning: it reads the table with
- *  `processTableYielding`, whose reads wait off the loop, and pauses with `Bun.sleep`, so a
- *  server this process runs answers while a child's kill reads. It takes what `stopTree` takes,
- *  in the same order (`killSteps`). One thing a turn changes: the runtime may see a running child
- *  exit, and reap it, while a read of the table runs, and the system may then give its pid to
- *  another process. So the kill seeds the child's pid, and calls `child.kill`, only where the
- *  child still runs once that read has ended, with no turn between that look and the kill
- *  (`stopTree`). Bun's `Subprocess.kill` of a child the runtime has seen exit sends nothing
- *  anyway: traced on bun 1.4.4, the `kill` of a child the runtime had seen exit made no `kill` or
- *  `pidfd_send_signal` call, and that of a running one made `kill(pid, SIGKILL)`. So the child's
- *  pid is still signalled only while the runtime has not seen it exit. */
-async function stopTreeYielding(
+ *  `processTableYielding`, and the entries of a re-read with `listedAllYielding`, whose reads wait
+ *  off the loop, and pauses with `Bun.sleep`, so a server this process runs answers while a
+ *  child's kill reads. It takes what `stopTree` takes, in the same order (`killSteps`). One thing
+ *  a turn changes: the runtime may see a running child exit, and reap it, while a read of the
+ *  table runs, and the system may then give its pid to another process. So the kill seeds the
+ *  child's pid, and calls `child.kill`, only where the child still runs once that read has ended,
+ *  with no turn between that look and the kill (`stopTree`). Bun's `Subprocess.kill` of a child
+ *  the runtime has seen exit sends nothing anyway: traced on bun 1.4.4, the `kill` of a child the
+ *  runtime had seen exit made no `kill` or `pidfd_send_signal` call, and that of a running one
+ *  made `kill(pid, SIGKILL)`. So the child's pid is still signalled only while the runtime has not
+ *  seen it exit. */
+export async function stopTreeYielding(
   run: Running,
-  { observe }: YieldingCollaborators = {}
+  { observe, proc = machineReads }: YieldingCollaborators = {}
 ): Promise<void> {
-  const steps = killSteps(run);
+  const steps = killSteps(run, proc.kill);
   let step = steps.next();
   while (step.done !== true) {
     if (step.value === "read") {
-      const table = await processTableYielding();
+      const table = await processTableYielding(proc);
       observe?.(table);
-      step = steps.next(table);
-    } else {
+      step = steps.next({ listed: table ?? [] });
+    } else if (step.value === "pause") {
       await Bun.sleep(execPause);
       step = steps.next();
+    } else if (step.value === "list") {
+      step = steps.next({ names: await proc.names() });
+    } else {
+      step = steps.next({ listed: await listedAllYielding(step.value.entries, proc.text) });
     }
   }
 }

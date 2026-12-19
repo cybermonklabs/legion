@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { masked, named, rowLimit, runBounded } from "./bounded-subprocess";
+import { existsSync, readFileSync } from "node:fs";
+import { masked, named, rowLimit, runBounded, stopTreeYielding } from "./bounded-subprocess";
 
 // A child that is still sleeping when its own bound passes must say what it had written and which
 // processes were live, rather than leave a later reader with only its command and elapsed time.
@@ -45,6 +46,113 @@ test(
     );
   },
   rowLimit("stuckOnPurpose")
+);
+
+// The kill re-reads unknown processes only where /proc lists the machine's processes.
+const procfs = existsSync("/proc/self/stat");
+
+/** A process of `machineOf`'s machine. An empty `environ` reads as unknown to the kill, as an
+ *  `env -i` program or one caught in its exec does under gVisor, which writes no environment
+ *  address into a stat. */
+interface Made {
+  readonly ppid: number;
+  readonly start: number;
+  readonly environ: string;
+}
+
+/** A machine of the row's own for `stopTreeYielding`, so a process starts or ends at the read the
+ *  row names rather than when the scheduler lets it. Pids sit above Linux's largest, 4 194 304, so
+ *  none is a real process. `onStat` runs as the kill begins its read of a process's stat, with the
+ *  count of the kill's listings of `/proc` so far. */
+function machineOf(onStat: (pid: number, listings: number, made: Map<number, Made>) => void) {
+  const made = new Map<number, Made>([[5_000_001, { ppid: 0, start: 1, environ: "PATH=/bin\0" }]]);
+  const cgroup = readFileSync("/proc/self/cgroup", "utf8");
+  const killed: number[] = [];
+  let listings = 0;
+  const stat = (pid: number, { ppid, start }: Made) => {
+    const fields = Array.from({ length: 50 }, () => "0");
+    fields[0] = "S";
+    fields[1] = String(ppid);
+    fields[19] = String(start);
+    return `${pid} (made) ${fields.join(" ")}\n`;
+  };
+  return {
+    made,
+    killed,
+    proc: {
+      names: async () => {
+        listings++;
+        return [...made.keys()].map(String);
+      },
+      text: async (entry: string, file: string) => {
+        const pid = Number(entry);
+        if (file === "stat") onStat(pid, listings, made);
+        const one = made.get(pid);
+        if (one === undefined) return undefined;
+        if (file === "stat") return stat(pid, one);
+        if (file === "environ") return one.environ;
+        return file === "cgroup" ? cgroup : "made\n";
+      },
+      kill: (pid: number) => {
+        killed.push(pid);
+        made.delete(pid);
+      },
+    },
+  };
+}
+
+/** A bounded child that has already exited, with the token `token`, started at tick 1 000. */
+function ended(token: string) {
+  return {
+    child: { exitCode: 0, signalCode: null, pid: 5_000_000, kill: () => true },
+    start: 1_000,
+    token,
+  };
+}
+
+/** A process of `machineOf`'s machine that carries `token`, started after the child. */
+function holding(token: string): Made {
+  return { ppid: 0, start: 1_002, environ: `DISPATCH_E2E_BOUNDED_TOKENS=${token}\0` };
+}
+
+test.skipIf(!procfs)(
+  "a holder an unknown process starts after a listing of /proc is killed, though that process is gone by its read",
+  async () => {
+    const token = randomUUID();
+    const holder = 5_000_003;
+    const machine = machineOf((pid, listings, made) => {
+      // After the re-read's listing, the unknown process starts the holder and exits before its
+      // own read.
+      if (pid === 5_000_002 && listings >= 2 && made.has(pid)) {
+        made.set(holder, holding(token));
+        made.delete(pid);
+      }
+    });
+    machine.made.set(5_000_002, { ppid: 0, start: 1_001, environ: "" });
+    await stopTreeYielding(ended(token), { proc: machine.proc });
+    expect(machine.killed).toEqual([holder]);
+  }
+);
+
+test.skipIf(!procfs)(
+  "a holder at a lower pid than its parent, started after a read of the table passed that pid, is killed",
+  async () => {
+    const token = randomUUID();
+    const holder = 5_000_050;
+    const parent = 5_000_900;
+    const machine = machineOf((pid, listings, made) => {
+      // During the first read of the table, whose listing did not hold the holder's pid, the parent
+      // starts the holder under a lower pid and exits before its own read.
+      if (pid === parent && listings === 1 && made.has(pid)) {
+        made.set(holder, holding(token));
+        made.delete(pid);
+      }
+    });
+    machine.made.set(5_000_100, { ppid: 0, start: 2, environ: "PATH=/bin\0" });
+    machine.made.set(parent, { ppid: 0, start: 1_001, environ: "" });
+    await stopTreeYielding(ended(token), { proc: machine.proc });
+    expect(machine.killed).toEqual([holder]);
+  }
 );
 
 test("a child's name hides each password libpq reads and keeps the rest", () => {
