@@ -18,11 +18,12 @@ import (
 // A target of another private project is not named, so to a reader who does not read that project
 // the event tells its record from a key no row holds, which is never named, apart in no way. While
 // a project is private, a target of no project - a file of an agent's conversation, an ask on one -
-// is not named either: a restricted member of the event's project reads none (spec v21's decision
-// d2, access.OpenClause), and only a private project makes a restricted reader (TD10407f's F2).
-// While no project is private, such a target is named as main names it (R10407f's R5). A reader who
-// reads more than that resolves the rest through its own read, as every read of a count already
-// holds the count to its reader.
+// is not named either, since a restricted member of the event's project reads none (spec v21's
+// decision d2, access.OpenClause; TD10407f's F2). While no project is private, such a target is
+// named as main names it (R10407f's R5), also to a restricted member, whom their person row makes
+// restricted whether or not a project is private: a gap until row security holds events. A reader who
+// reads more than the event names resolves the rest through its own read, as every read of a count
+// already holds the count to its reader.
 //
 // Each resolver of CountedChanges answers this test beside each row it reads (eventHides), in the
 // statement it already sends, so holding the targets to the event costs no statement of its own.
