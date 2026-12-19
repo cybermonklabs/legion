@@ -3025,6 +3025,8 @@ The same-tree pairing (`//packages/envoy/cmd/dispatch:dispatch_twobuild_same_tes
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
+Beside the merge base of its pull request it holds the priorities read's answers (`TestTwoBuildsAnswerThePrioritiesReadAlike` in `twobuild_priorities_answers_test.go`): each build serves a database of its own, both made from one fixture, and after the fixture and after each kind of write that changes a member issue, made on both with the times held equal, the two answer the four forms of the read byte for byte alike, and each answer's counts are the ones `prioritystore/prioritytest` computes from its own database's base tables.
+It skips unless `DISPATCH_TWOBUILD_PRIORITIES_FIXTURE` names `small`, `corpus` or `existing`, which makes both databases from the scratch copy `DISPATCH_PRIORITIES_FIXTURE_URL` names, and CI's two-build targets, whose previous build is the newest release or this tree's own, set none: a build Job runs it with `DISPATCH_PREVIOUS_BUILD` naming a build of the merge base.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
 Beside the previous release it holds an issue's dependency list in both directions (`TestTwoBuildsKeepADependencyBothWays` in `twobuild_dependencies_test.go`), on issues of one project.
 In `current_server_to_previous_server`, this tree's server takes a PATCH that names one list under both `needs` and `blocked_by`, and the previous release answers the issue with that list in `blocked_by`.
@@ -3045,7 +3047,7 @@ In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` h
 
 Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
 Ordinary current-side servers carry the checkout's actual commit; the migration-order lane, the forward-repair registry control and the same-source control keep their deliberate empty stamps and are identified as controls.
-When the earlier build is this checkout's commit, as in `dispatch_twobuild_same_test`, this checkout's server runs unstamped as the same-source control, and its records name that control, `same-source-pair` (`newTwoBuildsOf` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
+When the earlier build is this checkout's commit, as in `dispatch_twobuild_same_test`, this checkout's server runs unstamped as the same-source control, and its records name that control, `same-source-pair` (`newTwoBuildsOn` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
 Its binary keeps its current-build receipt, as the stamped server's does.
 Each CLI invocation records the self-contained `dispatch.js` bundle it runs: the historical bundle or this checkout's bundle, built once through `packages/envoy-client/scripts/build-dispatch-cli.sh` without installing dependencies.
 This checkout's bundle is no control beside either server: its records name the checkout and its commit, and no control.
@@ -4677,8 +4679,9 @@ A pass that has to wait for older transactions also logs `dispatch: the priority
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
 Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Stored membership requires a reader that may read every row of `priority_members`.
-The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
+Each row of `priority_members` carries its member issue's project (`project_key`).
+Every process reads as the table's owner today, so each reader reads every stored row; once row security filters the table on `project_key`, a reader reads the rows of the projects it may read, and a member issue that inherits a priority through an issue of a project that reader may not read stays counted for it (`TestThePriorityMembersCarryTheirMemberIssuesProject`).
+The reads use the walking statements over visible issues and relations before the fill finishes and at a cut (`as_of`).
 For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
@@ -4747,7 +4750,7 @@ The fill, `store.FillPriorityMembersFields`, run from boot in the background by 
 it waits past `migration_xid`, then updates every issue's rows in place, in batches of 500 that take the lock exclusive, where they hold other values than the issue's, which writes the seven onto the rows stored before.
 Its last batch, in the transaction that records it done, deletes every row whose issue is gone: a row of an issue deleted before `20261206010101` created the delete trigger holds its values null, and the read over the stored values, which reads the table with no join to `issues`, would count it under no status (`TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers`, `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
 It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is waiting for transactions older than the migration` and `… has nothing to do: every row stored before this release has its issue's fields`.
-Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
+Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`): they count the rows of `priority_members` through its five partial indexes (`20261218171512` to `20261218171516`, below), one live priority at a time and with no member row held in a term, and probe `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
 until the fields' fill is done they send the read over `issues` that this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
 `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too, printing `census: priority_members fields_differing=N` and each row that differs.
 A rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
@@ -4793,6 +4796,28 @@ Only the page's own statement answers `next_after`, so until then a page that mo
 A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
 A rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
+
+Migration `20261218171509_priority_members_owner_rights` gives every function that keeps `priority_members` its owner's rights, with `search_path` set to `pg_catalog, public, pg_temp`: `priority_members_recompute`, `priority_members_lock`, `priority_members_lock_shared`, `priority_members_trigger_lock`, `priority_members_mark_exclusive` and the functions of the triggers on `issues` and `priority_tuples`, the rank's of `20261206095642` among them, by `alter function … security definer set search_path = pg_catalog, public, pg_temp`, which leaves each body as it was, each naming every table with its schema already.
+`pg_temp` comes last: a path that leaves it out has PostgreSQL search the caller's temporary schema first for table and type names, so a caller's `pg_temp.text` domain, whose check calls a function of the caller's, would run that function as the owner wherever a body declares a `text` variable.
+So a writer whose session's row security shows it some projects alone still reads every issue and tuple the membership is computed from and writes every row of it, and no setting of its session changes what a name in a body names.
+It revokes `PUBLIC`'s `EXECUTE` on each of them, which `create function` grants: a function that runs as its owner and that any role may call runs the owner's rights for that role.
+A trigger runs its function whatever the writing role's `EXECUTE`, and a function that runs as its owner calls the others with the owner's.
+Four callers name one of them as the writing role: the fills call `priority_members_lock` and `priority_members_recompute`, `issue_resolved_recompute` calls `priority_members_lock`, and `events_session_title`, the trigger on `events`, calls `priority_members_lock_shared`.
+Each process connects as the owner, so each of those calls works as before; a role that is not the owner needs `EXECUTE` on those three functions.
+`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner` in `internal/dispatch/api` holds each such function to its owner's rights, its `search_path` and no `EXECUTE` for `PUBLIC`, and holds that no statement of the priorities read names a function that runs as its owner.
+The migration leaves `events_session_title` and `issue_resolved_recompute`, which take the table's lock and keep other tables, as they are.
+The release before sends no statement that names these rights, and its writes fire the same triggers; a rollback leaves them.
+
+Migrations `20261218171512_priority_members_open`, `20261218171513_priority_members_closed`, `20261218171514_priority_members_newest`, `20261218171515_priority_members_unpaired` and `20261218171516_priority_members_origins` create five partial indexes of `priority_members`, one for each part of the read over the stored values (`priorityReadQuery`, `prioritySummaryQuery`), and each migration's header says which part its index serves:
+`priority_members_open`, on `(priority_id, status, project_key) include (claimed, issue_key) where closed_at is null`, the open rows, which the counts of the full read and the first fault of both forms read;
+`priority_members_closed`, on `(priority_id, closed_at) include (status, project_key) where closed_at is not null`, the closed rows by their close, of which the full read counts the range of the last seven days;
+`priority_members_newest`, on `(priority_id, project_key, last_event_at desc nulls last) where last_seq > 0 and last_event_at_seq = last_seq`, which dates the newest event under each priority from one entry for each project, stepping from each project to the next one up;
+`priority_members_unpaired`, on `(priority_id) include (issue_key, last_seq, project_key) where last_seq > 0 and last_event_at_seq is distinct from last_seq`, the rows whose stored pair does not name their event of `last_seq`, whose event the read probes, which holds no entry in steady state;
+and `priority_members_origins`, on `(priority_id, project_key) include (issue_key) where own and not inherited and closed_at is null and status in ('icebox', 'backlog')`, the parked origins of the second fault of both forms, its statuses in `model.IssueStatusesParked`'s order, so a change to that list needs a new index.
+The two statements read each part under one live priority at a time, in a lateral subquery whose conditions imply its index's predicate under the plan made for its values and under the generic plan alike, and hold no member row in a term: a term of every member row of the live priorities, read once for every part, read all 122,730 rows of the corpus at ten times its members on each read and spilled the grouping of the counts to disk, 184.7 ms at p90 under the generic plan (`TestThePrioritiesReadAtTenTimesTheMembers`).
+`TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes` holds every read of the table in both statements to an index scan of one of the five, under both plans.
+Each index is built `concurrently`, outside the runner's transaction, as `20261206095645` is: a plain build holds `SHARE` on `priority_members`, which the triggers on `issues` and `priority_tuples` write in the transaction of every write of either, and would block each of those writes until it ended.
+The indexes add to the cost of an event append: every append to a member issue moves `last_seq` and `last_event_at` on each of its rows (`issues_priority_members_pair`), and `last_event_at` is a key of `priority_members_newest`, so that update is not heap-only and writes an entry into each index of the table whose predicate the new row meets.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
 `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
@@ -7899,13 +7924,14 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit=0123456789abcdef0123456789abcdef01234567 credential=shared-token
 ```
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
-Its caller, host and addresses are the request's.
+Its caller, host, addresses and `commit` are the request's.
 It carries no `db_ms`, `db_calls`, `db_wait_ms`, `roster_wait_ms` or `github_calls`: the request's own line counts the member's store time and its requests to GitHub.
+Its `commit` follows `bytes`, as the request's line's follows those timings.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 
@@ -8024,6 +8050,13 @@ Each item below names a field of the line, then what it holds.
   The download of an artifact from the storage GitHub redirects to is no request to GitHub, and counts none.
   `0` when the request sent none; work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 
+- `commit`
+
+  The commit the process that served the request registers under: the legion commit its image build stamped (the Dockerfile's `LEGION_COMMIT`), which `/healthz` names as `commit`; `""` in an unstamped build, whose `/healthz` names none.
+  A reader of the log filters on it to read one release's lines apart from another's while two builds serve one database.
+  It is the request line's alone, not a field of every line the process writes: the announcement that every live server process serves one build (`msg="dispatch: every live server process serves one build; announced it"`) names the commit it announces, once.
+  A member's line carries its request's, right after `bytes`, so a reader that keeps one release's lines keeps the lines of its members too.
+
 - `read_shape`
 
   Only on the line of a read whose route reads in more than one form: the form it was read in, built from the query as the route parsed it, never from the query's text, so it names no value a caller typed.
@@ -8031,7 +8064,7 @@ Each item below names a field of the line, then what it holds.
   A member the request leaves at its default is left out, the page size aside, and a line with no member left carries no field: a plain `GET /api/v2/issues/{key}` carries none, and a plain `/api/v2` document list `limit=50`.
   `GET /api/v2/issues/{key}` names its `exclude=` and `include=` members, so the Legion daemon's boot read is the line of that route whose `read_shape` is `exclude=artifacts` alone and its children read the one with `exclude=artifacts;include=children`; the `/api/v2` document lists name their `include=` members, `issue=` and `slug=` and their page size (`include=text;issue=set;limit=20;slug=set`), and an issue's or a project's list `include_deleted=true` where the request asks it; `GET /api/v2/artifacts/{id}` its `include=` members; the version and text routes `blocks=true`, `download=true` and `include=blocks`; `GET /api/v1/issues/{key}` `referenced_by_count=none` for a read that counts none of the issue's own backlinks, and nothing for the plain read, which counts them; `GET /api/v1/issues/{key}/artifacts` `include_deleted=true`; `GET /api/v1/projects/{key}/artifacts` `include_deleted=true` and `unlinked=set`; `GET /api/v2/issues/{key}/steps` its page size; and every route that answers `as_of` a read at a cut.
   The text handler quotes the value, as it quotes every value that holds `=`: `read_shape="exclude=artifacts"`.
-  It is the first field after `github_calls`, so the run of `status` to `github_calls` stays whole.
+  It is the first field after `commit`, so the run of `status` to `github_calls`, and the `commit` after it, stay whole.
 
 - `credential`
 
@@ -8146,7 +8179,8 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after those five.
+The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
+`commit` follows `github_calls` on every line that carries them, and every field a line may leave out, `read_shape` first, comes after it.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
 The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.

@@ -1480,7 +1480,7 @@ type eventWriter interface {
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
 // them. It is the one insert into events this package holds, which api's
-// TestOnlyTheBrokerInsertsEvents counts (legionTestEventInserts): Write's history and
+// TestOnlyTheBrokerInsertsEvents counts (fixtureEventInserts): Write's history and
 // WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
 // and the caller keeps the issue's last_seq at the seq of its last event.
 //

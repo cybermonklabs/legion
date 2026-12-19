@@ -18,14 +18,16 @@
 // the harness every twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
-// DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
+// DISPATCH_PREVIOUS_BUILD. A row skips when that variable is unset, and
+// TestTwoBuildsAnswerThePrioritiesReadAlike (twobuild_priorities_answers_test.go) also when
+// DISPATCH_TWOBUILD_PRIORITIES_FIXTURE names no fixture; a directory DISPATCH_PREVIOUS_BUILD names
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
 // than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
 // build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
 // side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
-// build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
+// build is this checkout's commit (newTwoBuildsOn), its CLI bundled by build-dispatch-cli.sh, its
 // corpus read from the working tree.
 //
 // The suite has its own build tag, twobuild, and its own CI targets,
@@ -208,7 +210,7 @@ type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
 	// executable is this tree's server: the stamped ordinary build, or, where build is this
-	// checkout's commit, the unstamped same-source control (newTwoBuildsOf). Lane setup uses its
+	// checkout's commit, the unstamped same-source control (newTwoBuildsOn). Lane setup uses its
 	// own unstamped migration-order control.
 	executable twoBuildExecutable
 }
@@ -231,14 +233,20 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openRankFirstBuild(t))
 }
 
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, newTwoBuildsOn).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
+	t.Helper()
+	return newTwoBuildsOn(t, build, laneDatabaseAfter(t, build))
+}
+
+// newTwoBuildsOn's pair runs on database, and fails the test unless build booted on it first
+// (requireEarlierBuildFirst). This tree's server carries the checkout's commit unless build is that
+// commit, as in dispatch_twobuild_same_test: stamped, both servers would register one commit, each
+// would count the other as its own build (docs' tick.AnotherBuild compares those commits), and the
+// pair would run none of the paths only a roll reaches. There it is the unstamped same-source
+// control, whose empty commit keeps the two servers two builds; its binary keeps its current-build
+// receipt, and its records name the control.
+func newTwoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
 	t.Helper()
 	var current twoBuildExecutable
 	if build.commit != defectsCheckoutCommit(t) {
@@ -247,8 +255,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 		current = unstampedTwoBuildExecutable(t, "same-source-pair")
 		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
 	}
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
-		executable: current}
+	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
 }

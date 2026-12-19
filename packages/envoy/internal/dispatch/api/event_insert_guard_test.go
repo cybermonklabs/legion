@@ -6,8 +6,10 @@
 package api
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,14 +22,18 @@ const brokerEventInsert = "internal/dispatch/events/broker.go"
 // that an insert moving out of this scan's reach reds rather than passing unseen.
 const brokerEventInserts = 1
 
-// legionTestEventInsert is the one non-_test.go fixture seeder allowed to bulk-insert events into
-// a test database: legiontest is an ordinary package rather than a _test.go file only because Go
-// cannot share test-only code across packages, and its one insert seeds a synthetic Legion history.
-const legionTestEventInsert = "internal/dispatch/legion/legiontest/legiontest.go"
-
-// legionTestEventInserts is how many event inserts legionTestEventInsert holds, checked for the
-// same reason as brokerEventInserts.
-const legionTestEventInserts = 1
+// fixtureEventInserts are the non-_test.go fixture files allowed to insert events into a test
+// database, each by exact path with how many inserts it holds, checked for the same reason as
+// brokerEventInserts. Each is a file of an ordinary package rather than a _test.go file only
+// because Go cannot share test-only code across packages.
+var fixtureEventInserts = map[string]int{
+	// legiontest's one insert seeds a synthetic Legion history.
+	"internal/dispatch/legion/legiontest/legiontest.go": 1,
+	// prioritytest's one insert appends an event in SQL, as a process of the release before store
+	// migration 20261125143901 does, which is the write it exists to reproduce, so it cannot go
+	// through the Broker.
+	"internal/dispatch/prioritystore/prioritytest/work.go": 1,
+}
 
 var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 
@@ -56,8 +62,9 @@ var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 // of the module. A test inserts events directly on purpose -- a backlog to page through, a row
 // shape to serve -- so test sources are outside it, as they are outside that scan.
 //
-// Only legionTestEventInsert is exempted beside brokerEventInsert, by exact path and insert count,
-// so no other non-_test.go file (test helper package or otherwise) can insert into events unseen.
+// Only the files of fixtureEventInserts are exempted beside brokerEventInsert, by exact path and
+// insert count, so no other non-_test.go file (test helper package or otherwise) can insert into
+// events unseen.
 func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -66,7 +73,8 @@ func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	var offences []string
-	broker, legionTest := 0, 0
+	broker := 0
+	fixtures := map[string]int{}
 	for _, source := range sources {
 		path := filepath.ToSlash(source.path)
 		rel := strings.TrimPrefix(path, moduleRoot+"/")
@@ -74,32 +82,35 @@ func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 			if !eventInsertStatement.MatchString(statement) {
 				continue
 			}
-			switch rel {
-			case brokerEventInsert:
+			switch _, fixture := fixtureEventInserts[rel]; {
+			case rel == brokerEventInsert:
 				broker++
-			case legionTestEventInsert:
-				legionTest++
+			case fixture:
+				fixtures[rel]++
 			default:
 				offences = append(offences, path+": "+statement)
 			}
 		}
 	}
 	if len(offences) > 0 {
-		t.Fatalf("only %s (and fixture seeder %s) may insert into events, and these statements also do:\n\t%s\n"+
+		t.Fatalf("only %s (and the fixture files %s) may insert into events, and these statements also do:\n\t%s\n"+
 			"Append the event through events.Broker.Append instead. It takes its transaction id "+
 			"before the insert draws the event's id, which the safe horizon every reader of the log "+
 			"by id reads through needs (events/horizon.go): a row inserted without it can commit "+
 			"behind a horizon that passed its id and reach no open subscription. It also allocates the "+
-			"owner's seq under the owner's row lock.", brokerEventInsert, legionTestEventInsert, strings.Join(offences, "\n\t"))
+			"owner's seq under the owner's row lock.", brokerEventInsert,
+			strings.Join(slices.Sorted(maps.Keys(fixtureEventInserts)), ", "), strings.Join(offences, "\n\t"))
 	}
 	if broker != brokerEventInserts {
 		t.Fatalf("%s holds %d event inserts the scan can see, want %d: if an insert moved or was "+
 			"written around a value this scan cannot resolve, this guard now passes by seeing "+
 			"nothing", brokerEventInsert, broker, brokerEventInserts)
 	}
-	if legionTest != legionTestEventInserts {
-		t.Fatalf("%s holds %d event inserts the scan can see, want %d: if the fixture seeder's "+
-			"insert moved, grew or was removed, update this guard's exemption to match",
-			legionTestEventInsert, legionTest, legionTestEventInserts)
+	for _, fixture := range slices.Sorted(maps.Keys(fixtureEventInserts)) {
+		if want := fixtureEventInserts[fixture]; fixtures[fixture] != want {
+			t.Errorf("%s holds %d event inserts the scan can see, want %d: if the fixture's "+
+				"insert moved, grew or was removed, update this guard's exemption to match",
+				fixture, fixtures[fixture], want)
+		}
 	}
 }
