@@ -2357,6 +2357,9 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	// watch's is left to move it back.
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
+	// The record watch marks the suite the write added from its own watch of the bucket, which can
+	// land after the settlement.
+	rig.awaitDueMarks(t, rig.issue, 2)
 	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
 		t.Fatalf("the settlement of #70 at H6 the reconcile's write brought left %d marks of %s, want 2: the record watch's for the suite the write added, and the settlement's", marks, rig.issue)
 	}
