@@ -169,8 +169,11 @@ func (a sizedAnswers) replayed(replayed replayedParents) {
 	a["moved"], a["read"], a["unreadable"] = strconv.FormatInt(replayed.moved, 10), strconv.FormatInt(replayed.read, 10), strconv.FormatInt(replayed.unreadable, 10)
 }
 
-// mainReplayed is replayParents' fold at e4cb76f8 (sizing_replay.go), which this build has not
-// changed, over rows, the replay statement's answer, writing each row out into answers beside it.
+// mainReplayed is replayParents' fold at e4cb76f8 (sizing_replay.go) over rows, the replay
+// statement's answer, writing each row out into answers beside it. This build's fold also admits
+// each version by the schema version it declares before its parse; main's statement answers no
+// schema version and main's fold parsed every version, so mainReplayed passes 0, which declares
+// none.
 func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) {
 	defer rows.Close()
 	var done replayedParents
@@ -193,7 +196,7 @@ func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) 
 			continue
 		}
 		done.read++
-		later := placeVersion(*refKey, markdown)
+		later := placeVersion(*refKey, markdown, 0)
 		if later == nil {
 			done.unreadable++
 		}
@@ -231,7 +234,8 @@ func writtenReplayRow(artifactID string, version, part int, refKey, markdown, bl
 // censusSizing is this build's reading of the window on database: the census's sizing (the
 // report's terms block, block_restored, block_gone, block_text and block_parent_moved), and the
 // rows of this build's replay statement over the relation the census reads the block history
-// from, beside them.
+// from, for the form the census reads (versions.ReadForm), beside them. A row's schema version,
+// which main's statement does not answer, is read and not written out.
 func censusSizing(t *testing.T, database *store.Store, report *StoreReport) sizedAnswers {
 	t.Helper()
 	if report == nil {
@@ -262,15 +266,19 @@ func censusSizing(t *testing.T, database *store.Store, report *StoreReport) size
 	if view {
 		relation = blockHistoryView
 	}
-	rows, err := tx.Query(ctx, replayVersionsQuery(blockHistoryRows(relation)))
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the version form: %v", err)
+	}
+	rows, err := tx.Query(ctx, replayVersionsQuery(form, blockHistoryRows(relation)))
 	if err != nil {
 		t.Fatalf("this build's replay statement: %v", err)
 	}
 	for number := 0; rows.Next(); number++ {
 		var artifactID string
-		var version, part int
+		var version, part, declared int
 		var refKey, markdown, blockID, text, before *string
-		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &blockID, &text, &before); err != nil {
+		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &declared, &blockID, &text, &before); err != nil {
 			t.Fatalf("this build's replay statement: %v", err)
 		}
 		answers[fmt.Sprintf("replay row %05d", number)] = writtenReplayRow(artifactID, version, part, refKey, markdown, blockID, text, before)

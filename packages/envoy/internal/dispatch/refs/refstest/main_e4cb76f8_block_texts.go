@@ -10,6 +10,8 @@ package refstest
 // graph_nodes alone and no block text, the statement is a func that takes the predicate as refs
 // renders it, since this package imports nothing of refs.
 
+import "github.com/sjawhar/envoy/internal/dispatch/versions"
+
 // MainE4cb76f8BlockTextAt is the statement of refs.BlockTextAt (internal/dispatch/refs/block_texts.go,
 // BlockTextAt) as main has it at commit e4cb76f8 of cybermonklabs/legion, frozen: the oracle a
 // pinned read of a block text under the block-text rule is held to, which reads
@@ -372,11 +374,13 @@ const MainE4cb76f8SizedTexts = `
 // main's window of 28 days written in. It binds nothing and answers, in document and version
 // order, a version's texts before the version itself: for each indexed version written inside the
 // window and the indexed version before the first of them, a row of part 1 with the document's id,
-// the version, its document's ref_key and its markdown; and, ahead of each version inside the
-// window, a row of part 0 for each block text it recorded, with the block id, the text and the
-// text the block's row before it held. Each row is (document id, version, part, ref_key, markdown,
-// block id, text, earlier text), a part's other columns null.
-const MainE4cb76f8ReplayVersions = `
+// the version, its document's ref_key and its text; and, ahead of each version inside the window,
+// a row of part 0 for each block text it recorded, with the block id, the text and the text the
+// block's row before it held. Each row is (document id, version, part, ref_key, text, block id,
+// text, earlier text), a part's other columns null. It reads a version's text through the accessor
+// (versions.TextOf) where main reads v.markdown, which answers the same text for a whole row, so
+// it is no reader of version text outside the accessor.
+var MainE4cb76f8ReplayVersions = `
 	with indexed as (
 		select i.artifact_id, i.version, v.created_at > now() - interval '28 days' as inside,
 		       coalesce(lead(v.created_at > now() - interval '28 days')
@@ -385,7 +389,7 @@ const MainE4cb76f8ReplayVersions = `
 		join artifact_versions v on v.artifact_id = i.artifact_id and v.number = i.version
 	),
 	replayed as (select artifact_id, version, inside from indexed where inside or followed_inside)
-	select r.artifact_id::text, r.version, 1, a.ref_key, v.markdown, null::text, null::text, null::text
+	select r.artifact_id::text, r.version, 1, a.ref_key, ` + versions.TextOf("v") + `, null::text, null::text, null::text
 	from replayed r
 	join artifact_versions v on v.artifact_id = r.artifact_id and v.number = r.version
 	join artifacts a on a.id = r.artifact_id
