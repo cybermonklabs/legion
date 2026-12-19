@@ -345,9 +345,7 @@ func (v Viewer) ReadsEveryRow() bool {
 	return v.All || v.Open && !v.AnyPrivate
 }
 
-// RequestSettings is what the request role's settings carry of v (store.Viewer): the projects it
-// sees and the private ones it does not, its person and session, whether it is open, and whether
-// it sees every project.
+// RequestSettings is what the request role's settings carry of v (store.Viewer).
 func (v Viewer) RequestSettings() (sees, hidden []string, person, session string, open, everyProject bool) {
 	return v.Sees, v.Hidden, v.Person, v.Session, v.Open, v.EveryProject
 }

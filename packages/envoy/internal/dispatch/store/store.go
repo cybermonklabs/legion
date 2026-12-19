@@ -270,7 +270,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 }
 
 // OpenRequestPool opens the request pool beside system, after Migrate has run on system, since on a
-// fresh database the migrations make RequestRole. Its connections run as RequestRole (set role),
+// fresh database the migrations make RequestRole. Its connections run as RequestRole,
 // and it hands out no separate pool. It refuses, closing the pool, unless the role facts it reads
 // on one of its connections pass checkRequestRole. system closes it with itself, counts its
 // connections in Use and answers its facts (Pool.RequestRole).
@@ -315,15 +315,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, forTe
 	config.MinIdleConns = min(config.MinIdleConns, size)
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
-		// The role is a parameter of the connection's startup message, which PostgreSQL applies
-		// as the session's default once it has checked the login may SET it: a new connection
-		// sends no statement for it, and a RESET ROLE on one returns to RequestRole rather than
-		// to the login that owns the tables. A statement sent past the pool's wrapper runs as
-		// RequestRole with no viewer setting, under which each viewer reader answers its
-		// fail-closed default.
-		if config.ConnConfig.RuntimeParams == nil {
-			config.ConnConfig.RuntimeParams = map[string]string{}
-		}
+		// pgxpool's Config copies the map, so the system pool's connections keep their own role.
 		config.ConnConfig.RuntimeParams["role"] = RequestRole
 	}
 	opened, err := pgxpool.NewWithConfig(ctx, config)

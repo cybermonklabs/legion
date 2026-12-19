@@ -4,16 +4,10 @@
 -- Under row security the planner reads no statistics for a condition that calls a function that is
 -- not leakproof, and actor->>'id' is one, so as dispatch_app the count read every write of the
 -- session on the issue and sorted them, and its cap of 100 (contracts.SessionWritesSinceHumanMax)
--- bounded nothing it read. As the owner, which row security does not hold, the walk takes one
--- step back through events_issue_person_events (20261210003351) and stops after the cap's live
--- writes through events_issue_session_writes (20261210003352). It reads only the issue it is given,
--- applies no rule and answers ids alone, which the statement counts under row security through
--- events_pkey. Its body writes each index's predicate and the cap word for word, the type list in
--- sessionWriteTypes's order, so the planner proves the predicates under a generic plan too.
+-- bounded nothing it read. The function reads only the issue it is given, applies no rule and
+-- answers ids alone, which the statement counts under row security through events_pkey.
 --
--- It runs past every policy, so EXECUTE is revoked from PUBLIC, the read login among it, and granted
--- to dispatch_app alone (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). It is declared at rows
--- 100, so the statement over it is costed for the cap.
+-- It is declared at rows 100, so the statement over it is costed for the cap.
 --
 -- This makes a function, which parses its body under ACCESS SHARE on events, and reads or rewrites
 -- no row. The release before counts as the owner and names no such function; rollback is an image

@@ -1276,7 +1276,7 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 // other issue's links are held uncommitted while the patch reads the owners, so the read does not
 // see them and the patch's insert waits on them; their commit is the race. Of two URLs taken, the
 // answer names the first in the insert's order, the order of the URLs (writeExternalLinks): the
-// one its unique violation named, not the first the patch listed.
+// one the insert met first, not the first the patch listed.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

@@ -103,8 +103,6 @@ const (
 	settingCount
 )
 
-// requestSettingsSQL sets the role first, local to the transaction, so the transaction runs as
-// RequestRole even on a connection whose session role something reset.
 const requestSettingsSQL = `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSelect
 
 // ownerReadSettingsSQL is the settings statement of AsOwnerIn's statements on a request pool: role
@@ -177,9 +175,7 @@ func settingArgs(values *[settingCount]string) []any {
 	return args
 }
 
-// settingValues is viewer's six settings, and the refusal of one the statement cannot carry whole:
-// a project key holding a comma, which the readers split on (no stored key, [A-Z][A-Z0-9]{1,9},
-// holds one), or a NUL byte, which no string literal carries (beginWith).
+// settingValues is viewer's six settings, or why the statement cannot carry them whole.
 func settingValues(viewer Viewer) ([settingCount]string, error) {
 	sees, hidden, person, session, open, everyProject := viewer.RequestSettings()
 	values := [settingCount]string{

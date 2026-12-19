@@ -481,9 +481,8 @@ func viewerReadRefusal(err error) error {
 // viewRequest serves handler with the request's caller's viewer as the one every statement of the
 // request store runs under (store.WithViewer): the viewer requestViewerOf reads, once a request,
 // which the sight gate, the prefix layer and the handlers then read from the request (viewerFrom),
-// so one read serves them all. routeLayers mounts it on every row, just outside the prefix layer,
-// the first layer that reads a row, and inside the checks that read none. A caller that does not
-// resolve - no credential, a credential refused, a read that failed - is served under
+// so one read serves them all; routeLayers says where it is mounted and why. A caller that does
+// not resolve - no credential, a credential refused, a read that failed - is served under
 // model.Viewer{}, which sees no project, so its statements read no row a policy holds; this layer
 // refuses nothing, and the layer or the handler that needs a caller refuses it.
 func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {

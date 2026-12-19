@@ -1481,12 +1481,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
-	// The caller's viewer, read once for every layer inside, the handler and the request store
-	// (viewRequest). It is read just outside the prefix layer, the first layer that reads a row,
-	// and inside the checks that read none, so a request they refuse, an undeclared query key
-	// among them (R4), is refused before this layer resolves its caller and writes none of the
-	// bookkeeping a resolution can write (the people row a sign-in records, a membership's
-	// confirmation). The as_of gate outside reads the viewer of its one statement itself.
+	// Inside the checks that read no row, so a request they refuse resolves no caller and writes
+	// none of a resolution's bookkeeping, such as the people row a sign-in records.
 	handler = s.viewRequest(handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
@@ -2586,8 +2582,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			return
 		}
 		// The database's present time, read once a request. The context carries no cut yet, so
-		// the store sends the statement as it is written, under the caller's viewer, which this
-		// gate reads since it runs outside the layer that reads it for the row (viewRequest).
+		// the store sends the statement as it is written.
 		r, viewer, _, _ := s.requestViewerOf(r)
 		var now time.Time
 		if err := s.deps.Store.Pool.QueryRow(store.WithViewer(r.Context(), viewer), `select now()`).Scan(&now); err != nil {
@@ -2599,9 +2594,6 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				"as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
 				cut, cutText(now)))
 			return
-		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
 		}
 		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
 	}
