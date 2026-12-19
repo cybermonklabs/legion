@@ -206,6 +206,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf string) d
 	queuedBefore := routeQueued(t, rig.a)
 	began := time.Now()
 	rig.burst(t)
+	forcedStop("rm163", "A and B, once A had queued the burst,", 40*time.Second, rig.a.proc.Cmd.Process.Pid, rig.b.proc.Cmd.Process.Pid)
 	if queued := routeQueued(t, rig.a) - queuedBefore; queued < routeBurst {
 		t.Fatalf("A queued %d of the burst's %d bytes for its route to B: the burst never entered the route", queued, routeBurst)
 	}
@@ -279,6 +280,7 @@ func drainedFirst(d drain) error {
 // stale within routeStaleBound.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	// Not parallel: the pinned route races its production 60 s ping floor against a wall-clock proxy rate.
+	forcedStart(t, "rm163")
 	keys := newLiveHubKeys(t)
 	args := withoutTailnet(liveHubArgs(keys))
 	args.Users = append(args.Users, authServiceUser())
