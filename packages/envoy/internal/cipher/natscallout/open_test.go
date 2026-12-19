@@ -25,9 +25,9 @@ var emptyDirections = map[string]natsgrant.Permissions{
 	"subscribe": {Publish: []string{"_INBOX.>"}},
 }
 
-// answering is a decideFunc that admits every request with grant, so a test hands the answer a
+// answering is a DecideFunc that admits every request with grant, so a test hands the answer a
 // grant of its own and only the guard in admit stands between that grant and the server.
-func answering(grant natsgrant.Permissions) decideFunc {
+func answering(grant natsgrant.Permissions) DecideFunc {
 	return func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
 		return Decision{Name: "session/test", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil
 	}

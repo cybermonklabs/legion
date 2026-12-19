@@ -1,6 +1,8 @@
 /** @stack real
  * The question-map load of one open issue, measured in a real browser on the real server: how
- * many `GET /api/v1/references/questions` requests the page makes for each event, by event class.
+ * many question maps the page reads for each event, by event class, each read a
+ * `GET /api/v1/references/questions` or a member of a read of several records
+ * (`GET /api/v1/reference-reads`), which the margin's open-ask cards send (`recordMapRequests`).
  *
  * The page is the Conversation of issue A (`/issues/<A>/conversation`), on the issue page a
  * reader has unless they chose the new one: it draws every comment, asks and messages list whole,
@@ -161,10 +163,21 @@ const CLASSES = [
 ] as const;
 type EventClass = (typeof CLASSES)[number];
 
-/** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
- *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
- *  names for a read of a source, and null for a request whose answer names none (a failed request,
- *  a refusal, or a source whose text belongs to no document). */
+/** The route of a question-map read. */
+const QUESTIONS_PATH = "/api/v1/references/questions";
+
+/** The read of several records a page's gathered reads send
+ *  (`web/src/features/refs/reference-reads-together.ts`): the margin's open-ask cards read a
+ *  question map as one member of it, beside their asks (`MarginReadTogether`). */
+const READ_SEVERAL_PATH = "/api/v1/reference-reads";
+
+/** One question-map read the page sent, a `GET /api/v1/references/questions` or a member of a
+ *  read of several records that names one, and, once it has its answer, the document it counts
+ *  against: its own `id` for a `kind=artifact` read, the `document` its answer names for a read of
+ *  a source, and null for a read whose answer names none (a failed request, a refusal, or a source
+ *  whose text belongs to no document). A text in the Conversation and an open ask's card in the
+ *  margin read one map under one query key, so either form can carry the read: the observer that
+ *  fetches first, or whose options the query took last, sends it. */
 interface MapRequest {
   readonly kind: string;
   readonly id: string;
@@ -231,35 +244,60 @@ function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Every question-map request `page` sends, in order, each marked once it has its answer and the
- *  document it counts against has been read from that answer. */
+/** Every question-map read `page` sends, in order, each marked once it has its answer and the
+ *  document it counts against has been read from that answer: a member of a read of several
+ *  records by its own status and body, which the answer holds under the read as it was asked. */
 function recordMapRequests(page: Page): MapRequest[] {
   const sent: MapRequest[] = [];
-  const byRequest = new Map<Request, MapRequest>();
+  const byRequest = new Map<
+    Request,
+    {
+      readonly gathered: boolean;
+      readonly reads: readonly { readonly entry: MapRequest; readonly read: string }[];
+    }
+  >();
   page.on("request", (request) => {
+    if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (request.method() !== "GET" || url.pathname !== "/api/v1/references/questions") return;
-    const entry: MapRequest = {
-      answered: false,
-      document: null,
-      id: url.searchParams.get("id") ?? "",
-      kind: url.searchParams.get("kind") ?? "",
-    };
-    sent.push(entry);
-    byRequest.set(request, entry);
+    const gathered = url.pathname === READ_SEVERAL_PATH;
+    if (!gathered && url.pathname !== QUESTIONS_PATH) return;
+    const reads = (gathered ? url.searchParams.getAll("read") : [`${url.pathname}${url.search}`])
+      .map((read) => ({ member: new URL(read, url), read }))
+      .filter(({ member }) => member.pathname === QUESTIONS_PATH)
+      .map(({ member, read }) => {
+        const entry: MapRequest = {
+          answered: false,
+          document: null,
+          id: member.searchParams.get("id") ?? "",
+          kind: member.searchParams.get("kind") ?? "",
+        };
+        sent.push(entry);
+        return { entry, read };
+      });
+    if (reads.length > 0) byRequest.set(request, { gathered, reads });
   });
   page.on("requestfinished", async (request) => {
-    const entry = byRequest.get(request);
-    if (entry === undefined) return;
+    const asked = byRequest.get(request);
+    if (asked === undefined) return;
     const response = await request.response();
     const ok = response?.ok() === true;
     const answer: unknown = ok ? await response?.json().catch(() => undefined) : undefined;
-    entry.document = documentOf(entry, ok, answer);
-    entry.answered = true;
+    const items = asked.gathered ? field(answer, "items") : undefined;
+    const members: unknown[] = Array.isArray(items) ? items : [];
+    for (const { entry, read } of asked.reads) {
+      if (asked.gathered) {
+        const member = members.find((one) => field(one, "read") === read);
+        const status = field(member, "status");
+        const answered = typeof status === "number" && status >= 200 && status < 300;
+        entry.document = documentOf(entry, answered, field(member, "body"));
+      } else {
+        entry.document = documentOf(entry, ok, answer);
+      }
+      entry.answered = true;
+    }
   });
   page.on("requestfailed", (request) => {
-    const entry = byRequest.get(request);
-    if (entry !== undefined) entry.answered = true;
+    for (const { entry } of byRequest.get(request)?.reads ?? []) entry.answered = true;
   });
   return sent;
 }
@@ -1041,9 +1079,11 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
 }
 
 /** Routing and continuing these reads disables Playwright's HTTP cache, including the server's
- *  60-second source-map cache headers. Counts therefore cover every query fetch on either build. */
+ *  60-second source-map cache headers. Counts therefore cover every query fetch on either build,
+ *  alone or in a read of several records. */
 async function uncachedQuestionMaps(page: Page): Promise<void> {
-  await page.route("**/api/v1/references/questions?*", (route) => route.continue());
+  await page.route(`**${QUESTIONS_PATH}?*`, (route) => route.continue());
+  await page.route(`**${READ_SEVERAL_PATH}?*`, (route) => route.continue());
 }
 
 /** A mixed-build control. Set DISPATCH_E2E_STRIP_QUESTION_DOCUMENT=comment,ask,message (or one
@@ -1058,7 +1098,7 @@ async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) 
     const selected =
       kinds.length === SOURCE_KINDS.length ||
       kinds.some((kind) => path.split("/").includes(`${kind}s`));
-    if (request.method() !== "GET" || path === "/api/v1/references/questions" || !selected) {
+    if (request.method() !== "GET" || path === QUESTIONS_PATH || !selected) {
       await route.fallback();
       return;
     }

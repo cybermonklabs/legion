@@ -96,19 +96,27 @@ func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[
 	return payloads
 }
 
-// askEventCensus enumerates the events hydrated as whole ask payloads (askEventKinds).
-// Rewrite events carry model.AskRewriteEventPayload instead, so they are not in this set.
+// askEventCensus is the census of ask events the check names: every kind of event whose payload
+// is an ask (askEventKinds, api/events.go), to which a read adds the ask's fields, which is what
+// api/events_test.go's askEventTypes mirrors. It ranges over that list rather than a copy here,
+// so an ask event kind added there is one this test demands the field of rather than one it
+// quietly skips.
 func askEventCensus(t *testing.T) []string {
 	t.Helper()
 	census := slices.Sorted(maps.Keys(askEventKinds))
 	if len(census) == 0 {
-		t.Fatal("api/events.go hydrates no ask event type; the census this test reads is gone")
+		t.Fatal("askEventKinds (api/events.go) names no ask event kind; the census this test reads is gone")
 	}
 	return census
 }
 
 // rowWritingStatement matches a statement that writes a row, which the migration must not hold.
 var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
+
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line. This file carries no build tag, so the package's tests
+// on both sides of `!race` read it from here.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
 
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
