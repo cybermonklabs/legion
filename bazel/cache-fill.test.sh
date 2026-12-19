@@ -236,7 +236,7 @@ check "names the module graph" "$(contains "$err" 'module graph: bazel mod graph
 
 status=0
 printf 'HELD = ("ci-inner",)\n' > "$root/.github/scripts/ci-targets/targets.py"
-err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" REPOSITORY_CACHE="$work/held-fail-repo" \
+err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" REPOSITORY_CACHE="$work/held-fail-repo" REPO_CONTENTS_CACHE="$work/held-fail-contents" \
   bazel/cache-fill.sh repository Linux ARM64 2>&1) || status=$?
 check "a targets.py that assigns no HELD_TAGS exits 1" "$(is "$status" 1)"
 check "names the file" "$(contains "$err" '\.github/scripts/ci-targets/targets\.py assigns no HELD_TAGS')"
