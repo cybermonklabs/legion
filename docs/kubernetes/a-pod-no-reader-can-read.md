@@ -167,7 +167,7 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
 That turn's work can write to the disk.
 Confirm once the pod is idle.
-A claim counts as in a turn by the rule that holds an idle pod as `in_turn` (a live claim in a turn, starting or stopping, or whose launch is not yet known), and only where its row records a process, so a dead or retired claim blocks no confirmation, whatever its turn stamps say.
+A claim counts as in a turn by the rule that holds an idle pod as `in_turn` (a live claim in a turn, starting or stopping, or whose launch is not yet known), and only where its row records a process, so a dead or queued claim blocks no confirmation, whatever its turn stamps say.
 A role that has no process in the pod, such as a launch that waits for the pod's update round, does not block a confirmation, and a start of that role after the confirmation ends the confirmation.
 A refusal records nothing.
 The daemon records who asked, the operator or the controller's session, the person, the source, the reason and its own time (`workspace_release_confirmations`).

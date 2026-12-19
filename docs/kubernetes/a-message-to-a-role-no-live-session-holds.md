@@ -35,7 +35,7 @@ What the daemon's own messages do:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`); while the wake pacing holds the role's launch, the row waits for that launch and the hour does not end it.
-  A role whose claim failed or was retired is never published to, and the row ends at once.
+  A role whose claim failed to start is never published to, and the row ends at once.
   The row is kept in the daemon's own database, so a daemon that restarts inside the hour delivers the message to a session that holds the role after the restart.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 

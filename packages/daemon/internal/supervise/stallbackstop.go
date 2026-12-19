@@ -25,7 +25,7 @@ func (s StepRecord) LastStep() time.Time {
 // once the machine has done it (Deps.StallBackstopped, the daemon's stallBackstopped): the
 // record the request carried, the moment the machine judged from, the bound it passed, the
 // end the machine reached — relaunched, the relaunch parked on the wake pacing, the relaunch
-// waiting at its issue pod's gate, the relaunch still to make, suspended, or the claim failed
+// waiting at its issue pod's gate, the relaunch still to make, or the claim failed to start
 // (ProcessEnd) — the moment a parked launch's turn comes, whether the process that end let go was
 // left possibly running, and what the replacement charged the claim on its way to that end. The
 // owner's notice is written from this and not from what the sweep asked for, because the sweep

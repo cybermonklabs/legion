@@ -56,7 +56,7 @@ A handoff, a review, a CI result or a merge moves its issue's phase as it does w
 
 **How each role stops.**
 The pause's transaction asks for the stop of each live role of the project, the controller's under an operator's pause alone: one stop record (`project_pause_stops`, whose stop of the controller names no issue) and one `pause_stop` row in the outbox for each.
-A live role is one whose claim is not `failed` or `retired`.
+A live role is one whose claim has not failed to start.
 A claim of another project's issue, which `legion claims spawn` makes under this daemon's own project, is part of the pause as every other claim is: the gates hold it, the pause stops it, and the resume launches it only for work that the pause held for it.
 Its `pause_stop` row is keyed by the project rather than by the claim's issue, because the daemon's outbox serves only the rows of its own project's keys, and the row names the claim's issue in its payload (`pause.StopKey`, `internal/pause/pause.go`).
 Once the transaction has committed, the daemon asks the stop of each live role that the transaction did not name, such as a launch that had passed the gate a moment before.
@@ -79,7 +79,7 @@ Background work that a session still runs ends with its process.
 A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
 The end retires the phase task the claim held, and the resume gives each phase owner its phase's work again (below).
 A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
-Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed or retired, and `cancelled` where the resume came first.
+Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed to start, and `cancelled` where the resume came first.
 A stop writes no `start` row, sets no timer and holds no pod.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.

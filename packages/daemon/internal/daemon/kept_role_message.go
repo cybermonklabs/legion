@@ -69,7 +69,7 @@ func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
 // errKeptRoleMessagePastItsHour (errors.Is).
 var (
 	errKeptRoleMessagePastItsHour   = errors.New("the message's hour has passed")
-	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed or was retired")
+	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed to start")
 )
 
 // pastItsHour is the cause of a kept role message whose hour has passed, after naming the moment
@@ -98,7 +98,7 @@ func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, 
 	if launch.machine != nil {
 		if launch.view.State == supervise.StateFailed {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, launch.view.State)}
+				why: fmt.Sprintf("%s's claim failed to start, so no session of it will hold the role again", m.who)}
 		}
 		if launch.parked {
 			return nil

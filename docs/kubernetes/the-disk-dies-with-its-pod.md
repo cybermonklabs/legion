@@ -198,7 +198,7 @@ Every second tick runs the full walk, once a minute, the first one minute after 
 The tick between two walks runs a pass that only asks each open round of the claims it owes an ask, from the claims read again (`settlePodUpdateAsks`); it opens no round, posts no `PodUpdateOpen` and so cannot open an ended round again.
 A round is recorded on its claims once the walk's post lands, so without that pass a claim that registers just after a walk could wait one minute for the round and another for its ask.
 What the walk opens is one round per issue, since every role of an issue shares its one pod (`walkPodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
-The round is recorded on every claim of the issue that has a session and has not retired, since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
+The round is recorded on every claim of the issue that has a session and is not over (queued with its issue out of the workflow for good), since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
 One rule says which of those claims the round asks and which it waits for (`roundAsks`), so the round waits for each claim it asks and for no other (dispatch://INFRA-4109 R2).
 It asks each of them but a `failed` claim, a claim that left the round's pod, a claim the round passes over, and a claim whose launch waits on the round's pod (below).
 The daemon publishes one message to each role the round asks, on the role's own Envoy topic, the architect's included (`askRound`, `record.UpdateAsk`):

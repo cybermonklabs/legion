@@ -236,7 +236,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 				t.Fatalf("messages on the issue = %q, want one", posted)
 			}
 			requireSays(t, issueMessages(t, pool)[0], "Legion hook back-to-implementing", "LEGION-208",
-				"the implementer's claim is "+string(state)+", so no session of it will hold the role again", firedHook.Prompt)
+				"the implementer's claim failed to start, so no session of it will hold the role again", firedHook.Prompt)
 		})
 	}
 }
@@ -291,7 +291,7 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		firedHook.Prompt, "the hour after the hook fired passed and no session of the implementer took it",
-		loopHook.Prompt, "the implementer's claim is failed, so no session of it will hold the role again")
+		loopHook.Prompt, "the implementer's claim failed to start, so no session of it will hold the role again")
 	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message, with its second prompt")
 	requireSays(t, held[1].body, "Legion hook prompts to the tester of LEGION-208 were not delivered.", testerHook.Prompt)
 	if strings.Contains(held[1].body, firedHook.Prompt) || strings.Contains(held[0].body, testerHook.Prompt) {
@@ -378,8 +378,8 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 			}
 		}
 	}
-	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim is failed", "posts at")
-	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim is failed")
+	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim failed to start", "posts at")
+	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim failed to start")
 	if strings.Contains(strings.Join(told, "\n"), loopHook.Hook) {
 		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %q", loopHook.Hook, told)
 	}

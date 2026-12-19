@@ -137,8 +137,14 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
 			ended := endedLines(logs)
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+string(state)) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, state)
+			// A failed claim's line says it failed to start (keptRoleMessageEnded); a queued one's
+			// names its state.
+			says := "the role's claim is " + string(state)
+			if state == supervise.StateFailed {
+				says = "the role's claim failed to start"
+			}
+			if len(ended) != 1 || !strings.Contains(ended[0], says) {
+				t.Fatalf("the row's end lines are %q, want one saying %q", ended, says)
 			}
 		})
 	}

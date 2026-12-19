@@ -10,7 +10,7 @@ Either marker permits the reap.
 Without a database marker, the daemon refuses when a matching claim records a session; it has no providers-Secret read permission or session-store connection, so it cannot inspect the session database.
 Its refusal names the claim, session, and volume.
 To keep the session's contents, save that claim's issue with `legion claims list --issue <ISSUE> --json --operator-token-file <file> > claims.json`, then run the import procedure below with that file and its tree.
-The issue-keyed list includes retired claims even after the tree's linger has ended.
+The issue-keyed list includes over claims, queued claims of an issue out of the workflow for good, even after the tree's linger has ended.
 After the import, clear the claim's recorded session with a [fresh session](starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged) (`legion claims retry --claim <token> --fresh-session --operator-token-file <file>`), which forgets that session and starts the claim again in a new one, or leaves it with none where its start is refused.
 When `issue_close` already cleared its resume path, the importer searches `<tree-volume>/sessions/*/*_<session>.jsonl` by the retained session id; exactly one match imports, no match reports the claim and id, and several matches are refused.
 Only clearing that record permits the reap.
@@ -90,5 +90,5 @@ Its Sandbox goes, and its volume and session go with it, so the controller this 
    A claim whose recorded session step 4 reported `missing` starts a fresh agent at its next launch: its launcher finds no row of that session, and the daemon posts the loss on the issue ([Selecting the store](selecting-the-store.md#selecting-the-store)).
 
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
-   A daemon-launched controller is retried by its keeper; a retired workflow claim starts fresh when the workflow starts it.
+   A daemon-launched controller is retried by its keeper; a workflow claim a stop left queued starts fresh when the workflow starts it.
    Each fresh launch provisions its workspace from the issue's branch.

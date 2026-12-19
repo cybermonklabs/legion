@@ -3,7 +3,7 @@
 The daemon releases no issue pod for idle time while a claim of the issue is live: such a pod stands from the issue's first role start until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
 Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickIdle`, `internal/daemon/idle.go`) decides two kinds of pod that nothing uses:
 
-- the pod of an issue in the workflow whose every claim is `failed` or `retired`, which no role can take a turn in and which holds its reservation, 2 CPU and 8 GiB at the defaults: the release of a pod no claim owns (`workflow.UnownedPodRelease`, `releaseUnownedPods`);
+- the pod of an issue in the workflow whose every claim is `failed` or `queued`, which no role can take a turn in and which holds its reservation, 2 CPU and 8 GiB at the defaults: the release of a pod no claim owns (`workflow.UnownedPodRelease`, `releaseUnownedPods`);
 
 - the pod of a child that left the workflow while its tree runs on, which an operator's task or retry, or the controller's fresh session, built again after the child's own close: the close of a left pod (`workflow.LeftPodClose`, `closeLeftPods`).
 

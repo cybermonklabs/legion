@@ -1347,7 +1347,7 @@ A child's close deletes its pod, or the end of its retro after the close does, a
 with it.
 Where a merged child closes while a production check remains open, its waiting checker stays live and messageable, and its pod stays with it.
 When the last check closes, the ordinary close takes the remaining resources.
-Independent operator/controller holds, a project pause, a new run, and failed or retired claims keep their existing rules.
+Independent operator/controller holds, a project pause, a new run, and claims that failed to start keep their existing rules.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
