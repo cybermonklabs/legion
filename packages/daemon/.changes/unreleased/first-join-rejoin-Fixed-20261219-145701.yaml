@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A task that only attests and is sent back to wait for attestation before its first join, by a
+    request for changes that returned one of its inputs, is joined again once its inputs pass again.
+    It has no report of its own that could stand, so without the new join it stalled: its
+    reviewer's start was the one held behind that join.
+time: 2026-12-19T14:57:01Z
+custom:
+    Issue: INFRA-3570
