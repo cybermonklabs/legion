@@ -49,12 +49,9 @@ const prioritiesCopyVariable = "DISPATCH_PRIORITIES_FIXTURE_URL"
 var prioritiesFixtures = []string{"small", "corpus", "existing"}
 
 // priorityFills are the boot fills of priority_members, each with one progress row whose done says
-// whether it has finished: of the membership, of the fields, of the order and of the chains it
-// stores. This tree's schema holds all four; a merge base before the chains' fill holds the other
-// three (awaitTheFills).
-var priorityFills = []*store.CursorFill{
-	&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill, &store.PriorityMembersChainFill,
-}
+// whether it has finished: of the membership, of the fields and of the order it stores. The merge
+// base's schema and this tree's hold all three (awaitTheFills).
+var priorityFills = []*store.CursorFill{&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill}
 
 // TestTwoBuildsAnswerThePrioritiesReadAlike is c-same-answers: a server built at the base and one
 // built at the head read the priorities on the same fixture with its times held fixed, as a reader
@@ -68,8 +65,7 @@ var priorityFills = []*store.CursorFill{
 // (migrateForTheRead). The second is not the lane's database (laneDatabase), which holds rows the
 // previous build writes through its API between the two boots (seedThroughTheEarlierBuild) and
 // the first would lack, so neither holds a project, an issue or a priority the fixture did not
-// write. Each build serves once the boot fills of priority_members its schema holds record
-// themselves done.
+// write. Each build serves once the boot fills of priority_members record themselves done.
 //
 // The fixture is the one DISPATCH_TWOBUILD_PRIORITIES_FIXTURE names: small, the api package's small
 // fixture written through both builds' routes alike (writeTheSmallFixture); corpus, the projects
@@ -121,8 +117,8 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 		{name: base.previousName(), process: base.startPrevious(t, nil), database: baseDatabase},
 		{name: head.currentName(), process: head.startCurrent(t, nil), database: headDatabase},
 	}
-	awaitTheFills(t, sides[baseSide], false)
-	awaitTheFills(t, sides[headSide], true)
+	awaitTheFills(t, sides[baseSide])
+	awaitTheFills(t, sides[headSide])
 
 	switch fixture {
 	case "small":
@@ -288,42 +284,21 @@ func copiedDatabase(t *testing.T, admin, template string, binaries ...twoBuildEx
 	return database
 }
 
-// awaitTheFills waits for the boot fills of priority_members whose progress table that side's
-// schema holds (priorityFills) to record themselves done, so each build's first read of the
-// priorities reads the stored membership as a filled deployment's does. every is whether the schema
-// must hold all of them, as this tree's does; a merge base's may hold fewer.
-func awaitTheFills(t *testing.T, side answerSide, every bool) {
+// awaitTheFills waits for the boot fills of priority_members (priorityFills) on that side's
+// database to record themselves done, so each build's first read of the priorities reads the
+// stored membership as a filled deployment's does.
+func awaitTheFills(t *testing.T, side answerSide) {
 	t.Helper()
 	ctx := context.Background()
-	tables := make([]string, 0, len(priorityFills))
-	byTable := make(map[string]*store.CursorFill, len(priorityFills))
-	for _, fill := range priorityFills {
-		tables = append(tables, fill.Table())
-		byTable[fill.Table()] = fill
-	}
-	var held []string
-	if err := side.database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(name order by name), '{}')
-		from unnest($1::text[]) as name
-		where to_regclass('public.' || name) is not null`, tables).Scan(&held); err != nil {
-		t.Fatalf("read which records of the fills of priority_members the %s's database holds: %v", side.name, err)
-	}
-	want := "at least one of"
-	if every {
-		want = "all of"
-	}
-	if len(held) == 0 || every && len(held) != len(tables) {
-		t.Fatalf("the %s's database holds the records %q of the fills of priority_members, want %s %q", side.name, held, want, tables)
-	}
 	testwait.Until(t, "the "+side.name+"'s boot fills of priority_members to record themselves done", func() (string, bool) {
 		var pending []string
-		for _, table := range held {
-			done, err := byTable[table].Done(ctx, side.database)
+		for _, fill := range priorityFills {
+			done, err := fill.Done(ctx, side.database)
 			if err != nil {
-				t.Fatalf("read the record %s on the %s's database: %v", table, side.name, err)
+				t.Fatalf("read the record %s on the %s's database: %v", fill.Table(), side.name, err)
 			}
 			if !done {
-				pending = append(pending, table)
+				pending = append(pending, fill.Table())
 			}
 		}
 		return "not done: " + strings.Join(pending, ", "), len(pending) == 0

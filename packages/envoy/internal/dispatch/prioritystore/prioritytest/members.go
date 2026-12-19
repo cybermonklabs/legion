@@ -1,14 +1,13 @@
 // Package prioritytest computes in Go, from the base tables alone, what each row of
-// priority_members holds: the membership of every issue in every priority it advances, the
+// priority_members holds: the membership of every issue in every priority it advances and the
 // values the row copies from its member issue (store migrations 20261206010100 and
-// 20261206095642), and the projects of the issue's chain to that priority (20261218171509); and,
-// from those rows, what the priorities read counts (ExpectedWork, work.go) and the issues its
-// tests write on (PickWriteTargets), with an event appended in SQL that leaves the issue's
-// newest-event pair behind (AppendLeavingThePairBehind). The
-// tests of the projection and of the priorities read hold the table and the read's counts to it,
-// so their expected rows share no SQL with the triggers that write the table or with the census
-// that compares it to the walk (graphcensus.CensusPriorityMembers), and a test of one binary and a
-// test of two builds hold the read to one count.
+// 20261206095642); and, from those rows, what the priorities read counts (ExpectedWork, work.go)
+// and the issues its tests write on (PickWriteTargets), with an event appended in SQL that leaves
+// the issue's newest-event pair behind (AppendLeavingThePairBehind). The tests of the projection
+// and of the priorities read hold the table and the read's counts to it, so their expected rows
+// share no SQL with the triggers that write the table or with the census that compares it to the
+// walk (graphcensus.CensusPriorityMembers), and a test of one binary and a test of two builds hold
+// the read to one count.
 package prioritytest
 
 import (
@@ -118,8 +117,8 @@ func eachRow(t testing.TB, q store.Queryer, name, query string, scans []any, kee
 
 // Member is one row of priority_members, as ExpectedMembers computes it or as the table stores
 // it: the pair, whether the member issue states the priority itself (Own) and whether an issue
-// 1 to refs.IssueDepthCap links above it does (Inherited), the nine values of the member issue
-// the row copies (Claimed is whether claimed_by is not null), and ChainProjects.
+// 1 to refs.IssueDepthCap links above it does (Inherited), and the nine values of the member issue
+// the row copies (Claimed is whether claimed_by is not null).
 type Member struct {
 	PriorityID, IssueKey string
 	Own, Inherited       bool
@@ -131,26 +130,21 @@ type Member struct {
 	LastEventAtSeq       *int64
 	Rank                 string
 	CreatedAt            time.Time
-	// ChainProjects are the projects of the issues from the nearest issue at or above the member
-	// issue that states the priority down to the member issue, each once, in byte order: the
-	// member issue's own project alone where it states the priority itself.
-	ChainProjects []string
 }
 
 // String is the row as a failure prints it, a time in UTC.
 func (m Member) String() string {
-	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%t last_seq=%d last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s chain_projects=%s",
+	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%t last_seq=%d last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
 		m.PriorityID, m.IssueKey, m.Own, m.Inherited, m.ProjectKey, m.Status, timeText(m.ClosedAt), m.Claimed, m.LastSeq,
-		timeText(m.LastEventAt), pointerText(m.LastEventAtSeq), m.Rank, timeText(&m.CreatedAt), chainText(m.ChainProjects))
+		timeText(m.LastEventAt), pointerText(m.LastEventAtSeq), m.Rank, timeText(&m.CreatedAt))
 }
 
 // ExpectedMembers is every row priority_members holds over raw: it takes the newest tuple of each
 // (issue, priority) pair of the `advances` log, and climbs from each issue up its parent chain,
 // at most refs.IssueDepthCap links, as far as a parent the issues hold. Each priority an issue of
 // the climb states, its newest tuple asserted, gives the member issue one row: Own where the
-// member issue states it, Inherited where an issue above it does, both where a cycle brings the
-// climb back to it, and the chain of the nearest issue that states it. A priority that has gone
-// keeps its rows, as the table keeps them.
+// member issue states it, Inherited where an issue above it does, and both where a cycle brings
+// the climb back to it. A priority that has gone keeps its rows, as the table keeps them.
 func ExpectedMembers(raw RawRows) []Member {
 	type pair struct{ issue, priority string }
 	newest := make(map[pair]advanceTuple)
@@ -170,24 +164,19 @@ func ExpectedMembers(raw RawRows) []Member {
 	var members []Member
 	for key, issue := range raw.Issues {
 		positions := map[string]int{}
-		projects := make([]string, 0, refs.IssueDepthCap+1)
 		ancestor := issue
 		for depth := 0; depth <= refs.IssueDepthCap; depth++ {
-			projects = append(projects, ancestor.Project)
 			for _, id := range stated[ancestor.Key] {
 				if at, found := positions[id]; found {
 					members[at].Inherited = true
 					continue
 				}
-				chain := slices.Clone(projects)
-				slices.Sort(chain)
 				positions[id] = len(members)
 				members = append(members, Member{
 					PriorityID: id, IssueKey: key, Own: depth == 0, Inherited: depth > 0,
 					ProjectKey: issue.Project, Status: issue.Status, ClosedAt: issue.ClosedAt, Claimed: issue.ClaimedBy != nil,
 					LastSeq: issue.LastSeq, LastEventAt: issue.LastEventAt, LastEventAtSeq: issue.LastEventAtSeq,
 					Rank: issue.Rank, CreatedAt: issue.CreatedAt,
-					ChainProjects: slices.Compact(chain),
 				})
 			}
 			if ancestor.Parent == nil {
@@ -223,15 +212,14 @@ const reportedMembers = 10
 
 // CheckMembers holds every row of public.priority_members, read through q, to expected: each
 // expected row stored with the same values, and no stored row beside them. A value the table
-// holds null, as a row written before the fills of its values and its chain does, is a
-// difference. It fails t with Errorf, naming each row stored and not expected, expected and not
-// stored, or stored with other values, up to reportedMembers of them, so the caller's other checks
-// still run.
+// holds null, as a row written before the fills of its values does, is a difference. It fails t
+// with Errorf, naming each row stored and not expected, expected and not stored, or stored with
+// other values, up to reportedMembers of them, so the caller's other checks still run.
 func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `
 		select priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
-		       last_seq::bigint, last_event_at, last_event_at_seq, rank, created_at, chain_projects
+		       last_seq::bigint, last_event_at, last_event_at_seq, rank, created_at
 		from public.priority_members`)
 	if err != nil {
 		t.Errorf("read priority_members: %v", err)
@@ -240,7 +228,7 @@ func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedMember, error) {
 		var m storedMember
 		err := row.Scan(&m.priorityID, &m.issueKey, &m.own, &m.inherited, &m.projectKey, &m.status, &m.closedAt, &m.claimed,
-			&m.lastSeq, &m.lastEventAt, &m.lastEventAtSeq, &m.rank, &m.createdAt, &m.chainProjects)
+			&m.lastSeq, &m.lastEventAt, &m.lastEventAtSeq, &m.rank, &m.createdAt)
 		return m, err
 	})
 	if err != nil {
@@ -279,7 +267,7 @@ func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 }
 
 // storedMember is one row of priority_members as the table stores it, each value the table may
-// hold null a pointer, and the chain nil where it is null.
+// hold null a pointer.
 type storedMember struct {
 	priorityID, issueKey string
 	own, inherited       bool
@@ -291,15 +279,14 @@ type storedMember struct {
 	lastEventAtSeq       *int64
 	rank                 *string
 	createdAt            *time.Time
-	chainProjects        []string
 }
 
 // String is the row in Member.String's form, null for each value the table holds null.
 func (m storedMember) String() string {
-	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s chain_projects=%s",
+	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
 		m.priorityID, m.issueKey, m.own, m.inherited, pointerText(m.projectKey), pointerText(m.status), timeText(m.closedAt),
 		pointerText(m.claimed), pointerText(m.lastSeq), timeText(m.lastEventAt), pointerText(m.lastEventAtSeq),
-		pointerText(m.rank), timeText(m.createdAt), chainText(m.chainProjects))
+		pointerText(m.rank), timeText(m.createdAt))
 }
 
 // pointerText is what p points to, and null for nil.
@@ -316,12 +303,4 @@ func timeText(at *time.Time) string {
 		return "null"
 	}
 	return at.UTC().Format(time.RFC3339Nano)
-}
-
-// chainText is a chain as {A,B}, and null for a chain the table holds null.
-func chainText(chain []string) string {
-	if chain == nil {
-		return "null"
-	}
-	return "{" + strings.Join(chain, ",") + "}"
 }

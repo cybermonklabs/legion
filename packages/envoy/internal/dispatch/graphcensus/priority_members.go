@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,61 +79,33 @@ type PriorityMemberFieldsDifference struct {
 	Issue      PriorityMemberFields
 }
 
-// PriorityMemberChainDifference is a row of priority_members whose stored chain of projects
-// (migration 20261218171509) is not the one its walk gives: the pair, the chain the row stores, nil
-// where it is null, and the walk's.
-type PriorityMemberChainDifference struct {
-	PriorityID string
-	IssueKey   string
-	Stored     []string
-	Walk       []string
-}
-
-// chainText is a chain as the census prints it, {A,B}, and null for a chain the table holds null.
-func chainText(chain []string) string {
-	if chain == nil {
-		return "null"
-	}
-	return "{" + strings.Join(chain, ",") + "}"
-}
-
 // PriorityMembersReport is the census of priority_members against the recursive walk over its two
-// sources (`priority_tuples` and `issues.parent_key`), of the fields each row stores against its
-// issue's, and of the chain of projects each row stores against its walk's, taken in one read-only
-// repeatable-read transaction so every side reads one snapshot: the walk's census of the pairs
-// (tableWalkReport), the rows whose stored fields are not their issue's, and the rows whose chain
-// is not their walk's. ChainsCompared says whether the census compared the chains: only once the
-// record of the chain fill (priority_members_chain_fill, store.PriorityMembersChainFill) reads
-// done, since a row that fill has not reached holds its chain null and the priorities read walks
-// until then (api/priority_queries.go, priorityMembersChainFilled). After that a null chain is a
-// difference.
+// sources (`priority_tuples` and `issues.parent_key`), and of the fields each row stores against
+// its issue's, taken in one read-only repeatable-read transaction so both sides read one snapshot:
+// the walk's census of the pairs (tableWalkReport) and the rows whose stored fields are not their
+// issue's.
 type PriorityMembersReport struct {
 	tableWalkReport[PriorityMemberDifference]
 	FieldsDiffering         int64
 	ReportedFieldsDiffering []PriorityMemberFieldsDifference
-	ChainsCompared          bool
-	ChainsDiffering         int64
-	ReportedChainsDiffering []PriorityMemberChainDifference
 }
 
-// Differences is the total number of disagreements: the pairs of each direction, the rows whose
-// stored fields are not their issue's, and the rows whose chain is not their walk's.
+// Differences is the total number of disagreements: the pairs of each direction, and the rows
+// whose stored fields are not their issue's.
 func (r *PriorityMembersReport) Differences() int64 {
-	return r.tableWalkReport.Differences() + r.FieldsDiffering + r.ChainsDiffering
+	return r.tableWalkReport.Differences() + r.FieldsDiffering
 }
 
 // Equal answers whether priority_members matches the walk and its issues: zero differences in
-// either direction, no row whose fields are not its issue's and no row whose chain is not its
-// walk's. Zero differences of the pairs alone makes the two counts and the two digests equal
-// (tableWalkReport.Equal); Write still prints both counts and both digests.
+// either direction and no row whose fields are not its issue's. Zero differences of the pairs alone
+// makes the two counts and the two digests equal (tableWalkReport.Equal); Write still prints both
+// counts and both digests.
 func (r *PriorityMembersReport) Equal() bool {
 	return r.Differences() == 0
 }
 
-// Write prints the census summary, up to reportedDifferences disagreements per direction, the
-// count of the rows whose fields differ with up to reportedDifferences of them, and the count of
-// the rows whose chain differs with up to reportedDifferences of them, or that the chains were not
-// compared.
+// Write prints the census summary, up to reportedDifferences disagreements per direction, and the
+// count of the rows whose fields differ with up to reportedDifferences of them.
 func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeSides(w)
 	fmt.Fprintf(w, "census: priority_members fields_differing=%s\n", pgmigrate.Thousands(r.FieldsDiffering))
@@ -143,16 +114,6 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 			d.PriorityID, d.IssueKey, d.Stored, d.Issue)
 	}
 	r.writeNotPrinted(w, "fields_differ", r.FieldsDiffering, len(r.ReportedFieldsDiffering))
-	if r.ChainsCompared {
-		fmt.Fprintf(w, "census: priority_members chains_differing=%s\n", pgmigrate.Thousands(r.ChainsDiffering))
-		for _, d := range r.ReportedChainsDiffering {
-			fmt.Fprintf(w, "census: priority_members chain_differs priority=%s issue=%s stored=%s walk=%s\n",
-				d.PriorityID, d.IssueKey, chainText(d.Stored), chainText(d.Walk))
-		}
-		r.writeNotPrinted(w, "chain_differs", r.ChainsDiffering, len(r.ReportedChainsDiffering))
-	} else {
-		fmt.Fprintf(w, "census: priority_members chains not compared: the record of the chain fill (%s) reads not done\n", store.PriorityMembersChainFill.Table())
-	}
 	r.writeVerdict(w, r.Differences())
 }
 
@@ -160,11 +121,8 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 // membership, which its walk computes from priority_tuples and issues.parent_key with the
 // priorities read's own downward walk (prioritystore.AdvancesMemberWalk, which
 // api/priority_queries.go's priorityMemberTerms splice), over live and gone priorities alike and
-// restricted to existing issues, bounded by refs.IssueDepthCap (32). Each pair's `nearest` is the
-// fewest links of the walk from an issue that states the priority down to the member issue, 0
-// where the member issue states it itself, which priorityMembersChainTerms climbs by. No field of a
-// pair is null, and each side's digest reads the rows in (priority_id, issue_key) order under
-// collate "C".
+// restricted to existing issues, bounded by refs.IssueDepthCap (32). No field of a pair is null,
+// and each side's digest reads the rows in (priority_id, issue_key) order under collate "C".
 var priorityMembersCensus = tableWalkCensus{
 	table: "priority_members",
 	terms: `member_children as materialized (
@@ -182,8 +140,7 @@ members_seed as (
 	walk: `select priority as priority_id,
 	       key as issue_key,
 	       bool_or(depth = 0) as own,
-	       bool_or(depth > 0) as inherited,
-	       min(depth) as nearest
+	       bool_or(depth > 0) as inherited
 	from members_spread
 	group by priority, key`,
 	keys:   []string{"priority_id", "issue_key"},
@@ -191,37 +148,6 @@ members_seed as (
 	digest: `priority_id, issue_key, own::text, inherited::text`,
 	sample: `priority_id, issue_key, own, inherited`,
 }
-
-// priorityMembersChainTerms follow priorityMembersCensus's list (tableWalkCensus.with):
-// `walk_climb` climbs from the member issue of each pair of the walk up issues.parent_key its
-// `nearest` links, to the nearest issue that states its priority, with the project of each issue
-// it reaches, the member issue's first; `walk_chains` is each pair's chain, the distinct projects
-// of its climb in byte order (collate "C"), the rule migration 20261218171509 writes each row's
-// chain by; and `chains_differing` is each row of priority_members whose chain is not its pair's
-// walk's, a null chain among them. A row whose pair the walk does not hold is the pairs' census's
-// to name (only_in_table).
-const priorityMembersChainTerms = `,
-walk_climb (priority_id, issue_key, project_key, parent_key, steps) as (
-	select w.priority_id, w.issue_key, i.project_key, i.parent_key, w.nearest
-	from walk w
-	join issues i on i.key = w.issue_key
-	union all
-	select c.priority_id, c.issue_key, p.project_key, p.parent_key, c.steps - 1
-	from walk_climb c
-	join issues p on p.key = c.parent_key
-	where c.steps > 0
-),
-walk_chains as (
-	select priority_id, issue_key, array_agg(project_key order by project_key collate "C") as chain_projects
-	from (select distinct priority_id, issue_key, project_key from walk_climb) climbed
-	group by priority_id, issue_key
-),
-chains_differing as (
-	select m.priority_id, m.issue_key, m.chain_projects as stored, w.chain_projects as walked
-	from priority_members m
-	join walk_chains w on w.priority_id = m.priority_id and w.issue_key = m.issue_key
-	where m.chain_projects is distinct from w.chain_projects
-)`
 
 // priorityMemberFieldsDifferingQuery reads the rows of priority_members whose stored fields are not
 // their issue's (PriorityMemberFields), each with both: the census counts them and takes its
@@ -237,9 +163,8 @@ const priorityMemberFieldsDifferingQuery = `
 	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
-// and issues on database (priorityMembersCensus), the fields each of its rows stores against its
-// issue's, and, once the record of the chain fill reads done, the chain each row stores against
-// its walk's, in one repeatable-read read-only transaction. Zero differences means the projection
+// and issues on database (priorityMembersCensus), and the fields each of its rows stores against
+// its issue's, in one repeatable-read read-only transaction. Zero differences means the projection
 // equals its sources, counted and digested.
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
 	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)
@@ -263,14 +188,6 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		}
 		report.ReportedFieldsDiffering = diffs
 	}
-	if err := tx.QueryRow(ctx, "select done from "+store.PriorityMembersChainFill.Table()).Scan(&report.ChainsCompared); err != nil {
-		return nil, fmt.Errorf("read whether the priority_members chain fill is done: %w", err)
-	}
-	if report.ChainsCompared {
-		if err := readPriorityMemberChainDiffs(ctx, tx, report); err != nil {
-			return nil, fmt.Errorf("read priority_members chains_differing: %w", err)
-		}
-	}
 	return report, nil
 }
 
@@ -289,25 +206,4 @@ func readPriorityMemberFieldsDiffs(ctx context.Context, tx pgx.Tx) ([]PriorityMe
 		err := row.Scan(append(targets, d.Issue.scanTargets()...)...)
 		return d, err
 	})
-}
-
-// readPriorityMemberChainDiffs reads into report how many rows of priority_members hold a chain
-// that is not their walk's (priorityMembersChainTerms) and the first reportedDifferences of them in
-// the order the report prints them, in one statement, so the count and the samples read one walk.
-func readPriorityMemberChainDiffs(ctx context.Context, tx pgx.Tx, report *PriorityMembersReport) error {
-	rows, err := tx.Query(ctx, priorityMembersCensus.with()+priorityMembersChainTerms+`
-		select priority_id, issue_key, stored, walked, count(*) over ()
-		from chains_differing
-		order by priority_id collate "C", issue_key collate "C"
-		limit `+strconv.Itoa(reportedDifferences))
-	if err != nil {
-		return err
-	}
-	var d PriorityMemberChainDifference
-	_, err = pgx.ForEachRow(rows, []any{&d.PriorityID, &d.IssueKey, &d.Stored, &d.Walk, &report.ChainsDiffering}, func() error {
-		report.ReportedChainsDiffering = append(report.ReportedChainsDiffering, d)
-		d = PriorityMemberChainDifference{}
-		return nil
-	})
-	return err
 }

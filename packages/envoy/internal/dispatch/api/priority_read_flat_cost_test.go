@@ -38,8 +38,8 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 // and nothing here connects to the named one. It moves close times away from the seven-day edge so
 // a close cannot age out between reads, migrates the database with this tree's runner and runs the
 // fills of priority_members (fillPriorityMembers), so a server over it reads the stored
-// membership, its fields and its chains, as a deployment of this tree does once its boot has
-// filled them. A failure names the variable and never its URL, which carries a credential.
+// membership and its fields, as a deployment of this tree does once its boot has filled them. A
+// failure names the variable and never its URL, which carries a credential.
 func openPrioritiesFixtureCopy(t *testing.T) *store.Store {
 	t.Helper()
 	fixtureURL := os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL")

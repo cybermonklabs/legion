@@ -553,9 +553,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill,
-	// priority_members_chain_fill or issue_resolved_fill, none of them projected, for the fills
-	// cursorFillTables declares alone
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
 	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// The partition attach moves rows only into the newly created meaning-vector partition,

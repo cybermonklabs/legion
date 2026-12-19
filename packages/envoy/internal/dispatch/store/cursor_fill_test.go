@@ -73,8 +73,8 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 }
 
 // cursorFillCases are the fills of priority_members (PriorityMembersFill), of the fields it
-// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill), of its chains
-// (PriorityMembersChainFill) and of issue_resolved (IssueResolvedFill).
+// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill) and of
+// issue_resolved (IssueResolvedFill).
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
@@ -107,24 +107,6 @@ var cursorFillCases = []cursorFillCase{
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
 		seedLogged:  seedPriorityMembersLogged,
-	},
-	{
-		name: "priority_members_chain", fill: PriorityMembersChainFill,
-		run: (*Store).FillPriorityMembersChain, done: (*Store).PriorityMembersChainFillDone, batch: PriorityMembersBatch,
-		beganLine: priorityMembersChainFillBeganLine, waitingLine: priorityMembersChainFillWaitingLine,
-		fillingLine: priorityMembersChainFillFillingLine, finishedLine: priorityMembersChainFillFinishedLine,
-		nothingLine: priorityMembersChainFillNothingLine,
-		seedLogged:  seedPriorityMembersLogged,
-		filled: func(t *testing.T, ctx context.Context, database *Store, _ int) {
-			var chain []string
-			if err := database.Pool.QueryRow(ctx, `
-		select chain_projects from priority_members where issue_key = 'PMFL-01' and priority_id = 'prio-a'`).Scan(&chain); err != nil {
-				t.Fatalf("read PMFL-01's chain after the fill: %v", err)
-			}
-			if len(chain) != 1 || chain[0] != "PMFL" {
-				t.Errorf("after the fill PMFL-01's chain_projects = %v, want [PMFL]", chain)
-			}
-		},
 	},
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,

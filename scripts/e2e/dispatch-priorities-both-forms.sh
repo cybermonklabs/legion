@@ -32,7 +32,7 @@
 #                  (-ldflags -X main.buildCommit=<git rev-parse HEAD>, as the image build stamps
 #                  it), so each request line it writes carries commit=<that commit>.
 #   seed           TestBuildThePrioritiesReadCorpusInto migrates the database, builds the corpus
-#                  into it (DISPATCH_PRIORITIES_CORPUS_URL), runs the four fills of
+#                  into it (DISPATCH_PRIORITIES_CORPUS_URL), runs the three fills of
 #                  priority_members to done, keeps it, and prints its census, which it holds to
 #                  the corpus's counts.
 #   settings       pg_stat_statements created in the database, and jit = off set on it
@@ -49,7 +49,7 @@
 #                  where the server keeps the signing key it makes at its first start; each new
 #                  connection takes the database's settings, which a psql session reads back.
 #                  It then waits until the record of each boot fill that writes over the corpus
-#                  reads done: the four of priority_members, which the seed ran, and
+#                  reads done: the three of priority_members, which the seed ran, and
 #                  issue_resolved's, which the server's boot runs; and until the boot's
 #                  reconciliation of each issue's task counts (docs.RunTaskProgressReconciliation),
 #                  which updates issues over the fresh corpus and writes nothing once no count is
@@ -461,8 +461,7 @@ read_once() {
 # header's serve-<plan> says which): each record is one row.
 fills_sql="select bool_and(done) from (
   select done from priority_members_fill union all select done from priority_members_fields_fill
-  union all select done from priority_members_order_fill union all select done from priority_members_chain_fill
-  union all select done from issue_resolved_fill) as fills"
+  union all select done from priority_members_order_fill union all select done from issue_resolved_fill) as fills"
 
 # counts_sql reads whether no issue's task count is drift: docs.TaskProgressDrift's predicate, with
 # its rule label, which the boot's reconciliation writes counts under until it holds for no issue.

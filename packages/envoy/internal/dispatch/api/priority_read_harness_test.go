@@ -87,12 +87,11 @@ type prioritiesReadServer struct {
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
 // (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
-// the fills of priority_members (fillPriorityMembers), so the server reads the stored
-// membership, its fields and its chains: it reads each fill's record once and keeps the answer
-// (priorityMembersFilled, priorityMembersFieldsFilled, priorityMembersChainFilled), which a
-// deployment's first read after it starts pays, and this reads them here, before the first counted
-// read, so every read counted and timed is the steady state's. It stops the test unless the server
-// reads every fill done.
+// the fills of priority_members (fillPriorityMembers), so the server reads the stored membership
+// and its fields: it reads each fill's record once and keeps the answer (priorityMembersFilled,
+// priorityMembersFieldsFilled), which a deployment's first read after it starts pays, and this
+// reads them here, before the first counted read, so every read counted and timed is the steady
+// state's. It stops the test unless the server reads both fills done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {

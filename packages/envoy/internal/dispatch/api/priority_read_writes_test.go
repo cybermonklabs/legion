@@ -17,21 +17,20 @@ import (
 )
 
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite holds the read's answers to the
-// walk's in one binary: before and after each of the read's writers, on one
-// database, the four route forms answer the same bytes over the stored membership, its fields and
-// its chains (priorityReadQuery, prioritySummaryQuery) as over the walk the same read sends until
-// the chain fill records itself done (priorityReadWalkQuery, prioritySummaryWalkQuery), which reads
-// the base tables alone, as the merge base's read does wherever its fills are not done; every count
-// they answer equals the one prioritytest computes in Go from the base tables; and
-// priority_members holds exactly the rows prioritytest.ExpectedMembers computes from them
-// (prioritytest.CheckMembers), its chains among them, which no answer reads.
+// walk's in one binary: before and after each of the read's writers, on one database, the four
+// route forms answer the same bytes over the stored membership and its fields (priorityReadQuery,
+// prioritySummaryQuery) as over the walk the same read sends until the membership's fill records
+// itself done (priorityReadWalkQuery, prioritySummaryWalkQuery), which reads the base tables alone,
+// as the merge base's read does wherever its fills are not done; every count they answer equals
+// the one prioritytest computes in Go from the base tables; and priority_members holds exactly the
+// rows prioritytest.ExpectedMembers computes from them (prioritytest.CheckMembers).
 //
 // It runs on the small fixture the routes write, on a clone of the corpus of production's counts
 // where DISPATCH_PRIORITIES_HEAVY=1, and on a database of its own made from the disposable copy
 // DISPATCH_PRIORITIES_FIXTURE_URL names where it names one (openPrioritiesFixtureCopy).
 //
-// Negative control: the migrations without the project trigger issues_priority_members_project
-// leave the moved issue's rows holding the chain of its old project, and the row
+// Negative control: issues_priority_members_fields (store migration 20261206010100) without its
+// write of project_key leaves the moved issue's rows in the project it left, and the row
 // move-to-another-project fails, naming the rows CheckMembers finds differing.
 //
 // The row event-pair-behind appends an event in SQL as a process of the release before
@@ -106,23 +105,21 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 }
 
 // checkPriorityWrites runs the same ordered writes in each fixture, whose three fills of
-// priority_members are done. It reads through two servers over database, as the tests of the
-// read's gates do (TestThePrioritiesReadWalksUntilTheChainFillIsDone): stored, opened while every
-// fill's record reads done, keeps that answer for its life and sends the statements over the
-// stored membership; walking, opened after the chain fill's record is set back to its start
-// (resetFill), reads it not done for as long as it serves, since nothing records that fill
-// done again here, and sends the walk. No writer reads a fill's record, so the writes are the
-// same under either. The oracle reads only committed base tables after each write.
+// priority_members are done. It reads through two servers over database: stored, opened while
+// every fill's record reads done, keeps that answer for its life and sends the statements over the
+// stored membership; walking, opened after the membership fill's record is written not done, reads
+// it not done for as long as it serves, since nothing records that fill done again here, and sends
+// the walk (priorityMembersFilled). No writer reads a fill's record, so the writes are the same
+// under either. The oracle reads only committed base tables after each write.
 func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Store, small bool) {
 	t.Helper()
-	ctx := context.Background()
 	stored := newFieldsFillReader(t, database)
 	requirePriorityMembersRead(t, stored.server, true, true, "the fixture with its fills done")
-	resetFill(t, database, &store.PriorityMembersChainFill)
-	walking := newFieldsFillReader(t, database)
-	if walking.server.priorityMembersChainFilled(ctx) {
-		t.Fatal("the server opened after the chain fill was set back reads it done, want not done so it walks")
+	if _, err := database.Pool.Exec(context.Background(), `update priority_members_fill set done = false`); err != nil {
+		t.Fatalf("write the membership fill's record not done: %v", err)
 	}
+	walking := newFieldsFillReader(t, database)
+	requirePriorityMembersRead(t, walking.server, false, false, "the fixture with the membership fill's record not done")
 	var raw prioritytest.RawRows
 	var members []prioritytest.Member
 	check := func(t *testing.T) {
@@ -229,7 +226,11 @@ func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, w
 	bytesMatch, countsMatch := true, true
 	for _, form := range prioritytest.RouteForms {
 		got := stored.read(t, form.Target, fieldsFillText(form.Summary, true))
-		walked := walking.read(t, form.Target, chainFillWalkText(form.Summary))
+		walk := priorityReadWalkQuery
+		if form.Summary {
+			walk = prioritySummaryWalkQuery
+		}
+		walked := walking.read(t, form.Target, walk)
 		if !bytes.Equal(got, walked) {
 			t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
 				form.Target, len(got), len(walked), firstJSONDifference(got, walked))

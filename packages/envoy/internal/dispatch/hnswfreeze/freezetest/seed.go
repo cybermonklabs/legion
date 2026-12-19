@@ -131,7 +131,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			{"priority_members", h.DB.PriorityMembersFillDone},
 			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
 			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},
-			{"priority_members_chain", h.DB.PriorityMembersChainFillDone},
 			{"issue_resolved", h.DB.IssueResolvedFillDone},
 			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
 		} {

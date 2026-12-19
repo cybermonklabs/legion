@@ -309,7 +309,6 @@ var checkKinds = map[string]checkClass{
 	"people.people_email_check":                                                       canonicalText,
 	"post_body_history.post_body_history_one_owner":                                   rowInvariant,
 	"priority_members.priority_members_check":                                         rowInvariant,
-	"priority_members_chain_fill.priority_members_chain_fill_singleton_check":         singleton,
 	"priority_members_fields_fill.priority_members_fields_fill_singleton_check":       singleton,
 	"priority_members_fill.priority_members_fill_singleton_check":                     singleton,
 	"priority_members_order_fill.priority_members_order_fill_singleton_check":         singleton,

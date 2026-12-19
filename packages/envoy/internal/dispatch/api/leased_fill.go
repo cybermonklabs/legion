@@ -155,8 +155,7 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644), priority_members_chain_fill (20261218171511). No
-// statement outside the tests removes
+// priority_members_order_fill (20261206095644). No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not
@@ -167,9 +166,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // meanwhile answers as it does before its fill finishes: a project-scoped meaning search by the
 // owner each arm joins, as it does whenever the embeddings fill's row cannot be read
 // (api/search.go, embeddingProjectKeysFilled); the priorities read by the walk
-// (priorityMembersFilled, priorityMembersChainFilled), or by the fields from issues
-// (priorityMembersFieldsFilled), a page of one priority's issues by the listing's text
-// (priorityMembersOrderFilled), and the
+// (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), a page of one
+// priority's issues by the listing's text (priorityMembersOrderFilled), and the
 // listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
 // of its fill's record fails (fillRecordRead.done); and a search of the present reads
 // search_items only once it reads the search items fill's record done (searchItemsReady).
@@ -188,9 +186,8 @@ const unleasedFillRetry = 30 * time.Second
 // runUnleasedFill makes pass's pass over database with no lease, until the pass records itself
 // done, its progress row is gone, or ctx ends; its wait between two tries runs on c. The fills of
 // priority_members (RunPriorityMembersFill), of the fields it stores (RunPriorityMembersFieldsFill),
-// of the order it stores (RunPriorityMembersOrderFill), of the chains it stores
-// (RunPriorityMembersChainFill) and of issue_resolved (RunIssueResolvedFill) make their passes
-// through it. Its lines name the fill
+// of the order it stores (RunPriorityMembersOrderFill) and of issue_resolved (RunIssueResolvedFill)
+// make their passes through it. Its lines name the fill
 // and its progress table as store names them (pass.Name, pass.Table), and it stops on the sentinel
 // store wraps a missing progress row in (pass.Gone), so no name, table or sentinel of a fill is
 // written here.
