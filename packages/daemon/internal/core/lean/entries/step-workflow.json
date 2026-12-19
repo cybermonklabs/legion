@@ -121,7 +121,9 @@
       "Cores.Workflow.StartPasses",
       "Cores.Workflow.Faults.StartPassOnce",
       "Cores.Workflow.Witnesses.HeldReview",
-      "Cores.Workflow.Faults.HeldReviewDropped"
+      "Cores.Workflow.Faults.HeldReviewDropped",
+      "Cores.Workflow.ClarifyFailure",
+      "Cores.Workflow.Faults.ClarifySilent"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5501,6 +5503,66 @@
       "test": "TestLean_Faults_MergedRejection_copy_keeps"
     },
     {
+      "name": "Workflow.ClarifyFailure.clarification_only",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarification_only"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarification_when",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarification_when"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.tellClarification_once",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_tellClarification_once"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarification_twice",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarification_twice"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarify_words",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarify_words"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarify_asked",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarify_asked"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarify_at_completion",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarify_at_completion"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.clarify_again_silent",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_clarify_again_silent"
+    },
+    {
+      "name": "Workflow.ClarifyFailure.named_failure_asks_nothing",
+      "module": "Cores.Workflow.ClarifyFailure",
+      "test": "TestLean_ClarifyFailure_named_failure_asks_nothing"
+    },
+    {
+      "name": "Workflow.Faults.ClarifySilent.silent",
+      "module": "Cores.Workflow.Faults.ClarifySilent",
+      "test": "TestLean_Faults_ClarifySilent_silent"
+    },
+    {
+      "name": "Workflow.Faults.ClarifySilent.fires",
+      "module": "Cores.Workflow.Faults.ClarifySilent",
+      "test": "TestLean_Faults_ClarifySilent_fires"
+    },
+    {
+      "name": "Workflow.Faults.ClarifySilent.control_here",
+      "module": "Cores.Workflow.Faults.ClarifySilent",
+      "test": "TestLean_Faults_ClarifySilent_control_here"
+    },
+    {
       "name": "Workflow.step_merged_never_back",
       "module": "Cores.Workflow.MergedNeverBackStep",
       "test": "TestLean_step_merged_never_back"
@@ -6206,6 +6268,11 @@
       "test": "TestLean_Round_Adds_tellReviewerOnce"
     },
     {
+      "name": "Workflow.Round.Adds.tellClarification",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_Adds_tellClarification"
+    },
+    {
       "name": "Workflow.Round.Adds.tellRejection",
       "module": "Cores.Workflow.Round",
       "test": "TestLean_Round_Adds_tellRejection"
@@ -6304,6 +6371,11 @@
       "name": "Workflow.Round.Keys.tellReviewerOnce",
       "module": "Cores.Workflow.Round",
       "test": "TestLean_Round_Keys_tellReviewerOnce"
+    },
+    {
+      "name": "Workflow.Round.Keys.tellClarification",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_Keys_tellClarification"
     },
     {
       "name": "Workflow.Round.Keys.tellRejection",
@@ -6514,6 +6586,11 @@
       "name": "Workflow.Round.NoRound.tellReviewerOnce",
       "module": "Cores.Workflow.Round",
       "test": "TestLean_Round_NoRound_tellReviewerOnce"
+    },
+    {
+      "name": "Workflow.Round.NoRound.tellClarification",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_NoRound_tellClarification"
     },
     {
       "name": "Workflow.Round.NoRound.tellRejection",
@@ -9850,6 +9927,16 @@
       "test": "TestLean_Faults_MergedRejection_refutes_tell_undecided",
       "valid": "Workflow.Faults.MergedRejection.controls",
       "valid_test": "TestLean_Faults_MergedRejection_controls"
+    },
+    {
+      "id": "rejection-clarification-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ClarifySilent",
+      "refutes": "Workflow.MergedRejectionRules.tellRejection_rule",
+      "witness": "Workflow.Faults.ClarifySilent.refutes",
+      "test": "TestLean_Faults_ClarifySilent_refutes",
+      "valid": "Workflow.Faults.ClarifySilent.control",
+      "valid_test": "TestLean_Faults_ClarifySilent_control"
     },
     {
       "id": "merged-passed-pull-request-moves",

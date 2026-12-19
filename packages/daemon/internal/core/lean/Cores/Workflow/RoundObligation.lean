@@ -1510,6 +1510,11 @@ theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} 
   ro_unfold [Workflow.tellReviewerOnce]
   repeat' ro_step
 
+theorem NR.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NR K I x) :
+    NR K I (tellClarification x t row inputs) := by
+  ro_unfold [Workflow.tellClarification]
+  repeat' ro_step
+
 theorem NR.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NR K I x) :
     NR K I (tellRejection x t row other) := by
   ro_unfold [Workflow.tellRejection]
@@ -1766,6 +1771,11 @@ theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
 theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind words) := by
   ro_unfold [Workflow.tellReviewerOnce]
+  repeat' ro_step
+
+theorem KK.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : KK A x) :
+    KK A (tellClarification x t row inputs) := by
+  ro_unfold [Workflow.tellClarification]
   repeat' ro_step
 
 theorem KK.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KK A x) :

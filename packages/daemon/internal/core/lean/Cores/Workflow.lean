@@ -213,6 +213,8 @@ import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
 import Cores.Workflow.Witnesses.HeldReview
 import Cores.Workflow.Faults.HeldReviewDropped
+import Cores.Workflow.ClarifyFailure
+import Cores.Workflow.Faults.ClarifySilent
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

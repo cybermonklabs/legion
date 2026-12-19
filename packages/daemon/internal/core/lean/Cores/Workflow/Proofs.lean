@@ -7293,6 +7293,11 @@ theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' al_step
 
+theorem Al.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Al L st) :
+    Al L (tellClarification st t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' al_step
+
 theorem Al.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Al L st) : Al L (openRound st ti w) := by
   ok_unfold [Workflow.openRound]
   repeat' al_step
@@ -7306,7 +7311,9 @@ theorem Al.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Al L (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact Al.tellReviewerOnce h
+  · split
+    · exact Al.tellClarification h
+    · exact Al.tellReviewerOnce h
   · exact h
 
 theorem Al.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Al L st) :

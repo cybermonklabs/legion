@@ -426,6 +426,11 @@ theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ak_step
 
+theorem Ak.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ak A st) :
+    Ak A (tellClarification st t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' ak_step
+
 theorem Ak.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ak A st) : Ak A (openRound st ti w) := by
   ok_unfold [Workflow.openRound]
   repeat' ak_step
@@ -439,7 +444,9 @@ theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Ak A (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact Ak.tellReviewerOnce h
+  · split
+    · exact Ak.tellClarification h
+    · exact Ak.tellReviewerOnce h
   · exact h
 
 theorem Ak.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ak A st) :

@@ -133,6 +133,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.Adds.passAttested",
 	"Workflow.Round.Adds.moveOn",
 	"Workflow.Round.Adds.tellReviewerOnce",
+	"Workflow.Round.Adds.tellClarification",
 	"Workflow.Round.Adds.tellRejection",
 	"Workflow.Round.Keys.refl",
 	"Workflow.Round.Keys.emit",
@@ -153,6 +154,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.passGate_eq",
 	"Workflow.Round.Keys.passAttested",
 	"Workflow.Round.Keys.tellReviewerOnce",
+	"Workflow.Round.Keys.tellClarification",
 	"Workflow.Round.Keys.tellRejection",
 	"Workflow.Round.NoRound.refl",
 	"Workflow.Round.NoRound.trans",
@@ -161,6 +163,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.NoRound.stuckRound",
 	"Workflow.Round.NoRound.tellStuckMergeState",
 	"Workflow.Round.NoRound.tellReviewerOnce",
+	"Workflow.Round.NoRound.tellClarification",
 	"Workflow.Round.NoRound.tellRejection",
 	"Workflow.Round.NoRound.rejectedAttestation",
 	"Workflow.Round.NoRound.approveAttestation",
@@ -678,6 +681,10 @@ func TestLean_Round_Adds_tellReviewerOnce(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.Adds.tellReviewerOnce")
 }
 
+func TestLean_Round_Adds_tellClarification(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.Adds.tellClarification")
+}
+
 func TestLean_Round_Adds_tellRejection(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.Adds.tellRejection")
 }
@@ -758,6 +765,10 @@ func TestLean_Round_Keys_tellReviewerOnce(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.Keys.tellReviewerOnce")
 }
 
+func TestLean_Round_Keys_tellClarification(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.Keys.tellClarification")
+}
+
 func TestLean_Round_Keys_tellRejection(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.Keys.tellRejection")
 }
@@ -788,6 +799,10 @@ func TestLean_Round_NoRound_tellStuckMergeState(t *testing.T) {
 
 func TestLean_Round_NoRound_tellReviewerOnce(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.NoRound.tellReviewerOnce")
+}
+
+func TestLean_Round_NoRound_tellClarification(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.NoRound.tellClarification")
 }
 
 func TestLean_Round_NoRound_tellRejection(t *testing.T) {

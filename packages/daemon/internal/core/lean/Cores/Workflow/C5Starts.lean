@@ -854,6 +854,11 @@ theorem KeepsStarts.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {ot
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' keeps_step
 
+theorem KeepsStarts.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String}
+    (h : KeepsStarts a x) : KeepsStarts a (tellClarification x t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' keeps_step
+
 theorem KeepsStarts.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (openRound x ti w) := by
   ok_unfold [Workflow.openRound]
@@ -868,7 +873,9 @@ theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other
     KeepsStarts a (tellRejection x t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact KeepsStarts.tellReviewerOnce h
+  · split
+    · exact KeepsStarts.tellClarification h
+    · exact KeepsStarts.tellReviewerOnce h
   · exact h
 
 theorem KeepsStarts.approveAttestation {a x : Stepping} {t : Task} {row : Row} (h : KeepsStarts a x) :

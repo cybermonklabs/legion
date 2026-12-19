@@ -1340,6 +1340,11 @@ theorem Adds.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : N
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
+theorem Adds.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Adds a x) :
+    Adds a (tellClarification x t row inputs) := by
+  frame_unfold [Workflow.tellClarification]
+  repeat' frame_step
+
 theorem Adds.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : Adds a x) :
     Adds a (tellRejection x t row other) := by
   frame_unfold [Workflow.tellRejection]
@@ -1552,6 +1557,11 @@ theorem Keys.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : N
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
+theorem Keys.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Keys a x) :
+    Keys a (tellClarification x t row inputs) := by
+  frame_unfold [Workflow.tellClarification]
+  repeat' frame_step
+
 theorem Keys.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : Keys a x) :
     Keys a (tellRejection x t row other) := by
   frame_unfold [Workflow.tellRejection]
@@ -1592,6 +1602,11 @@ theorem NoRound.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other 
     {words : String → String → String} (h : NoRound a x) :
     NoRound a (tellReviewerOnce x t row other kind words) := by
   frame_unfold [Workflow.tellReviewerOnce]
+  repeat' frame_step
+
+theorem NoRound.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String}
+    (h : NoRound a x) : NoRound a (tellClarification x t row inputs) := by
+  frame_unfold [Workflow.tellClarification]
   repeat' frame_step
 
 theorem NoRound.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NoRound a x) :

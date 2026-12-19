@@ -627,7 +627,10 @@ told once for each head and cause (`stuckRound`, N2); a request for changes on w
 again at the merge ends there with no move of the task (point 2 of 23:31Z). At such a rerun "its step passes" means
 that run passes, so the rerun is read before the work on main (LEGION 2026-12-18 15:32Z): the rejected rerun on work
 already on main is `rerunPassed`, the reviewer is still told once that the failure is main's, the next stale step runs,
-and the merger is told only once every stale step passed again (R24's order; A8). -/
+and the merger is told only once every stale step passed again (R24's order; A8). A rejection that returns no work
+(`rejectedAttestation`) tells the reviewer what `rejectionTell` says (`tellRejection`), the clarification of a decided
+rejection that names no failed input included: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where
+that returned no work (`workflow/attestation.go:449-455`). -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st

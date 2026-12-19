@@ -482,6 +482,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.CaseRules",
+        "Cores.Workflow.ClarifyFailure",
         "Cores.Workflow.Codec",
         "Cores.Workflow.DoneKept",
         "Cores.Workflow.DoneKeptStep",
@@ -505,6 +506,7 @@ MODULES = {
         "Cores.Workflow.Faults.AwaitAgentRetakes",
         "Cores.Workflow.Faults.AwaitDropsOwed",
         "Cores.Workflow.Faults.AwaitLosesSince",
+        "Cores.Workflow.Faults.ClarifySilent",
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
@@ -750,6 +752,9 @@ MODULES = {
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.ClarifyFailure": [
+        "Cores.Workflow.MergedRejectionRules",
+    ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",
         "Cores.Workflow.Types",
@@ -827,6 +832,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.AwaitLosesSince": [
         "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.ClarifySilent": [
+        "Cores.Workflow.ClarifyFailure",
+        "Cores.Workflow.MergedRejectionRules",
     ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
@@ -1695,10 +1704,12 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.ApprovalBool",
             "Cores.Workflow.ApprovalKept",
+            "Cores.Workflow.ClarifyFailure",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.ClarifySilent",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",

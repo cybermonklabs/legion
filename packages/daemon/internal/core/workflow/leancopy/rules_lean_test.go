@@ -1947,6 +1947,83 @@ func TestLean_Faults_MergedRejection_copy_keeps(t *testing.T) {
 	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.copy_keeps")
 }
 
+// The engine's clarification of a rejection that names no failed input (clarifyAttestationFailure at 3e5132c7),
+// told once per key; and its planted silence, refuted by TellRule, with the copy's control.
+
+var clarifyFailure = leanlink.NewTheorems("../../lean", "Cores.Workflow.ClarifyFailure",
+	"Workflow.ClarifyFailure.clarification_only",
+	"Workflow.ClarifyFailure.clarification_when",
+	"Workflow.ClarifyFailure.tellClarification_once",
+	"Workflow.ClarifyFailure.clarification_twice",
+	"Workflow.ClarifyFailure.clarify_words",
+	"Workflow.ClarifyFailure.clarify_asked",
+	"Workflow.ClarifyFailure.clarify_at_completion",
+	"Workflow.ClarifyFailure.clarify_again_silent",
+	"Workflow.ClarifyFailure.named_failure_asks_nothing")
+
+func TestLean_ClarifyFailure_clarification_only(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarification_only")
+}
+
+func TestLean_ClarifyFailure_clarification_when(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarification_when")
+}
+
+func TestLean_ClarifyFailure_tellClarification_once(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.tellClarification_once")
+}
+
+func TestLean_ClarifyFailure_clarification_twice(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarification_twice")
+}
+
+func TestLean_ClarifyFailure_clarify_words(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_words")
+}
+
+func TestLean_ClarifyFailure_clarify_asked(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_asked")
+}
+
+func TestLean_ClarifyFailure_clarify_at_completion(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_at_completion")
+}
+
+func TestLean_ClarifyFailure_clarify_again_silent(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_again_silent")
+}
+
+func TestLean_ClarifyFailure_named_failure_asks_nothing(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.named_failure_asks_nothing")
+}
+
+var faultsClarifySilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ClarifySilent",
+	"Workflow.Faults.ClarifySilent.silent",
+	"Workflow.Faults.ClarifySilent.fires",
+	"Workflow.Faults.ClarifySilent.refutes",
+	"Workflow.Faults.ClarifySilent.control",
+	"Workflow.Faults.ClarifySilent.control_here")
+
+func TestLean_Faults_ClarifySilent_silent(t *testing.T) {
+	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.silent")
+}
+
+func TestLean_Faults_ClarifySilent_fires(t *testing.T) {
+	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.fires")
+}
+
+func TestLean_Faults_ClarifySilent_refutes(t *testing.T) {
+	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.refutes")
+}
+
+func TestLean_Faults_ClarifySilent_control(t *testing.T) {
+	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.control")
+}
+
+func TestLean_Faults_ClarifySilent_control_here(t *testing.T) {
+	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.control_here")
+}
+
 var faultsMergedStands = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedStands",
 	"Workflow.Faults.MergedStands.controls",
 	"Workflow.Faults.MergedStands.site1_control",

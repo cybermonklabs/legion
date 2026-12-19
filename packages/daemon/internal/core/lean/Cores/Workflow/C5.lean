@@ -1692,6 +1692,11 @@ theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ok_step
 
+theorem Ok.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ok s e A st) :
+    Ok s e A (tellClarification st t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' ok_step
+
 /-- A task with no line stands at no round: no step of its line stands at its place. -/
 theorem roundStands_nil {t : Task} (h : t.line = []) : roundStands t = false := by
   have hs : standing t ≠ Reviewing ∧ standing t ≠ Merging := by
@@ -1742,7 +1747,9 @@ theorem Ok.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Ok s e A (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact Ok.tellReviewerOnce h
+  · split
+    · exact Ok.tellClarification h
+    · exact Ok.tellReviewerOnce h
   · exact h
 
 theorem Ok.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ok s e A st) :

@@ -469,6 +469,38 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
       message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
   return st
 
+/-- The engine's words of the clarification it asked a reviewer for (`clarifyAttestationFailure` at 3e5132c7,
+`workflow/attestation.go:663-665`): the review of `task` at `head` requested changes, the round reads `inputs`, which
+print as Go's `%v` of a `[]string` does (`fmtStrings`, `[a b]`), and no input returned. -/
+def clarificationWords (task head : String) (inputs : List String) : String :=
+  s!"Your review of task {task} at head {head} requested changes. It reads implementation tasks {fmtStrings inputs}. " ++
+    "Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " ++
+    "No input returned because the failure identifies no tasks."
+
+/-- The told record of the clarification of a rejection of `t`'s round (`attestation.go:658-659` at 3e5132c7): of kind
+`ToldFailureClarification`, keyed on the issue, its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt
+and the head of the reviewer row's decision. -/
+def clarificationTold (s : State) (t : Task) (row : Row) : Told :=
+  let (entry, _) := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
+  { kind := ToldFailureClarification,
+    key := s!"{s.issue}:{s.generation}:{t.id}:{entry.entry}:{t.joinAttempt}:{row.decision.head}" }
+
+/-- The engine's `clarifyAttestationFailure` (3e5132c7, `workflow/attestation.go:649-667`): asks `t`'s reviewer once to
+complete the review naming every failed input of the round, which reads `inputs` (`clarificationWords`). Its told record
+is `clarificationTold`, and a second rejection with the same key tells nothing. The role message goes where
+`tellReviewerOnce`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
+def tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : List String) : Stepping := Id.run do
+  let told := clarificationTold st.s t row
+  if st.s.told.contains told then
+    return st
+  let mut st := { st with s.told := putTold st.s.told told }
+  let reviewer := reviewerClaim st.s t
+  if reviewer != "" && isIssueKey st.s.issue then
+    st := (emit st { (default : Effect) with
+      kind := EffectRoleMessage
+      message := { «to» := reviewer, role := Reviewer, body := clarificationWords t.id row.decision.head inputs } }).2
+  return st
+
 /-- Go's `rejectedAttestation`: whether the rejection of `t`'s round returns work. LEGION's decisions of 2026-12-17
 22:48Z and 22:52Z (INFRA-3570):
 
@@ -513,10 +545,14 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
 /-- What a rejection of `t`'s round that returns nothing tells `t`'s reviewer, `other` the round's linked pull request
-(`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks the failure is main's for. LEGION's decisions
-of 2026-12-17 22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request merged to main, or every task the
-rejection fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
-rejection where `t`'s own row holds no decision tells that it names no task; anything else tells nothing. -/
+(`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks it names. LEGION's decisions of 2026-12-17
+22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request merged to main, or every task the rejection fails is on
+main by its own pull request, tells that the failure is main's, naming those tasks; a linked pull request's rejection
+where `t`'s own row holds no decision tells that it names no task. The engine at 3e5132c7 (`rejectedAttestation`,
+`workflow/attestation.go:449-455`): where the reviewer's row holds a decision, no input failed and the round reads other
+than exactly one input, it asks the reviewer to name the failed inputs (`ToldFailureClarification`, naming the inputs the
+round reads; no input failed there, since a decided rejection that failed some input told before). Anything else tells
+nothing. -/
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
   if onMain t then
     return some (ToldFailureOnMain, [t.id])
@@ -532,17 +568,23 @@ def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (Str
     return if onMainFailure s failed then some (ToldFailureOnMain, failed) else none
   if !decided && other > 0 then
     return some (ToldLinkedUndecided, [])
+  if decided && inputs.length != 1 then
+    return some (ToldFailureClarification, inputs)
   if inputs.length == 1 && decided && onMainFailure s inputs then
     return some (ToldFailureOnMain, inputs)
   return none
 
 /-- Go's `tellRejection`: a rejection of `t`'s round that returns nothing tells `t`'s reviewer once what
-`rejectionTell` says (`tellReviewerOnce`). -/
+`rejectionTell` says: the clarification by `tellClarification` (the engine's `clarifyAttestationFailure` at 3e5132c7,
+which its `rejectedAttestation` called where it returned no work, `workflow/attestation.go:449-455`; `settleRound`
+calls this where `rejectedAttestation` returns no work), the other kinds by `tellReviewerOnce`. -/
 def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Stepping :=
   match rejectionTell st.s t row other with
   | some (kind, failed) =>
-    tellReviewerOnce st t row other kind fun pull head =>
-      if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
+    if kind == ToldFailureClarification then tellClarification st t row failed
+    else
+      tellReviewerOnce st t row other kind fun pull head =>
+        if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
 /-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the

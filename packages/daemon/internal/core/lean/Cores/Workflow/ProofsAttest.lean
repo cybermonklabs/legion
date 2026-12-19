@@ -55,8 +55,8 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
     | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
 
-/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)): at most one role
-message, to the reviewer's role. -/
+/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)), and the engine's
+clarification (`tellClarification`): at most one role message, to the reviewer's role. -/
 def ReviewerTells (l : List Effect) : Prop :=
   l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
 
@@ -84,12 +84,25 @@ theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : N
     · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
+/-- `tellClarification` writes its told record and asks the reviewer by a role message, or does nothing. -/
+theorem tellClarification_shape (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
+    TellsOnly st (tellClarification st t row inputs) := by
+  unfold tellClarification
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact TellsOnly.refl st
+  · split
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+
 /-- `tellRejection` tells only (`TellsOnly`). -/
 theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
     TellsOnly st (tellRejection st t row other) := by
   unfold tellRejection
   split
-  · exact tellReviewerOnce_shape _ _ _ _ _ _
+  · split
+    · exact tellClarification_shape _ _ _ _
+    · exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
 theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
