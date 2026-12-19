@@ -41,9 +41,6 @@ const (
 	// refusedEdit is what a socket whose token step read the count before a delete types into
 	// the room that outlived the delete and its restore.
 	refusedEdit = "TYPED INTO THE ROOM THAT OUTLIVED THE DELETE"
-	// slowStoreEdit is what a writer types into a room whose store is slowed, so the room holds it
-	// before doc_updates does.
-	slowStoreEdit = "TYPED BY THE WRITER BEFORE THE SLOW STORE TOOK IT"
 )
 
 // capablePage is the query of the document socket of a page with the document-delete capability,
@@ -279,10 +276,10 @@ func TestTheDeleteCheck(t *testing.T) {
 	// A delete and a restore commit while a socket's token step waits before it reads the count
 	// again: the step closes the socket before any answer to its token, 4410 for a page with the
 	// capability and 4412 for an earlier page. Until then the socket reads only the room's sync
-	// step 1, awareness and stored edits. A writer types an edit into the room while the store is
-	// slowed, and the socket asks for the room's state while doc_updates does not hold that edit
-	// yet: the answer, and the edit the room relays, reach the socket only once it is stored. What
-	// the socket sent while its step waited is in none of them and stored nowhere.
+	// step 1, awareness and stored edits. A writer types an edit into the room while the test holds
+	// the store, and the socket asks for the room's state before its token step parks: the answer,
+	// and the edit the room relays, reach the socket only once the store is let go and holds the
+	// edit. What the socket sent while its step waited is in none of them and stored nowhere.
 	for _, row := range []struct {
 		name  string
 		query url.Values
@@ -300,24 +297,40 @@ func TestTheDeleteCheck(t *testing.T) {
 			if err := rig.service.ArmSocketPause(rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("arm the before-token pause: %v", err)
 			}
+			// A row that fails while the token step is parked lets it go before the service's
+			// Shutdown, which would otherwise wait on that socket's read loop until the binary's
+			// deadline.
+			testcleanup.Add(t, func() { _, _ = rig.service.ReleaseSocketPause(rig.artifactID, SocketPauseBeforeToken) })
 			socket := mustDialPage(t, rig.serverURL, rig.artifactID, row.query)
-			paused := rig.watch("the paused socket", socket, anEdit(slowStoreEdit), anEdit(pausedEdit))
-			rig.switches.Set(safedeletehooks.Settings{StoreDelayMS: 500})
-			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, slowStoreEdit))
-			testwait.Until(t, "the room to take the writer's edit", func() (string, bool) {
-				markdown := residentRoomMarkdown(t, rig.service, rig.artifactID)
-				return markdown, strings.Contains(markdown, slowStoreEdit)
-			})
-			if held, err := rig.storeHolds(slowStoreEdit); err != nil || held {
-				t.Fatalf("doc_updates held the writer's edit (%t, %v) before the paused socket asked for the room's state, so nothing here is tested", held, err)
-			}
+			paused := rig.watch("the paused socket", socket, anEdit(heldEdit), anEdit(pausedEdit))
+			readers := map[string]*heldFrames{"the paused socket": paused}
+			rig.holdTheStore(t)
+			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
+			rig.roomHoldsUnstored(t, heldEdit)
 			sendSyncStep1(t, socket, rig.artifactID)
 			sendToken(t, socket, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
-			awaitFrame(t, paused, "the paused socket", slowStoreEdit)
-			rig.switches.Set(safedeletehooks.Settings{})
+			// The socket's read loop took its SyncStep1 before its token, so the answer and the
+			// relay of the writer's edit have been offered to it: the hold holds them, or they have
+			// reached the socket while the store is held, which the watch records as a fault.
+			testwait.Until(t, "the room to hold its messages to the paused socket, or the socket to receive the writer's edit", func() (string, bool) {
+				if paused.saw(heldEdit) {
+					return "the socket received it", true
+				}
+				instance := rig.service.liveInstance(rig.artifactID)
+				if instance == nil {
+					return "the room holds no instance", false
+				}
+				instance.unstoredMu.Lock()
+				held := len(instance.delivery.waiting)
+				instance.unstoredMu.Unlock()
+				return fmt.Sprintf("%d commit positions held", held), held > 0
+			})
+			requireNoEarlyFrame(t, "a socket whose token step waited asked for the room's state while the store was held", readers)
+			rig.releaseTheStore(t)
+			awaitFrame(t, paused, "the paused socket", heldEdit)
 			sendUpdate(t, socket, rig.artifactID, typedParagraph(t, pausedEdit))
 			markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
 			if err := restoreDocument(context.Background(), rig.database, "DOC-1", rig.artifactID); err != nil {
@@ -328,7 +341,6 @@ func TestTheDeleteCheck(t *testing.T) {
 			}
 
 			requireClosedWith(t, paused, "the paused socket", row.code)
-			readers := map[string]*heldFrames{"the paused socket": paused}
 			requireNoEarlyFrame(t, "a socket whose token step waited", readers)
 			requireNoneSaw(t, readers, pausedEdit, "which it sent while its token step waited")
 			paused.mu.Lock()
