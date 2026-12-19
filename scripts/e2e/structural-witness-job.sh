@@ -151,7 +151,11 @@
 # the TERM within a second while a step runs, or else once the checkpoint in progress ends, whose
 # token request and upload have 5 and 20 seconds at most; the TERM trap then stops the step and
 # uploads its results the same way. Where a stalled upload spent 20 of the pod's 30 seconds of
-# grace, the stop's 5 seconds and an ordinary upload still fit in them.
+# grace, the stop's 5 seconds and an ordinary upload still fit in them. The two builds that
+# download Go modules, head-build and base-build, also end after 900 seconds of their own, since
+# go build waits on a stalled module fetch for as long as it stalls: such a build records 124, and
+# the Job ends at once and could not run. The install runs a second time where the first failed
+# after a native module's prebuilt download timed out.
 #
 # The cache: with --cache, each Job reads and writes three kinds of object under its prefix, each
 # named by what fixes its contents, in a layout other tools of these checks share:
@@ -174,16 +178,17 @@
 # that used one writes no object from then on. So a pin's sha256 comes only from a Job's or a
 # session's own build from upstream, by its own install or download, never from reading an object
 # already in the cache; the driver cannot tell where a pin came from, so summary.json records every
-# pin. An object over 2 GiB, one that holds no member, or one whose members hold over 6 GiB as tar
-# lists them, which counts a sparse member whole, is rejected before it is unpacked; so is a
-# checkout object whose files hold over 6 GiB or whose objects inflate to over 6 GiB. Each command
-# a cache step runs on an object, its files or bun.lock ends after 300 seconds, and the object is
-# then rejected. The installers still run after a restore, fetching only what it lacks. A cache step
-# that fails to read, write or unpack an object, or rejects one, still passes, and the Job fetches
-# from the network. The prefix should be one whose objects expire, since each commit adds a
-# checkout object; a Job writes an expired object again. Each Job's verdict.json, and summary.json
-# for the run, name every object a Job used, wrote or rejected: its path, its generation and
-# sha256, and whether it was pinned, content-checked, unpinned, written or rejected.
+# pin. An object over 2 GiB, one that holds no member, or one whose members hold over 6 GiB, by
+# the sizes tar lists or by the bytes tar writes when it extracts them to a pipe that counts them,
+# is rejected before it is unpacked; so is a checkout object whose files hold over 6 GiB or whose
+# objects inflate to over 6 GiB. Each command a cache step runs on an object, its files or bun.lock
+# ends after 300 seconds, and the object is then rejected. The installers still run after a
+# restore, fetching only what it lacks. A cache step that fails to read, write or unpack an object,
+# or rejects one, still passes, and the Job fetches from the network. The prefix should be one
+# whose objects expire, since each commit adds a checkout object; a Job writes an expired object
+# again. Each Job's verdict.json, and summary.json for the run, name every object a Job used,
+# wrote or rejected: its path, its generation and sha256, and whether it was pinned,
+# content-checked, unpinned, written or rejected.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
@@ -227,16 +232,17 @@
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
-#      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
-#      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
-#      Job that stopped before its controls or its rows other than at its deadline or its time
-#      budget, a Job whose controls or rows wrote no report, or a report that ran no test and holds
-#      an error other than a wait that ran out, a Job whose listing of its rows failed, a Job that
-#      could not keep its witness records, a base-side Job that listed no rows, a shard that ran
-#      other than its share of the rows, a check run's Job whose record names a cache object it
-#      used neither content-checked nor at its pin, missing results, or shards that together did
-#      not run every row or a comparison without every shard's records, for a cause other than a
-#      Job that reached no verdict. Nothing is proved either way.
+#      --commit, this file, compare-controls.ts, scripts/e2e/lib/dispatch-driver.sh or
+#      scripts/e2e/lib/structural-witness-cache.sh not committed there or changed, a manifest the
+#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
+#      rows other than at its deadline or its time budget (a build that did not end within its own
+#      bound among them), a Job whose controls or rows wrote no report, or a report that ran no
+#      test and holds an error other than a wait that ran out, a Job whose listing of its rows
+#      failed, a Job that could not keep its witness records, a base-side Job that listed no rows, a
+#      shard that ran other than its share of the rows, a check run's Job whose record names a cache
+#      object it used neither content-checked nor at its pin, missing results, or shards that
+#      together did not run every row or a comparison without every shard's records, for a cause
+#      other than a Job that reached no verdict. Nothing is proved either way.
 #   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
 #      its steps reached its time budget, or the harness of its controls or rows did not start
 #      within its own wait, so their report ran no test and holds no other error. The rows such
@@ -819,9 +825,11 @@ structural_witness_over_budget() { # structural_witness_over_budget <name>: the 
 }
 # structural_witness_wait <name> [<seconds> <command...>]: waits for the running step, runs the
 # command every <seconds> while it runs, and returns its status; at the budget's end it stops the
-# step as <name> and ends the script.
+# step as <name> and ends the script. A step with a bound of its own (STEP_SECONDS, set by
+# structural_witness_bounded_step) is stopped once it has run that long, and returns 124.
+STEP_SECONDS=0
 structural_witness_wait() {
-  local name=$1 every=0 last=$SECONDS rc=0
+  local name=$1 every=0 last=$SECONDS since=$SECONDS rc=0
   shift
   if [ $# -gt 0 ]; then
     every=$1
@@ -829,6 +837,11 @@ structural_witness_wait() {
   fi
   while kill -0 "$running" 2> /dev/null; do
     [ "$SECONDS" -lt "$BUDGET_END" ] || structural_witness_over_budget "$name"
+    if [ "$STEP_SECONDS" -gt 0 ] && [ $((SECONDS - since)) -ge "$STEP_SECONDS" ]; then
+      structural_witness_stop
+      echo "$name did not end within its bound of $STEP_SECONDS s, so it was stopped" >> "$OUT/$name.log"
+      return 124
+    fi
     sleep 1 &
     wait "$!"
     if [ "$every" -gt 0 ] && [ $((SECONDS - last)) -ge "$every" ]; then
@@ -850,6 +863,15 @@ structural_witness_step() { # structural_witness_step <name> <command...>: its o
   structural_witness_checkpoint || echo "the checkpoint after $name failed" >&2
   return "$rc"
 }
+# structural_witness_bounded_step <name> <seconds> <command...>: structural_witness_step, with the
+# step stopped, as 124, once it has run <seconds>.
+structural_witness_bounded_step() {
+  local rc=0
+  STEP_SECONDS=$2
+  structural_witness_step "$1" "${@:3}" || rc=$?
+  STEP_SECONDS=0
+  return "$rc"
+}
 structural_witness_clone_at() { # structural_witness_clone_at <dir> <commit> <record>: that commit alone, its blobs read at checkout
   git init -q "$1" &&
     git -C "$1" remote add origin "$SWJ_REPOSITORY_URL" &&
@@ -859,16 +881,18 @@ structural_witness_clone_at() { # structural_witness_clone_at <dir> <commit> <re
     [ "$(cat "$OUT/$3")" = "$2" ]
 }
 # structural_witness_checkout <dir> <commit> <record>: where the cache restored the commit's
-# checkout into <dir>, that checkout with origin named, and no fetch; else structural_witness_clone_at.
+# checkout into <dir> whole (<dir>.restored, which structural_witness_cache_restore leaves), that
+# checkout with origin named, and no fetch; else whatever <dir> holds removed, then
+# structural_witness_clone_at.
 structural_witness_checkout() {
   local start=$SECONDS
-  if [ -d "$1/.git" ]; then
+  if [ -f "$1.restored" ]; then
     git -C "$1" remote add origin "$SWJ_REPOSITORY_URL" &&
       git -C "$1" rev-parse HEAD > "$OUT/$3" &&
       [ "$(cat "$OUT/$3")" = "$2" ] &&
       echo "$2 is the checkout the cache restored: nothing fetched from origin"
   else
-    structural_witness_clone_at "$@" && echo "fetched and checked out $2 from origin in $((SECONDS - start)) s"
+    rm -rf -- "$1" && structural_witness_clone_at "$@" && echo "fetched and checked out $2 from origin in $((SECONDS - start)) s"
   fi
 }
 # What build-dispatch-build.sh reads from the checkout it runs in: the commit's history, to find
@@ -893,6 +917,25 @@ structural_witness_base_build() {
 # with a time budget, not the harness's wait for the server's port.
 structural_witness_head_build() {
   mkdir -p "$HEAD_BUILD" && (cd "$SRC/packages/envoy" && go build -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
+}
+# go build waits on a stalled module fetch for as long as it stalls, so the two steps that download
+# Go modules, head-build and base-build, end at GO_BUILD_SECONDS: about four times the slowest of
+# these builds in the recorded runs (a base-build of 233 s; head-builds took 61 to 127 s).
+GO_BUILD_SECONDS=900
+# structural_witness_install: bun install --frozen-lockfile, run once more where the first failed
+# after prebuild-install's download of a native module's prebuilt binary timed out (better-sqlite3's,
+# from GitHub). That download's 30-second idle timeout is fixed in prebuild-install's code, and the
+# module's fallback, a build from source, needs make, which the image lacks. The second install
+# runs the failed install script again. The log holds both installs' output.
+structural_witness_install() {
+  local rc=0
+  bun install --frozen-lockfile 2>&1 | tee "$W/install-first.log" || rc=$?
+  if [ "$rc" -ne 0 ] && grep -q 'prebuild-install warn install Request timed out' "$W/install-first.log"; then
+    echo "== the install failed after a prebuilt download timed out, so it runs once more"
+    rc=0
+    bun install --frozen-lockfile || rc=$?
+  fi
+  return "$rc"
 }
 # structural_witness_hash_files <path>...: script-hashes, a line for each file of the checkout,
 # from the repository root: its path, its blob at HEAD and the `git hash-object` of the file.
@@ -997,11 +1040,12 @@ structural_witness_postgres() {
 # replace them.
 CACHE=$W/cache
 # The largest objects of these checks hold 415 MB compressed and 1.6 GB unpacked. An object over
-# CACHE_MAX_OBJECT bytes, or whose members hold over CACHE_MAX_UNPACKED bytes in all as tar lists
-# them, which counts a sparse member whole, is rejected before it is unpacked. The members' sizes
-# bound what tar writes, but not what a checkout object costs after: a hard link names a file again
-# in a member of no size, and git inflates an object to a thousand times its stored size or more;
-# so structural_witness_verify_checkout bounds those as well.
+# CACHE_MAX_OBJECT bytes, or whose members hold over CACHE_MAX_UNPACKED bytes, by the sizes tar
+# lists or by the bytes tar writes when it extracts them to a pipe that counts them, is rejected
+# before it is unpacked; the count bounds what tar writes, which a sparse member's listed size does
+# not. Neither bounds what a checkout object costs after: a hard link names a file again in a
+# member of no size, and git inflates an object to a thousand times its stored size or more; so
+# structural_witness_verify_checkout bounds those as well.
 CACHE_MAX_OBJECT=$((2 * 1024 * 1024 * 1024))
 CACHE_MAX_UNPACKED=$((6 * 1024 * 1024 * 1024))
 # A restore of the 415 MB bun object took 18 to 30 s in all in real Jobs, and git fsck of a checkout object
@@ -1028,7 +1072,7 @@ structural_witness_step checkout structural_witness_checkout "$SRC" "$SWJ_COMMIT
 structural_witness_cache_save_step checkout structural_witness_cache_save_checkout "$SRC" "$SWJ_COMMIT"
 cd "$SRC" || exit 2
 structural_witness_cache_step bun structural_witness_cache_bun "$SRC"
-structural_witness_step install bun install --frozen-lockfile || exit 2
+structural_witness_step install structural_witness_install || exit 2
 structural_witness_cache_save_step bun structural_witness_cache_save_bun "$SRC"
 cd "$SRC/packages/dispatch" || exit 2
 structural_witness_step build-contracts bun run build:contracts || exit 2
@@ -1043,10 +1087,10 @@ if [ "$SWJ_SIDE" = base ]; then
   if [ -n "$SWJ_CACHE_BUCKET" ] && [ "$(structural_witness_bun_cache_name "$BASE_SRC")" != "$(structural_witness_bun_cache_name "$SRC")" ]; then
     structural_witness_cache_step base-bun structural_witness_cache_bun "$BASE_SRC"
   fi
-  structural_witness_step base-build structural_witness_base_build || exit 2
+  structural_witness_bounded_step base-build "$GO_BUILD_SECONDS" structural_witness_base_build || exit 2
   structural_witness_cache_save_step base-bun structural_witness_cache_save_bun "$BASE_SRC"
 else
-  structural_witness_step head-build structural_witness_head_build || exit 2
+  structural_witness_bounded_step head-build "$GO_BUILD_SECONDS" structural_witness_head_build || exit 2
 fi
 structural_witness_cache_step browsers structural_witness_cache_browsers
 structural_witness_step browsers bunx playwright install chromium || exit 2
@@ -1554,11 +1598,11 @@ structural_witness_judge_unstarted() {
 any_fail=0
 any_cannot=0
 any_late=0
-declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=() controls_part=()
+declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=()
 
-# structural_witness_judge_part <part>: verdict.json of one Job, from its own results, and in
-# controls_part the verdict of its controls for summary.json: pass, fail, not started, or empty
-# where they did not finish or left no report.
+# structural_witness_judge_part <part>: verdict.json of one Job, from its own results, with in
+# controls_verdict the verdict of its controls, which summary.json lists: pass, fail, not started,
+# or null where they did not finish or left no report.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
@@ -1657,13 +1701,16 @@ structural_witness_judge_part() {
       controls_verdict=fail
       reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
     # Every branch from here on is a Job whose controls passed.
-    elif controls_verdict=pass && [ "$controls_records" = timeout ]; then
+    elif [ "$controls_records" = timeout ]; then
+      controls_verdict=pass
       late=1
       reasons+=("$budget_reason")
     elif [ "$controls_records" != 0 ]; then
+      controls_verdict=pass
       cannot=1
       reasons+=("the controls passed, but the Job could not keep their records (controls-records=${controls_records:-unrecorded})")
     elif [ -z "$collect" ] || [ "$collect" = timeout ]; then
+      controls_verdict=pass
       if [ -n "$budget_step" ]; then
         late=1
         reasons+=("$budget_reason")
@@ -1674,11 +1721,14 @@ structural_witness_judge_part() {
         esac
       fi
     elif [ "$collect_report" = null ]; then
+      controls_verdict=pass
       cannot=1
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
     elif unstarted=$(structural_witness_unstarted_of "$collect_report") && [ -n "$unstarted" ]; then
+      controls_verdict=pass
       structural_witness_judge_unstarted rows "$collect_report" "$unstarted"
     else
+      controls_verdict=pass
       ran=$(structural_witness_ran_of "$collect_report")
       ran_part[$part]=$ran
       if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
@@ -1738,7 +1788,6 @@ structural_witness_judge_part() {
     fi
   fi
   [ "$rows" = null ] || listed_part[$part]=$rows
-  controls_part[$part]=$controls_verdict
   if [ "$fail" -eq 1 ]; then verdict=fail
   elif [ "$cannot" -eq 1 ]; then verdict="could not run"
   elif [ "$late" -eq 1 ]; then verdict="no verdict"; late_part[$part]=1
@@ -1755,6 +1804,7 @@ structural_witness_judge_part() {
     --arg cloned "$cloned" --arg base_cloned "$base_cloned" --arg base_built "$base_built" \
     --arg postgres_preload "$postgres_preload" \
     --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" --argjson scripts "$scripts" \
+    --arg controls_verdict "$controls_verdict" \
     --rawfile statuses <(cat "$dir/statuses" 2> /dev/null || true) \
     --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
     --argjson skip_faults "$skip_faults" --arg verdict "$verdict" --argjson cache "$cache_objects" --args \
@@ -1769,6 +1819,7 @@ structural_witness_judge_part() {
       scripts: $scripts,
       statuses: ($statuses | split("\n") | map(select(test("^[^=]+=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}),
       rows_listed: $rows, controls: $controls, collect: $collect, skip_faults: $skip_faults,
+      controls_verdict: (if $controls_verdict == "" then null else $controls_verdict end),
       verdict: $verdict, reasons: $ARGS.positional}
     + (if $cache == null then {} else {cache: $cache} end)' "${reasons[@]}" > "$dir/verdict.json"
 }
@@ -1922,9 +1973,6 @@ elif [ "$any_late" -eq 1 ]; then run_verdict="no verdict"; run_exit=3
 else run_verdict=pass; run_exit=0
 fi
 ended_at=$(date -u +%FT%TZ)
-controls_json=$(for p in "${parts[@]}"; do printf '%s\t%s\n' "$p" "${controls_part[$p]}"; done |
-  jq -Rnc '[inputs | split("\t") | {(.[0]): (if .[1] == "" then null else .[1] end)}] | add')
-
 jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
@@ -1944,7 +1992,6 @@ jq -n \
   --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
   --arg verdict "$run_verdict" --argjson exit "$run_exit" \
   --arg cache "$cache" --argjson cache_pins "$cache_pins_json" --argjson cache_read_unpinned "$cache_read_unpinned" \
-  --argjson controls_of "$controls_json" \
   '{check_run: $check_run, not_a_check_run_because: $not_check_run,
     verdict: $verdict, exit: $exit,
     commit: $commit, base: $base, base_from: $base_from,
@@ -1967,7 +2014,7 @@ jq -n \
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
-    controls: [$jobs[] | {part, job, controls: $controls_of[.part]}],
+    controls: [$jobs[] | {part, job, controls: .controls_verdict}],
     rows: $coverage, comparisons: $comparisons}
   + (if $cache == "" then {} else {cache: {url: $cache,
       pins: ($cache_pins | to_entries | map({object: .key} + .value)),

@@ -20,6 +20,9 @@ const lib = join(import.meta.dir, "structural-witness-cache.sh");
 const scratch = temporaryDirectories("structural-witness-cache-test");
 // Read before a stand-in of the same name goes first on a child's PATH.
 const realGit = hostTool("git");
+const realMv = hostTool("mv");
+const realRm = hostTool("rm");
+const realSha256sum = hostTool("sha256sum");
 
 /**
  * The text each run starts with: the library, the settings the in-Job script gives it (each may be
@@ -149,61 +152,94 @@ function bunObject(work: string, files: number): { lock: string; name: string } 
   return { lock, name };
 }
 
+/** A ustar header of a member `path` of `length` bytes and type `type`. */
+function ustarHeader(path: string, length: number, type: string): Buffer {
+  const h = Buffer.alloc(512);
+  const put = (at: number, text: string) => h.write(text, at, "latin1");
+  put(0, path);
+  put(100, "0000644\0");
+  put(108, "0000000\0");
+  put(116, "0000000\0");
+  put(124, `${length.toString(8).padStart(11, "0")}\0`);
+  put(136, "00000000000\0");
+  put(148, "        ");
+  put(156, type);
+  put(257, "ustar\0");
+  put(263, "00");
+  let sum = 0;
+  for (const byte of h) sum += byte;
+  put(148, `${sum.toString(8).padStart(6, "0")}\0 `);
+  return h;
+}
+
+/** `data` padded to whole 512-byte blocks. */
+function blocks(data: Buffer): Buffer {
+  const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+  data.copy(padded);
+  return padded;
+}
+
+/** A member `name` whose PAX extended header holds `records`, then its ustar header and `data`. */
+function paxMember(name: string, records: [string, string][], data: Buffer): Buffer {
+  let text = "";
+  for (const [key, value] of records) {
+    const body = ` ${key}=${value}\n`;
+    let length = body.length + 1;
+    while (`${length}${body}`.length !== length) length = `${length}${body}`.length;
+    text += `${length}${body}`;
+  }
+  return Buffer.concat([
+    ustarHeader(`PaxHeaders/${name.split("/").at(-1)}`, text.length, "x"),
+    blocks(Buffer.from(text, "latin1")),
+    ustarHeader(name, data.length, "0"),
+    blocks(data),
+  ]);
+}
+
 /** A tar of one GNU sparse 1.0 member (the PAX form `tar --format=pax --sparse` writes) named
  *  `name`, of `size` bytes whose one data region is its last byte: a few KB that tar extracts by
  *  seeking, and lists at its whole size. */
 function sparseTar(file: string, name: string, size: number) {
-  const block = (n: number) => Buffer.alloc(Math.ceil(n / 512) * 512);
-  const header = (path: string, length: number, type: string) => {
-    const h = Buffer.alloc(512);
-    const put = (at: number, text: string) => h.write(text, at, "latin1");
-    put(0, path);
-    put(100, "0000644\0");
-    put(108, "0000000\0");
-    put(116, "0000000\0");
-    put(124, `${length.toString(8).padStart(11, "0")}\0`);
-    put(136, "00000000000\0");
-    put(148, "        ");
-    put(156, type);
-    put(257, "ustar\0");
-    put(263, "00");
-    let sum = 0;
-    for (const byte of h) sum += byte;
-    put(148, `${sum.toString(8).padStart(6, "0")}\0 `);
-    return h;
-  };
-  const record = (key: string, value: string) => {
-    const body = ` ${key}=${value}\n`;
-    let length = body.length + 1;
-    while (`${length}${body}`.length !== length) length = `${length}${body}`.length;
-    return `${length}${body}`;
-  };
-  const pax = [
-    "GNU.sparse.major",
-    "1",
-    "GNU.sparse.minor",
-    "0",
-    "GNU.sparse.name",
-    name,
-    "GNU.sparse.realsize",
-    String(size),
-  ];
-  let records = "";
-  for (let i = 0; i < pax.length; i += 2) records += record(pax[i] as string, pax[i + 1] as string);
-  const paxBody = block(records.length);
-  paxBody.write(records, 0, "latin1");
-  const map = block(512);
-  map.write(`1\n${size - 1}\n1\n`, 0, "latin1");
-  const data = Buffer.concat([map, Buffer.from("x")]);
-  const dataBody = block(data.length);
-  data.copy(dataBody);
+  const map = blocks(Buffer.from(`1\n${size - 1}\n1\n`, "latin1"));
   writeFileSync(
     file,
     Buffer.concat([
-      header("PaxHeaders/sparse", records.length, "x"),
-      paxBody,
-      header("GNUSparseFile.0/sparse", data.length, "0"),
-      dataBody,
+      paxMember(
+        "GNUSparseFile.0/sparse",
+        [
+          ["GNU.sparse.major", "1"],
+          ["GNU.sparse.minor", "0"],
+          ["GNU.sparse.name", name],
+          ["GNU.sparse.realsize", String(size)],
+        ],
+        Buffer.concat([map, Buffer.from("x")])
+      ),
+      Buffer.alloc(1024),
+    ])
+  );
+}
+
+/** A tar of GNU sparse 0.1 members (PAX keywords GNU.sparse.size, .numblocks and .map, which GNU
+ *  tar still reads): each lists the size `claimed` and writes `data` bytes of "x" at `offset`,
+ *  after a hole of `offset` bytes, which tar writes as zeros where it extracts to a pipe. */
+function oldSparseTar(
+  file: string,
+  members: { name: string; claimed: string; offset: number; data: number }[]
+) {
+  writeFileSync(
+    file,
+    Buffer.concat([
+      ...members.map(({ name, claimed, offset, data }) =>
+        paxMember(
+          name,
+          [
+            ["GNU.sparse.size", claimed],
+            ["GNU.sparse.numblocks", "1"],
+            ["GNU.sparse.map", `${offset},${data}`],
+          ],
+          Buffer.alloc(data, "x")
+        )
+      ),
       Buffer.alloc(1024),
     ])
   );
@@ -213,12 +249,14 @@ function sparseTar(file: string, name: string, size: number) {
 const restoreCheckout = (commit: string) =>
   `structural_witness_cache_checkout "$CACHE/m.absent" "$W/dest" ${commit}; echo "marker: $([ -f "$CACHE/m.absent" ] && echo yes || echo no)"`;
 
-/** What a rejected checkout object leaves: no checkout, the marker, and the rejection on record. */
+/** What a rejected checkout object leaves: no checkout, no whole-restore mark, the marker, and
+ *  the rejection on record. */
 function expectRejected(work: string, result: Run, commit: string, why: string) {
   expect(result.code).toBe(0);
   expect(result.out).toContain(why);
   expect(result.out).toContain("marker: yes");
   expect(readdirSync(join(work, "dest"))).toEqual([]);
+  expect(existsSync(join(work, "dest.restored"))).toBe(false);
   expect(result.records).toHaveLength(1);
   expect(result.records[0]).toStartWith(`rejected prefix/legion-${commit}.tar.zst 1 `);
   expect(existsSync(join(work, "cache", "unpack"))).toBe(false);
@@ -233,6 +271,7 @@ test("a valid checkout object is content-checked, and the checkout is its commit
   expect(result.out).toContain("marker: no");
   expect(readFileSync(join(work, "dest", "a.txt"), "utf8")).toBe("one\n");
   expect(sh(work, ["git", "-C", join(work, "dest"), "rev-parse", "HEAD"])).toBe(commit);
+  expect(existsSync(join(work, "dest.restored"))).toBe(true);
   expect(result.records).toHaveLength(1);
   expect(result.records[0]).toMatch(
     new RegExp(`^content-checked prefix/legion-${commit}\\.tar\\.zst 1 [0-9a-f]{64}$`)
@@ -295,6 +334,123 @@ test("a sparse member is counted at its whole size and refused before anything i
   });
   expectRejected(work, result, commit, `it unpacks to over ${16 * 1024 * 1024} bytes`);
   expect(result.out).not.toContain("unpacked legion-");
+});
+
+test("a PAX 0.1 sparse member that lists one byte is refused by the count of the bytes it writes", () => {
+  const work = scratch("old-sparse");
+  const commit = "c".repeat(40);
+  const tar = join(work, "old-sparse.tar");
+  oldSparseTar(tar, [
+    {
+      name: "repo/.git/objects/pack/pack-old.pack",
+      claimed: "1",
+      offset: 0,
+      data: 4 * 1024 * 1024,
+    },
+  ]);
+  mkdirSync(join(work, "dest"));
+  stage(work, `legion-${commit}.tar.zst`, "", tar);
+  const result = run(work, restoreCheckout(commit), { CACHE_MAX_UNPACKED: String(1024 * 1024) });
+  expectRejected(work, result, commit, `its members write over ${1024 * 1024} bytes`);
+  expect(result.out).not.toContain("unpacked legion-");
+});
+
+test("a PAX 0.1 sparse member whose map puts its data past a hole is refused by the same count", () => {
+  const work = scratch("old-sparse-hole");
+  const commit = "c".repeat(40);
+  const tar = join(work, "old-sparse-hole.tar");
+  oldSparseTar(tar, [
+    {
+      name: "repo/.git/objects/pack/pack-hole.pack",
+      claimed: "1",
+      offset: 4 * 1024 * 1024,
+      data: 512,
+    },
+  ]);
+  mkdirSync(join(work, "dest"));
+  stage(work, `legion-${commit}.tar.zst`, "", tar);
+  const result = run(work, restoreCheckout(commit), { CACHE_MAX_UNPACKED: String(1024 * 1024) });
+  expectRejected(work, result, commit, `its members write over ${1024 * 1024} bytes`);
+  expect(result.out).not.toContain("unpacked legion-");
+});
+
+test("two members whose listed sizes add up past bash's integers are refused, not let through", () => {
+  const work = scratch("overflow");
+  const commit = "c".repeat(40);
+  const tar = join(work, "overflow.tar");
+  oldSparseTar(tar, [
+    {
+      name: "repo/.git/objects/pack/pack-a.pack",
+      claimed: "9223372036854775807",
+      offset: 0,
+      data: 512,
+    },
+    {
+      name: "repo/.git/objects/pack/pack-b.pack",
+      claimed: "9223372036854775807",
+      offset: 0,
+      data: 512,
+    },
+  ]);
+  mkdirSync(join(work, "dest"));
+  stage(work, `legion-${commit}.tar.zst`, "", tar);
+  const result = run(work, restoreCheckout(commit));
+  expectRejected(work, result, commit, `it unpacks to over ${6 * 1024 * 1024 * 1024} bytes`);
+  expect(result.out).not.toContain("unpacked legion-");
+});
+
+test("a pinned object whose sha256 cannot be read is refused", () => {
+  if (realSha256sum === null) throw new Error("no sha256sum on this host");
+  const work = scratch("unread-sha");
+  const { lock, name } = bunObject(work, 2);
+  const sha = sh(work, ["sha256sum", join(work, "bucket", name)]).slice(0, 64);
+  const stub = join(work, "stub");
+  mkdirSync(stub);
+  writeFileSync(
+    join(stub, "sha256sum"),
+    `#!/bin/sh\ncase "$*" in *.tar.zst) exit 0 ;; esac\nexec ${realSha256sum} "$@"\n`
+  );
+  chmodSync(join(stub, "sha256sum"), 0o755);
+  const result = run(work, `structural_witness_cache_bun "$CACHE/b.absent" ${lock}`, {
+    PATH: `${stub}:${process.env.PATH ?? ""}`,
+    SWJ_CACHE_PINS: `${name}=1:${sha}`,
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(`its sha256 is not the pinned ${sha}`);
+  expect(readdirSync(join(work, "bun-cache"))).toEqual([]);
+  expect(result.records).toEqual([
+    `rejected prefix/${name} 1 - its sha256 is not the pinned ${sha}`,
+  ]);
+});
+
+test("a checkout whose move into place failed, and whose removal failed too, gets no whole-restore mark", () => {
+  if (realMv === null || realRm === null) throw new Error("no mv or rm on this host");
+  const work = scratch("failed-move");
+  const commit = checkoutRepository(work);
+  stage(work, `legion-${commit}.tar.zst`, "repo");
+  const dest = join(work, "dest");
+  mkdirSync(dest);
+  writeFileSync(join(dest, "left"), "a file the failed removal leaves\n");
+  const stub = join(work, "stub");
+  mkdirSync(stub);
+  writeFileSync(
+    join(stub, "mv"),
+    `#!/bin/sh\ncase "$*" in *" ${dest}/") exit 1 ;; esac\nexec ${realMv} "$@"\n`
+  );
+  writeFileSync(
+    join(stub, "rm"),
+    `#!/bin/sh\ncase "$*" in *" -- ${dest}") exit 1 ;; esac\nexec ${realRm} "$@"\n`
+  );
+  chmodSync(join(stub, "mv"), 0o755);
+  chmodSync(join(stub, "rm"), 0o755);
+  const result = run(work, restoreCheckout(commit), { PATH: `${stub}:${process.env.PATH ?? ""}` });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(`moving it into ${dest} failed`);
+  expect(result.out).toContain("marker: yes");
+  expect(readdirSync(dest)).toEqual(["left"]);
+  expect(existsSync(`${dest}.restored`)).toBe(false);
+  expect(result.records).toHaveLength(1);
+  expect(result.records[0]).toStartWith(`rejected prefix/legion-${commit}.tar.zst 1 `);
 });
 
 test("objects that inflate past the bound are refused before git fsck inflates them", () => {

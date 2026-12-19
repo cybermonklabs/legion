@@ -37,10 +37,17 @@
     A pod stopped at the Job's deadline takes the TERM within a second while a step runs, since the script waits for its step in the background, or else once the checkpoint in progress ends: its token request has 5 seconds at most, and its upload 20, which carry the 2.9 MB of a full run's largest results object at 146 kB/s.
     The TERM trap then stops the step and uploads its results the same way; where a stalled upload spent 20 of the pod's 30 seconds of grace, the stop's 5 seconds and an ordinary upload still fit in them.
 
+  - The builds' bound and the install's second try.
+    The two steps that download Go modules, `head-build` and `base-build`, also end after 900 seconds of their own, since `go build` waits on a stalled module fetch for as long as it stalls: such a step records 124, and the Job ends at once and could not run.
+    The slowest of these builds in the recorded runs took 233 seconds (a `base-build`; `head-build`s took 61 to 127).
+    The install step runs `bun install --frozen-lockfile` once more where the first failed after `prebuild-install` timed out downloading better-sqlite3's prebuilt binary from GitHub: that download's 30-second idle timeout is fixed in `prebuild-install`'s code, and the module's fallback, a build from source, needs `make`, which the image lacks.
+    The second install runs the failed install script again, and the step's log holds both installs.
+
   - The head's server.
     A head-side Job builds the commit's server in a step of its own, `head-build`, as `e2e/run-server.sh` would at the harness's start (`go build ./cmd/dispatch` in `packages/envoy`), and the harness takes it as `DISPATCH_E2E_SERVER_BIN`, as the base side hands it the merge base's build.
-    So that build and the Go modules it downloads run under the step's time budget, not inside the harness's 600-second wait for the server's port.
-    A controls or rows step whose report ran no test (none expected, unexpected, skipped or flaky) and holds an error says the harness never started, so no test of it failed: the Job reached no verdict where each of its errors is the harness's own "did not … within <n> s" for a wait that ran out, and could not run where any other error is among them, as could a controls step that wrote no report; `summary.json` labels the controls of such a step `not started`.
+    So that build and the Go modules it downloads run under the step's time budget and its own bound, not inside the harness's 600-second wait for the server's port.
+    A controls or rows step whose report ran no test (none expected, unexpected, skipped or flaky) and holds an error says the harness never started, so no test of it failed: the Job reached no verdict where each of its errors is the harness's own "did not … within <n> s" for a wait that ran out, and could not run where any other error is among them, as could a controls step that wrote no report.
+    Each Job's `verdict.json` gives the verdict of its controls as `controls_verdict` (`pass`, `fail`, `not started`, or null where they did not finish or left no report), and `summary.json` lists those under `controls`; such a step's controls are `not started`.
 
   - The cache.
     With `--cache gs://<bucket>/<prefix>`, each Job reads and writes, with its pod's own Google identity, three kinds of object under the prefix, each named by what fixes its contents, in a layout other tools of these checks share.
@@ -51,12 +58,14 @@
     Where none was restored, the step of the same name with `-save` writes it after that fetch, only if it is still absent (`ifGenerationMatch=0`), so that Jobs that race write it once.
     The installers still run after a restore, and fetch only what it lacks.
     An object over 2 GiB, one that holds no member, one whose members hold over 6 GiB in all, or one of more members than its kind's bound is rejected before it is unpacked; the largest objects today hold 415 MB, and 1.6 GB unpacked.
-    The size is the sum of the sizes `tar --zstd -tv` lists, which counts a sparse member whole.
+    The size is held to 6 GiB twice: as the sum of the sizes `tar --zstd -tv` lists, and as the bytes `tar -xO` writes when it extracts the same members to a pipe that counts them and stops past the bound.
+    The listed sizes alone do not bound what tar writes: a sparse member of the old PAX forms lists the size its header claims and writes whatever its map holds, holes as zeros, which gVisor's filesystem stores as written.
+    A size that is no number, or past bash's integers, rejects the object.
     tar reads through each member's data to reach the next header, so a member whose header claims a large size makes the listing last as long as decompressing that size, whatever the object's own size; the 300-second bound on each command below is what ends it ([`lib/structural-witness-cache.md`](lib/structural-witness-cache.md)).
     The member bounds are 10,000 for a checkout object's `repo/.git/objects`, the only members it unpacks, 250,000 for a bun cache and 10,000 for Chromium, where the real objects hold 6, 75,945 and 616: unpacking each member costs a file and its time whatever its size, so an object of millions of empty files would hold its step for hours under the byte bound alone.
     A read or write that fails, or an object rejected, costs the Job only the time: the step still passes, the object stays as it is, and the Job fetches from the network as it does with no cache.
     Each transfer ends where it stalls, below 1 MB/s for 60 seconds or past 1800 seconds.
-    Every other command a cache step runs on an object, its files or `bun.lock` (`sha256sum`, tar's listing, unpacking and packing, the move into place and each command of a checkout object's check) ends after 300 seconds, where a restore of the 415 MB bun object took 18 to 30 s in all in real Jobs, and the object is then rejected.
+    Every other command a cache step runs on an object, its files or `bun.lock` (`sha256sum`, tar's listing and count, unpacking and packing, the move into place and each command of a checkout object's check) ends after 300 seconds, where a restore of the 415 MB bun object took 18 to 30 s in all in real Jobs, and the object is then rejected.
     The prefix should be one whose objects expire, since each commit adds a checkout object; a Job writes an expired object again.
     Each Job records in `cache-objects`, and its `verdict.json` under `cache`, every object it used, wrote or rejected: its path, generation and sha256, whether it was pinned, content-checked, unpinned, written or rejected, and why it was rejected; `summary.json` lists them all under `cache`, beside the cache's URL, its pins, and whether the run allowed unpinned objects (`unpinned_objects_allowed`).
     Without `--cache` no cache step runs, and the Jobs fetch everything from the network.
@@ -64,7 +73,8 @@
   - What a Job may use from the cache.
     Every build account can replace a cache object, so a Job uses a checkout object, in any run, only once its content is checked: the object holds the commit, `git fsck --full --strict` finds every object it holds sound and the commit's tree whole, and the Job makes the checkout from those objects alone, hard-linked into a fresh repository so that no byte of them is written again, with no fetch from GitHub.
     The object's index, files, config and hooks are never unpacked, so no edit of them reaches the checkout.
-    The members' sizes bound what tar writes, but not what a checkout object costs after: a hard link names a file again in a member of no size, and git inflates an object to a thousand times its stored size or more.
+    The checkout step uses a restored checkout only where the restore finished whole, which it marks; a move into place that failed leaves no mark, and the step removes what is there and fetches.
+    The bytes tar writes are bounded, but not what a checkout object costs after: a hard link names a file again in a member of no size, and git inflates an object to a thousand times its stored size or more.
     So before git reads them the Job rejects an object that holds anything but files and directories, since a real object store holds nothing else: a symbolic link could lead the check into another checkout's objects, and a FIFO named like a loose object would hold `git fsck` at its open.
     It rejects one that holds a file of more than one link, which a copy would write out once for each link.
     `stat` reads each entry's type and link count, so these checks do not rest on the type a directory listing reports.

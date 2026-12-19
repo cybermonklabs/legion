@@ -92,16 +92,22 @@ structural_witness_cache_pin_of() { # structural_witness_cache_pin_of <name>: th
 # must have its sha256 where --cache-pin names it, and is recorded as pinned; an unpinned one is
 # read only where SWJ_CACHE_READ_UNPINNED is 1, and is recorded as unpinned. An object over
 # CACHE_MAX_OBJECT bytes is rejected, and so, before anything of it is unpacked, is one that holds
-# no member, over <max members> members or members of over CACHE_MAX_UNPACKED bytes in all, as
-# `tar -tv` lists those the tar arguments select; so is any object read and not restored, and one
-# that a command stopped at CACHE_COMMAND_SECONDS left unread. tar reads through each member's
-# data to reach the next header, so a member whose header claims a large size makes the listing
-# last as long as decompressing that size, whatever the object's own size: CACHE_COMMAND_SECONDS,
-# not the byte or member bounds, is what ends it. Wherever no object is restored the marker is
-# made, so the step after the fetch writes the object if it is absent.
+# no member or over <max members> members, as `tar -tv` lists those the tar arguments select, or
+# whose members hold over CACHE_MAX_UNPACKED bytes, either by the sizes tar lists or by the bytes
+# tar writes when it extracts them to a pipe that counts them (`tar -xO`, stopped past the bound).
+# The listed sizes alone do not bound what tar writes: a sparse member of the old PAX forms lists
+# the size its header claims and writes whatever its map holds, holes as zeros, which a filesystem
+# such as gVisor's stores as written. Every size is compared so that one that is no number, or
+# past bash's integers, rejects the object. So is any object read and not restored, and one that a
+# command stopped at CACHE_COMMAND_SECONDS left unread. tar reads through each member's data to
+# reach the next header, so a member whose header claims a large size makes the listing last as
+# long as decompressing that size, whatever the object's own size: CACHE_COMMAND_SECONDS, not the
+# byte or member bounds, is what ends it. Wherever no object is restored the marker is made, so the
+# step after the fetch writes the object if it is absent; a checkout object restored whole leaves
+# <directory>.restored, without which the checkout step uses nothing of <directory>.
 structural_witness_cache_restore() {
   local name=$1 dir=$2 marker=$3 commit=$4 max_members=$5 archive=$CACHE/$1 unpack=$CACHE/unpack rc=0 start=$SECONDS
-  local use=unpinned pin="" generation="" sha256="" reason="" listed members unpacked step got
+  local use=unpinned pin="" generation="" sha256="" reason="" listed members unpacked written step got
   shift 5
   if [ -n "$commit" ]; then
     use=content-checked
@@ -125,7 +131,7 @@ structural_witness_cache_restore() {
         reason="reading its sha256 failed or did not end within $CACHE_COMMAND_SECONDS s"
       elif [ -n "$generation" ] && [ "$(cat "$archive.generation")" != "$generation" ]; then
         reason="its generation $(cat "$archive.generation") is not the pinned $generation"
-      elif [ -n "$sha256" ] && read -r got _ < "$archive.sha256" && [ "$got" != "$sha256" ]; then
+      elif [ -n "$sha256" ] && { ! read -r got _ < "$archive.sha256" || [ "$got" != "$sha256" ]; }; then
         reason="its sha256 is not the pinned $sha256"
       elif ! listed=$(
         set -o pipefail
@@ -136,13 +142,22 @@ structural_witness_cache_restore() {
         reason="listing its members failed, read an entry of no size, or did not end within $CACHE_COMMAND_SECONDS s"
       else
         echo "read the sha256 of $name and listed its members in $((SECONDS - step)) s"
-        if ! read -r members unpacked <<< "$listed" || [ "$members" -eq 0 ]; then
+        read -r members unpacked <<< "$listed"
+        if ! [ "${members:-0}" -gt 0 ] 2> /dev/null; then
           reason="it holds no member to unpack"
-        elif [ "$members" -gt "$max_members" ]; then
+        elif ! [ "$members" -le "$max_members" ] 2> /dev/null; then
           reason="it holds $members members, over $max_members"
-        elif [ "$unpacked" -gt "$CACHE_MAX_UNPACKED" ]; then
+        elif ! [ "${unpacked:-x}" -le "$CACHE_MAX_UNPACKED" ] 2> /dev/null; then
           reason="it unpacks to over $CACHE_MAX_UNPACKED bytes"
-        elif ! { mkdir -p "$unpack" "$dir" && structural_witness_cache_bounded tar -C "$unpack" --zstd -xf "$archive" "$@"; }; then
+        elif ! written=$(
+          set -o pipefail
+          structural_witness_cache_bounded tar --zstd -xOf "$archive" "$@" |
+            structural_witness_cache_bounded head -c "$((CACHE_MAX_UNPACKED + 1))" |
+            structural_witness_cache_bounded wc -c
+        ) || ! [ "$written" -le "$CACHE_MAX_UNPACKED" ] 2> /dev/null; then
+          reason="its members write over $CACHE_MAX_UNPACKED bytes, or counting what they write failed or did not end within $CACHE_COMMAND_SECONDS s"
+        elif ! { echo "counted the $written bytes its members write, in $((SECONDS - step)) s" &&
+          mkdir -p "$unpack" "$dir" && structural_witness_cache_bounded tar -C "$unpack" --zstd -xf "$archive" "$@"; }; then
           reason="it does not unpack, or did not unpack within $CACHE_COMMAND_SECONDS s"
         else
           echo "unpacked $name, whose $members members hold $unpacked bytes, in $((SECONDS - step)) s"
@@ -154,14 +169,16 @@ structural_witness_cache_restore() {
         'shopt -s dotglob nullglob; for entry in "$1"/*; do [ -e "$2/${entry##*/}" ] || mv -- "$entry" "$2/" || exit 1; done' \
         merge "$unpack" "$dir"; then
         reason="moving it into $dir failed or did not end within $CACHE_COMMAND_SECONDS s"
-        # Some of its entries may be in place: an unpinned one's bytes may reach what the Job builds,
-        # and a part of a checkout must not stand for the checkout the next step would fetch.
+        # Some of its entries may be in place: an unpinned one's bytes may reach what the Job builds.
+        # A checkout's part is removed; where the removal fails, the missing <directory>.restored
+        # still keeps the checkout step from using it.
         [ "$use" != unpinned ] || : > "$CACHE_UNPINNED_USED"
         [ -z "$commit" ] || structural_witness_cache_bounded rm -rf -- "$dir"
       fi
       if [ -z "$reason" ]; then
         structural_witness_cache_record "$use" "$name" "$archive"
         [ "$use" != unpinned ] || : > "$CACHE_UNPINNED_USED"
+        [ -z "$commit" ] || : > "$dir.restored"
         echo "restored $name into $dir in $((SECONDS - start)) s"
       else
         structural_witness_cache_record rejected "$name" "$archive" "$reason"
