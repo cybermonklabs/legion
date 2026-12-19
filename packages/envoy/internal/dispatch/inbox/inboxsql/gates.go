@@ -1,8 +1,11 @@
 package inboxsql
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RetiredDecisionsStep is the design-gate step the release before gated, a root issue's
@@ -98,25 +101,40 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
-// openApprovalAsksHead is the select list, the from and the head of the lateral join that both
-// statements of the open approval requests share, so the two scan alike
-// (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
-const openApprovalAsksHead = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression + `
-		from asks a` + LastReplyJoin + `
-		cross join lateral jsonb_array_elements(`
+// openApprovalAsksSelect is the select list shared by the present and historical request reads,
+// in scanOpenApprovalRequests order.
+const openApprovalAsksSelect = `
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 
-// OpenApprovalAsksFor reads the open approval requests naming any document in ids, with the
-// turn WaitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
-// document of each open request naming one of these documents, so a request that covers a spec
-// and its Verification document is found by either and reported on both. A request is open as the
-// Inbox picks an ask (AskOpenOf): the row's state keeps the read on the indexes of open asks, and
-// the node's decides.
+// OpenApprovalAsksFor reads the open approval requests naming any document in ids, an SQL array of
+// document ids, with the turn WaitingOnExpression gives each; scanOpenApprovalRequests reads its
+// rows. One row per document of each open request naming one of these documents, so a request
+// that covers a spec and its Verification document is found by either and reported on both. A
+// request is open as the Inbox picks an ask (AskOpenOf): the row's state keeps the read on the
+// indexes of open asks, and the node's decides.
+//
+// It picks the pairs first: each open approval request and each document it names in ids, read
+// from the request's row alone in a derived table that offset 0 fences, so the node's read of the
+// open state (AskOpenOf) and the newest reply (LastReplyJoin) run for the matches only, never for
+// every open request. The row's kind and state keep the pick on the indexes of open approval
+// requests; the table answers the request's whole row (a.*) and the document under the names
+// openApprovalAsksSelect, WaitingOnExpression, LastReplyJoin and AskOpenOf read. A document is
+// compared with = any(ids), not looked up with ?| in the GIN index of the documents' ids: a generic
+// plan, which cannot see the array's length, reads that index and probes it once for every id.
+// With = any, a target id named twice repeats no row, where a join on the ids' unnest would.
+// PostgreSQL hashes a constant array; against a parameter it searches the array once for each
+// document the open requests name.
 func OpenApprovalAsksFor(ids string) string {
-	return openApprovalAsksHead + `a.approval -> 'documents') document
-		where a.kind = 'approval' and ` + AskOpenOf("a") + `
-		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| ` + ids + `
-		  and document ->> 'artifact_id' = any(` + ids + `)
+	return openApprovalAsksSelect + `
+		from (
+			select a.*, named.document
+			from asks a
+			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
+			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
+			  and named.document ->> 'artifact_id' = any(` + ids + `)
+			offset 0
+		) a` + LastReplyJoin + `
+		where ` + AskOpenOf("a") + `
 	`
 }
 
@@ -125,13 +143,19 @@ func OpenApprovalAsksFor(ids string) string {
 // whose newest event at the cut is older than the documents of approval requests (event 186,599)
 // holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
 // request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
-// own, which the index asks_open_approval_documents does not serve, so the statement does not test
-// the path of the documents.
+// that document, with null documents (scanOpenApprovalRequests). Candidate ids come from matching
+// historical events before the asks shadow reconstructs their state. The fenced lateral keeps that
+// reconstruction per candidate, as issueCandidateChildren does for issues. The shadow's state and
+// membership still decide the answer.
 func OpenApprovalAsksAtCutFor(ids string) string {
-	return openApprovalAsksHead + `coalesce(a.approval -> 'documents',
+	return openApprovalAsksSelect + `
+		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
+		cross join lateral (
+			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+		) a` + LastReplyJoin + `
+		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.kind = 'approval' and a.state = 'open'
+		where a.state = 'open'
 		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
 }

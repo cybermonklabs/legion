@@ -83,12 +83,21 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 // lengths before it reads them, so a version of another length costs the match no read of its
 // markdown. One statement, so the newest version and the match are of one snapshot.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := q.QueryRow(ctx, `
+	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+}
+
+// versionOfTextStatement is the read versionOfText sends of document $1 by the markdown $2 its
+// read answers: the newest version that stores $2, and the newest version.
+const versionOfTextStatement = `
 		select
 			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
 			(select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+	`
+
+// scanVersionOfText reads row, the answer of versionOfTextStatement, as versionOfText answers it.
+func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
+	var matched, latest *int
+	if err := row.Scan(&matched, &latest); err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
 	if matched != nil {
@@ -227,7 +236,9 @@ type approvalFacts struct {
 }
 
 // applyApprovals is the state rule for both artifact reads and issue approval gates. An
-// artifact read gets latest from the version metadata it already reads and retired from its row
+// artifact read gets latest from what it already reads, the number of the document's newest
+// version (queueApprovals' newest: newestListedVersion where it holds the version list,
+// artifactHead.newest where it holds the head), and retired from its row
 // (model.Artifact.Retired); a gate reads only those two facts (gateVersionsStatement). A retired
 // document's approval is superseded by its retirement (docs.RetireDocument), which writes no
 // version, so it reads stale at its latest version as an approval a later version left behind
@@ -270,13 +281,24 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 	return approval
 }
 
+// newestListedVersion is the number of the newest of the versions artifact was read with, 0 for
+// none: the version an approval is judged at where a read holds the list (queueArtifactDetails).
+func newestListedVersion(artifact *model.Artifact) int {
+	newest := 0
+	for _, version := range artifact.Versions {
+		newest = max(newest, version.Number)
+	}
+	return newest
+}
+
 // queueApprovals queues in b the latest review and the open approval request of every document in
-// artifacts, and returns the apply that fills each document's Approval once the batch is closed.
-// The apply reads each document's Versions (applyApprovals), so a caller that queues those too
-// applies them first (queueArtifactDetails). No document queues nothing and its apply fills
-// nothing. A read at the cut ctx carries finds the open requests then, with each request whose
-// documents no record at the cut gives (openApprovalAsksAtCutStatement).
-func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+// artifacts, and returns the apply that fills each document's Approval once the batch is closed,
+// judged at the version newest names for it: the newest of its Versions where the read holds them
+// (newestListedVersion), so a caller that queues those too applies them first
+// (queueArtifactDetails), or the one its head names (queueArtifactHeads). No document queues
+// nothing and its apply fills nothing. A read at the cut ctx carries finds the open requests then,
+// with each request whose documents no record at the cut gives (openApprovalAsksAtCutStatement).
+func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, newest func(*model.Artifact) int) func() {
 	ids := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -287,10 +309,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 			if artifact.Kind != "doc" {
 				continue
 			}
-			latest := 0
-			for _, version := range artifact.Versions {
-				latest = max(latest, version.Number)
-			}
+			latest := newest(artifact)
 			artifact.Approval = applyApprovals(artifact.ID, latest, artifact.Retired, facts)
 		}
 	}
@@ -318,7 +337,7 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 // queues nothing and reads nothing.
 func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
-	apply := queueApprovals(ctx, batch, artifacts)
+	apply := queueApprovals(ctx, batch, artifacts, newestListedVersion)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -796,7 +815,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	var now time.Time
 	var issueSpec *string
 	batch := &pgx.Batch{}
-	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
+	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact}, newestListedVersion)
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
