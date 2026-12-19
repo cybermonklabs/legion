@@ -1092,22 +1092,18 @@ func (b *bridge) journaled(err error) {
 		b.pumpJournal()
 		return
 	}
-	// An op's unwritable may record (endTurnWithout, holdUndecided): with the retry armed first, that
-	// record waits for the retry, and the kept ops go back ahead of it.
+	// An op's unwritable may record (failQueue): with the retry armed first, that record waits for
+	// the retry.
 	b.journalRetry = b.cfg.clock().After(rereadDelay)
-	queued := b.journalOps
-	b.journalOps = nil
-	var kept []*journalOp
 	if errors.Is(err, ErrJournalUnconfirmed) {
 		// The records are in the file and the store may hold them: the journal sends that batch
 		// again before any later record, so they are made durable with Flush, never appended again.
 		b.journalFlushing = true
-		b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(ops, err)...)
-		kept = b.notifyUnwritable(queued, fmt.Errorf("%w: an earlier batch failed: %v", ErrJournalNotWritten, err))
+		b.failQueue(ops, err, fmt.Errorf("%w: an earlier batch failed: %v", ErrJournalNotWritten, err))
 	} else {
-		kept = b.notifyUnwritable(append(ops, queued...), err)
+		b.journalOps = append(ops, b.journalOps...)
+		b.failQueue(nil, err, err)
 	}
-	b.journalOps = append(kept, b.journalOps...)
 	b.markFailedWrite()
 }
 
@@ -1152,10 +1148,24 @@ func (op *journalOp) release() {
 // journalFailed fails every queued op where the journal could not be opened, and tries the open
 // again.
 func (b *bridge) journalFailed(err error) {
-	b.journalOps = b.notifyUnwritable(b.journalOps, err)
+	b.failQueue(nil, err, err)
 	if b.journalRetry == nil {
 		b.journalRetry = b.cfg.clock().After(rereadDelay)
 	}
+}
+
+// failQueue tells unconfirmed, the ops of a batch the store left unconfirmed, and then each op
+// queued, that the journal cannot record: unconfirmed hears err, and the queued ops queuedErr. The
+// ops of unconfirmed tried again wait for the Flush of their batch. The queued ops tried again go
+// back to the queue, ahead of each record an op's unwritable makes meanwhile (endTurnWithout,
+// holdUndecided): the queue is empty while they hear, so each such record is told once, as record
+// tells it, and kept. The caller has armed the retry or has no journal open, so no such record
+// starts a batch before them.
+func (b *bridge) failQueue(unconfirmed []*journalOp, err, queuedErr error) {
+	queued := b.journalOps
+	b.journalOps = nil
+	b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(unconfirmed, err)...)
+	b.journalOps = append(b.notifyUnwritable(queued, queuedErr), b.journalOps...)
 }
 
 // notifyUnwritable marks the journal unwritable and calls each op's unwritable at its first
@@ -1203,7 +1213,7 @@ func (b *bridge) openOutlasted() {
 	b.openBound = nil
 	err := fmt.Errorf("the journal's open has not ended within %v", untakenReportAfter)
 	b.log.Printf("%v; nothing is handed to Claude Code that it does not record", err)
-	b.journalOps = b.notifyUnwritable(b.journalOps, err)
+	b.failQueue(nil, err, err)
 }
 
 // retryJournal is the end of the wait after a failure: the open, the flush of an unconfirmed

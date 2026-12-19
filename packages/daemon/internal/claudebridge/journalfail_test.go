@@ -589,3 +589,68 @@ func TestRecordsTheNoticeOfAFailedBatchMakesAreWrittenOnceAndItsQueuedHandoverIs
 		})
 	}
 }
+
+// An op's unwritable may record (endTurnWithout, holdUndecided), also while the ops queued for an
+// open of the journal are told that it failed, or that it has not ended within untakenReportAfter
+// of its start: the op tried again goes back to the queue ahead of that record, and once an open
+// succeeds each is written once, in that order. The queued op is the test's own, whose unwritable
+// records a record the journal keeps trying. A bridge that puts back the queue it read before
+// telling it loses that record.
+func TestRecordsTheNoticeOfAnOpenThatEndsUnopenedMakesAreWrittenOnce(t *testing.T) {
+	const (
+		queuedUUID = "66666666-6666-4666-8666-666666666663"
+		toldUUID   = "66666666-6666-4666-8666-666666666664"
+	)
+	for _, outlasts := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the open fails", true: "the open outlasts its bound"}[outlasts], func(t *testing.T) {
+			files, logged := &journalFiles{}, &lockedBuffer{}
+			b := &bridge{cfg: nativeFixture(t, ""), log: log.New(logged, "", 0), offered: map[string]struct{}{},
+				claimed: map[string]struct{}{}, claudeVersion: fakeClaudeVersion}
+			b.cfg.Clock, b.cfg.journalFile = &stopClock{}, files.open
+			b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
+			b.frames = shimwire.NewWriter(&b.encoded)
+			stop := make(chan struct{})
+			b.journalDone, b.stop, b.recovered, b.restoredLoaded = make(chan error), stop, true, true
+			t.Cleanup(func() {
+				close(stop)
+				if b.journal != nil {
+					_ = b.journal.Close()
+				}
+			})
+			ack := func(id, uuid string) []JournalRecord {
+				return []JournalRecord{{Kind: JournalAck, ID: id, UUID: uuid, Of: JournalAckSettled}}
+			}
+			if !outlasts {
+				files.failSyncs(errors.New("the disk cannot sync"))
+			}
+			b.openJournal(context.Background())
+			b.record(&journalOp{records: ack("queued", queuedUUID), durable: func() {}, unwritable: func(error) bool {
+				b.record(&journalOp{records: ack("told", toldUUID), durable: func() {}, unwritable: keepTrying})
+				return true
+			}})
+			if outlasts {
+				b.openOutlasted()
+			} else {
+				b.journalOpenEnded(testwait.Receive(t, "the end of the open that fails", b.journalOpening))
+				files.failSyncs(nil)
+				b.retryJournal(context.Background())
+			}
+			b.journalOpenEnded(testwait.Receive(t, "the end of the open that succeeds", b.journalOpening))
+			if b.journal == nil {
+				t.Fatalf("the open did not succeed; the bridge logged:\n%s", logged)
+			}
+			for b.journalFlight != nil {
+				settleJournal(t, b)
+			}
+			var acks []string
+			for _, r := range b.journal.Records() {
+				if r.Kind == JournalAck {
+					acks = append(acks, r.ID)
+				}
+			}
+			if !slices.Equal(acks, []string{"queued", "told"}) {
+				t.Fatalf("the journal holds the acks %q, want the queued op's and then the one its unwritable recorded, each once; the bridge logged:\n%s", acks, logged)
+			}
+		})
+	}
+}
