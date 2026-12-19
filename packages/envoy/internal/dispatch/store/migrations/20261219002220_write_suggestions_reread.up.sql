@@ -63,7 +63,7 @@ begin
   cross join lateral (values (w.suggested_kind, w.suggested_id), ('document', w.source_artifact_id::text),
     ('ask', w.source_ask_id::text)) as k(kind, item)
   where w.id = any(ids) and k.item is not null;
-  perform public.dispatch_share_item_targets(coalesce(kinds, '{}'), coalesce(items, '{}'));
+  -- CONTROL: the pass takes no lock before it reads.
   with batch as materialized (
     select w.id, w.project_key as stored_project, w.target_project_key as stored_target,
       public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id) as project_key,

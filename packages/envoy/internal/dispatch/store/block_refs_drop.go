@@ -18,8 +18,8 @@ package store
 // write (TestABlockIndexThatDropsAndAddsACitationBesideItsTargetsWriteCommits).
 const DeleteDroppedBlockRefs = `
 	delete from block_refs r
-	where (select public.dispatch_share_item_targets($4::text[], $5::text[]))
-	  and r.artifact_id = $1 and not exists (
+	-- CONTROL: the one-time filter removed; the insert's key trigger takes the locks after the delete.
+	where r.artifact_id = $1 and not exists (
 		select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 		where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
 	  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))`
