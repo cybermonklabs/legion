@@ -5,14 +5,14 @@ body: |-
     on another's branch now needs an approval from an owner that branch's file names, and an
     approval from an owner only the default branch's file names no longer counts for it.
 
-    A complete pass reads the file of every base branch it needs in one GraphQL query, and reads a
-    branch again only once its head moves: the default branch's head comes from the pass's queue
-    read, and a stacked pull request's base branch's head from the pull request whose branch it is.
-    A pass whose base branches have not moved reads no CODEOWNERS file at all. A base branch that is
-    no open pull request's branch is read at `refs/heads/<branch>` at each pass. The refresh that
-    confirms an approval reads its base branch's file where no read of it is recorded. Migration
-    `20261219185157_merge_window_base_code_owners` adds the table of these reads and copies each
-    repository's default branch read into it.
+    A complete pass reads the file of every base branch it needs in one GraphQL query of up to 25
+    branches, each file in the one commit GitHub answers for its branch: the default branch at the
+    head the pass's queue read answered, again only once that head moves, and every other base
+    branch at `refs/heads/<branch>` at each pass. A pass makes no more CODEOWNERS queries than
+    before while 25 branches or fewer are due. The refresh that confirms an approval reads its base
+    branch's file where no read of it is recorded, even where the pull request's changed files are
+    recorded. Migration `20261219185157_merge_window_base_code_owners` adds the table of these reads
+    and copies each repository's default branch read into it.
 time: 2026-12-19T19:04:33Z
 custom:
     Issue: INFRA-7964

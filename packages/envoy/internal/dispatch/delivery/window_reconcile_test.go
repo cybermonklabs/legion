@@ -1494,14 +1494,25 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		Data struct {
 			Repository map[string]json.RawMessage `json:"repository"`
 		} `json:"data"`
+		Errors []struct {
+			Path []string `json:"path"`
+		} `json:"errors"`
 	}
 	if err := json.Unmarshal(codeOwners, &codeOwnersAnswer); err != nil {
 		t.Fatalf("decode the captured CODEOWNERS read: %v", err)
 	}
-	capturedObjects := map[string]json.RawMessage{}
+	// Each captured commit by the expression it was read at, with the file aliases GitHub answered
+	// NOT_FOUND under it.
+	capturedObjects, capturedAbsent := map[string]json.RawMessage{}, map[string][]string{}
 	for alias, expression := range codeOwnersVariables {
 		if answer, ok := codeOwnersAnswer.Data.Repository[alias]; ok {
 			capturedObjects[fmt.Sprint(expression)] = answer
+		}
+	}
+	for _, e := range codeOwnersAnswer.Errors {
+		if len(e.Path) == 3 {
+			expression := fmt.Sprint(codeOwnersVariables[e.Path[1]])
+			capturedAbsent[expression] = append(capturedAbsent[expression], e.Path[2])
 		}
 	}
 	var listed struct {
@@ -1591,6 +1602,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			mustEncode(t, w, map[string]any{"data": data})
 		case strings.Contains(body.Query, "object(expression:"):
 			repository := map[string]any{}
+			var errs []any
 			for alias, expression := range body.Variables {
 				if alias == "owner" || alias == "name" {
 					continue
@@ -1598,9 +1610,16 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 				repository[alias] = nil
 				if answer, ok := capturedObjects[fmt.Sprint(expression)]; ok {
 					repository[alias] = answer
+					for _, file := range capturedAbsent[fmt.Sprint(expression)] {
+						errs = append(errs, map[string]any{"type": "NOT_FOUND", "path": []any{"repository", alias, file}, "message": "captured"})
+					}
 				}
 			}
-			mustEncode(t, w, map[string]any{"data": map[string]any{"repository": repository, "rateLimit": map[string]any{"cost": 1}}})
+			answer := map[string]any{"data": map[string]any{"repository": repository, "rateLimit": map[string]any{"cost": 1}}}
+			if errs != nil {
+				answer["errors"] = errs
+			}
+			mustEncode(t, w, answer)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
 			// beyond the captured list page, which no capture answers, null as a refusal.

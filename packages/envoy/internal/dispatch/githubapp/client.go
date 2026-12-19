@@ -1150,14 +1150,22 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // answer's body as the first result beside the error, and reads the data there if at all.
 // A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
+	return c.GraphQLWithin(ctx, token, query, variables, responseLimit)
+}
+
+// GraphQLWithin is GraphQL reading GitHub's answer within the caller's own limit, for a query whose
+// answer can pass the bound GraphQL reads within, as the merge window's batched read of base
+// branches' CODEOWNERS files can; a body past limit is a *ResponseTooLargeError.
+func (c *Client) GraphQLWithin(ctx context.Context, token string, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
+	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, limit)
 }
 
 // graphQLAs is GraphQL made with as and reading GitHub's answer within limit bytes, for a query
 // that bounds its own answer: FileAtRefs, whose answer holds files' text (fileAtRefsResponseLimit),
-// and RepositoryAuthority. A query made with a user access token is held by its user's two scopes
-// alone (UserScope, GraphQLUserScope), never by the App's GraphQLScope, and a limit it meets is
-// recorded under them: one user's spent budget holds neither the App nor another user.
+// RepositoryAuthority, and GraphQLWithin. A query made with a user access token is held by its
+// user's two scopes alone (UserScope, GraphQLUserScope), never by the App's GraphQLScope, and a
+// limit it meets is recorded under them: one user's spent budget holds neither the App nor another
+// user.
 func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey

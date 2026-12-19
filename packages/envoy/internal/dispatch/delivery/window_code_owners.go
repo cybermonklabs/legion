@@ -96,38 +96,34 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 }
 
 // windowBases is each base branch whose CODEOWNERS file gives the code owners of a pull request
-// read answers, by its name, with the head the window holds of it: the default branch, branch, at
-// base, whether or not a pull request targets it, and each other base branch at the head of the
-// open pull request a chain steps onto there (WindowPullRequest.SelectedLayer), whose head branch
-// it is, or "" where read holds no such pull request, so that only GitHub knows the branch's head.
+// read answers, by its name, with the head this pass read of it: the default branch, branch, at
+// base, the head the pass's queue read answered, whether or not a pull request targets it, and
+// each other base branch at "", since no read of the pass answers its head: the head row of the
+// pull request whose head branch it is can trail GitHub, as no pass repairs the row of a pull
+// request with no approval, so only a read of the branch itself gives its head.
 func windowBases(read WindowRead, branch, base string) map[string]string {
-	layers := map[string]string{}
-	for _, p := range read.PullRequests {
-		if p.SelectedLayer {
-			layers[p.Head.HeadRef] = p.Head.HeadSHA
-		}
-	}
 	bases := map[string]string{branch: base}
 	for _, p := range read.PullRequests {
 		if ref := p.Head.BaseRef; ref != branch {
-			bases[ref] = layers[ref]
+			bases[ref] = ""
 		}
 	}
 	return bases
 }
 
-// windowBase is a base branch, ref, and the head the window holds of it, "" where it holds none.
+// windowBase is a base branch, ref, and the head a read of GitHub answered for it, "" where none
+// did.
 type windowBase struct{ ref, head string }
 
-// readBaseCodeOwners reads the CODEOWNERS file of each of bases, a branch's name and the head the
-// window holds of it (windowBases), that has no whole read recorded at that head, in queries of at
-// most windowCodeOwnersBases branches (readCodeOwnersFiles), and records each answer, whole or
-// unread, as the branch's last read (merge_window_base_code_owners). A file at a commit never
-// changes, so a whole read stands while its branch stays at that head, and a branch costs a read
-// only when its head moves. A branch whose head the window does not hold is read at each call, at
-// the head GitHub answers. A query that fails leaves each of its branches unread with the failure,
-// even one with a whole read at an older head, since the file there may have changed; a rate
-// limit, or the end of ctx, ends the reads there.
+// readBaseCodeOwners reads the CODEOWNERS file of each of bases, a branch's name and the head a
+// read of GitHub answered for it (windowBases), that has no whole read recorded at that head, in
+// queries of at most windowCodeOwnersBases branches (readCodeOwnersFiles), and records each
+// answer, whole or unread, as the branch's last read (merge_window_base_code_owners). A file at a
+// commit never changes, so a whole read stands while its branch stays at that head, and such a
+// branch costs a read only when its head moves. A branch whose head no read answered is read at
+// each call, at the head GitHub answers for it then. A query that fails leaves each of its
+// branches unread with the failure, even one with a whole read at an older head, since the file
+// there may have changed; a rate limit, or the end of ctx, ends the reads there.
 func (r *WindowReconcile) readBaseCodeOwners(ctx context.Context, repo windowRepo, bases map[string]string, cost *windowPassCost) error {
 	rows, err := r.pool.Query(ctx, `select base_ref, base_sha from merge_window_base_code_owners where repo = $1 and unread = ''`, repo.full)
 	if err != nil {
@@ -175,14 +171,15 @@ func (r *WindowReconcile) readBaseCodeOwners(ctx context.Context, repo windowRep
 	return nil
 }
 
-// readApprovedFiles reads, at a refresh, the changed files of each of numbers that its writers-only
-// read just read (readDirect) and found approved by a writer at any commit, open, with none
-// recorded at its head and base, where repo's recorded rules require a code owner's review in
-// review mode (readPullFiles), so a new approval's code owners are read at that refresh rather
-// than at the next complete pass; and, for the same reason, the CODEOWNERS file of each base
-// branch of those pull requests that has no read recorded (readBaseCodeOwners). It wakes the
-// evaluator when it recorded any, since neither table notifies anybody. A rate limit, or the end of
-// ctx, ends its reads.
+// readApprovedFiles reads, at a refresh, for each of numbers that its writers-only read just read
+// (readDirect) and found approved by a writer at any commit, and open, where repo's recorded rules
+// require a code owner's review in review mode, each apart: its changed files where none are
+// recorded at its head and base (readPullFiles), and the CODEOWNERS file of its base branch where
+// no read of that branch is recorded (readBaseCodeOwners), at the head GitHub answers for the
+// branch. So a new approval's code owners are read at that refresh rather than at the next complete
+// pass. A branch with a read recorded, at any head, waits for the next complete pass, which reads
+// it again where its head moved. It wakes the evaluator when it recorded any, since neither table
+// notifies anybody. A rate limit, or the end of ctx, ends its reads.
 func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
 	var codeOwners bool
 	var required []string
@@ -198,81 +195,63 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 		return nil
 	}
 	rows, err := r.pool.Query(ctx, `
-		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
+		select h.number, h.head_sha, h.head_ref, h.base_ref,
+			exists (select from pull_request_window_files f
+				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref),
+			exists (select from merge_window_base_code_owners o where o.repo = $1 and o.base_ref = h.base_ref)
+		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
 			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
-			and not exists (select from pull_request_window_files f
-				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref)
 		order by h.number`, repo.full, numbers)
 	if err != nil {
 		return err
 	}
-	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
-		head := PullRequestHead{Repo: repo.full, State: "open"}
-		return head, row.Scan(&head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef)
+	type approved struct {
+		head                PullRequestHead
+		filesRead, baseRead bool
+	}
+	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approved, error) {
+		a := approved{head: PullRequestHead{Repo: repo.full, State: "open"}}
+		return a, row.Scan(&a.head.Number, &a.head.HeadSHA, &a.head.HeadRef, &a.head.BaseRef, &a.filesRead, &a.baseRead)
 	})
 	if err != nil {
 		return err
 	}
 	recorded := false
-	for _, head := range heads {
-		err := r.readPullFiles(ctx, repo, head)
+	bases := map[string]string{}
+	for _, p := range pulls {
+		if !p.baseRead {
+			bases[p.head.BaseRef] = ""
+		}
+		if p.filesRead {
+			continue
+		}
+		err := r.readPullFiles(ctx, repo, p.head)
 		if windowReadEnds(ctx, err) {
 			return err
 		}
 		if err != nil {
-			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", head.Number, "head", head.HeadSHA, "error", err)
+			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", p.head.Number, "head", p.head.HeadSHA, "error", err)
 			continue
 		}
 		recorded = true
 	}
-	read, err := r.readMissingBaseCodeOwners(ctx, repo, heads, cost)
-	if windowReadEnds(ctx, err) {
-		return err
+	if len(bases) > 0 {
+		err := r.readBaseCodeOwners(ctx, repo, bases, cost)
+		if windowReadEnds(ctx, err) {
+			return err
+		}
+		if err != nil {
+			r.logger.Warn("dispatch: merge window: read the CODEOWNERS files of approved pull requests' bases", "repo", repo.full, "error", err)
+		} else {
+			recorded = true
+		}
 	}
-	if err != nil {
-		r.logger.Warn("dispatch: merge window: read the CODEOWNERS files of approved pull requests' bases", "repo", repo.full, "error", err)
-	}
-	if !recorded && !read {
+	if !recorded {
 		return nil
 	}
 	_, err = r.pool.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full)
 	return err
-}
-
-// readMissingBaseCodeOwners reads the CODEOWNERS file of each base branch of heads that has no
-// read recorded (readBaseCodeOwners), at the head the window holds of it (windowBases), the
-// default branch at the head its push events last recorded, and answers whether it recorded any.
-// A branch with a read recorded, at any head, waits for the next complete pass, which reads it
-// again where its head moved.
-func (r *WindowReconcile) readMissingBaseCodeOwners(ctx context.Context, repo windowRepo, heads []PullRequestHead, cost *windowPassCost) (bool, error) {
-	if len(heads) == 0 {
-		return false, nil
-	}
-	refs := make([]string, len(heads))
-	for i, head := range heads {
-		refs[i] = head.BaseRef
-	}
-	rows, err := r.pool.Query(ctx, `
-		select distinct ref from unnest($2::text[]) ref
-		where not exists (select from merge_window_base_code_owners o where o.repo = $1 and o.base_ref = ref)`, repo.full, refs)
-	if err != nil {
-		return false, err
-	}
-	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(missing) == 0 {
-		return false, err
-	}
-	read, err := ReadWindow(ctx, r.pool, repo.full)
-	if err != nil || read.Repository == nil {
-		return false, err
-	}
-	held := windowBases(read, read.Repository.DefaultBranch, read.Repository.BaseSHA)
-	bases := make(map[string]string, len(missing))
-	for _, ref := range missing {
-		bases[ref] = held[ref]
-	}
-	return true, r.readBaseCodeOwners(ctx, repo, bases, cost)
 }
 
 // windowReadEnds is whether err ends the repository's read: a rate limit, which the reads after
@@ -282,13 +261,67 @@ func windowReadEnds(ctx context.Context, err error) bool {
 	return err != nil && (limited || ctx.Err() != nil)
 }
 
-// windowBlob is a CODEOWNERS path's object as GitHub answers it: null where the base holds nothing
-// there, and a Typename other than Blob where it holds something other than a file.
+// windowCodeOwnersFiles is the alias readCodeOwnersFiles reads each of windowCodeOwnersPaths under,
+// in its order, beneath a branch's commit.
+var windowCodeOwnersFiles = [3]string{"a", "b", "c"}
+
+const (
+	// windowCodeOwnersBaseBytes bounds one branch's part of readCodeOwnersFiles' answer: the bound
+	// the client reads a GraphQL answer within where its call names none, which bounded a read of
+	// one branch, so a branch whose answer fits alone fits in any batch.
+	windowCodeOwnersBaseBytes = 1 << 20
+	// windowCodeOwnersEnvelopeBytes bounds the answer around its branches: the data, repository,
+	// rateLimit and errors members.
+	windowCodeOwnersEnvelopeBytes = 4 << 10
+)
+
+// windowBlob is a CODEOWNERS path's object as GitHub answers it: a Typename other than Blob where
+// the commit holds something other than a file there.
 type windowBlob struct {
 	Typename    string  `json:"__typename"`
+	ByteSize    *int64  `json:"byteSize"`
 	Text        *string `json:"text"`
 	IsTruncated bool    `json:"isTruncated"`
 	IsBinary    bool    `json:"isBinary"`
+}
+
+// windowTreeEntry is what a commit holds at a path, as GitHub answers its file(path:) field.
+type windowTreeEntry struct {
+	Object *windowBlob `json:"object"`
+}
+
+// windowCodeOwnersCommit is a branch's commit as readCodeOwnersFiles reads it: its id, and the
+// entry at each of windowCodeOwnersPaths in that same commit, null where GitHub answered none.
+type windowCodeOwnersCommit struct {
+	Oid     string `json:"oid"`
+	A, B, C *windowTreeEntry
+}
+
+// windowCodeOwnersAnswer is readCodeOwnersFiles' answer: each branch's commit by its alias, and
+// each path GitHub answered absent at a commit, by "<branch alias>.<file alias>" (acceptAbsent).
+type windowCodeOwnersAnswer struct {
+	Repository map[string]json.RawMessage `json:"repository"`
+	absent     map[string]bool
+}
+
+// acceptAbsent takes e, an entry of GitHub's errors beside the answer's data, as GitHub's answer
+// that a commit holds nothing at one of windowCodeOwnersPaths, and answers whether it is one: a
+// NOT_FOUND entry whose path names a branch the answer holds and one of the file aliases. GitHub
+// answers such a path with a null file and that entry (testdata/window_codeowners.json).
+func (a *windowCodeOwnersAnswer) acceptAbsent(e windowGraphQLError) bool {
+	if e.Type != "NOT_FOUND" || len(e.Path) != 3 || e.Path[0] != "repository" || a.Repository == nil {
+		return false
+	}
+	branch, _ := e.Path[1].(string)
+	file, _ := e.Path[2].(string)
+	if _, ok := a.Repository[branch]; !ok || !slices.Contains(windowCodeOwnersFiles[:], file) {
+		return false
+	}
+	if a.absent == nil {
+		a.absent = map[string]bool{}
+	}
+	a.absent[branch+"."+file] = true
+	return true
 }
 
 // windowBaseRead is one base branch's answer in readCodeOwnersFiles: the head GitHub answered, the
@@ -300,79 +333,88 @@ type windowBaseRead struct {
 }
 
 // readCodeOwnersFiles reads, in one query, for each of bases, the first of windowCodeOwnersPaths
-// that holds a file at the branch's head, as GitHub reads the file: at the head the window holds
-// of the branch, else at refs/heads/<branch>, which GitHub answers at the branch's head now. It
-// answers each branch's read in bases' order. A head GitHub answers null, which is how a refused
-// object and a branch that no longer exists read too, is no read, never a branch with no
-// CODEOWNERS file, and so is a file GitHub answers truncated, binary or with no text. An error is
-// the whole query's: no branch of it was read.
+// that holds a file at the branch's head, as GitHub reads the file: the commit of the head a read
+// answered for the branch, else of refs/heads/<branch>, which GitHub answers at the branch's head
+// now, with each path read in that same commit, so a file and the head it is recorded at are of
+// one snapshot of the branch. It reads GitHub's answer within windowCodeOwnersBaseBytes for each
+// branch. It answers each branch's read in bases' order. A commit GitHub answers null, which is how
+// a refused object and a branch that no longer exists read too, or answers with another id than
+// the head asked for, is no read, never a branch with no CODEOWNERS file; so is a path GitHub
+// answers neither present nor absent, and a file it answers truncated, binary or with a text that
+// is not its bytes. An error is the whole query's: no branch of it was read.
 func (r *WindowReconcile) readCodeOwnersFiles(ctx context.Context, repo windowRepo, bases []windowBase, cost *windowPassCost) ([]windowBaseRead, error) {
-	const blob = `__typename ...on Blob{text isTruncated isBinary}`
+	var files strings.Builder
+	for j, path := range windowCodeOwnersPaths {
+		fmt.Fprintf(&files, " %s:file(path:%s){object{__typename ...on Blob{byteSize text isTruncated isBinary}}}", windowCodeOwnersFiles[j], strconv.Quote(path))
+	}
 	var declared, fields strings.Builder
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
-	ask := func(alias, expression, selection string) {
-		fmt.Fprintf(&declared, ",$%s:String!", alias)
-		fmt.Fprintf(&fields, " %s:object(expression:$%s){%s}", alias, alias, selection)
-		vars[alias] = expression
-	}
 	for i, base := range bases {
-		root := cmp.Or(base.head, "refs/heads/"+base.ref)
-		ask("r"+strconv.Itoa(i), root, "oid")
-		for j, path := range windowCodeOwnersPaths {
-			ask(string(rune('a'+j))+strconv.Itoa(i), root+":"+path, blob)
-		}
+		alias := "r" + strconv.Itoa(i)
+		fmt.Fprintf(&declared, ",$%s:String!", alias)
+		fmt.Fprintf(&fields, " %s:object(expression:$%s){...on Commit{oid%s}}", alias, alias, files.String())
+		vars[alias] = cmp.Or(base.head, "refs/heads/"+base.ref)
 	}
 	query := `query($owner:String!,$name:String!` + declared.String() + `){repository(owner:$owner,name:$name){` +
 		strings.TrimSpace(fields.String()) + `}rateLimit{cost}}`
-	var data struct {
-		Repository map[string]json.RawMessage `json:"repository"`
-	}
-	if _, err := r.query(ctx, repo, query, vars, &data, cost); err != nil {
+	var data windowCodeOwnersAnswer
+	limit := windowCodeOwnersEnvelopeBytes + int64(len(bases))*windowCodeOwnersBaseBytes
+	if _, err := r.queryWithin(ctx, repo, query, vars, &data, cost, limit); err != nil {
 		return nil, err
 	}
 	if data.Repository == nil {
 		return nil, fmt.Errorf("GitHub answered no repository %s", repo.gitHubName())
 	}
-	answer := func(alias string, dest any) error {
-		raw, ok := data.Repository[alias]
-		if !ok {
-			return fmt.Errorf("GitHub answered no %s in its read of the CODEOWNERS files of %s", alias, repo.gitHubName())
-		}
-		return json.Unmarshal(raw, dest)
-	}
 	reads := make([]windowBaseRead, len(bases))
 	for i, base := range bases {
-		root := cmp.Or(base.head, "refs/heads/"+base.ref)
-		var head *struct{ Oid string }
-		if err := answer("r"+strconv.Itoa(i), &head); err != nil {
-			return nil, err
+		alias := "r" + strconv.Itoa(i)
+		raw, ok := data.Repository[alias]
+		if !ok {
+			return nil, fmt.Errorf("GitHub answered no %s in its read of the CODEOWNERS files of %s", alias, repo.gitHubName())
 		}
-		found := make([]*windowBlob, len(windowCodeOwnersPaths))
-		for j := range windowCodeOwnersPaths {
-			if err := answer(string(rune('a'+j))+strconv.Itoa(i), &found[j]); err != nil {
-				return nil, err
-			}
+		var commit *windowCodeOwnersCommit
+		if err := json.Unmarshal(raw, &commit); err != nil {
+			return nil, fmt.Errorf("window GraphQL: %w", err)
 		}
+		root := vars[alias]
 		read := &reads[i]
 		read.head = base.head
-		if head == nil {
+		switch {
+		case commit == nil:
 			read.owners.Unread = fmt.Sprintf("GitHub answered no commit %s in %s", root, repo.gitHubName())
-			continue
-		}
-		read.head = head.Oid
-		for j, file := range found {
-			if file == nil || file.Typename != "Blob" {
-				continue
-			}
-			if file.IsTruncated || file.IsBinary || file.Text == nil {
-				read.owners.Unread = fmt.Sprintf("%s at %s is binary or too large to read", windowCodeOwnersPaths[j], head.Oid)
-			} else {
-				read.owners = WindowCodeOwners{Path: windowCodeOwnersPaths[j], Content: *file.Text}
-			}
-			break
+		case commit.Oid == "" || base.head != "" && commit.Oid != base.head:
+			read.owners.Unread = fmt.Sprintf("GitHub answered the commit %q for %s in %s", commit.Oid, root, repo.gitHubName())
+		default:
+			read.head = commit.Oid
+			read.owners = commit.codeOwners(alias, data.absent)
 		}
 	}
 	return reads, nil
+}
+
+// codeOwners is the CODEOWNERS file c holds as GitHub reads one: the first of
+// windowCodeOwnersPaths that holds a file, past each path absent (absent, by alias, the branch's
+// alias c is read under) or holding a directory or a submodule; Path "" where none does. It is no
+// read (Unread) where GitHub answered a path neither present nor absent, or the first file
+// truncated, binary, or with a text that is not its bytes.
+func (c *windowCodeOwnersCommit) codeOwners(alias string, absent map[string]bool) WindowCodeOwners {
+	for j, entry := range [3]*windowTreeEntry{c.A, c.B, c.C} {
+		path := windowCodeOwnersPaths[j]
+		switch {
+		case entry == nil && absent[alias+"."+windowCodeOwnersFiles[j]]:
+			continue
+		case entry == nil:
+			return WindowCodeOwners{Unread: fmt.Sprintf("GitHub answered neither %s nor its absence at %s", path, c.Oid)}
+		case entry.Object == nil || entry.Object.Typename != "Blob":
+			continue
+		}
+		blob := entry.Object
+		if blob.ByteSize == nil || blob.IsTruncated || blob.IsBinary || blob.Text == nil || int64(len(*blob.Text)) != *blob.ByteSize {
+			return WindowCodeOwners{Unread: fmt.Sprintf("%s at %s is binary or too large to read", path, c.Oid)}
+		}
+		return WindowCodeOwners{Path: path, Content: *blob.Text}
+	}
+	return WindowCodeOwners{}
 }
 
 // readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and

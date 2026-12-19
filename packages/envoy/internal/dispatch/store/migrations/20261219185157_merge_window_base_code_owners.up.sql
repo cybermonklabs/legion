@@ -10,8 +10,9 @@
 -- (delivery.WindowReconcile.readBaseCodeOwners):
 --   repo       the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   base_ref   the base branch.
---   base_sha   the branch's head the file was read at: the head the window holds of the branch,
---              or, where it holds none, the head GitHub answered, '' where it answered none.
+--   base_sha   the branch's head the file was read at: for the default branch the head the
+--              complete read's queue read answered, for another the head GitHub answered for the
+--              branch; '' where GitHub answered none.
 --   path       the first of .github/CODEOWNERS, CODEOWNERS and docs/CODEOWNERS that held a file
 --              there, '' where none did.
 --   content    that file, '' where none was found.

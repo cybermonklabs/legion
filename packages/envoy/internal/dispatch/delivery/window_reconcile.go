@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -787,8 +788,15 @@ type windowGraphQLError struct {
 // are the reconcile's clock's. It answers when the read began on the database's clock, which
 // fences the writes made from it. A refusal GitHub answers at a status other than 200 is the
 // client's error for it, a rate limit's included. An error GitHub returns beside the data refuses
-// the whole read unless it names one pull request's part of it (acceptWindowErrors).
+// the whole read unless it names one pull request's part of it, or a CODEOWNERS path a commit does
+// not hold (acceptWindowErrors).
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+	return r.queryWithin(ctx, repo, query, vars, dest, cost, 0)
+}
+
+// queryWithin is query reading GitHub's answer within limit bytes (githubapp.Client.GraphQLWithin),
+// or within the client's own bound where limit is 0.
+func (r *WindowReconcile) queryWithin(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost, limit int64) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		return time.Time{}, err
@@ -798,7 +806,14 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		return time.Time{}, err
 	}
 	begin := r.clock.Now()
-	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
+	var body []byte
+	var status int
+	var header http.Header
+	if limit > 0 {
+		body, status, header, err = r.github.GraphQLWithin(ctx, token, query, vars, limit)
+	} else {
+		body, status, header, err = r.github.GraphQL(ctx, token, query, vars)
+	}
 	elapsed := r.clock.Now().Sub(begin)
 	wait := githubapp.GraphQLWait(elapsed, r.share)
 	cost.queries++
@@ -2346,8 +2361,9 @@ func nextWindowCursor(cursor *string, page windowPage) (*string, error) {
 // read's null pull request stays nil, with GitHub's answer for it kept, and readDirect marks it
 // unread, with the refusal kept as a failure of the read unless GitHub answered that no such pull
 // request exists (NOT_FOUND); so does one GitHub refused any other part of, at any depth, whose
-// refusal is always a failure of the read. Any other error, one that names no pull request of the
-// read, refuses the read.
+// refusal is always a failure of the read. A read of CODEOWNERS files keeps each NOT_FOUND of a
+// path, GitHub's answer that the commit holds nothing there (windowCodeOwnersAnswer.acceptAbsent).
+// Any other error, one that names no pull request of the read, refuses the read.
 func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 	for _, e := range errs {
 		part := func(i int) string {
@@ -2406,6 +2422,11 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			default:
 				return windowGraphQLRefusal(e)
 			}
+		case *windowCodeOwnersAnswer:
+			if !data.acceptAbsent(e) {
+				return windowGraphQLRefusal(e)
+			}
+			continue
 		default:
 			return windowGraphQLRefusal(e)
 		}
