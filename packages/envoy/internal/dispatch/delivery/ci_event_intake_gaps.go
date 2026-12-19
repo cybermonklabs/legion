@@ -15,9 +15,7 @@ import (
 // envoy-dispatch ci-backfill answer.
 const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
 
-// ciStreamReading is what the watch read of the CI events stream (STREAM.INFO) and of the intake's
-// durable (CONSUMER.INFO): the stream's first and last sequence with their publish times and its
-// epoch (bus.StreamEpoch, microseconds), and the durable's delivered sequence.
+// ciStreamReading combines the notification stream's state and its CI consumer's state.
 type ciStreamReading struct {
 	firstSeq, lastSeq   uint64
 	firstTime, lastTime time.Time
@@ -45,14 +43,13 @@ type ciPosition struct {
 	behindSince            time.Time
 }
 
-// ciGap is one gap the watch records in ci_event_gaps: the sequences of epoch that left the stream
-// without being worked, how many it counts (1 where the stream was created again and the number is
-// unknown), the publish time it is reported from and that of the stream's first message after it.
+// ciGap records a detected gap. Sequence bounds are markers when its size is unknown.
 type ciGap struct {
 	epoch             int64
 	firstSeq, lastSeq uint64
 	count             uint64
 	from, to          time.Time
+	reason            string
 }
 
 // ciGapFinding is what one watch makes of a reading against the stored position: the position to
@@ -84,7 +81,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		return ciGapFinding{
 			recreated: true,
 			gaps: []ciGap{{epoch: stored.epoch, firstSeq: stored.fetchedSeq + 1, lastSeq: stored.fetchedSeq + 1,
-				count: 1, from: stored.lastAppliedPublishedAt, to: now}},
+				count: 1, from: stored.lastAppliedPublishedAt, to: now, reason: "stream_recreated"}},
 			position: ciPosition{stored: true, epoch: reading.epoch, fetchedSeq: reading.lastSeq,
 				lastAppliedSeq: reading.lastSeq, lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now},
 		}
@@ -95,14 +92,16 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, now.Add(-reading.maxAge)
+		reason := "oldest_uncommitted"
 		if createdChanged {
+			reason = "consumer_recreated"
 			from, to = stored.lastAppliedPublishedAt, now
 			if tooOld && stored.behindSince.Before(from) {
 				from = stored.behindSince
 			}
 		}
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
-			count: 1, from: from, to: to})
+			count: 1, from: from, to: to, reason: reason})
 	}
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {

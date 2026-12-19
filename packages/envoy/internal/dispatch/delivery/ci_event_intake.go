@@ -760,7 +760,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	}
 	for _, gap := range recorded {
 		c.metrics.gapMessages.Add(int64(gap.count))
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch,
+		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
 			"gap_from", gap.from, "gap_to", gap.to)
 	}
