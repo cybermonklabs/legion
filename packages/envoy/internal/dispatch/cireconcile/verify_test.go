@@ -1330,6 +1330,41 @@ func TestAWindowHoldStopsTheVerifyLoopsReadsOfAHeadUntilItEnds(t *testing.T) {
 	}
 }
 
+// A window's hold on a verify head lasts through a new episode of the head. A new check run inside
+// the hold makes the listener ask again in a new episode, and the verify loop asks a new episode
+// afresh, whatever the last one met; but no read inside the hold can complete: its check runs
+// would be sent on X and thrown away, and its check suites held at Y. Two passes after the new
+// episode, inside Y's hold, ask GitHub for nothing more.
+func TestAWindowHoldOfAVerifyHeadLastsThroughANewEpisode(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	request := h.waitForRequest(0)
+	h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+	before := h.github.count()
+	h.verifyPass()
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("the first verify pass asked GitHub for the check runs %d times and the check suites %d times, want each once (Y refuses the suites)", runs, suites)
+	}
+	lint := checkRun(2, "lint", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run, lint)
+	h.post("check_run", webhookBody("check_run", lint), "d2")
+	renewed := h.waitForRequest(request.Revision)
+	if renewed.Episode == request.Episode {
+		t.Fatalf("the listener asked again in episode %d, the first request's, want a new episode", renewed.Episode)
+	}
+
+	h.verifyPass()
+	h.verifyPass()
+
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("verify passes inside Y's hold, after a new episode, asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the head's read is held until Y's limit ends", runs, suites)
+	}
+}
+
 // A read request's head is held the same way: once a window's refusal stops its read, the verify
 // loop reads it again only after the window's limit ends, and four passes inside Y's hold ask
 // GitHub for its check runs once. The request stays, with no failure counted.

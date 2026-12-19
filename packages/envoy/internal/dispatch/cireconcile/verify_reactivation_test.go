@@ -11,8 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const verifyReactivated = "ci reconcile reactivated a stopped head"
@@ -715,4 +717,45 @@ func TestAClearThatFailsWithAWriteErrorKeepsTheUnrecordedWait(t *testing.T) {
 		t.Fatalf("the clear after the wait changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
 	}
 	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+}
+
+// A window's hold on a stopped head's pull request read holds the head until the window's limit
+// ends. The pass that takes a stopped head up reads it whole, then reads its pull request
+// (reactivateHead). Where GitHub charges the whole read to one window and the pull request read to
+// another, Y, whose refusal holds it, a pass inside Y's hold would read the head whole again, its
+// check runs and suites sent on the other window and thrown away at the held pull request read,
+// and end at the same head again. The first pass's stop comes from the read's own classification
+// (CheckRepositoryResponse), whose wait is read against time.Now while the stand-in's clock is
+// fake, so it holds the head for a moment only; the second pass meets the ledger's hold (Held),
+// whose wait is the window's; the third pass is inside that hold, and reads no check runs.
+func TestAWindowHoldOnAStoppedHeadsPullRequestReadStopsThePassesReadsUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h, _, _, _, _ := stoppedProofHarness(t, false)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.github.mu.Lock()
+	h.github.countable, h.github.used = true, 1
+	h.github.mu.Unlock()
+	h.github.answerOnWindow(checkRunsPath, 40*time.Minute)
+	h.github.answerOnWindow(checkSuitesPath, 40*time.Minute)
+	h.github.answerOnWindow(namedPullPath, 15*time.Minute)
+	h.github.rateLimitNext(namedPullPath)
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(githubrate.NewCounterWithClock(h.github.clock.Now)))
+	before := h.github.count()
+	runs := func() int { return len(h.github.sincePath(before, checkRunsPath)) }
+	pulls := func() int { return len(h.github.sincePath(before, namedPullPath)) }
+
+	h.pass()
+	runs1, pulls1 := runs(), pulls()
+	h.pass()
+	runs2 := runs()
+	h.pass()
+	runs3 := runs()
+
+	if runs1 != 1 || pulls1 != 1 {
+		t.Fatalf("the first pass read check runs %d times and the pull request %d times, want each once (the setup did not reach the pull request read)", runs1, pulls1)
+	}
+	if runs3 != runs2 {
+		t.Fatalf("a pass inside Y's hold read the stopped head's check runs again (%d after pass 2, %d after pass 3): it read the head whole and threw the read away at the held pull request read", runs2, runs3)
+	}
 }

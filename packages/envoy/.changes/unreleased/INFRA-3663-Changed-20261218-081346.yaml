@@ -22,9 +22,11 @@ body: |-
   window; calls whose last answer named that window wait for its reset`. A REST window's refusal
   holds no GraphQL query. Secondary limits, refusals that name no window and GraphQL limits hold
   as before. A CI head read that a limit on its installation or on one of its windows stopped, in
-  the CI reconcile pass, the CI verify loop or a read request, is read again only when that limit
-  ends, with no failure counted. The cleanup of window rows that ended a day ago runs after the
-  limit's record commits, so a cleanup that fails is logged and leaves the limit recorded.
+  the CI reconcile pass (a stopped head's pull request read among them), the CI verify loop or a
+  read request, is read again only when that limit ends, with no failure counted; in the verify
+  loop a new episode or a request written again waits for it too. The cleanup of window rows that
+  ended a day ago runs after the limit's record commits, so a cleanup that fails is logged and
+  leaves the limit recorded.
 time: 2026-12-18T08:13:46Z
 custom:
   Issue: INFRA-3663

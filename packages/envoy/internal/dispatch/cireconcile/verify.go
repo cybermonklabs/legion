@@ -107,15 +107,19 @@ var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 // whole read of the head, by suite id (suiteJudgement.runs), which the next read compares its own
 // with (judgeSuites): a run that read finds and suiteRuns lacks holds the answer. It outlives the
 // episode (verify), and a read request keeps none.
+//
+// limitUntil is when the rate limit that stopped the head's last read ends (holdUntil). The head is
+// not read before then, whatever episode or revision asks: no read inside the hold can complete.
 type verifyFailure struct {
-	episode   uint64
-	revision  uint64
-	failures  int
-	retryAt   time.Time
-	gaveUp    bool
-	unmarked  bool
-	at        time.Time
-	suiteRuns map[string][]string
+	episode    uint64
+	revision   uint64
+	failures   int
+	retryAt    time.Time
+	gaveUp     bool
+	unmarked   bool
+	at         time.Time
+	suiteRuns  map[string][]string
+	limitUntil time.Time
 }
 
 // verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
@@ -643,6 +647,11 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
+	if held && now.Before(failed.limitUntil) {
+		// A rate limit stopped the head's last read, and it holds every read of the head until it
+		// ends, a new episode's and a request written again among them.
+		return true, false
+	}
 	if held && failed.episode != request.Episode {
 		// A new settlement episode of the head is asked afresh, whatever the last one met. The run
 		// ids of its suites the last read found stay (suiteRuns): they are a fact of the head, not
@@ -670,8 +679,9 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// request is written again.
 		return true, false
 	}
-	// waitUntil remembers that the head is read again at at, or at once when its request is written
-	// again (the check above), with no failure counted.
+	// waitUntil remembers that the head is read again at at, or, where no limit holds it
+	// (limitUntil), at once when its request is written again (the check above), with no failure
+	// counted.
 	waitUntil := func(at time.Time) {
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures, failed.retryAt = 0, at
@@ -728,6 +738,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	if requested.stopped {
 		if until := holdUntil(requested.stop); !until.IsZero() {
 			// A limit is no failure of the head: it is read again once the limit ends.
+			failed.limitUntil = until
 			waitUntil(until)
 		}
 		return requested.goOn(), true

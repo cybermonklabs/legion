@@ -957,6 +957,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
 		var at *stop
 		if clearRefused, at = r.reactivateHead(ctx, writer, stopped, first, pull, c); at != nil {
+			if until := holdUntil(at); !until.IsZero() {
+				r.headHeld(head, r.clock(), until)
+			}
 			return at
 		}
 		if r.cutShort(ctx, c) {
