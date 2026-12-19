@@ -76,6 +76,7 @@ type ciIntakeMetrics struct {
 	lag           *metrics.Gauge
 	oldestPending *metrics.Gauge
 	gapMessages   *metrics.Counter
+	applied       *metrics.Counter
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
@@ -107,15 +108,17 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		lag: registry.NewGauge("envoy_dispatch_ci_intake_lag_messages",
 			"CI-lane messages the dispatch-ci durable has not delivered yet (its num_pending)"),
 		oldestPending: registry.NewGauge("envoy_dispatch_ci_intake_oldest_pending_seconds",
-			"Seconds since the publish of the last CI-lane message applied, while messages are pending; 0 with none pending"),
+			"Age in seconds of the oldest uncommitted CI message; 0 while the intake is quiet"),
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
-			"CI-lane messages that left the stream before the CI intake read them (a stream created again counts 1)"),
+			"CI intake gap sizes, with 1 counted for each gap whose size is unknown"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
 			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
+		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
+			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
-			"CI-lane messages the CI intake acknowledged and refused, by reason (subject, direct_get, api_response, msg_id, duplicate)"),
+			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
 	}
 }
 

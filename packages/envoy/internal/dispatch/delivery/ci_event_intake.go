@@ -523,9 +523,8 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	return results, tx.Commit(ctx)
 }
 
-// ciRefused is the ERROR line of a message the intake refused for its subject, as a JetStream API
-// answer, or for its message id.
-const ciRefused = "dispatch ci intake: refused a JetStream API answer on the CI lane"
+// ciRefused is the ERROR line of a message refused for its subject.
+const ciRefused = "dispatch ci intake: refused a message outside the CI subjects"
 
 // ciDuplicate is the WARN line of a message the intake refused because its dedupe key is applied.
 const ciDuplicate = "dispatch ci intake: refused a copy of a message already applied"
@@ -553,10 +552,13 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	if result.Replay && len(result.Applied) > 0 {
 		c.metrics.replayed.Inc([2]string{"kind", result.Kind})
 	}
+	if len(result.Applied) > 0 && result.Outcome == cievents.Acknowledge {
+		c.metrics.applied.Inc([2]string{"kind", result.Kind})
+	}
 	switch result.Outcome {
 	case cievents.Hold:
 		c.open.settled(msg.StreamSeq, settledHeld)
-		c.startHold(msg)
+		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
 		_ = msg.NakWithDelay(c.tuning.retryLaterDelay)
@@ -585,13 +587,14 @@ func (c *CIIntake) registerHold(seq uint64, work func(cievents.HeldMessage)) {
 
 // startHold moves msg's registered work to the held set and starts it with the message's handle;
 // its Ack or NakWithDelay ends the hold.
-func (c *CIIntake) startHold(msg bus.CIMessage) {
+func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 	c.heldMu.Lock()
 	works := c.pending[msg.StreamSeq]
 	delete(c.pending, msg.StreamSeq)
 	c.held[msg.StreamSeq] = true
 	c.heldMu.Unlock()
 	var ended sync.Once
+	var counted sync.Once
 	end := func() {
 		ended.Do(func() {
 			c.heldMu.Lock()
@@ -603,7 +606,11 @@ func (c *CIIntake) startHold(msg bus.CIMessage) {
 		Ack: func() error {
 			defer end()
 			c.open.released(msg.StreamSeq, false)
-			return msg.Ack()
+			err := msg.Ack()
+			if err == nil {
+				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
+			}
+			return err
 		},
 		NakWithDelay: func(delay time.Duration) error {
 			defer end()

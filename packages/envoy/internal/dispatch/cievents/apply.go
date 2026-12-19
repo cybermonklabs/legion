@@ -76,33 +76,23 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// subjectRefusal is raw's Refusal where its subject is under none of dispatch-ci's filters
-// (contracts.DispatchCIFilterSubjects), nil otherwise: checked before the envelope decodes and
-// before any claim.
+// subjectRefusal checks the exact shape of a CI copy or repair subject before decoding.
 func subjectRefusal(raw Raw) *Refusal {
-	for _, filter := range contracts.DispatchCIFilterSubjects() {
-		if subjectMatches(filter, raw.Subject) {
+	tokens := strings.Split(raw.Subject, ".")
+	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
+		tokens[2] != "" && tokens[3] != "" && tokens[4] == "ci" {
+		if len(tokens) == 6 && tokens[5] == contracts.GithubCIRepair {
 			return nil
 		}
-	}
-	return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is under none of dispatch-ci's filters", raw.Subject)}
-}
-
-// subjectMatches reports whether subject, a published subject, is under filter as NATS matches a
-// filter: token for token, a * matching any one token and a final > any one or more.
-func subjectMatches(filter, subject string) bool {
-	filterTokens, subjectTokens := strings.Split(filter, "."), strings.Split(subject, ".")
-	for i, token := range filterTokens {
-		switch {
-		case token == ">":
-			return i == len(filterTokens)-1 && len(subjectTokens) > i
-		case i >= len(subjectTokens) || subjectTokens[i] == "":
-			return false
-		case token != "*" && token != subjectTokens[i]:
-			return false
+		if len(tokens) == 7 && tokens[6] != "" {
+			switch tokens[5] {
+			case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubWorkflowRun,
+				contracts.GithubWorkflowJob, contracts.GithubStatusKind:
+				return nil
+			}
 		}
 	}
-	return len(filterTokens) == len(subjectTokens)
+	return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is not a CI copy or repair subject", raw.Subject)}
 }
 
 // errApplied is the error of a RefusedDuplicate refusal.

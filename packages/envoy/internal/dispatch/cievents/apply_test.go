@@ -164,6 +164,8 @@ func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 		"notifications.github.octo-org.ci.check_run.completed",
 		"notifications.github.octo-org.octo-repo.ci.repair.extra",
 		"notifications.github..octo-repo.ci.check_run.completed",
+		"notifications.github.octo-org.octo-repo.ci.check_run.completed.extra",
+		"notifications.github.octo-org.octo-repo.ci.check_run..extra",
 	} {
 		raw := lane
 		raw.Subject = subject
