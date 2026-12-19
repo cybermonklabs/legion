@@ -6,15 +6,11 @@ body: |-
   keeps no line after it, where the Codex publisher dropped a long line inside a hunk and kept
   the lines after it, and a list of subagents past its cap leaves out an ended child before one
   that still runs, where the Oh My Pi and Codex publishers dropped the oldest child even while it
-  ran. A session's adapter keeps its subagents in `AgentStreamSubagentRoster`, which remembers
-  the newest children it leaves out, so a later record of one neither brings it back nor counts it
-  again, and counts apart those it left out while they ran until a record ends each or the
-  session's process ends (`runningOmitted`, `leftOutEnded`, `endLeftOut`), so a call whose child
-  it left out reads in progress until that child ends (`callStatus`). Each capped list counts what
-  it leaves out in an optional field an older viewer ignores: the `subagents` frame's `omitted`
-  and, of those, the running ones in `runningOmitted` (read by `readAgentStreamRunningOmitted`),
-  `imagesOmitted` on a message or a result, a question's `omitted` choices and a subagent
-  result's `omitted` children; a question view carries the form's later questions in `more`. Every
+  ran. Each capped list counts what it leaves out in an optional field an older viewer ignores:
+  the `subagents` frame's `omitted` and, of those, the running ones in `runningOmitted` (read by
+  `readAgentStreamRunningOmitted`), `imagesOmitted` on a message or a result, a question's
+  `omitted` choices and a subagent result's `omitted` children; a question view carries the
+  form's later questions in `more`. Every
   publisher can build these views alike: `capAgentStreamLine`, `agentStreamFirstLine`,
   `capAgentStreamPlan`, `agentStreamQuestion`, `agentStreamQuestionView` and
   `agentStreamChildrenView`. A result's `status` can be `in_progress` while the work its call put
