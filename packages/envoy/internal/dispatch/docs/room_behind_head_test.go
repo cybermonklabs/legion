@@ -1953,7 +1953,7 @@ func commitThenHangUp(t *testing.T, service *Service, artifactID string, ops ...
 	if err != nil {
 		t.Fatalf("begin the write's transaction: %v", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, ops, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
@@ -2231,7 +2231,9 @@ func TestAPublishThatWaitsPastItsBoundForALoadingRoomFailsItAndKeepsTheWrite(t *
 		t.Fatal("the room whose load the publish gave up on was not failed")
 	}
 	release()
-	<-loaded
+	if err := <-loaded; err == nil {
+		t.Fatal("the held load answered no error, though the publish failed its room while it waited")
+	}
 	stored := storedMarkdown(t, pair.database, pair.artifactID)
 	ctx, cancel := context.WithTimeout(context.Background(), roomWait(t))
 	defer cancel()
@@ -2626,7 +2628,7 @@ func TestAPublishWhoseRetryFindsItsRoomAtBaseWaitsForNoCatchUp(t *testing.T) {
 			t.Fatalf("hold the confirmation under the document's lock: %v", err)
 		}
 		go func() {
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, room, live)
 			if err != nil || outcome != catchUpApplied {
 				t.Errorf("the catch-up ahead of the publish's retry = %v, %v, want catchUpApplied", outcome, err)
@@ -3400,7 +3402,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	if err != nil {
 		t.Fatalf("begin the write's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock document owner: %v", err)
 	}
@@ -3614,7 +3616,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
 		t.Fatalf("hold the document's lock: %v", err)
 	}

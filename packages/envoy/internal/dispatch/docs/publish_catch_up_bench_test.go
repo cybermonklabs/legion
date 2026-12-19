@@ -136,7 +136,7 @@ func (f *publishFixture) commitInsert(b *testing.B, markdown, after string) *Led
 	if err != nil {
 		b.Fatalf("begin the write's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := f.service.Join(ctx, tx)
 	if _, err := f.service.ApplyOps(joined, f.artifactID, []model.EditOp{
 		{Op: "insert", Markdown: markdown, After: after},
