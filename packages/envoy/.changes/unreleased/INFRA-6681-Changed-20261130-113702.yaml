@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `corpus-copy.sh` now restores the nightly evaluation export in a `builds` Job as the evaluation account.
+    Use `search-smoke.sh --no-snippets` in that Job to report result identifiers without item text.
+    `dispatch-migrate` applies a selected set of migrations, and `dispatch-seed --plan` reports searchable item counts without writing a database.
+    The old `restore-dispatch-dump.sh` helper is removed.
+time: 2026-11-30T11:37:02.000000000Z
+custom:
+    Issue: INFRA-6681
