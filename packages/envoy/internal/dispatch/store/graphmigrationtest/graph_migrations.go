@@ -19,8 +19,9 @@ import (
 // test of every embedded migration (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
 // No runner, boot or deploy calls it. foundation is the version that creates the protocol.
 // historical maps each approved pre-foundation file name to the SHA256 of its whole text; a
-// listed file whose bytes changed is refused before its SQL is read. legacy is true only for one
-// of the pinned historical graph writers, whose receipt must still match. A file below the
+// listed file that the receipt no longer admits (ReceiptAdmits) is refused before its SQL is read.
+// legacy is true only for one of the pinned historical graph writers, whose receipt must still
+// admit it. A file below the
 // foundation with no receipt is read as a file above it, and refused only for a graph or protocol
 // write, which takes a version after foundation; DDL on a graph data table that writes no row is
 // none (graphSchemaForms). Every other graph writer must follow the
@@ -40,7 +41,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	if beforeFoundation {
 		want, listed := historical[m.Name]
 		if listed {
-			if got := pgmigrate.Checksum([]byte(m.SQL)); got != want {
+			if got := pgmigrate.Checksum([]byte(m.SQL)); !ReceiptAdmits(m, want) {
 				return []string{fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", m.Name, got, want)}
 			}
 			receipted = true
@@ -228,6 +229,17 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 		refuse("migration holds %d distinct node heads, above %d", len(declared), graphRowBound)
 	}
 	return refusals
+}
+
+// ReceiptAdmits says whether receipt, the SHA256 a test pins of an approved migration's whole
+// text, still admits m: m is that text byte for byte, or one of m's own -- replaces: lines names
+// that text under m's name. Such a line marks an edit of a landed migration, and the pre-merge
+// statement rule (pgmigrate.StatementRule, run by //packages/envoy:edited_migrations) refuses any
+// such edit that changes a statement or a -- pgmigrate: directive line, so the statements the
+// receipt approved stand, and only comments or the space between tokens differ.
+func ReceiptAdmits(m pgmigrate.Migration, receipt string) bool {
+	return pgmigrate.Checksum([]byte(m.SQL)) == receipt ||
+		slices.Contains(m.Replaces, pgmigrate.Identity{Name: m.Name, Checksum: receipt})
 }
 
 // unlistedWriterRefusal is the one refusal of a file below the foundation with no receipt that

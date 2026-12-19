@@ -1,0 +1,7 @@
+{
+  "basis": "alter table merge_window_repositories add column … and alter column … set default, and alter table pull_request_window_facts add column …: those two tables are the touches, each taken by the first lock. The two tables it creates have no foreign key and no separate index or trigger statement.",
+  "mode": "transactional",
+  "allowed": ["merge_window_repositories", "pull_request_window_facts"],
+  "required": ["merge_window_repositories", "pull_request_window_facts"],
+  "first": ["merge_window_repositories", "pull_request_window_facts"]
+}

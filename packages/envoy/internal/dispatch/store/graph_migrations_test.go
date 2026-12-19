@@ -96,9 +96,9 @@ func graphMigrationHistory(t *testing.T) map[string]string {
 }
 
 // graphMigrationHistoryRefusals compares the committed receipts with every embedded forward
-// migration below the foundation: a listed file whose bytes changed, and a receipt with no
-// embedded file, are refused. A file with no receipt is no history; GraphMigrationRefusals reads
-// it as a file above the foundation.
+// migration below the foundation: a listed file its receipt no longer admits
+// (graphmigrationtest.ReceiptAdmits), and a receipt with no embedded file, are refused. A file
+// with no receipt is no history; GraphMigrationRefusals reads it as a file above the foundation.
 func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical map[string]string) []string {
 	var refusals []string
 	found := map[string]bool{}
@@ -108,8 +108,8 @@ func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical 
 		}
 		found[migration.Name] = true
 		if want, listed := historical[migration.Name]; listed {
-			if got := pgmigrate.Checksum([]byte(migration.SQL)); got != want {
-				refusals = append(refusals, fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", migration.Name, got, want))
+			if !graphmigrationtest.ReceiptAdmits(migration, want) {
+				refusals = append(refusals, fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", migration.Name, pgmigrate.Checksum([]byte(migration.SQL)), want))
 			}
 		}
 	}
@@ -122,9 +122,10 @@ func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical 
 	return refusals
 }
 
-// The 637 committed receipts each match their embedded file below the foundation byte for byte,
-// and each names a file that is embedded. A file below the foundation with no receipt is not
-// refused here: the reader reads it as a file above the foundation.
+// The 637 committed receipts each admit their embedded file below the foundation, byte for byte
+// or through the file's own replaces line, and each names a file that is embedded. A file below
+// the foundation with no receipt is not refused here: the reader reads it as a file above the
+// foundation.
 func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
@@ -145,22 +146,33 @@ func TestGraphMigrationHistoryInventoryRefusesChangedAndExtraReceipts(t *testing
 	m := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: "historical.up.sql", SQL: "select 1;"}
 	checksum := pgmigrate.Checksum([]byte(m.SQL))
 	changed := pgmigrate.Checksum([]byte(m.SQL + "\n-- changed\n"))
+	// A comment-only edit of a landed migration names the text it replaces; the receipt of that
+	// text admits it, and a replaces line naming another text or another file admits nothing.
+	edited := m
+	edited.Replaces = []pgmigrate.Identity{{Name: m.Name, Checksum: changed}}
+	other := m
+	other.Replaces = []pgmigrate.Identity{{Name: "another.up.sql", Checksum: changed}, {Name: m.Name, Checksum: checksum}}
 	for _, tc := range []struct {
 		name       string
+		migration  pgmigrate.Migration
 		historical map[string]string
 		want       []string
 	}{
-		{"exact", map[string]string{m.Name: checksum}, nil},
-		{"no receipt", nil, nil},
-		{"changed", map[string]string{m.Name: changed}, []string{
+		{"exact", m, map[string]string{m.Name: checksum}, nil},
+		{"no receipt", m, nil, nil},
+		{"changed", m, map[string]string{m.Name: changed}, []string{
 			"historical migration historical.up.sql has sha256 " + checksum + "; receipt requires sha256 " + changed,
 		}},
-		{"extra", map[string]string{m.Name: checksum, "unembedded.up.sql": checksum}, []string{
+		{"changed under a replaces line naming the receipt", edited, map[string]string{m.Name: changed}, nil},
+		{"changed under replaces lines naming another file or text", other, map[string]string{m.Name: changed}, []string{
+			"historical migration historical.up.sql has sha256 " + checksum + "; receipt requires sha256 " + changed,
+		}},
+		{"extra", m, map[string]string{m.Name: checksum, "unembedded.up.sql": checksum}, []string{
 			"historical receipt has no pre-foundation migration: unembedded.up.sql",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := graphMigrationHistoryRefusals([]pgmigrate.Migration{m}, tc.historical); !slices.Equal(got, tc.want) {
+			if got := graphMigrationHistoryRefusals([]pgmigrate.Migration{tc.migration}, tc.historical); !slices.Equal(got, tc.want) {
 				t.Fatalf("refusals=%q; want %q", got, tc.want)
 			}
 		})
@@ -172,18 +184,22 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	if len(legacyGraphMigrations) != 20 || len(legacyGraphMigrationHashes) != 20 {
 		t.Fatal("historical graph inventory must retain twenty names and byte receipts")
 	}
-	for _, name := range legacyGraphMigrations {
-		text, err := fs.ReadFile(migrationFiles, "migrations/"+name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := pgmigrate.Checksum(text); got != legacyGraphMigrationHashes[name] {
-			t.Errorf("historical graph migration %s sha256=%s, want approved bytes %s", name, got, legacyGraphMigrationHashes[name])
-		}
-	}
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
+	}
+	byName := map[string]pgmigrate.Migration{}
+	for _, migration := range migrations {
+		byName[migration.Name] = migration
+	}
+	for _, name := range legacyGraphMigrations {
+		migration, ok := byName[name]
+		if !ok {
+			continue // reported as absent below
+		}
+		if !graphmigrationtest.ReceiptAdmits(migration, legacyGraphMigrationHashes[name]) {
+			t.Errorf("historical graph migration %s sha256=%s, want approved bytes %s", name, migration.Checksum, legacyGraphMigrationHashes[name])
+		}
 	}
 	historical := graphMigrationHistory(t)
 	found := map[string]bool{}

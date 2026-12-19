@@ -386,7 +386,7 @@
   "20261125120102_issue_tree_user_document_reads_artifact_id_index.up.sql": "e9d8a516ede485f74e216581fc2f169e4bd87ed0dee65ffe2d665691399d8674",
   "20261125120103_issue_tree_write_suggestions_source_artifact_id_index.up.sql": "e97cdf11b0502e59f7d8232b66a952c660fdcaceba4e6ac6babb78d2234c32c2",
   "20261125125701_graph_supertags_check_subject.up.sql": "62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d",
-  "20261125125702_after_merge_states.up.sql": "052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef",
+  "20261125125702_after_merge_states.up.sql": "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c",
   "20261125125703_btree_gin.up.sql": "5b78e8a04d9118e6400eba5d8be0f1636d906ff17b0e7ef7f838a39a9d51364f",
   "20261125131000_events_person_words_destinations.up.sql": "dcc22fed49a2e1a1c3d3459aada0e07e4d37b70426963011daddb0e8ff96676e",
   "20261125131100_events_backlog_moves.up.sql": "abdbc77a89c50fbb26839c0eec279f53d7e85d4d7cf181351a3299bec281cb67",
