@@ -213,21 +213,9 @@ func readLost(err error) bool {
 }
 
 // LeaderlessStream is a three-copy stream after HoldStreamWithoutLeader stopped its leader and
-// one peer, and a copy that answered a read with no leader. Restart starts those members again.
+// one peer: Kept is the member whose copy, left running, answered a read with no leader.
 type LeaderlessStream struct {
-	cluster *Cluster
-	Info    *natsgo.StreamInfo
-	Stopped []int
-	Kept    int
-}
-
-// Restart starts the members HoldStreamWithoutLeader stopped. The caller waits for the particular
-// fact it needs after the recovery, rather than this helper deciding an election duration.
-func (h *LeaderlessStream) Restart(t testing.TB) {
-	t.Helper()
-	for _, member := range h.Stopped {
-		h.cluster.Servers[member].Start(t)
-	}
+	Kept int
 }
 
 // HoldStreamWithoutLeader stops a stream's leader and one peer, and returns only after the copy
@@ -270,7 +258,7 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, read
 		attempt.stopped, attempt.kept, attempt.leader = stopped, kept, answer.Cluster.Leader
 		t.Logf("%s", attempt)
 		if answer.Cluster.Leader == "" {
-			attempt.held = &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
+			attempt.held = &LeaderlessStream{Kept: kept}
 			return attempt, true
 		}
 		for _, member := range stopped {

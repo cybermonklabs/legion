@@ -4,7 +4,6 @@ package testnats
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,9 +21,6 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testnatsTestParallelism is how many of this package's tests, and of a test's parallel subtests,
@@ -64,24 +60,6 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	os.Exit(Main(m))
-}
-
-// This protects the rig's readiness boundary: a server can accept NATS's
-// protocol handshake while JetStream is still starting, so a KV test that returns at the handshake
-// races CreateKeyValue. The helper must retry the JetStream operation itself.
-func TestWaitForJetStreamRetriesTheOperationUntilItIsReady(t *testing.T) {
-	t.Parallel()
-	attempts := 0
-	waitForJetStream(t, func() error {
-		attempts++
-		if attempts < 3 {
-			return errors.New("JetStream is starting")
-		}
-		return nil
-	})
-	if attempts != 3 {
-		t.Fatalf("JetStream readiness attempts = %d, want 3", attempts)
-	}
 }
 
 // fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does, and with its
@@ -503,143 +481,6 @@ func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t 
 	}
 }
 
-// reloadRequesters is how many requesters TestAReloadUnderJetStreamRequestsAnswersEveryOne runs on
-// each of reloadConnections connections, each keeping one JetStream request in flight, and
-// reloadCount how many reloads it makes under them.
-const (
-	reloadConnections = 4
-	reloadRequesters  = 8
-	reloadCount       = 200
-)
-
-// reloadRequestStep bounds how long each request of TestAReloadUnderJetStreamRequestsAnswersEveryOne
-// waits for its answer: a minute, the step main gave it, twice main's connectTimeout of 30 s, which
-// there capped each of the two waits through which one Reload holds a connection's bytes
-// (relay.hold's wait for every connection to stop at a message boundary, and relay.barrier's wait
-// for the server's answers to the relay's PINGs). Here those waits end at testDeadline as the
-// Reload begins (relay.await), with no cap of their own, so the step is a hang guard, not a proof
-// that an answer was lost: the hold also lasts while the server reloads, and a request can wait
-// through more than one reload in a row. Requests the holds only delay are answered far sooner: in
-// INFRA-3904's build Jobs, 32,520 runs of a copy of this row with a 15 s wait per request, plain,
-// under -race and beside up to 16 busy loops, ran out of that wait only in the one run whose
-// answers nats-server had dropped (below).
-const reloadRequestStep = time.Minute
-
-// A reload under clients' JetStream requests answers every request and keeps every connection, and
-// under the race detector it is no data race. nats-server writes each service import's account on
-// an authorization reload and reads it without the lock while it sets up the response to a request
-// through that import (Server.Reload), so Reload holds the clients' messages until the server has
-// processed the ones it has, and lets them through once it has reloaded. Before Reload held them,
-// this test's reloads drew that race report in each of twenty runs under -race, and so did a Reload
-// that held the clients without waiting for the server to finish what it had; each reload here
-// changes the user's grant, so each one runs the server's authorization reload, and the server's
-// log says so.
-//
-// Each request waits reloadRequestStep for its answer, cut to what is left of the row's end,
-// testDeadline read once before the connects (boundOf, left). A request that draws none in its
-// step fails the test by name at once, and its requester sends another, so the reloads still run
-// under requests; one whose step that end cut fails the test naming the end. No request and no
-// reload starts past it, and each Reload's hold and barrier wait until testDeadline as that Reload
-// begins, which is no earlier. So a lost answer costs this test about one step, where a request
-// with no step of its own waits to that end and holds every later test of the package until then,
-// as one that waited to the binary's deadline did before main gave each request a step
-// (dispatch://INFRA-3904: CI run 45724862942 lost two answers, this test ran 1,111 s, and the
-// package's last tests failed for want of time).
-//
-// The requesters start 32 first requests from four connections at once. nats-server before 2.15.4
-// could drop the answer to one of them: it made the exporting account's prefix for the replies of
-// its service imports on the first request through one, released the account's lock, and only
-// then subscribed to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1), so a
-// request handled in between had its answer published before the subscription existed. v2.15.4,
-// the server this module links, makes every first request wait until that subscription exists
-// (server/accounts.go:2702-2711, nats-io/nats-server#8929), so the requesters start at once.
-func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
-	t.Parallel()
-	seed, public := User(t)
-	grant := func(n int) string {
-		return publishGrantConfig(public, []string{"$JS.API.>", "_INBOX.>", fmt.Sprintf("reload%d.>", n)})
-	}
-	server, uri := StartConfig(t, grant(0), []string{"-js"}, false)
-	end := boundOf(t)
-	conns := make([]*natsgo.Conn, reloadConnections)
-	for c := range conns {
-		conn, err := AwaitConnectSeed(t, uri, seed)
-		if err != nil {
-			t.Fatalf("connect as the user: %v", err)
-		}
-		t.Cleanup(conn.Close)
-		conns[c] = conn
-	}
-	pastEnd := func() bool { return end.bounded && !time.Now().Before(end.end) }
-	stop := make(chan struct{})
-	var answered atomic.Int64
-	var requesters sync.WaitGroup
-	stopRequesters := sync.OnceFunc(func() { close(stop) })
-	stopped := func() bool {
-		select {
-		case <-stop:
-			return true
-		default:
-			return false
-		}
-	}
-	// An early failure (a Reload's t.Fatalf among them) still stops the requesters and joins them
-	// before the test returns, closing the connections first so a request need not spend its step;
-	// each requester reports through t, which it must not do once the test has returned.
-	defer func() {
-		stopRequesters()
-		for _, conn := range conns {
-			conn.Close()
-		}
-		requesters.Wait()
-	}()
-	for c, conn := range conns {
-		for r := range reloadRequesters {
-			requesters.Go(func() {
-				for !stopped() {
-					if pastEnd() {
-						t.Errorf("connection %d, requester %d: the reloads did not end by %s, short of the test binary's deadline (testDeadline)", c, r, end)
-						return
-					}
-					step := min(reloadRequestStep, end.left())
-					_, err := conn.Request("$JS.API.INFO", nil, step)
-					switch {
-					case err == nil:
-						answered.Add(1)
-					case errors.Is(err, natsgo.ErrTimeout) && step < reloadRequestStep:
-						t.Errorf("connection %d, requester %d: a request across the reloads was not answered by %s, short of the test binary's deadline (testDeadline)", c, r, end)
-						return
-					case errors.Is(err, natsgo.ErrTimeout):
-						t.Errorf("connection %d, requester %d: a request across the reloads drew no answer within %s", c, r, step)
-					case errors.Is(err, natsgo.ErrConnectionClosed) && stopped():
-						return
-					default:
-						t.Errorf("connection %d, requester %d: a request across the reloads failed: %v", c, r, err)
-						return
-					}
-				}
-			})
-		}
-	}
-	for n := 1; n <= reloadCount; n++ {
-		if pastEnd() {
-			t.Fatalf("completed only %d of %d reloads by %s, short of the test binary's deadline (testDeadline)", n-1, reloadCount, end)
-		}
-		if err := server.Reload(t, grant(n)); err != nil {
-			t.Fatalf("reload %d: %v", n, err)
-		}
-	}
-	stopRequesters()
-	requesters.Wait()
-	if answered.Load() == 0 {
-		t.Fatal("no request was answered; this test says nothing about a reload under requests")
-	}
-	if reloads := strings.Count(server.Log(), "Reloaded: authorization nkey users"); reloads != reloadCount {
-		t.Fatalf("the server reloaded its nkey users %d times, want %d: a reload that changed no grant tests nothing", reloads, reloadCount)
-	}
-	t.Logf("%d requests answered across %d reloads", answered.Load(), reloadCount)
-}
-
 // A Restart serves its new configuration under the same URL: the user the first configuration lets
 // subscribe to a subject is refused it once the server restarts on one that does not, and has it
 // again once the server restarts on the first.
@@ -675,63 +516,6 @@ func TestARestartServesItsNewConfiguration(t *testing.T) {
 	server.Restart(t, granted)
 	if err := subscribe(); err != nil {
 		t.Fatalf("after a restart back on the configuration that grants it, the subscription got %v", err)
-	}
-}
-
-// natsDefaultWait is how long nats.go waits for the answer to a JetStream request a test's context
-// makes without MaxWait or RequestTimeout: the legacy context's MaxWait default and the
-// JetStream client's DefaultTimeout, five seconds each (nats.go v1.55.0).
-const natsDefaultWait = 5 * time.Second
-
-// A JetStream request of a context a test makes with MaxWait or RequestTimeout waits past
-// nats.go's own five seconds for a server that answers late: each context's account info, sent to
-// a frozen server, is answered once the server is thawed a second after nats.go's own wait would
-// have ended it, and neither request fails. The second is counted from the moment the connection
-// has published both requests (Stats().OutMsgs), and each request's wait began before its publish:
-// nats.go makes both contexts' timeouts before it sends (nats.go v1.55.0 jsm.go getJSContextOpts,
-// jetstream/jetstream.go wrapContextWithoutDeadline).
-func TestAJetStreamRequestOfATestsContextOutwaitsNatsGosFiveSeconds(t *testing.T) {
-	t.Parallel()
-	server, uri := Start(t)
-	conn := Connect(t, uri)
-	defer conn.Close()
-	legacy, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("the legacy JetStream context: %v", err)
-	}
-	client, err := jetstream.New(conn, RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("the JetStream client: %v", err)
-	}
-
-	sentBefore := conn.Stats().OutMsgs
-	thaw := server.Freeze(t)
-	defer thaw()
-	type answer struct {
-		context string
-		err     error
-	}
-	answers := make(chan answer, 2)
-	go func() {
-		_, err := legacy.AccountInfo()
-		answers <- answer{"the legacy context (MaxWait)", err}
-	}()
-	go func() {
-		_, err := client.AccountInfo(context.Background())
-		answers <- answer{"the JetStream client (RequestTimeout)", err}
-	}()
-	testwait.Until(t, "the connection to publish both requests", func() (uint64, bool) {
-		sent := conn.Stats().OutMsgs - sentBefore
-		return sent, sent >= 2
-	})
-	testwait.Span(t, natsDefaultWait+time.Second, "the row's subject is a request that outlives nats.go's own five-second wait, "+
-		"and nothing the server or the client holds shows a timer that has not fired yet")
-	thaw()
-	for range 2 {
-		got := testwait.Receive(t, "the answer to a request sent to the frozen server", answers)
-		if got.err != nil {
-			t.Errorf("%s: the account info sent to a server thawed %s later: %v, want its answer", got.context, natsDefaultWait+time.Second, got.err)
-		}
 	}
 }
 

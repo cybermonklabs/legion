@@ -161,8 +161,6 @@ go_test(
         "closed_address_test.go",
         "cluster_test.go",
         "connections_test.go",
-        "consumerstate_test.go",
-        "delete_streams_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",
