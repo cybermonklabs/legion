@@ -33,7 +33,10 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
-	run    string
+	// cuts are the statement counts after which Send ends a batch: QueueTry's bound and its
+	// restore each end one, so its statement is parsed and run alone under the bound.
+	cuts []int
+	run  string
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -119,9 +122,13 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 // lock_timeout of 1 ms, the transaction's own set back after it (rowTrySet, rowTryRestore), and a
 // lock it was refused ends Send with ErrRowsBusy carrying the statement and its arguments. The
 // caller rolls its transaction back, waits for the lock outside any transaction
-// (Pool.WaitForRefusedTry) and runs the write again.
+// (Pool.WaitForRefusedTry) and runs the write again. Send sends the bound in a batch that ends
+// with it and the statement in one of its own: pgx describes a statement it has not prepared in a
+// round trip before its batch runs, and that parse takes the statement's table locks, so the bound
+// must be in force before the batch that holds the statement is sent.
 func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
 	b.Queue("", rowTrySet)
+	b.cuts = append(b.cuts, b.batch.Len())
 	queued := b.Queue(what, sql, args...)
 	queued.query.Fn = func(results pgx.BatchResults) error {
 		_, err := results.Exec()
@@ -131,6 +138,7 @@ func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
 		return queued.failed(err)
 	}
 	b.Queue("", rowTryRestore)
+	b.cuts = append(b.cuts, b.batch.Len())
 }
 
 // failed is err, the statement's own failure, wrapped as what failed.
@@ -223,8 +231,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, cuts := b.batch.QueuedQueries, b.builds, b.cuts
+	b.batch, b.builds, b.cuts = pgx.Batch{}, nil, nil
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
@@ -250,7 +258,14 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		return bytes, nil
 	}
 	for start := 0; start < len(queued); {
-		end, buildErr := partEnd(start, len(queued), sendBound, size)
+		limit := len(queued)
+		for _, cut := range cuts {
+			if cut > start {
+				limit = cut
+				break
+			}
+		}
+		end, buildErr := partEnd(start, limit, sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {

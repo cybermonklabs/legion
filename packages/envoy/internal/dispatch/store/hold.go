@@ -1071,13 +1071,20 @@ const (
 
 // tryStatement sends statement with args in tx under a lock_timeout of 1 ms, restoring the
 // transaction's own after it, and answers a lock it was refused as a *busyInsert (ErrRowsBusy).
-// answer sets what reads the statement's answer.
+// answer sets what reads the statement's answer. The bound is a round trip of its own before the
+// statement's batch: pgx describes a statement it has not prepared in a round trip before the
+// batch runs, and that parse takes the statement's table locks, so a bound sent in the same batch
+// would not be in force there.
 func tryStatement(ctx context.Context, tx BatchSender, answer func(*pgx.QueuedQuery), statement string, args ...any) error {
-	batch := &pgx.Batch{}
-	batch.Queue(rowTrySet)
-	answer(batch.Queue(statement, args...))
-	batch.Queue(rowTryRestore)
-	err := tx.SendBatch(ctx, batch).Close()
+	bound := &pgx.Batch{}
+	bound.Queue(rowTrySet)
+	err := tx.SendBatch(ctx, bound).Close()
+	if err == nil {
+		batch := &pgx.Batch{}
+		answer(batch.Queue(statement, args...))
+		batch.Queue(rowTryRestore)
+		err = tx.SendBatch(ctx, batch).Close()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -1134,13 +1141,19 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy 
 				defer cancel()
 				_ = tx.Rollback(rollback)
 			}()
-			batch := &pgx.Batch{}
-			batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+			// The bound is a round trip of its own, so it is in force at the statement's parse
+			// (tryStatement).
+			bounds := &pgx.Batch{}
+			bounds.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
 			if name != "" {
-				batch.Queue(sessionLockTryName, name)
+				bounds.Queue(sessionLockTryName, name)
 			}
-			batch.Queue(busy.statement, busy.args...)
-			return tx.SendBatch(ctx, batch).Close()
+			if err := tx.SendBatch(ctx, bounds).Close(); err != nil {
+				return err
+			}
+			probe := &pgx.Batch{}
+			probe.Queue(busy.statement, busy.args...)
+			return tx.SendBatch(ctx, probe).Close()
 		}()
 		if ctx.Err() != nil {
 			return ctx.Err()

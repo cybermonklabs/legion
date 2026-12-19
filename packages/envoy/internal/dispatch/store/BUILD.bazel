@@ -325,6 +325,7 @@ go_test(
         "transaction_spans_test.go",
         "transaction_watch_exempt_test.go",
         "transaction_watch_test.go",
+        "try_parse_bound_test.go",
         "untracked_pool_test.go",
         "user_agent_read_test.go",
         "user_threads_migrations_test.go",
