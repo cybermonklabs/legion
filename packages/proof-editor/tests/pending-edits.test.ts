@@ -724,6 +724,38 @@ test("a record whose key another tab took is written above it, never dropped", a
   ]);
 });
 
+// A person types two edits, and the first's key is one another tab took. The store writes that
+// row above the key, and the second edit's row must still come after it: a restore replays this
+// client's rows in the order their numbers give, and an edit replayed before the one it was typed
+// after parks and is never sent (`./pending-sync.ts`).
+test("a retried write cannot put a later edit's row below the row of an earlier one", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 311, 0, alice);
+  // The other tab holds the key this store takes first, as a tab back from the back-forward cache
+  // does: the first record below retries above it.
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: 311,
+    seq: 1,
+    update: edit(311, "another tab"),
+  });
+  const first = edit(311, "typed first");
+  const second = edit(311, "typed second");
+
+  // Typed one after the other, with no wait between them, as a person types them.
+  const firstWrite = writer.record(first).written;
+  const secondWrite = writer.record(second).written;
+  const [firstSeq, secondSeq] = await Promise.all([firstWrite, secondWrite]);
+
+  expect(secondSeq, "the second edit's row is above the first's").toBeGreaterThan(firstSeq);
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.map((each) => [...(each.update as Uint8Array)]),
+    "the rows of this client are in the order they were typed"
+  ).toEqual([[...edit(311, "another tab")], [...first], [...second]]);
+});
+
 // A page reports its count after every row it stores and every row the server acknowledges, so a
 // tally that read the whole document each time cost every keystroke of a long offline session a
 // read of every row before it. After its first count, a store keeps the count in memory and reads

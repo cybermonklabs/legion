@@ -39,6 +39,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { stubFailedCopy } from "../../__tests__/clipboard";
+import { pressHeld } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -420,14 +423,15 @@ test("a document the panel cannot open leaves the rows, their text and Discard, 
     loadTransport: () => Promise.reject(new Error("the chunk could not be downloaded")),
   };
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
-  const logged = spyOn(console, "error").mockImplementation(() => {});
+  const logged = quietConsoleError();
 
   try {
     renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, refusing);
 
     const panel = await screen.findByTestId("kept-edits");
+    // Each entry has a copy status of its own, so the panel's own notice is named by its words.
     await waitFor(() =>
-      expect(within(panel).getByRole("status")).toHaveTextContent("could not be opened")
+      expect(within(panel).getByText(/could not be opened/)).toHaveAttribute("role", "status")
     );
     expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
     expect(within(panel).getByRole("button", { name: "Copy text" })).not.toBeNull();
@@ -436,6 +440,10 @@ test("a document the panel cannot open leaves the rows, their text and Discard, 
       within(panel).queryByRole("button", { name: "Apply to this document" }),
       "no Apply while the document cannot be opened"
     ).toBeNull();
+    expect(
+      logged.mock.calls.map(([said]) => said),
+      "the load failure is logged"
+    ).toContain("Could not open the document to apply kept edits to it");
   } finally {
     getArtifactText.mockRestore();
     logged.mockRestore();
@@ -656,6 +664,50 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
   }
 });
 
+// Apply starts a write, and a control whose write is out is held, never disabled: a disabled
+// control drops the reader's focus to the page's body (`packages/dispatch/ARCHITECTURE.md:44`).
+test("Apply is held while its write is out, keeps the focus, and takes no second press", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  // The write is held out, so the row can read the control while it is still out.
+  const writing = Promise.withResolvers<void>();
+  let writes = 0;
+  const applyKeptRows = spyOn(pendingStore, "applyKeptRows").mockImplementation(async () => {
+    writes += 1;
+    await writing.promise;
+  });
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    const apply = await within(panel).findByRole("button", { name: "Apply to this document" });
+
+    await pressHeld(user, apply, { name: "Apply to this document", sent: () => writes });
+
+    // The write answers: the panel opens the document afresh for the rows it now holds.
+    await act(async () => {
+      writing.resolve();
+      await writing.promise;
+    });
+    await waitFor(() => expect(transport.connections).toHaveLength(2));
+    // The reads the applied rows ask for land after the assertions above: they are let in here,
+    // so React applies them inside `act` and not as this row ends.
+    await act(async () => {
+      await Promise.resolve();
+    });
+  } finally {
+    writing.resolve();
+    applyKeptRows.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
 test("Discard removes that entry's rows and no other row", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -694,8 +746,44 @@ test("Copy text puts the entry's text on the clipboard", async () => {
     const panel = await screen.findByTestId("kept-edits");
     await user.click(within(panel).getByRole("button", { name: "Copy text" }));
     await waitFor(() => expect(copied).toEqual([" copy me"]));
+
+    // The entry says it copied, and says it for 1.5 s: the row waits that out, so the clearing
+    // lands here and not in a row after this one.
+    const said = within(within(panel).getByTestId("kept-edit")).getByRole("status");
+    await waitFor(() => expect(said).toHaveTextContent("Copied"));
+    await waitFor(() => expect(said.textContent).toBe(""), { timeout: 4_000 });
   } finally {
     writeText.mockRestore();
+  }
+});
+
+// This panel asks a person to copy text no store holds before they discard it, so a press that
+// copied nothing must not read as one that did.
+test("Copy text says so when the browser copied nothing, and leaves the text on the page", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" copy me"]);
+  const restoreCopy = stubFailedCopy();
+
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    await user.click(within(panel).getByRole("button", { name: "Copy text" }));
+
+    const entry = within(panel).getByTestId("kept-edit");
+    await waitFor(() =>
+      expect(within(entry).getByRole("status")).toHaveTextContent("could not be copied")
+    );
+    expect(entry.textContent, "the text to copy by hand stays").toContain("“ copy me”");
+    expect(
+      within(entry).getByRole("button", { name: "Copy text" }),
+      "a second press can still succeed"
+    ).not.toBeNull();
+  } finally {
+    restoreCopy();
   }
 });
 

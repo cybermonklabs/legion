@@ -8,8 +8,10 @@ import { useState } from "react";
 /** How long a reload the page starts waits for the stores of its open documents. A store that has
  *  not answered by then holds nothing the page loses: the reload fires the page's `pagehide`,
  *  which keeps in `localStorage` each edit no store has confirmed
- *  (`@legion/proof-editor/unload-fallback`). */
-const SAVE_BOUND_MS = 5_000;
+ *  (`@legion/proof-editor/unload-fallback`). A browser row's own wait for such a reload stays
+ *  under this, so the row can tell a reload that waited for the save from one that only ran this
+ *  bound out (e2e/editor-flush.e2e.ts). */
+export const SAVE_BOUND_MS = 5_000;
 
 /** What `saving` answered, or `undefined` where `SAVE_BOUND_MS` passed first. */
 function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcome[] | undefined> {
