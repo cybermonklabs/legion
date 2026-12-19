@@ -43,6 +43,8 @@ repo_root="$(cd "${package_dir}/../.." && pwd)"
 readonly repo_root
 # shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/nats-host.sh
 source "${repo_root}/packages/envoy/scripts/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+source "${repo_root}/scripts/e2e/lib/host-tools.sh"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -90,6 +92,11 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT INT TERM
+
+# The channel server and the hooks run under the smoke's own HOME and start bun by name, so bun
+# goes first on PATH by its own path (scripts/e2e/lib/host-tools.sh).
+host_bin=$(host_tools "${workdir}/host-bin" bun) || fail "bun has no path of its own; host_tool said why above"
+PATH="${host_bin}:${PATH}"
 
 # The plugin under test, built from this tree: a pull request's tree carries no fresh `dist/`.
 readonly plugin_dir="${workdir}/claude-envoy"

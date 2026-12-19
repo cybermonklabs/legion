@@ -510,7 +510,7 @@ function runHook(
   owner.timings.push(timingFile)
   const preload = options.preload === undefined ? [] : ["--preload", options.preload]
   const run = Bun.spawn(
-    ["bun", ...preload, bundle, "answers", "--host", options.host ?? "claude"],
+    [process.execPath, ...preload, bundle, "answers", "--host", options.host ?? "claude"],
     {
       env: {
         PATH: process.env["PATH"] ?? "",

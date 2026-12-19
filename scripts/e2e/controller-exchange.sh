@@ -15,6 +15,12 @@ export TMPDIR=$scratch
 work=$(mktemp -d "$TMPDIR/controller-exchange.XXXXXXXX")
 evidence=${CONTROLLER_EXCHANGE_EVIDENCE_DIR:-$(mktemp -d "$TMPDIR/controller-exchange-evidence.XXXXXXXX")}
 mkdir -p "$evidence" "$work/bin" "$work/tmp" "$work/home" "$work/cache" "$work/source"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
+# The run's comparison and control readers run python3 under the HOME below, so it goes first on
+# PATH by its own path, read while HOME is still the caller's (lib/host-tools.sh).
+host_bin=$(host_tools "$work/host-bin" python3) || exit 2
+PATH=$host_bin:$PATH
 export HOME="$work/home" XDG_CACHE_HOME="$work/cache" GOCACHE="$work/cache/go-build" GOMODCACHE="$work/cache/go-mod" GOPATH="$work/go"
 # -modcacherw leaves the module cache deletable, so the cleanup's rm -rf of $work succeeds.
 export GOGC=20 GOMAXPROCS=2 GOFLAGS='-p=1 -modcacherw'

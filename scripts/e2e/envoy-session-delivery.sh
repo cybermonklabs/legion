@@ -563,6 +563,8 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$repo_root/scripts/e2e/lib/host-tools.sh"
 [ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
@@ -667,6 +669,15 @@ readonly cc_runtime_dir
 keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
   fail "could not create a private keeper socket directory in /tmp"
 readonly keeper_socket_dir
+
+# Every process the run starts gets no HOME or one of its own (isolated_exec, below), and starts
+# bun and python3 by name, a plugin's hooks and MCP server among them, and the Claude Code launcher
+# starts bunx; so those go first on PATH, each by its own path (lib/host-tools.sh).
+host_names=(bun python3)
+[[ -n "$native_attachments" ]] || host_names+=(bunx)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  fail "a program the run starts has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -1024,7 +1035,7 @@ else
   printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
   chmod +x "$work/bin/claude"
 fi
-bun_bin=$(command -v bun)
+bun_bin=$host_bin/bun
 claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
   fail "could not run Claude Code $claude_version; see $work/logs/claude-version.log"
 if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then

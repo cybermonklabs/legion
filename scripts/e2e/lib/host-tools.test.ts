@@ -1,0 +1,167 @@
+import { describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+
+// lib/host-tools.sh as a driver sources it: each row builds a PATH of its own, with mise shims
+// (links to a stand-in mise) where it needs them, and reads what host_tool and host_tools answer.
+const lib = join(import.meta.dir, "host-tools.sh");
+const bash = hostTool("bash") ?? "bash";
+const hostBun = hostTool("bun");
+const directories = temporaryDirectories("host-tools-test");
+
+/** An executable file at path holding a shell script. */
+function script(path: string, body: string): string {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/** A stand-in mise under dir: `mise which <name>` prints what `named` gives for name, or fails as
+ *  mise does for a name with no version set; run under any other name, it refuses as a shim with
+ *  no version and logs that it ran. */
+function standInMise(dir: string, named: Record<string, string>): string {
+  const cases = Object.entries(named)
+    .map(([name, path]) => `    ${name}) echo ${JSON.stringify(path)}; exit 0 ;;`)
+    .join("\n");
+  return script(
+    join(dir, "mise-bin", "mise"),
+    [
+      'if [ "$(basename "$0")" = mise ] && [ "$1" = which ]; then',
+      '  case "$2" in',
+      cases,
+      "  esac",
+      '  echo "mise ERROR No version is set for shim: $2" >&2',
+      "  exit 1",
+      "fi",
+      `echo ran >>${JSON.stringify(join(dir, "shim-ran"))}`,
+      'echo "mise ERROR No version is set for shim: $(basename "$0")" >&2',
+      "exit 1",
+    ].join("\n")
+  );
+}
+
+/** A mise shim of name in dir: a link named for it to mise. */
+function shim(dir: string, name: string, mise: string): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, name);
+  symlinkSync(mise, path);
+  return path;
+}
+
+/** Runs body in bash with lib/host-tools.sh sourced, under path as PATH and home as HOME. */
+function sourced(body: string, path: string, home: string) {
+  const run = Bun.spawnSync([bash, "-c", `set -euo pipefail\n. ${JSON.stringify(lib)}\n${body}`], {
+    env: { PATH: path, HOME: home },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+}
+
+const systemPath = process.env.PATH ?? "";
+
+describe("host_tool", () => {
+  test("a mise shim first on PATH is replaced by the program its mise names", () => {
+    const dir = directories();
+    const real = script(join(dir, "installs", "tmux"), "echo real tmux");
+    const mise = standInMise(dir, { tmux: real });
+    shim(join(dir, "shims"), "tmux", mise);
+    expect(sourced("host_tool tmux", `${join(dir, "shims")}:${systemPath}`, dir)).toEqual({
+      code: 0,
+      stdout: `${real}\n`,
+      stderr: "",
+    });
+    expect(existsSync(join(dir, "shim-ran"))).toBe(false);
+  });
+
+  test("a shim whose mise names nothing gives way to the next one on PATH", () => {
+    const dir = directories();
+    const mise = standInMise(dir, {});
+    shim(join(dir, "shims"), "tmux", mise);
+    const next = script(join(dir, "next", "tmux"), "echo next tmux");
+    const path = `${join(dir, "shims")}:${join(dir, "next")}:${systemPath}`;
+    expect(sourced("host_tool tmux", path, dir)).toEqual({
+      code: 0,
+      stdout: `${next}\n`,
+      stderr: "",
+    });
+  });
+
+  test("a name with no program of its own on PATH fails naming it", () => {
+    const dir = directories();
+    const mise = standInMise(dir, {});
+    shim(join(dir, "shims"), "no-such-tool", mise);
+    const run = sourced("host_tool no-such-tool", `${join(dir, "shims")}:${systemPath}`, dir);
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("no-such-tool");
+  });
+
+  test("a stand-in a test puts first on PATH is what runs, since it is no shim", () => {
+    const dir = directories();
+    const standIn = script(join(dir, "stand-ins", "bun"), 'echo "stand-in bun $*"');
+    expect(sourced("host_tool bun", `${join(dir, "stand-ins")}:${systemPath}`, dir)).toEqual({
+      code: 0,
+      stdout: `${standIn}\n`,
+      stderr: "",
+    });
+  });
+});
+
+describe("host_tools", () => {
+  test("links each name in the directory to the program itself and prints the directory", () => {
+    const dir = directories();
+    const real = script(join(dir, "installs", "tmux"), "echo real tmux");
+    const mise = standInMise(dir, { tmux: real });
+    shim(join(dir, "shims"), "tmux", mise);
+    const dest = join(dir, "host-bin");
+    const run = sourced(
+      `host_tools ${JSON.stringify(dest)} bun tmux`,
+      `${join(dir, "shims")}:${systemPath}`,
+      dir
+    );
+    expect(run).toEqual({ code: 0, stdout: `${dest}\n`, stderr: "" });
+    expect(readlinkSync(join(dest, "bun"))).toBe(hostBun ?? "no bun on PATH");
+    expect(readlinkSync(join(dest, "tmux"))).toBe(real);
+  });
+
+  test("a linked program runs under another HOME, where its shim refused", () => {
+    const dir = directories();
+    const real = script(join(dir, "installs", "tmux"), 'echo "real tmux $HOME"');
+    const mise = standInMise(dir, { tmux: real });
+    shim(join(dir, "shims"), "tmux", mise);
+    const dest = join(dir, "host-bin");
+    expect(
+      sourced(`host_tools ${JSON.stringify(dest)} tmux`, `${join(dir, "shims")}:${systemPath}`, dir)
+        .code
+    ).toBe(0);
+    const other = join(dir, "other-home");
+    const run = Bun.spawnSync(["tmux"], {
+      env: { PATH: `${dest}:${join(dir, "shims")}:${systemPath}`, HOME: other },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(run.stdout.toString()).toBe(`real tmux ${other}\n`);
+    expect(existsSync(join(dir, "shim-ran"))).toBe(false);
+  });
+
+  test("stops at a name it cannot resolve, naming it, and prints no directory", () => {
+    const dir = directories();
+    const dest = join(dir, "host-bin");
+    const run = sourced(`host_tools ${JSON.stringify(dest)} no-such-tool`, systemPath, dir);
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("no-such-tool");
+    expect(existsSync(join(dest, "no-such-tool"))).toBe(false);
+  });
+});

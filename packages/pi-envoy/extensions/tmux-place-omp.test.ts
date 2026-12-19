@@ -13,6 +13,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
@@ -33,7 +34,7 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
-const tmuxBinary = Bun.which("tmux");
+const tmuxBinary = hostTool("tmux");
 const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);
 
 /** The binary, NATS server and tmux a case runs against; throws on GitHub Actions without them. */
