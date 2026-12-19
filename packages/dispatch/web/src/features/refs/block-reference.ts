@@ -15,8 +15,8 @@ export interface BlockTarget {
 /** The kinds of item whose blocks are its own: an ask, whose parts are its question, its options
  *  and its answer, a comment and an issue message. One set, so every surface that reads a block
  *  as its item - the card a reference opens (`BLOCK_HOLDER_LABELS`, `RefPreview.tsx`), the
- *  backlink panel's source (`blockItem`, `ReferencedBy.tsx`) and `itemOfBlock` below - shows a
- *  part of an ask as it shows a block of a comment, and a fourth kind reaches all of them. */
+ *  backlink panel's source (`blockItem`, `referenced-by-sources.ts`) and `itemOfBlock` below -
+ *  shows a part of an ask as it shows a block of a comment, and a fourth kind reaches all of them. */
 export const BLOCK_ITEM_KINDS = ["ask", "comment", "message"] as const;
 
 export type BlockItemKind = (typeof BLOCK_ITEM_KINDS)[number];

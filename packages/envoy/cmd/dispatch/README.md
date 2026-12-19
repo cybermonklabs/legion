@@ -6906,6 +6906,17 @@ each block the attribute points at is an edge of that kind from the typed block 
 A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
 
+`GET /api/v1/reference-rows?to=<issue>&surface=&kind=&node_kind=&limit=&offset=` (served at `/api/v2/reference-rows` too, by one row, `internal/dispatch/api/route_api_v2_reference-rows+get.go`) reads an issue's Referenced by list one page at a time, as one surface of the dashboard draws it.
+The list is the edges `GET /api/v1/references?to=<the issue>` answers that the surface draws, grouped by source (the citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in the place of its newest edge and its edges in that read's order, so a page holds the 20 rows the dashboard draws at a time, where the whole read answers every link of the issue.
+`to` names the issue (`400 INVALID_REFERENCE` for any other target);
+`surface` is `header` (today's issue page) or `details` (the new page's Details, which also leaves out each edge whose citing item is an ask, a comment or a message of the issue itself);
+`kind` and `node_kind`, each a comma list and each required (`400 INVALID_QUERY`), name the edge kinds and the citing node kinds the page draws, and an edge of any other kind is no row.
+The answer is `{items, total, limit, offset}`, `total` null and `limit` 1 to 200 (default 20), each item the edge as the whole read answers it, with each excerpt's `text_tree` for a caller that sends `Dispatch-Trees: 1`, carrying the footnotes of the same 16 documents the whole read gives footnotes to (`footnoteDocumentsMax`);
+beside it `node`, the issue as `GET /api/v2/references` answers it, `sources`, `{key, nodes}` for each source the page holds rows of, `nodes` the distinct citing nodes among all of the source's rows, and `more`, whether the list holds a row after the page.
+`GET /api/v1/reference-row-count?to=<issue>&surface=&kind=&node_kind=` (and `/api/v2/reference-row-count`) answers `{count}`, the rows the pages with the same parameters hold joined, in one statement that counts them from each link's ids with every check the whole read makes and no read of a node (`refs.ReferencedByCount`).
+Both leave out each edge whose source belongs to a project or a conversation the caller may not read, or is a person, a session or a role the caller may not read (`access.PersonClause`, `SessionClause` and `RoleClause`; `refs.ReferencedByQuery.Viewer`), and both answer `404 NOT_FOUND` for an issue that does not exist, that the caller may not see, or whose project the caller may not read; the page route answers that 404 before it reads any link.
+Each runs its statements over `graph_edges` in one read transaction with JIT off, as the whole read does (`inJITOffRead`); a page past the first checks the rows before its offset again.
+
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:
 `dispatch://KEY/spec#b-<id>`, `dispatch://KEY/artifact/<slug>#b-<id>` or `dispatch://PROJECT/artifact/<slug>#b-<id>`.

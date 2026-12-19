@@ -11,7 +11,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -24,6 +23,7 @@ import {
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -3859,6 +3859,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
+        "/api/v1/reference-rows",
+        "/api/v1/reference-row-count",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }

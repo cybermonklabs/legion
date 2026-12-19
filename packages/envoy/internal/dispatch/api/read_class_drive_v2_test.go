@@ -123,8 +123,15 @@ func init() {
 	// Rows served at both versions by one declaration take the same drive at each mount. The CI
 	// verification stamp's head is of driveRepo, the drive issue's repository by its project's
 	// default, and the drive's CI reader stamps every head (stampedCIStamps); the read resolves
-	// that repository through the walk of the issue's chain (refs.IssueRepoTerms).
+	// that repository through the walk of the issue's chain (refs.IssueRepoTerms). A page of an
+	// issue's Referenced by list reads the issue's candidate links first
+	// (refs.candidatesStatement), and its count is one statement that counts the rows of
+	// graph_edges (refs.ReferencedByCount).
+	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment"
 	for _, both := range []struct{ pattern, target, sql string }{
+		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`},
+		{"/reference-row-count", "/reference-row-count" + referencedBy,
+			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*source_seq,\s*at_block\)`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},

@@ -1,9 +1,11 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { heldPress } from "../../components/held-press";
 import { statusGlyph } from "../../components/status-glyph";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { focusEntry } from "../shell/roving";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -13,10 +15,6 @@ import type { MarginSections } from "./useMarginSections";
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
  *  press of the Show more under it draws (`useListPages`). */
 const LIST_PAGE = 20;
-
-/** The controls of an entry a press of Show more can move the focus to, and of the history a
- *  focus can be handed to (`IssueHistory.tsx`). */
-export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
 /** The look of Show more, under a list's entries and under the history's (`IssueHistory.tsx`). */
 export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
@@ -58,14 +56,25 @@ export interface ListPages<E extends Element> {
    *  unless the list says otherwise (`more`'s `entry`). */
   readonly list: RefObject<E | null>;
   /** The list's Show more, which the list draws under its entries: for a list of `count`
-   *  entries, nothing once every entry is drawn. `entry` is the list's entry at a place of it,
-   *  as the page draws it, which the press moves the focus to: by default the child of `list`
-   *  at that place. `className` places the control in the list that draws it. */
-  readonly more: (
-    count: number,
-    entry?: (index: number) => Element | null | undefined,
-    className?: string
-  ) => ReactNode;
+   *  entries, nothing once every entry is drawn (`ListMore` says what else it takes). */
+  readonly more: (count: number, options?: ListMore) => ReactNode;
+}
+
+/** How a list draws its Show more (`ListPages.more`). */
+export interface ListMore {
+  /** The list's entry at a place of it, as the page draws it, which the press moves the focus
+   *  to: by default the child of `list` at that place. */
+  readonly entry?: (index: number) => Element | null | undefined;
+  /** Places the control in the list that draws it. */
+  readonly className?: string;
+  /** The read of the list's next page, for a list whose entries come from pages it reads one at
+   *  a time, given while a page is left to read and the next entries are not all held: the
+   *  control is drawn while it is given, whatever `count` says, and a press awaits it before it
+   *  draws. */
+  readonly next?: () => Promise<unknown>;
+  /** False while the list's count is not known yet, `count` being then the entries it holds:
+   *  the control says "Show more" with no number. */
+  readonly counted?: boolean;
 }
 
 /**
@@ -82,24 +91,62 @@ export interface ListPages<E extends Element> {
  * page as the last press takes the control away. A control that a change made elsewhere takes
  * away, as the list falls to what it draws, hands nothing on: that loss is not the reader's, and
  * the focus stays on the page's body.
+ *
+ * A press whose next entries wait on the read of the list's next page (`more`'s `next`) holds the
+ * control at once (`heldPress`), so the focus stays on it and a press made while that read is out
+ * sends nothing. Once the read has ended the press draws as above: the entries the read brought,
+ * or, where it failed, which the list says under the entries it holds, none.
  */
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
+  const [reading, setReading] = useState(false);
+  // Whether a press waits on the read of the next page, as the press lands: the render's
+  // `reading` can be older than a second press made before React draws the first.
+  const pressed = useRef(false);
   const list = useRef<E>(null);
   return {
     drawn,
     list,
-    more: (count, entry = (index) => list.current?.children[index], className = "") =>
-      count <= drawn ? null : (
+    more: (
+      count,
+      {
+        className = "",
+        counted = true,
+        entry = (index: number) => list.current?.children[index],
+        next,
+      } = {}
+    ) => {
+      if (count <= drawn && next === undefined) return null;
+      const drawNext = () => {
+        flushSync(() => {
+          setReading(false);
+          setDrawn(drawn + LIST_PAGE);
+        });
+        focusEntry(entry(drawn));
+      };
+      return (
         <ShowMore
           className={className}
-          left={count - drawn}
+          held={reading}
+          left={counted && count > drawn ? count - drawn : undefined}
           onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
+            if (next === undefined) {
+              drawNext();
+              return;
+            }
+            if (pressed.current) return;
+            pressed.current = true;
+            setReading(true);
+            void next()
+              .catch(() => undefined)
+              .then(() => {
+                pressed.current = false;
+                drawNext();
+              });
           }}
         />
-      ),
+      );
+    },
   };
 }
 
@@ -120,38 +167,34 @@ export function groupsDrawn<G, T>(
   });
 }
 
-/** Moves the focus to `entry`, the first entry a press of Show more drew: to its first link or
- *  button, and where it holds none, a label or a step's run, to the entry itself, which then
- *  takes a focus moved to it and stays out of the tab order (`tabindex` -1), as a heading of
- *  Details the focus is handed to does. */
-function focusEntry(entry: Element | null | undefined): void {
-  if (!(entry instanceof HTMLElement)) return;
-  const control = entry.matches(ENTRY_CONTROLS)
-    ? entry
-    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
-  entry.focus();
-}
-
 /** Show more, on a line of its own under a list's entries: how many entries are left, "Show more
- *  (25 left)" (`ShowMoreWords`), in the look of the history's own control (`IssueHistory.tsx`). */
+ *  (25 left)" (`ShowMoreWords`), or "Show more" alone while the list's count is not known, in the
+ *  look of the history's own control (`IssueHistory.tsx`), held while the read its press waits on
+ *  is out (`heldPress`). */
 function ShowMore({
   className,
+  held,
   left,
   onMore,
 }: {
   className: string;
-  left: number;
+  held: boolean;
+  left: number | undefined;
   onMore: () => void;
 }): ReactNode {
   return (
     <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+      <button
+        className={`${SHOW_MORE_CONTROL} refused:opacity-50`}
+        {...heldPress(held, onMore)}
+        type="button"
+        {...pageChrome}
+      >
+        {left === undefined ? (
+          <span>{CONTROL_LABELS.show_more}</span>
+        ) : (
+          <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+        )}
       </button>
     </div>
   );

@@ -292,7 +292,7 @@ type graphFootnotes struct {
 // readGraphFootnotes is the footnotes of the texts of documents' blocks that a read of the
 // reference graph draws for a caller given trees (wantsDisplayTrees): node's own text and the
 // text its pin recorded, where node is a document's block, and the excerpt of each of edges
-// that is cut from one (graphDocumentBlock). An ask, a comment, a message and a block of one is
+// that is cut from one (refs.GraphDocumentBlock). An ask, a comment, a message and a block of one is
 // no document's, and its texts read no footnotes. They are read by calledFootnotes as the batched
 // reference read reads a block's stored text: the node's text and the excerpts in one call, so
 // each document is read and parsed once however many of its blocks the read draws, and only
@@ -351,7 +351,7 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		keys = append(keys, key)
 		texts[key] = text
 	}
-	block, ofDocument := graphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if ofDocument {
 		hold(graphNodeText, drawnText{block: block, text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
 	}
@@ -359,7 +359,7 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		if edge.Excerpt == nil {
 			continue
 		}
-		if cutFrom, ok := graphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
+		if cutFrom, ok := refs.GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
 			hold(index, drawnText{block: cutFrom, text: edge.Excerpt.Text})
 		}
 	}
@@ -408,7 +408,7 @@ type graphPrefixes struct {
 
 // readGraphPrefixes is the prefixes of the texts of node that a read of the reference graph draws
 // for a caller given trees (wantsDisplayTrees), where node is a document's block
-// (graphDocumentBlock). The block's stored text is the document's markdown from its first byte to
+// (refs.GraphDocumentBlock). The block's stored text is the document's markdown from its first byte to
 // its last, so each of its lines after the first carries what the block's containers write, and
 // the text alone cannot tell that prefix from what a list or a quote writes of its own: `- b`
 // then `  - c` is a list whose item b holds a list, or, in a list item two columns in, a list of
@@ -458,7 +458,7 @@ type graphPrefixes struct {
 // edge's excerpt is drawn as its cut stands, and a caller given no trees reads nothing for them.
 func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
-	block, ofDocument := graphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
@@ -488,22 +488,6 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true
 	return prefixes, nil
-}
-
-// graphDocumentBlock is where the document's block stands that a read of the reference graph
-// draws a text of for node: node itself where it is a document's block, whose parent is its
-// document (refs.loadBlockNodes, refs.RemovedBlockNode), and the block blockID of node where node
-// is a document and blockID names the block holding its mention that an excerpt was cut from
-// (documentMentionExcerpts). Every other node answers false, a block of an ask, a comment or a
-// message among them, whose parent is its item.
-func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBlock, bool) {
-	switch {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return refs.DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
-	case node.Kind == "artifact" && blockID != "":
-		return refs.DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
-	}
-	return refs.DocumentBlock{}, false
 }
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
@@ -1421,32 +1405,17 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the
-// excerpt stored when the mention was indexed (refs.RecordExcerpts), read through q: the block
-// holding the mention, its id a #b-<id> jump target, and its markdown. The route reads no
+// excerpt stored when the mention was indexed (refs.SetDocumentMentionExcerpts), read through q:
+// the block holding the mention, its id a #b-<id> jump target, and its markdown. The route reads no
 // document: a mention whose excerpt the reconciliation has not stored yet, is owed a fresh one, or
 // lies in no block keeps the document's name. The reconciliation serves the next stored block
-// only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
-// stale excerpt whose version is still set is served until the reconciliation marks it owed
-// (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so it
-// replaces the edge's source with none in the same call (refs.Edge.ReplaceExcerpt): the stored cut
-// carries no proof of the text it was cut from, which an earlier build's reconciliation could cut
-// from live text no version held (this build cuts one only from the text of the version it stamps).
+// only after it records a non-null excerpt_version. The excerpts are read for who, so one whose
+// document or block who may not see is none. Each excerpt it replaces is cut from a text the read
+// does not hold, so it replaces the edge's source with none in the same call
+// (refs.Edge.ReplaceExcerpt): the stored cut carries no proof of the text it was cut from, which an
+// earlier build's reconciliation could cut from live text no version held.
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
-	if err != nil {
-		return err
-	}
-	for index := range edges {
-		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
-			continue
-		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-		}
-	}
-	return nil
+	return refs.SetDocumentMentionExcerpts(ctx, q, who, query, edges)
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {

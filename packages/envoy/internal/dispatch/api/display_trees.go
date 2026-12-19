@@ -587,13 +587,13 @@ func registerGraphText(reader *displayTreeReader, node model.GraphNode, blockID 
 
 // graphTextPiece is whether a text of node that a read of the graph draws, cut at the block
 // blockID, is cut from inside a whole text, a piece (blockTreeSource.piece): a text of a
-// document's block (graphDocumentBlock), cut from its document's markdown, and of a block of a
+// document's block (refs.GraphDocumentBlock), cut from its document's markdown, and of a block of a
 // comment's or a message's body (itemBodyBlock), whose parent is that item. Every other text such
 // a read draws is a whole text read from its start, whose leading U+FEFF is the byte order mark a
 // read drops: a part of an ask, a finding of a lens, a run's words, the head of an item's text
 // and a name.
 func graphTextPiece(node model.GraphNode, blockID string) bool {
-	_, ofDocument := graphDocumentBlock(node, blockID)
+	_, ofDocument := refs.GraphDocumentBlock(node, blockID)
 	return ofDocument || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 

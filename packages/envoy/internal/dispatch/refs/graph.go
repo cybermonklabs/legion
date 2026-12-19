@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,6 +57,25 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
+	// onlyEdges, counted and viewer restrict the read for the paged Referenced by list
+	// (referenced_by.go), the one caller that sets them; unset, the statement and its arguments
+	// are the read's own, byte for byte (edgeRowsStatement).
+	//
+	// onlyEdges keeps the edges it names, each by its kind and its other end's kind and id as the
+	// read answers them (inEdgeKey).
+	onlyEdges []inEdgeKey
+	// counted makes the statement count the rows its condition keeps (countedRows) in place of
+	// answering them.
+	counted *countedRows
+	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
+	// that reads every project (All) restricts nothing.
+	viewer *model.Viewer
+}
+
+// inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
+// kind and the kind and id of its other end, the source of an inbound edge.
+type inEdgeKey struct {
+	kind, fromKind, fromID string
 }
 
 // AskBacklinkExclusions is what "referenced by" never means for an ask: its own clarification
@@ -538,10 +559,10 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 }
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
-// ask's parts among them (see Query) — and every inbound read lists an item's mention from the
-// block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// narrow (edgeRowsStatement). A document's, comment's, message's or ask's read adds the edges at
+// its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
+// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
+// item instead, an ask citing the document from a part included (asksCitingTheDocument).
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -596,6 +617,39 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		// read for a node it has already resolved (resolveNodes drops such an end), so this
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
+	}
+	statement, args, err := edgeRowsStatement(who, query)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read graph edges: %w", err)
+	}
+	defer rows.Close()
+	edges := []edgeRow{}
+	for rows.Next() {
+		var row edgeRow
+		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+			return nil, fmt.Errorf("scan graph edge: %w", err)
+		}
+		edges = append(edges, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate graph edges: %w", err)
+	}
+	return edges, nil
+}
+
+// edgeRowsStatement is readEdgeRows' statement for query, whose kind is one nodeKinds holds, and
+// its arguments, as readEdgeRows' comment describes them: the rows the read lists, in the read's
+// order. The three restrictions of the paged Referenced by list (Query.onlyEdges, Query.counted,
+// Query.viewer) each add a condition over the rows' own columns, kind, other_kind and other_id,
+// which Postgres pushes into every arm of graph_edges as it pushes to_kind and to_id; unset, the
+// statement and its arguments are the whole read's, byte for byte.
+func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
+	if query.viewer != nil && query.Direction != "in" {
+		return "", nil, errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
 	}
 	kind := `'` + query.Kind + `'`
 	args := []any{query.ID}
@@ -677,10 +731,14 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
-		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
+		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
+	}
+	columns := `kind, other_kind, other_id, created_at, source_seq, at_block`
+	if query.counted != nil {
+		columns = `count(*)`
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(`select ` + columns + ` from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -712,24 +770,49 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		args = append(args, *query.Through)
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
-	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
+	bind := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
 	}
-	defer rows.Close()
-	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
+	if query.counted != nil {
+		sql.WriteString(" and (" + query.counted.condition(bind, seen) + ")")
+	}
+	if query.viewer != nil && !query.viewer.All {
+		// other_kind and other_id are the source's kind and its id as the from side spells it
+		// (edgeFrom): the access rule reads the same row the source's own loader reads.
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", bind(access.VisibilityArgument(*query.viewer))))
+	}
+	if len(query.onlyEdges) > 0 {
+		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
+		// an array. Each column's test of its array is a condition on one column of e, which
+		// Postgres pushes into every arm of graph_edges as it pushes to_kind and to_id, so each arm
+		// reads only the rows of the sources named, by an index of its own where it has one, and an
+		// arm whose literal kind no named edge has reads nothing. The test of the three together,
+		// above the arms, keeps the named edges alone: each row's three columns are one text,
+		// written with a space after the kind and after the source's kind, neither of which holds
+		// one, and Postgres tests a text against an array of nine or more known values by a hash
+		// of the array. A semi-join over the three arrays instead was planned as a nested loop over
+		// every pair of a row and an edge named, the arms read as 8 rows: measured on a seed of
+		// 8,160 links into an issue, 16 of the 22 ms of a batch of 300.
+		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
+			make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges))
+		for index, edge := range query.onlyEdges {
+			kinds[index], fromKinds[index], fromIDs[index] = edge.kind, edge.fromKind, edge.fromID
+			named[index] = edge.kind + " " + edge.fromKind + " " + edge.fromID
 		}
-		edges = append(edges, row)
+		sql.WriteString(" and kind = any(" + bind(kinds) + ") and other_kind = any(" + bind(fromKinds) + ") and other_id = any(" + bind(fromIDs) + ")" +
+			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
+		// It is planned with its values, under QueryExecModeDescribeExec, as loadBlockNodes'
+		// arrays are (blockNodesAddressed): the plan a connection keeps for the statement reads an
+		// array as one of unknown length. On the same seed the first page's two checks took 123 ms
+		// under the plans the pool's connections kept, and 49 ms planned with their values, where
+		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
+		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
+	if query.counted == nil {
+		sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	}
-	return edges, nil
+	return sql.String(), args, nil
 }
 
 func foldsAnswers(query Query) bool {

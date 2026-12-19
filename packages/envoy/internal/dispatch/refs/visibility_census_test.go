@@ -86,12 +86,14 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
-	// (WithResultNodes), so the result loader sends the statement the census holds to the
-	// registry; a read that has not opted in sends none for a result.
+	// The document BlockLinks reads and the issue the Referenced by reads list are written before
+	// any read runs: the reads share the seeded database, and none of them writes to it. Every
+	// read runs opted in to result nodes (WithResultNodes), so the result loader sends the
+	// statement the census holds to the registry; a read that has not opted in sends none for a
+	// result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	listed := seedReferencedByLinks(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, listed)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -344,14 +346,15 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 		// The column every loader selects to answer a node's stored visibility, beside its
 		// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
 		// registry opens it with a marker of its own; every other `visibility` a statement
-		// reads is a test. A marker is subtracted only where it opens that column, named
+		// reads is a test, and every one but a projects row's own (projectVisibilityTests) is a
+		// test of a node's. A marker is subtracted only where it opens that column, named
 		// stored_visibility, so a marker set beside a test excuses nothing.
 		columns := len(storedVisibilityColumn.FindAllStringIndex(statement, -1))
 		if markers := strings.Count(statement, StoredNodeMarker); markers != columns {
 			t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
 				index+1, read.call, markers, columns, statement)
 		}
-		statementTests := strings.Count(statement, ".visibility") - columns
+		statementTests := strings.Count(statement, ".visibility") - columns - projectVisibilityTests(statement)
 		marks, tests = marks+statementMarks, tests+statementTests
 		// A statement may bind no predicate where another statement of its read filters
 		// its rows, but a test of `visibility` that no marker opens is a rule the
@@ -400,6 +403,32 @@ func markedKinds(statement string) []string {
 // stored_state (StoredRowOf).
 var storedVisibilityColumn = regexp.MustCompile(regexp.QuoteMeta(StoredNodeMarker) + `\w+\.visibility as stored_visibility\b`)
 
+// projectsAlias names each alias a statement gives the projects table, as access's clauses read a
+// source's project or a role's (`join projects seen`, `from projects hidden`).
+var projectsAlias = regexp.MustCompile(`\b(?:public\.)?projects\s+(?:as\s+)?([a-z_][a-z_0-9]*)\b`)
+
+// projectVisibilityTests counts the tests of a project's own visibility in statement: a column of
+// the projects table that says whether the project is private, which access's rule of who reads a
+// project tests (accessrule.PersonSeesProjectSQL, access.RoleProjectClause), and which is not the
+// graph's visibility of a node that the registry's predicates hold.
+func projectVisibilityTests(statement string) int {
+	tests := 0
+	seen := map[string]bool{}
+	for _, match := range projectsAlias.FindAllStringSubmatch(statement, -1) {
+		alias := match[1]
+		switch alias {
+		case "where", "on", "join", "left", "inner", "using", "limit", "offset", "order", "group", "and", "or", "union":
+			continue
+		}
+		if seen[alias] {
+			continue
+		}
+		seen[alias] = true
+		tests += len(regexp.MustCompile(`\b`+regexp.QuoteMeta(alias)+`\.visibility\b`).FindAllStringIndex(statement, -1))
+	}
+	return tests
+}
+
 // graphRead is one call of a read of the graph: the exported function that made it, the call
 // as a failure names it, and every statement the call issued, in order.
 type graphRead struct {
@@ -442,9 +471,10 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // queryer that records their statements (graphReadFamily.record), so the test reads what
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
-// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
-// No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
+// listed the issue seedReferencedByLinks wrote. No read writes, so the families share the
+// database.
+func graphReads(ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -670,6 +700,54 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 	})
+	// The paged Referenced by list reads an issue's candidate links with no predicate and checks
+	// each through Edges' own statement restricted to it, which binds them, and reads the stored
+	// excerpts of the documents its rows name: with no link into the issue it checks none, so the
+	// issue the census lists is one its own comment and a document's own mention cite, the
+	// document's stored excerpt calling a footnote, which the footnote read checks. The new page's
+	// list leaves the issue's own comment out.
+	family("ReferencedBy list", func(recorder *recordingQueryer, record recordCall) {
+		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
+		var document string
+		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
+			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: model.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			record("ReferencedByRows", "ReferencedByRows of "+listed+" on the "+string(surface), func() error {
+				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
+				if err == nil && len(page.Edges) != rows {
+					err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
+				}
+				for _, edge := range page.Edges {
+					if edge.Node.Kind == "artifact" {
+						document = edge.Node.ID
+					}
+				}
+				return err
+			})
+			record("ReferencedByCount", "ReferencedByCount of "+listed+" on the "+string(surface), func() error {
+				_, err := ReferencedByCount(ctx, recorder, who, query)
+				return err
+			})
+		}
+		record("ReferencedByFootnoteDocuments", "ReferencedByFootnoteDocuments of "+listed, func() error {
+			documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, 16)
+			if err == nil && len(documents) != 1 {
+				err = fmt.Errorf("the read names %d footnote documents, want the seed's one", len(documents))
+			}
+			return err
+		})
+		record("StoredExcerptsOf", "StoredExcerptsOf the document citing "+listed, func() error {
+			stored, err := StoredExcerptsOf(ctx, recorder, who, "issue", listed, []string{document})
+			if err == nil && len(stored) != 1 {
+				err = fmt.Errorf("the read answers %d stored excerpts, want the document's one", len(stored))
+			}
+			return err
+		})
+		record("SetDocumentMentionExcerpts", "SetDocumentMentionExcerpts of the document citing "+listed, func() error {
+			return SetDocumentMentionExcerpts(ctx, recorder, who, Query{Direction: "in", Kind: "issue", ID: listed}, []Edge{
+				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
+			})
+		})
+	})
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
@@ -742,6 +820,31 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
+}
+
+// seedReferencedByLinks writes an issue that its own comment and a document's own mention cite,
+// the mention's stored excerpt naming a block and calling a footnote, and answers the issue's key.
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the referenced by seed: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	createReferenceProject(t, tx, "LIST")
+	createReferenceIssue(t, tx, "LIST-1", "LIST")
+	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
+	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
+	`, document); err != nil {
+		t.Fatalf("cite LIST-1 from the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the referenced by seed: %v", err)
+	}
+	return "LIST-1"
 }
 
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs

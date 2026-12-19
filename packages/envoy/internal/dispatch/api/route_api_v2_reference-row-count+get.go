@@ -1,0 +1,28 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodGet, Pattern: "/reference-row-count", Auth: authAny,
+		Read: readNoHistory,
+		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
+			"pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what " +
+			"they mean there and are refused as they are there (400 INVALID_REFERENCE for a target that is no issue, 400 " +
+			"INVALID_QUERY for a surface, a kind or a node_kind missing). It counts the list in one statement, from each link's " +
+			"ids, with every check GET /api/v1/references?to=<the issue> makes, less each edge whose source belongs to a project " +
+			"or a conversation the caller may not read, or that is a person, a session or a role the caller may not read, and " +
+			"no read of a node, so it costs about what that read's statement " +
+			"costs, without that read's node reads, shaping and encoding. 404 NOT_FOUND for an issue that does not exist, the " +
+			"caller may not see, or of a project the caller may not read.",
+		Handler:  s.getReferenceRowCountV2,
+		Resource: "reference-row-count", Kind: kindReport,
+		Query:    referencedByCountV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: referencedByCountV2{}},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, referenceInvalidRefusal, {Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}},
+	}
+})

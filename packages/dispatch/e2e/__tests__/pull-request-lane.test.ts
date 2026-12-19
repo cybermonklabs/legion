@@ -215,11 +215,12 @@ const specFiles = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })].map
   (path) => `e2e/${path}`
 );
 /** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
- *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
+ *  step targets' (e2e/browser-step-specs.bzl), the two-process files and the main-bundle files. */
 const groupedSpecs = specFiles
   .filter(
     (path) =>
       !path.endsWith(".multiprocess.e2e.ts") &&
+      !path.endsWith(".main-bundle.e2e.ts") &&
       !clockSpecs.includes(path) &&
       !otherStepSpecs.includes(path)
   )

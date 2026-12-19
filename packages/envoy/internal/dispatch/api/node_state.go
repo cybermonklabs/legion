@@ -660,7 +660,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 // proposedFootnotes is, by the target of each proposed node that resolved, the source of the tree
 // of its excerpt (blockTreeSource), for a caller given trees (wantsDisplayTrees): the footnotes
 // the excerpt calls that its document defines outside the block, where the excerpt is cut from a
-// document's block (graphDocumentBlock), read as the reference graph's read reads an edge's
+// document's block (refs.GraphDocumentBlock), read as the reference graph's read reads an edge's
 // excerpt of the same block (readGraphFootnotes). The excerpt is a cut of the block's stored text,
 // which holds no definition the document writes outside the block, so read alone it reads a call
 // of such a label as text, where the document reads a reference. An excerpt of an ask, a comment
@@ -684,7 +684,7 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
 			continue
 		}
-		cutFrom, ofDocument := graphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		cutFrom, ofDocument := refs.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
 		if !ofDocument {
 			continue
 		}
