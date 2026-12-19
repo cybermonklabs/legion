@@ -554,20 +554,22 @@ test("an upload whose progress events stop lands while Dispatch reports more of 
   });
 });
 
-// A line that goes silent: Dispatch's count stops growing, so the attempt is given up within the
-// 15 s bound of the last increase it saw, and no sooner than 7.5 s after it, since an increase is
-// dated at the ask before it and the asks go out each quarter of the bound.
-test("an upload whose count stops growing is given up within 15 s of the last increase", async () => {
+// A line that goes silent: Dispatch reads 1,000 bytes a second for 20 s and then nothing, so its
+// count grows between the asks, which go out each quarter of the bound, and then stands still. An
+// increase is dated at the ask before it, so the attempt is given up 15 s after the ask before the
+// one that first reports the last byte, which is within 15 s of that byte.
+test("an upload whose count stops growing is given up 15 s after the ask before its last increase", async () => {
   await onFakeClock(async () => {
-    let read = 0;
-    let grewAt = 0;
+    const started = performance.now();
+    const lastReadAt = started + 20_000;
+    const readBy = (at: number) => Math.floor((Math.min(at, lastReadAt) - started) / 1_000) * 1_000;
+    const asks: { readonly at: number; readonly received: number }[] = [];
     const stub = stubFetch((request) => {
       if (request.path !== RECEIVED_PATH) return Response.json({});
-      if (read < 5_000) {
-        read += 1_000;
-        grewAt = performance.now();
-      }
-      return Response.json({ length: 1_000_000, received: read });
+      const at = performance.now();
+      const received = readBy(at);
+      asks.push({ at, received });
+      return Response.json({ length: 1_000_000, received });
     });
     const { uploaded } = bufferedUpload(stub.fetch);
     let endedAt: number | undefined;
@@ -578,15 +580,21 @@ test("an upload whose count stops growing is given up within 15 s of the last in
     await step(60_000);
 
     expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
-    expect((endedAt as number) - grewAt).toBeLessThanOrEqual(15_000);
-    expect((endedAt as number) - grewAt).toBeGreaterThanOrEqual(7_500);
+    const last = asks.findIndex((ask) => ask.received === readBy(lastReadAt));
+    expect(last).toBeGreaterThan(0);
+    const before = asks[last - 1] as (typeof asks)[number];
+    const reported = asks[last] as (typeof asks)[number];
+    expect(reported.at).toBeGreaterThan(lastReadAt);
+    expect((endedAt as number) - before.at).toBeGreaterThanOrEqual(15_000);
+    expect((endedAt as number) - before.at).toBeLessThan(15_500);
+    expect((endedAt as number) - lastReadAt).toBeLessThanOrEqual(15_000);
   });
 });
 
 // A Dispatch without the route (its 404 for no route), a replica that is not reading the body, an
 // ask that fails at the connection and one Dispatch never answers each tell the page nothing: the
-// attempt keeps its 15 s on the progress events alone, as before the route, and a no-route answer
-// is not sent again.
+// attempt keeps its 15 s on the progress events alone, with no count from Dispatch, and a no-route
+// answer is not sent again.
 for (const [how, answer] of [
   [
     "answered 404 for no route",
@@ -607,7 +615,7 @@ for (const [how, answer] of [
     },
   ],
 ] as const) {
-  test(`an upload whose ask is ${how} is given up at 15 s as before the route`, async () => {
+  test(`an upload whose ask is ${how} is given up at 15 s with no count from Dispatch`, async () => {
     await onFakeClock(async () => {
       const stub = stubFetch((request) =>
         request.path === RECEIVED_PATH ? answer() : Response.json({})
