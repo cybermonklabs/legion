@@ -70,7 +70,7 @@ func (c *Client) publishCI(ctx context.Context, item contracts.Envelope, msgID s
 // matches nats.ErrMsgNotFound where the stream holds no message at seq, ErrPublishDenied where the
 // connection's user may not make the read, and the connection's loss and ctx's end answer as there.
 func (c *Client) StoredCI(ctx context.Context, seq uint64) (StoredMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, ciPublishBound)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, ciPublishBound)
 	defer cancel()
 	return c.storedMessageOf(ctx, topology.CIEventsStream, struct {
 		Seq uint64 `json:"seq"`

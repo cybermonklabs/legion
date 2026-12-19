@@ -322,10 +322,10 @@ func (c *Client) storedMessageOf(ctx context.Context, stream string, request any
 		Data:     message.Data,
 	}
 	// A header that does not decode leaves the headers and the message id empty, as a message
-	// published under none has them. The id of a takeover's copy names the key of the frame it was
-	// taken from, and the only reader is cmd/listener's walk, which names the message by that key in
-	// an exception about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or
-	// dead letter by it.
+	// published under none has them. On the notification stream, the id of a takeover's copy names
+	// the key of the frame it was taken from, and the only reader is cmd/listener's walk, which names
+	// the message by that key in an exception about the copy (takenFrameOriginal); no reader judges a
+	// copy's owner, wake or dead letter by it.
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.Header = header
@@ -343,7 +343,11 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, stream string, 
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	subject := storedMessageAPI
+	if stream != Stream {
+		subject = jsAPI("STREAM.MSG.GET", stream)
+	}
+	reply, err := c.requestConfirmed(ctx, subject, body)
 	if err != nil {
 		return nil, err
 	}

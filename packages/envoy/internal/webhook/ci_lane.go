@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
@@ -74,8 +75,9 @@ const (
 
 // ciLaneChecks is how many copies a delivery's duplicate acknowledgements may name before the
 // route gives up on it: the first publish's, and each republish's while the stream answers it as a
-// duplicate again. Each check is one read of the stream, and each republish one publish, within
-// the time GitHub waits for the delivery's answer.
+// duplicate again. Each check is one read of the stream and each republish one publish, each under
+// the bus's own bound of 2 s, so in the worst case the route answers after GitHub's 10 s wait;
+// GitHub then counts the delivery failed, and Dispatch's redelivery sweep has it sent again.
 const ciLaneChecks = 3
 
 // errCILaneUnsettled fails a delivery whose publish under its GUID, and each republish after it,
@@ -209,10 +211,10 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 // ciLaneForeignCopy says why stored, the copy the CI events stream answered a publish of item under
 // msgID as a duplicate of, is not the route's own, or answers "" where it is. The route's own copy,
 // an earlier attempt of the delivery whose answer was lost, carries no direct-get header and msgID
-// as its Nats-Msg-Id, is stored on item's topic, and holds an envelope of item's source event whose
-// payload is item's byte for byte. That envelope's event id, trace id and time are the earlier
-// attempt's own, so they are not compared. A copy a user planted with the same payload under the
-// same id carries the same fact, which readers apply once.
+// as its Nats-Msg-Id, is stored on item's topic, and holds item's envelope in every field but the
+// event id, the trace id and the time, which are the earlier attempt's own. A copy a user planted
+// that holds the same envelope under the same id carries the same fact under the same dedupe key,
+// which readers apply once.
 func ciLaneForeignCopy(stored bus.StoredMessage, item contracts.Envelope, msgID string) string {
 	for _, name := range ciLaneDirectGetHeaders {
 		if stored.Header.Get(name) != "" {
@@ -234,6 +236,10 @@ func ciLaneForeignCopy(stored bus.StoredMessage, item contracts.Envelope, msgID 
 	}
 	if held.Payload != item.Payload {
 		return "its envelope's payload is not the delivery's"
+	}
+	held.EventID, held.TraceID, held.IssuedAt = item.EventID, item.TraceID, item.IssuedAt
+	if !reflect.DeepEqual(held, item) {
+		return "its envelope differs from the delivery's in a field other than its event id, trace id and time"
 	}
 	return ""
 }

@@ -90,9 +90,10 @@ func (h *plantingHub) edgeSent(t *testing.T, what string) {
 // plant has the edge's user put msgID in the CI events stream's duplicate window as a pull
 // delivery does: it publishes body under msgID on its agent subject, which the notification stream
 // stores, and pulls that message through a durable of its own with the pull's reply on subject, a
-// subject of the CI lane. The server delivers the message there with the headers the edge wrote,
-// and the CI events stream stores that copy, its Nats-Msg-Id among them. plant returns the copy's
-// stream sequence.
+// subject of the CI lane. The CI events stream captures the delivery and stores it with the headers
+// the edge wrote, its Nats-Msg-Id among them, under the pulled message's own subject
+// (plantSubject), which nats-server v2.15.4 delivers it under. plant returns the copy's stream
+// sequence.
 func (h *plantingHub) plant(t *testing.T, msgID, subject string, body []byte) uint64 {
 	t.Helper()
 	msg := natsgo.NewMsg(plantSubject)
@@ -261,12 +262,14 @@ func readCILane(held []*natsgo.RawStreamMsg) ciLaneRead {
 // A user that may not publish on the CI lane plants a delivery's GUID in the CI events stream's
 // duplicate window before the webhook listener publishes the delivery, through a pull of a message
 // of its own with the pull's reply on the lane (the red team's F2 route): the copy the server stores
-// keeps the Nats-Msg-Id the user wrote, under the pulled message's own subject. The listener's
-// publish under the GUID is then answered as a duplicate of that copy. The listener reads the copy,
-// finds it is not its own, and publishes its envelope again under <GUID>.republish.<the copy's
-// sequence>, which the stream stores; it answers GitHub 200, counts the delivery republished and
-// logs a WARN line naming the delivery and the copy's sequence. A reader applies the genuine
-// envelope once and drops the planted copy, which is not stored under notifications.ci.>.
+// keeps the Nats-Msg-Id the user wrote, under the pulled message's own subject. The copy holds the
+// listener's own envelope of the delivery (another event id), so only its subject tells it apart.
+// The listener's publish under the GUID is then answered as a duplicate of that copy. The listener
+// reads the copy, finds it is not its own, and publishes its envelope again under
+// <GUID>.republish.<the copy's sequence>, which the stream stores; it answers GitHub 200, counts the
+// delivery republished and logs a WARN line naming the delivery, the copy's sequence and why the copy
+// is not its own. A reader applies the genuine envelope once and drops the planted copy, which is
+// not stored under notifications.ci.>.
 //
 // The second row is the copy only the comparison of the payload tells from the listener's own: an
 // envelope of the delivery with another payload, under the GUID, on the delivery's own lane
@@ -277,13 +280,22 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, machineID string
-		plant           func(t *testing.T, hub *plantingHub, delivery, topic string) uint64
-		dropped         string
+		plant           func(t *testing.T, hub *plantingHub, delivery, topic string, body []byte) uint64
+		why, dropped    string
 	}{
-		{"a pull delivery of the edge's own message", "ci-lane-planted-pull", func(t *testing.T, hub *plantingHub, delivery, topic string) uint64 {
-			return hub.plant(t, delivery, topic, []byte("plant"))
-		}, "not_on_the_lane"},
-		{"an envelope of the delivery with another payload on its lane subject", "ci-lane-planted-envelope", func(t *testing.T, hub *plantingHub, delivery, topic string) uint64 {
+		{"a pull delivery of the listener's own envelope", "ci-lane-planted-pull", func(t *testing.T, hub *plantingHub, delivery, topic string, body []byte) uint64 {
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			own, err := json.Marshal(contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
+				Event: contracts.GithubWorkflowJob, Delivery: delivery, Body: payload, EventID: "planted", TraceID: "planted"}, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hub.plant(t, delivery, topic, own)
+		}, "it is stored on " + plantSubject, "not_on_the_lane"},
+		{"an envelope of the delivery with another payload on its lane subject", "ci-lane-planted-envelope", func(t *testing.T, hub *plantingHub, delivery, topic string, _ []byte) uint64 {
 			forged, err := json.Marshal(contracts.Envelope{
 				EventID: "forged", Source: "github", SourceEventID: delivery, Topic: topic, DedupeKey: "github." + delivery,
 				IssuedAt: 1, PayloadSummary: "forged", Payload: `{"action":"completed"}`, TraceID: "forged",
@@ -292,13 +304,13 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			return hub.storeAsDispatch(t, delivery, topic, forged)
-		}, ""},
+		}, "its envelope's payload is not the delivery's", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startPlantingHub(t, row.machineID)
 			delivery, topic, body := jobDelivery(t)
-			planted := row.plant(t, hub, delivery, topic)
+			planted := row.plant(t, hub, delivery, topic, body)
 			hub.listenerGets(t)
 			if status, answer := postSignedDelivery(t, hub.listener, contracts.GithubWorkflowJob, delivery, body); status != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", status, answer)
@@ -321,8 +333,9 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 					warned = append(warned, line)
 				}
 			}
-			if len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf("delivery=%q", delivery)) || !strings.Contains(warned[0], fmt.Sprintf("planted_sequence=%d", planted)) {
-				t.Errorf("the WARN lines %q do not name the delivery %s and the planted copy's sequence %d once", warned, delivery, planted)
+			if len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf("delivery=%q", delivery)) || !strings.Contains(warned[0], fmt.Sprintf("planted_sequence=%d", planted)) ||
+				!strings.Contains(warned[0], row.why) {
+				t.Errorf("the WARN lines %q do not name the delivery %s, the planted copy's sequence %d and %q once", warned, delivery, planted, row.why)
 			}
 			if row.dropped == "" {
 				return
