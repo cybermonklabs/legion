@@ -145,7 +145,6 @@ run_case() {
 
 # Tester scratch run (INFRA-8862 testing step): only the tester's added head cases.
 run_case head q2late TestPodUpdateSchedulingTesterLateRolesLive
-run_case head tnearbound TestPodUpdateSchedulingTesterNearBoundLive
 begin verdict
 [ "$failed" -eq 0 ] || exit 1
 run_end

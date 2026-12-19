@@ -115,6 +115,8 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 	qCheckpoint := qo.Add(5 * time.Minute)
 	pBEnded, qBEnded, pAnswered, pDecisionChecked, qDecisionChecked := false, false, false, false, false
 	pReleased, orphanReleased, standingFailed, dOrderChecked := false, false, false, false
+	// The round's end clears the claim's round marks, so D's answer is read while the round stands.
+	var dAnsweredAt *time.Time
 	end := heldAt.Add(schedulingOrphanHold + 4*time.Minute)
 	for time.Now().Before(end) {
 		now := time.Now().UTC()
@@ -182,6 +184,11 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 			r.require("setup-D-ready-after-C-ask", ok, fmt.Sprintf("D must become ready after C's committed ask row; cRows=%d dReady=%s", len(cRows), dReady.Format(time.RFC3339Nano)))
 			dOrderChecked = true
 		}
+		if dAnsweredAt == nil && qd.eligible {
+			if x := r.stored(r.token(q, d)); x.UpdateRound == qr && x.UpdateSignalledAt != nil {
+				dAnsweredAt = x.UpdateSignalledAt
+			}
+		}
 		if pc.ended && !pAnswered && r.settled(p, pr, "") {
 			pAnswered = true
 			x := r.stored(r.token(p, c))
@@ -210,8 +217,7 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 		}
 		if !qDecisionChecked && !now.Before(qb.Add(schedulingLimit)) {
 			r.require("Q-sole-unanswered", qRow["soleUnansweredSnapshotAt"] != nil, "claims never established settled C as the sole unanswered hold with D answered")
-			x := r.stored(r.token(q, d))
-			r.require("Q-D-answered-before-bound", x.UpdateRound == qr && x.UpdateSignalledAt != nil && x.UpdateSignalledAt.Before(qb), "the second late role's answer must be recorded before Q's bound")
+			r.require("Q-D-answered-before-bound", dAnsweredAt != nil && dAnsweredAt.Before(qb), "the second late role's answer must be recorded before Q's bound")
 			r.decide(qRow, qb, qb.Add(schedulingLimit))
 			r.require("Q-both-barriers", !pReleased && !orphanReleased && schedulingEntered(pCall), "Q deadline must be observed while both actual runtime barriers stand")
 			for _, line := range r.logLines(schedulingDecisionLog, qr) {
