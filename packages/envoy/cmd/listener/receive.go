@@ -688,7 +688,7 @@ func (r *durableReceiver) run(ctx context.Context) {
 		r.lease.CompareAndSwap(nil, r.joined.Load())
 		if r.adopted.Holding {
 			served = r.adopted.Term
-			if r.serveTerm(ctx, r.adopted, true) {
+			if r.serveTerm(ctx, r.adopted, r.adopt) {
 				return
 			}
 		}
@@ -697,7 +697,7 @@ func (r *durableReceiver) run(ctx context.Context) {
 	for {
 		if status := l.Status(); status.Holding && status.Term != served {
 			served = status.Term
-			if r.serveTerm(ctx, status, false) {
+			if r.serveTerm(ctx, status, r.serve) {
 				return
 			}
 			continue
@@ -711,11 +711,12 @@ func (r *durableReceiver) run(ctx context.Context) {
 	}
 }
 
-// serveTerm serves one term of the lease, under a context that ends when the term does (the lease
-// is lost, or taken again as a new term) or ctx does: the term of a subscription it starts
-// (serve), or, with adopt, of the subscription this pod already receives on, which a lease that
-// joined took over (adopt). It reports whether the durable was refused.
-func (r *durableReceiver) serveTerm(ctx context.Context, status leaseStatus, adopt bool) bool {
+// serveTerm serves one term of the lease by serve, under a context that ends when the term does
+// (the lease is lost, or taken again as a new term) or ctx does: serve starts the term's own
+// subscription (durableReceiver.serve), or takes over the subscription this pod already receives
+// on, which a lease that joined took over (durableReceiver.adopt). It reports whether the durable
+// was refused.
+func (r *durableReceiver) serveTerm(ctx context.Context, status leaseStatus, serve func(ctx, termCtx context.Context, status leaseStatus) bool) bool {
 	l := r.lease.Load()
 	termCtx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
@@ -737,10 +738,7 @@ func (r *durableReceiver) serveTerm(ctx context.Context, status leaseStatus, ado
 		cancel()
 		<-watched
 	}()
-	if adopt {
-		return r.adopt(ctx, termCtx, status)
-	}
-	return r.serve(ctx, termCtx, status)
+	return serve(ctx, termCtx, status)
 }
 
 // serve receives the durable for one term, which termCtx bounds and status describes: it reads the
