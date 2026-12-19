@@ -167,16 +167,19 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 
 // checkRulesetSettings holds ruleset 12331919's other rules to the cutover's: no merge_queue rule,
 // since the merge bot merges into main and GitHub's queue does not; a
-// strict_required_status_checks_policy of false; its required_linear_history rule; and squash as
-// the one merge method its pull_request rule allows. A setting GitHub always sends but the record
-// lacks is unread, not a pass.
+// strict_required_status_checks_policy of false; its required_linear_history rule; squash as the
+// one merge method its pull_request rule allows; and an approving review in that rule while
+// Legion verification is not required, since the review goes only when Legion verification becomes
+// required. A setting GitHub always sends but the record lacks is unread, not a pass.
 func checkRulesetSettings(out *result, rules ruleset) {
-	linear, pullRequest := false, false
+	linear, pullRequest, legionVerification := false, false, false
+	var reviews *int
 	for _, rule := range rules.Rules {
 		switch rule.Type {
 		case "merge_queue":
 			out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into main", rules.ID)
 		case "required_status_checks":
+			legionVerification = legionVerification || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == "Legion verification" })
 			switch strict := rule.Parameters.StrictPolicy; {
 			case strict == nil:
 				out.unread("ruleset %d records no strict_required_status_checks_policy", rules.ID)
@@ -187,6 +190,7 @@ func checkRulesetSettings(out *result, rules ruleset) {
 			linear = true
 		case "pull_request":
 			pullRequest = true
+			reviews = rule.Parameters.RequiredApprovingReviewCount
 			if len(rule.Parameters.AllowedMergeMethods) == 0 {
 				out.unread("ruleset %d's pull_request rule records no allowed_merge_methods", rules.ID)
 			}
@@ -200,8 +204,13 @@ func checkRulesetSettings(out *result, rules ruleset) {
 	if !linear {
 		out.fail("ruleset %d has no required_linear_history rule", rules.ID)
 	}
-	if !pullRequest {
+	switch {
+	case !pullRequest:
 		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", rules.ID)
+	case reviews == nil:
+		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
+	case *reviews < 1 && !legionVerification:
+		out.fail("ruleset %d's pull_request rule requires %d approving reviews while Legion verification is not required", rules.ID, *reviews)
 	}
 }
 
