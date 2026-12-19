@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
@@ -167,11 +168,25 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 		}
 		refetched = refetch
 		if err := store.fetchCommits(ctx, origin, targets, have, refetch); err != nil {
-			return err
+			// A negotiated fetch can fail if a snapshot's ancestor is missing. Do not retry
+			// credential failures, commands without an exit status, or timeouts.
+			var rejected *reviewNegotiatedFetchError
+			if !errors.As(err, &rejected) || ctx.Err() != nil {
+				return err
+			}
+			if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
+				return err
+			}
+			refetched = true
 		}
 	}
 	err := store.verifyReviewSnapshots(ctx, base, head)
 	if !refetched && (errors.Is(err, errIncompleteReviewWalk) || errors.Is(err, errIncompleteReviewSnapshot)) && ctx.Err() == nil {
+		if n == 0 {
+			if _, err := store.markFetchBase(ctx, "tip", reviewNegotiationTip(filepath.Dir(store.objects))); err != nil {
+				return err
+			}
+		}
 		if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
 			return err
 		}
@@ -183,7 +198,9 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 // verifyReviewSnapshots checks the recorded snapshots, their ancestry, and the merge-base snapshot
 // needed for a review diff.
 func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+	started := time.Now()
 	mergeBase, err := store.mergeBase(ctx, base, head)
+	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
 	if err != nil {
 		return err
 	}
@@ -213,6 +230,13 @@ func (store *reviewObjectStore) markFetchBase(ctx context.Context, name, id stri
 	}
 	return id, nil
 }
+
+// reviewNegotiatedFetchError is a negotiated Git fetch that exited unsuccessfully, rather than
+// a credential failure or a command that timed out or could not return an exit status.
+type reviewNegotiatedFetchError struct{ err error }
+
+func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
+func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 
 // fetchCommits fetches ids from origin into the shared object store, through the reader's own Git
 // command line and environment (reviewGit, env) and the read credential's variables, reaching
@@ -247,10 +271,14 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	args = append(args, "--", origin.URL)
 	args = append(args, ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
-	result, err := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
+	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
 	result.Stderr = cred.scrub(result.Stderr)
-	if _, err := checkedResult(args, result, err); err != nil {
-		return fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
+	if _, err := checkedResult(args, result, runErr); err != nil {
+		fetchErr := fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
+		if have != "" && !refetch && runErr == nil && !result.TimedOut && result.ExitCode != 0 {
+			return &reviewNegotiatedFetchError{fetchErr}
+		}
+		return fetchErr
 	}
 	return nil
 }
