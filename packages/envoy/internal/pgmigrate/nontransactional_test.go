@@ -1037,6 +1037,14 @@ func TestAnIndexBuildsStatementNamesWhatItsBuildHolds(t *testing.T) {
 // ExecIndexBuildOutlivingCancel drops the INVALID leftover of its own index, builds the index, and
 // skips it on a second run, as ExecNonTransactional does for the migration that holds the same
 // statement.
+//
+// A build that outlived its context gives the session's settings back within
+// diagnosisCleanupTimeout (1 s) on the Locking's clock, and a loaded database can take longer than
+// that over the restore's statements: the restore then fails, and with it the build. That bound
+// is TestExecNonTransactionalOutlivingCancelBoundsItsRestore's verdict, on a fake clock it moves.
+// Here the Locking's clock is a fake the row never moves, so the bound never ends the restore and
+// the row reads only the drop, the build and the skip, whatever the database's speed. The lock
+// watch then never reads, which no verdict here needs.
 func TestExecIndexBuildDropsItsLeftoverAndBuilds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1046,9 +1054,10 @@ func TestExecIndexBuildDropsItsLeftoverAndBuilds(t *testing.T) {
 	}
 	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
 	build := IndexBuild{Name: "things_kind build", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)"}
+	locking := Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}
 	sent := 0
 	for range 2 {
-		if err := (Locking{}).ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() { sent++ }); err != nil {
+		if err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() { sent++ }); err != nil {
 			t.Fatalf("ExecIndexBuildOutlivingCancel = %v, want nil", err)
 		}
 	}
