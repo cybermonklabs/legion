@@ -726,11 +726,13 @@ func decoded[T any](raw json.RawMessage) T {
 	return value
 }
 
-// terminalAPIError and subtypeMaxTurns are the two members providerFailed reads, as the pinned
-// Claude Code (2.1.310) writes them. Measured, not guessed: every result the provider failed
-// carries `terminal_reason` "api_error" — a 529's, a 429's, and a content filter's refusal,
-// which is the one of the three that names no `api_error_status` (testdata/api-error-529.jsonl:5,
-// testdata/api-error-429.jsonl:5, testdata/refusal-turn.jsonl:5).
+// terminalAPIError and subtypeMaxTurns are the two members providerFailed reads, as Claude Code
+// writes them: measured on 2.1.310, whose recordings these are, and the same in 2.1.311, the
+// version both pins name, whose binary holds the same `terminal_reason` values. Measured, not
+// guessed: every result the provider failed carries `terminal_reason` "api_error" — a 529's, a
+// 429's, and a content filter's refusal, which is the one of the three that names no
+// `api_error_status` (testdata/api-error-529.jsonl:5, testdata/api-error-429.jsonl:5,
+// testdata/refusal-turn.jsonl:5).
 const (
 	terminalAPIError = "api_error"
 	// subtypeMaxTurns is Claude Code's own end of a turn it ran out of turns in, which is no

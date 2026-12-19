@@ -326,9 +326,9 @@ func elements(size pmdoc.DocumentSize) string {
 // document, a state ygo could not decode as one update, or nil. ygo decodes at most maxUpdateItems
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
-// grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh history
-// instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// grew the document: storing it would leave every read unable to load it. An upload's or an edit's
+// state past the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh
+// history instead, unless a room of the document may be open in a case holdRoomForRebuild names
 // (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64

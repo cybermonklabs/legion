@@ -32,9 +32,10 @@
 # The refusal line tells that case apart, and names libpq and the package to install. The status
 # does not: the helper answers every refusal with one status, so a status of its own here would
 # need this file to read the helper's wording, or to ask for libpq a second time. broker starts
-# that nats-server with JetStream on a port the kernel picks, on a loopback address the run claims
-# (packages/envoy/scripts/lib/nats-host.sh; 127.0.0.1 off Linux). driver builds the daemon package's
-# `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
+# that nats-server with JetStream and HTTP monitoring on ports the kernel picks, on a loopback
+# address the run claims (packages/envoy/scripts/lib/nats-host.sh; 127.0.0.1 off Linux). driver
+# builds the daemon package's `-tags e2e` test binary (build_daemon_driver), unless the caller
+# hands it DRIVER, a binary it
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed: the driver exits 0 and prints its own
 # `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
@@ -170,6 +171,7 @@ work=''
 driver=''
 nats_pid=''
 port_nats=''
+port_nats_monitor=''
 check=setup
 started=''
 check_started=''
@@ -240,7 +242,8 @@ require_nats_server() {
   note "nats-server $("$nats_bin" --version)"
 }
 
-# start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
+# start_nats_broker keeps its pid and client and monitoring ports in the run's state for cleanup
+# and the driver. testnats needs both endpoints of the same server to lend it to the proof's rig.
 start_nats_broker() {
   mkdir -p "$work/nats-store"
   # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
@@ -252,7 +255,7 @@ start_nats_broker() {
   # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
   # (claim_nats_host), so no client of another stack on this machine reaches the server.
   claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
-  "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
+  "$nats_bin" -js -a "$nats_host" -p -1 -m -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
   nats_pid=$!
   for _ in $(seq 1 120); do
     grep -q 'Server is ready' "$evidence/nats.log" && break
@@ -262,7 +265,9 @@ start_nats_broker() {
   grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
   port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
   [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
-  note "JetStream on nats://$nats_host:$port_nats, store $work/nats-store, log $evidence/nats.log"
+  port_nats_monitor=$(awk -F: '/Starting http monitor on/ {print $NF; exit}' "$evidence/nats.log")
+  [ -n "$port_nats_monitor" ] || fail "the nats-server logged no monitoring port; see $evidence/nats.log"
+  note "JetStream on nats://$nats_host:$port_nats, monitor http://$nats_host:$port_nats_monitor, store $work/nats-store, log $evidence/nats.log"
 }
 
 cleanup() {
@@ -334,8 +339,13 @@ live_daemon_proof() {
   begin proof
   # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
-  # rather than into them.
+  # rather than into them. testnats gives the pool variables precedence over the single-server
+  # pair, so an inherited pool must not send the rig to a server this run does not own.
   LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \
+    LEGION_TEST_NATS_URLS='' \
+    LEGION_TEST_NATS_MONITOR_URLS='' \
+    LEGION_TEST_NATS_URL="nats://$nats_host:$port_nats" \
+    LEGION_TEST_NATS_MONITOR_URL="http://$nats_host:$port_nats_monitor" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
