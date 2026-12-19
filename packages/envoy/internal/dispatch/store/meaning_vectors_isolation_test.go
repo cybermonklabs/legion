@@ -51,14 +51,14 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 	t.Parallel()
 	const newGuard = `if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
   end if;`
 	const oldGuard = `if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
         and e.embedding is not null and e.model is not null
     ) then
-      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+      raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
     end if;
   end if;`
 	for _, operation := range []struct{ name, sql string }{

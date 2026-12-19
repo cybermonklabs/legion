@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -1885,19 +1886,8 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	ctx := context.Background()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
-	gitRevParse := func(dir string, args ...string) string {
-		var stderr strings.Builder
-		cmd := exec.Command("git", append([]string{"rev-parse"}, args...)...)
-		cmd.Dir = dir
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git rev-parse %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-		}
-		return strings.TrimSpace(string(out))
-	}
-	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
-	head = gitRevParse(root, "--verify", head+"^{commit}")
+	root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+	head = testbaseline.Git(t, root, "rev-parse", "--verify", head+"^{commit}")
 	const dir = "packages/envoy/internal/dispatch/store"
 	migrationsAt := func(which, revision string, historical bool) fs.FS {
 		files, err := gitfs.Read(root, revision, dir+"/migrations")
