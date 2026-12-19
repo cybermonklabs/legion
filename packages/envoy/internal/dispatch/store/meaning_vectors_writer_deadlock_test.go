@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,16 +92,28 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				t.Logf("exclusive writer control: rewrite=%v; embed=%v", rewriteErr, embedErr)
 				return
 			}
-			select {
-			case err := <-committed:
-				if err != nil {
-					t.Fatalf("embed update behind another writer: %v", err)
+			testwait.Until(t, "the embed update to finish beside another writer", func() (string, bool) {
+				select {
+				case err := <-committed:
+					if err != nil {
+						t.Fatalf("embed update behind another writer: %v", err)
+					}
+					return "finished", true
+				default:
 				}
-			case <-time.After(15 * time.Second):
-				_ = rewrite.Rollback(context.Background())
-				<-committed
-				t.Fatal("embed update waited on another writer's owner key")
-			}
+				// An embedding's update takes one advisory lock, its document's owner key, so a wait on
+				// an advisory lock is the wait on the rewrite's owner key that shared writer keys rule out.
+				var waiting bool
+				if err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_locks where pid=$1 and locktype='advisory' and not granted)`, embedPID).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					_ = rewrite.Rollback(context.Background())
+					<-committed
+					t.Fatal("embed update waited on another writer's owner key")
+				}
+				return "running, waiting on no advisory lock", false
+			})
 			rewritten := make(chan error, 1)
 			go func() {
 				_, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b2','two edited',array[]::text[])`, doc)

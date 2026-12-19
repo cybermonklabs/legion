@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // afterMergeStatesVersion is the migration that stores merge metadata, commit ancestry answers and
@@ -196,7 +196,7 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 // connection with no lock_timeout, as psql's is by default, fails on its own 5 s lock_timeout
 // (SQLSTATE 55P03) and leaves every object and the version row. Without that timeout it held
 // check_results, deploys, commit_holds and pull_request_heads for as long as the holder held
-// delivery_runs, and every read of them waited behind it; the test gives that wait 30 s.
+// delivery_runs, and every read of them waited behind it.
 func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -228,6 +228,7 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 	}
 	done := make(chan error, 1)
 	go func() {
+		defer close(done)
 		for _, statement := range pgmigrate.Statements(string(down)) {
 			if _, err := operator.Exec(ctx, statement); err != nil {
 				done <- err
@@ -236,12 +237,14 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 		}
 		done <- nil
 	}()
-	select {
-	case err = <-done:
-	case <-time.After(30 * time.Second):
+	// The down migration uses the operator's connection until it ends, and a wait that gave up
+	// leaves it queued on delivery_runs: release the holder and let it end before that connection
+	// closes.
+	defer func() {
 		_ = held.Rollback(ctx)
-		t.Fatalf("the down migration still waited for delivery_runs' lock after 30 s (once released it answered %v), want it to give up on its 5 s lock_timeout", <-done)
-	}
+		<-done
+	}()
+	err = testwait.Receive(t, "the down migration to give up on its 5 s lock_timeout while another transaction holds delivery_runs", done)
 	if !isSQLState(err, "55P03") {
 		t.Fatalf("run the down migration while delivery_runs is held = %v, want a lock timeout (SQLSTATE 55P03)", err)
 	}
