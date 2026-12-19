@@ -128,16 +128,20 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// The restart returns for the main connection's loss before entering this wait, holding
 	// neither its turn nor the session's lock.
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	// The session-consumer connection is back once it answers. The reconnect ForceReconnect
-	// started may still be under way here: the relay's restart reaches this wait once the main
-	// connection's loss answers, which needs nothing of the session-consumer connection, and on a
-	// loaded machine a read sent before that reconnect completed was lost with the connection
-	// ("the request was lost with its NATS connection: … nats: connection closed"). So a read the
+	// The session-consumer connection is back once it answers. The relay's restart reaches this
+	// wait once the main connection's loss answers, which needs nothing of the session-consumer
+	// connection, so a read here can meet the reconnect ForceReconnect started in either of two
+	// states, and both answer the client's loss: a read made while nats.go still reconnects is
+	// refused unsent, and a read sent once the connection is back can still be ended as lost when
+	// the bus reads the reconnect's status after the read began (its status reader runs on a
+	// goroutine of its own, conn_lives.go). On a loaded machine the second ended the row with "the
+	// request was lost with its NATS connection: … nats: connection closed". So a read the
 	// reconnect cut off is sent again once the connection is connected (bus.Reconnected), as the
 	// listener's own consumer calls send theirs, within the test's bound.
 	ctx := testwait.Context(t)
 	_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
 	for bus.Reconnected(ctx, err) {
+		t.Logf("the premise read was lost with the session-consumer connection's reconnect; sending it again: %v", err)
 		_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
 	}
 	if err != nil {
