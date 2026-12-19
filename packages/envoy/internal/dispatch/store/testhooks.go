@@ -30,7 +30,7 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 // statement that builds it again as its migration built it, concurrently, for a test that runs on a
 // database whose index RetireIndexes already dropped (storetest's template) to have one to retire.
 // It is not the rollback's statement: a rollback first drops whatever graph of that name stands, a
-// stale or a not-valid one, and builds it again without `if not exists` (cmd/dispatch/README.md,
+// stale or a not-valid one, and builds it again without `if not exists` (store/README.md,
 // "Retired indexes").
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))

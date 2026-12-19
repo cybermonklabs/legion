@@ -478,12 +478,12 @@ if [ "$control" != rollback-without-rebuild ]; then
     sql -c 'create index concurrently if not exists embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
     note "negative control: the rollback ran create index ... if not exists alone, over the not-valid index"
   else
-    # The rollback the README writes: drop whatever graph stands, then build it again.
+    # The rollback the store README writes ("Retired indexes"): drop whatever graph stands, then build it again.
     sql -c 'drop index concurrently if exists public.embeddings_cosine'
     sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
     note "the rollback dropped the graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
   fi
-  # The runbook's step 3: the earlier build starts only once the graph reads valid, ready and live,
+  # The rollback's last step: the earlier build starts only once the graph reads valid, ready and live,
   # with its migration's definition. Each flag is cast to text, which spells it true or false
   # (format's %s of a boolean gives t or f).
   graph_state=$(scalar -c "select coalesce((select format('valid %s, ready %s, live %s, %s', i.indisvalid::text, i.indisready::text, i.indislive::text, pg_get_indexdef(i.indexrelid))

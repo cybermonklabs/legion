@@ -76,8 +76,8 @@ A run takes about fifteen minutes, five of them the retirement's lock bound, so 
 7. **Rollback.**
    The proof stops the head, as a rollback's first step replaces it, and plants a not-valid index named `embeddings_cosine`, as a drop or a build cut short leaves one:
    a unique build on a constant, which fails since `embeddings` holds more than one row.
-   Then it runs the rollback the README writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
-   As the README's step 3 asks, it checks that `pg_index` reads the graph valid, ready and live, with its migration's definition, before the earlier build starts.
+   Then it runs the rollback [the store README's "Retired indexes"](../../../packages/envoy/internal/dispatch/store/README.md#retired-indexes) writes: it drops whatever graph of that name stands and builds it again concurrently with its migration's definition.
+   As that section's rollback asks, it checks that `pg_index` reads the graph valid, ready and live, with its migration's definition, before the earlier build starts.
    It sets `enable_seqscan` and `enable_sort` off on the database, so the tiny corpus is read the way production's size has it read, by an index where one serves.
    It starts the base again, whose search of documents and comments at the cut finds the meaning-only rows, and `pg_stat_user_indexes.idx_scan` of `embeddings_cosine` rises within 30 seconds: the earlier reader reads the graph.
 

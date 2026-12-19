@@ -18,8 +18,8 @@ import (
 // release before may still read it, and two builds serve one database while a release rolls, so
 // the index is dropped only by the release after the one that stopped reading it, and only once
 // every process of the earlier builds has stopped: what the deployment proves before that release
-// deploys (cmd/dispatch/README.md, "Retired indexes"). A rollback onto a build that reads it builds
-// it again first, with the statement each entry's build part writes.
+// deploys (store/README.md, "Retired indexes"). A rollback onto a build that reads it first drops
+// whatever index of that name stands and builds it again, as that section writes.
 //
 // embeddings_cosine, which migration 0072 builds, is the HNSW graph of the vectors of every kind in
 // embeddings. No statement of this build reads it: the issue, ask and message meaning arms walk

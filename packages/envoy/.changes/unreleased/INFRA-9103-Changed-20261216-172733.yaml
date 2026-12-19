@@ -11,7 +11,7 @@ body: |-
   indexes (`store.RetiredIndexes`, `store.IndexRetired`) is the one a recurring index rebuild skips.
   Deploy this release only once no process of a build before that past-time search change serves; a
   rollback onto such a build first drops whatever graph stands and builds it again concurrently
-  (`cmd/dispatch/README.md`, "Retired indexes").
+  (`internal/dispatch/store/README.md`, "Retired indexes").
 time: 2026-12-16T17:27:33Z
 custom:
     Issue: INFRA-9103
