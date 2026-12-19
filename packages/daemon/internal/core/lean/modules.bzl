@@ -494,6 +494,7 @@ MODULES = {
         "Cores.Workflow.Faults.DoneByPass",
         "Cores.Workflow.Faults.DoneEarly",
         "Cores.Workflow.Faults.DoneInputsWait",
+        "Cores.Workflow.Faults.DoneOnStalePass",
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.DropsTasks",
         "Cores.Workflow.Faults.EmptyFailedStays",
@@ -780,6 +781,9 @@ MODULES = {
     "Cores.Workflow.Faults.DoneInputsWait": [
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Faults.DoneOnStalePass": [
+        "Cores.Workflow.DoneOnlyStep",
     ],
     "Cores.Workflow.Faults.DraftJudged": [
         "Cores.Workflow.RoundRules",
@@ -1468,6 +1472,7 @@ ENTRIES = {
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
+            "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",

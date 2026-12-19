@@ -76,6 +76,7 @@
       "Cores.Workflow.MergeDoneStep",
       "Cores.Workflow.Faults.DropsTasks",
       "Cores.Workflow.Faults.DoneEarly",
+      "Cores.Workflow.Faults.DoneOnStalePass",
       "Cores.Workflow.Faults.MergeTakenOffMain",
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
@@ -5899,6 +5900,31 @@
       "test": "TestLean_Faults_DoneEarly_fires"
     },
     {
+      "name": "Workflow.Faults.DoneOnStalePass.copy_keeps_passed",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_copy_keeps_passed"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.fires",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_fires"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.meets_no_head",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_meets_no_head"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.attester_head_accepts",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_attester_head_accepts"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.control",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_control"
+    },
+    {
       "name": "Workflow.Faults.MergeTakenOffMain.one_fires",
       "module": "Cores.Workflow.Faults.MergeTakenOffMain",
       "test": "TestLean_Faults_MergeTakenOffMain_one_fires"
@@ -7903,6 +7929,16 @@
       "test": "TestLean_Faults_DoneEarly_refuted",
       "valid": "Workflow.Faults.DoneEarly.control",
       "valid_test": "TestLean_Faults_DoneEarly_control"
+    },
+    {
+      "id": "done-on-stale-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "refutes": "Workflow.done_only_through_attestation",
+      "witness": "Workflow.Faults.DoneOnStalePass.refuted",
+      "test": "TestLean_Faults_DoneOnStalePass_refuted",
+      "valid": "Workflow.Faults.DoneOnStalePass.control_here",
+      "valid_test": "TestLean_Faults_DoneOnStalePass_control_here"
     },
     {
       "id": "merge-taken-off-main-one",
