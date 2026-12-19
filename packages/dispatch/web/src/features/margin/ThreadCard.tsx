@@ -58,7 +58,7 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import { type CommentActionFailure, useHeldDocumentRead } from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -457,6 +457,9 @@ export function ThreadCard({
     rootSuggestion.accepted === null &&
     !thread.resolved &&
     root.anchor?.orphaned !== true;
+  // The read a held Reject of this card's suggestion is held to, made as the card draws it, also
+  // where no editor beside the card has read the document (the issue page's Details drawer).
+  useHeldDocumentRead(actionableSuggestion ? root.anchor?.artifact_id : undefined);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"

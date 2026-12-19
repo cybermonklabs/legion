@@ -102,8 +102,8 @@ func rejectHeld(t *testing.T, handler http.Handler, id string, body any) *httpte
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+id+"/rejections", body, "alice")
 }
 
-// heldBody is the held reject's body holding it to precondition.
-func heldBody(precondition model.EditPrecondition) map[string]any {
+// heldRejectionBody is the held reject's body holding it to precondition.
+func heldRejectionBody(precondition model.EditPrecondition) map[string]any {
 	return map[string]any{"precondition": precondition}
 }
 
@@ -128,7 +128,7 @@ func TestAHeldRejectIsRefusedOnAChangeInsideTheBlockItsSuggestionStandsIn(t *tes
 		f.edit(t, "fox", "dog")
 		before := latestVersion(t, f.database, f.artifactID).Number
 
-		response := rejectHeld(t, f.handler, f.comment.ID, heldBody(f.heldToRead()))
+		response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(f.heldToRead()))
 
 		if response.Code != http.StatusConflict {
 			t.Fatalf("the held reject after a change in its paragraph: status=%d body=%s, want 409 PRECONDITION_FAILED", response.Code, response.Body.String())
@@ -156,7 +156,7 @@ func TestAHeldRejectIsRefusedOnAChangeInsideTheBlockItsSuggestionStandsIn(t *tes
 		f.edit(t, "second", "other")
 		before := latestVersion(t, f.database, f.artifactID).Number
 
-		response := rejectHeld(t, f.handler, f.comment.ID, heldBody(f.heldToRead()))
+		response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(f.heldToRead()))
 
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"accepted":false`) {
 			t.Fatalf("the held reject after a change in the other paragraph: status=%d body=%s, want 200 with the suggestion rejected", response.Code, response.Body.String())
@@ -186,7 +186,7 @@ func TestAHeldRejectAndAnAcceptAnswerTheTokensTheirWriteChanged(t *testing.T) {
 		{
 			name: "POST /api/v2/comments/{id}/rejections",
 			decide: func(t *testing.T, f suggestionToReject) *httptest.ResponseRecorder {
-				return rejectHeld(t, f.handler, f.comment.ID, heldBody(f.heldToRead()))
+				return rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(f.heldToRead()))
 			},
 		},
 		{
@@ -358,7 +358,7 @@ func TestAHeldRejectThatJoinsBlocksIsHeldToEveryBlockItSpans(t *testing.T) {
 	}
 	before := latestVersion(t, f.database, f.artifactID).Number
 
-	response := rejectHeld(t, f.handler, f.comment.ID, heldBody(model.EditPrecondition{Blocks: f.spanned}))
+	response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(model.EditPrecondition{Blocks: f.spanned}))
 
 	if response.Code != http.StatusConflict {
 		t.Fatalf("the held reject after a change in a paragraph it spans: status=%d body=%s, want 409 PRECONDITION_FAILED", response.Code, response.Body.String())
@@ -382,7 +382,7 @@ func TestAHeldRejectWhoseGuardLeavesOutABlockItSpansIsRefused(t *testing.T) {
 	f := newJoinSuggestion(t, joinedRuns)
 	before := latestVersion(t, f.database, f.artifactID).Number
 
-	response := rejectHeld(t, f.handler, f.comment.ID, heldBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
+	response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
 
 	if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" || !strings.Contains(text, f.spanned[1].ID) {
 		t.Fatalf("the held reject naming one of the two paragraphs it spans: status=%d body=%s, want 400 INVALID_PRECONDITION naming %s", response.Code, response.Body.String(), f.spanned[1].ID)
@@ -401,12 +401,46 @@ func TestAHeldRejectIsHeldToEverySpanOfItsSuggestion(t *testing.T) {
 	f := newJoinSuggestion(t, splitRuns)
 	before := latestVersion(t, f.database, f.artifactID).Number
 
-	response := rejectHeld(t, f.handler, f.comment.ID, heldBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
+	response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
 
 	if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" || !strings.Contains(text, f.spanned[1].ID) {
 		t.Fatalf("the held reject naming the paragraph of its first span alone: status=%d body=%s, want 400 INVALID_PRECONDITION naming %s", response.Code, response.Body.String(), f.spanned[1].ID)
 	}
 	f.refusedAndUnwritten(t, splitRuns+"\n", before)
+}
+
+// gappedRuns is a spec whose insert suggestion's two runs, "QQ" and "ZZ", sit in two paragraphs
+// with a block that holds no text between them, a thematic break: no text without the mark lies
+// between the runs, so they are one span of the mark (pmdoc.MarkSpans), across all three blocks.
+const gappedRuns = "Intro paragraph.\n\nHelloQQ\n\n***\n\nZZ world."
+
+// A held reject of a suggestion whose one span runs across a block holding none of its text, as
+// an empty paragraph between its runs does, is held to that block too: the reject rewrites every
+// block its span runs across. A guard naming only the two paragraphs that hold the suggestion's
+// text is refused 400 INVALID_PRECONDITION and writes nothing.
+//
+// Control: requireRejectCoverage skipping the blocks that hold no text takes the guard as
+// covering the reject, which then takes both runs out, and the row fails at its 400 expectation.
+func TestAHeldRejectIsHeldToABlockItsSpanRunsAcrossThatHoldsNoText(t *testing.T) {
+	t.Parallel()
+	f := newJoinSuggestion(t, gappedRuns)
+	before := latestVersion(t, f.database, f.artifactID).Number
+
+	response := rejectHeld(t, f.handler, f.comment.ID, heldRejectionBody(model.EditPrecondition{Blocks: f.spanned}))
+
+	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" {
+		t.Fatalf("the held reject naming only the paragraphs holding its text: status=%d body=%s, want 400 INVALID_PRECONDITION", response.Code, response.Body.String())
+	}
+	text, err := f.documentService.Text(context.Background(), f.artifactID)
+	if err != nil || !strings.Contains(text, "HelloQQ") || !strings.Contains(text, "ZZ world.") {
+		t.Fatalf("the spec after the refused reject = %q, %v; want the suggestion's runs kept", text, err)
+	}
+	if read := readThreadComment(t, f.handler, f.comment.ID); read.Resolved || read.Suggestion == nil || read.Suggestion.Accepted != nil {
+		t.Fatalf("the suggestion after the refused reject = resolved %t, suggestion %#v; want it pending", read.Resolved, read.Suggestion)
+	}
+	if after := latestVersion(t, f.database, f.artifactID).Number; after != before {
+		t.Fatalf("the latest version after the refused reject = %d, want %d: a refused reject writes nothing", after, before)
+	}
 }
 
 // A held reject with a missing or malformed precondition is refused 400 INVALID_PRECONDITION
@@ -423,11 +457,11 @@ func TestAHeldRejectWithAMalformedPreconditionIsRefusedBeforeItWrites(t *testing
 		body map[string]any
 	}{
 		{"no precondition", map[string]any{}},
-		{"both document and blocks", heldBody(model.EditPrecondition{
+		{"both document and blocks", heldRejectionBody(model.EditPrecondition{
 			Document: "sha256:" + strings.Repeat("0", 64),
 			Blocks:   []model.EditBlockPrecondition{{ID: "b-1", Token: "sha256:" + strings.Repeat("0", 64)}},
 		})},
-		{"a block with no token", heldBody(model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: "b-1"}}})},
+		{"a block with no token", heldRejectionBody(model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: "b-1"}}})},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

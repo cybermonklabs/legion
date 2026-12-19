@@ -725,14 +725,14 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		if comment.Anchor != nil {
 			var markErr error
-			var written model.WriteTokens
+			var written *model.WriteTokens
 			if action == "accept" {
 				written, markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
 				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
 			}
-			if markErr == nil && written.Document.After != "" {
-				tokens = &written
+			if markErr == nil {
+				tokens = written
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {

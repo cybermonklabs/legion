@@ -363,7 +363,7 @@ export function ConversationTab({
   const pressCommentAction = (id: string, kind: CommentAction) =>
     commentActions.mutateItem(
       kind === "reject"
-        ? { anchor: commentRows.find((row) => row.id === id)?.anchor ?? null, id, kind }
+        ? { anchor: commentRows.find((row) => row.id === id)?.anchor, id, kind }
         : { id, kind }
     );
   const [ownSendCount, setOwnSendCount] = useState(0);

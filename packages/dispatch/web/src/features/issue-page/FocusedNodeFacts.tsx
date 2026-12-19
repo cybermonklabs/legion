@@ -10,7 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, liveTextQueryOptions, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -40,7 +40,7 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { useCommentActionQueue, useHeldDocumentRead } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
@@ -407,11 +407,7 @@ function ItemControls({
   // anchored suggestion"), and takes its Reject.
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
-  // A pending suggestion tied to text is rejected held to the document as these controls read it
-  // when they drew the suggestion (`heldPrecondition`), never as a press would read it: so the
-  // read is made here, as they draw it.
-  const heldDocument = undecided && !orphaned ? comment?.anchor?.artifact_id : undefined;
-  useQuery({ ...liveTextQueryOptions(heldDocument ?? ""), enabled: heldDocument !== undefined });
+  useHeldDocumentRead(undecided && !orphaned ? comment?.anchor?.artifact_id : undefined);
   // The reader's own words by the page's one rule, as the outline's row tells them. A comment its
   // author deleted takes no edit (409 POST_DELETED).
   const own = isReader(comment?.author, viewer);
@@ -544,7 +540,7 @@ function ItemControls({
               aria-busy={pending || undefined}
               className={control}
               onClick={() =>
-                actions.mutateItem({ anchor: comment?.anchor ?? null, id: item.id, kind: "reject" })
+                actions.mutateItem({ anchor: comment?.anchor, id: item.id, kind: "reject" })
               }
               type="button"
               {...pageChrome}

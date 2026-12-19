@@ -700,16 +700,20 @@ export function useMarginItems(
       }
     },
   });
-  /** A press of `kind` on comment `id`. A reject names its suggestion's anchor and the
-   *  document-level blocks the editor names from its mark (`MarkPlacement.blocks`), which the
-   *  queue holds it to; a mark the editor has not drawn names none. */
+  /** A press of `kind` on comment `id`. A reject names its suggestion's anchor - undefined where
+   *  the comments read holds no row of it yet - and the document-level blocks the editor names
+   *  from its mark (`MarkPlacement.blocks`), which the queue holds it to; a mark the editor has
+   *  not drawn names none. */
   const mutateItem = ({ id, kind }: { id: string; kind: CommentAction }) => {
     if (kind !== "reject") {
       pressAction({ id, kind });
       return;
     }
-    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor ?? null;
-    const blocks = anchor === null ? undefined : markPlacements.get(anchor.mark_id)?.blocks;
+    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor;
+    const blocks =
+      anchor === null || anchor === undefined
+        ? undefined
+        : markPlacements.get(anchor.mark_id)?.blocks;
     pressAction({ anchor, blocks, id, kind });
   };
 

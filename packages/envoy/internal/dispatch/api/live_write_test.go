@@ -743,7 +743,7 @@ func (d *postApplyFailureDocs) ApplyOps(ctx context.Context, artifactID string, 
 	return applied, errors.New("forced post-apply failure")
 }
 
-func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) (model.WriteTokens, error) {
+func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) (*model.WriteTokens, error) {
 	d.waitBeforeApply()
 	tokens, err := d.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor)
 	if err != nil {

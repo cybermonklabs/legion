@@ -933,7 +933,8 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
 
 /** The issue's margin with a Reject on each of three pending suggestions of the spec: S and Q,
  *  whose anchors name the block `block-1`, and F, whose anchor names no block (a suggestion
- *  across blocks). `placements` is where the editor drew their marks (`markPlacements`). */
+ *  across blocks); and on M, a comment the comments read holds no row of. `placements` is where
+ *  the editor drew their marks (`markPlacements`). */
 function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPlacement> }) {
   const { actionFailure, mutateItem } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
@@ -955,7 +956,7 @@ function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPla
           : { message: actionFailure.message, retryable: actionFailure.retryable }
       )
     ),
-    ...["S", "Q", "F"].map((id) =>
+    ...["S", "Q", "F", "M"].map((id) =>
       createElement(
         "button",
         { key: id, onClick: () => mutateItem({ id, kind: "reject" }), type: "button" },
@@ -1355,6 +1356,58 @@ test("a press right after the reader's own reject lands holds the tokens that re
   } finally {
     unmount();
     rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// A press made right after the reader's own reject lands, where the view holds the suggestion to
+// the whole document, holds the document token that reject left: the queue rebases the view's
+// cached text read on S's answer as it does the blocks read, so F is not refused for the reader's
+// own action. Control: the queue leaving the cached text read unrebased sends the token S was held
+// to, and the row fails at its toEqual.
+test("a press right after the reader's own reject lands holds the document token that reject left", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockResolvedValueOnce(answerOfS("sha256:shown") as never)
+    .mockResolvedValueOnce({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: shownDocument });
+    // S has settled once its success has read the comments again, which the margin asks then.
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejectCommentHeld.mock.calls[1]?.[1]).toEqual({ document: "sha256:document-after" });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// A reject pressed while the comments read holds no row of its comment sends nothing: the view
+// cannot tell whether the suggestion is tied to text, so it neither holds it nor sends it unheld.
+// It says the document is still being read, with a Retry. Control: useMarginItems taking a
+// missing row as an unanchored suggestion (`anchor ?? null`) sends the reject unheld to
+// `rejectComment`, and the row fails at its expectation that nothing was sent.
+test("a reject pressed while its comment's row is missing sends nothing and says the document is still being read", async () => {
+  const user = userEvent.setup();
+  const rejectComment = spyOn(api, "rejectComment").mockResolvedValue({} as never);
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject M" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: DOCUMENT_STILL_READ, retryable: true })
+    );
+    expect(rejectComment).not.toHaveBeenCalled();
+    expect(rejectCommentHeld).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    rejectComment.mockRestore();
     listComments.mockRestore();
   }
 });
