@@ -19,8 +19,6 @@ import (
 // and the caller's transaction, which has written nothing that took effect, rolls back. The
 // server's own work, whose mark is taken off, waits on ctx alone.
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
-	ctx, cancel := store.BoundCallerLockWait(ctx)
-	defer cancel()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}

@@ -213,8 +213,6 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // second key, so a project whose key happens to hash to that literal cannot collide with it. A
 // caller's write waits for it under its write-request bound, as for a project's lock.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	ctx, cancel := store.BoundCallerLockWait(ctx)
-	defer cancel()
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
