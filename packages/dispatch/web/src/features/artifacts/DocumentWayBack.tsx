@@ -113,6 +113,7 @@ export function CorrectTitle({
     // write runs under.
     label: ({ artifact: corrected, name }: { artifact: Artifact; name: string }) =>
       `Rename ${corrected.name} to ${name}`,
+    what: ({ name }) => `the title “${name}”`,
     method: "PATCH",
     write: ({ artifact: corrected, name }, bounds) =>
       api.renameArtifact(corrected.id, { name }, bounds),
@@ -253,6 +254,7 @@ export function RemoveDocument({
     // The press carries the document it deletes: the indicator names it, and the route takes its
     // id from the press rather than from the render the write runs under.
     label: ({ name }: Artifact) => `Delete ${name}`,
+    what: ({ name }) => `the delete of “${name}”`,
     // A delete made again after one that landed finds no document (`404 ARTIFACT_NOT_FOUND`),
     // which is the delete done (`removedEvenIfGone`): it lands as a `204` does (`onSuccess`), and
     // no refusal is shown.

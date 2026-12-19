@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
@@ -20,6 +20,7 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import {
   ApiError,
   api,
@@ -30,14 +31,16 @@ import {
 import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { type InboxListRow, rowId } from "./list-row";
 import { SnoozeControl } from "./SnoozeControl";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
+import { useInboxSelection } from "./useInboxSelection";
 
 const UNTIL = "2026-11-20T09:00:00Z";
 
@@ -159,6 +162,76 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
   } finally {
     hook.unmount();
     getInbox.mockRestore();
+  }
+});
+
+// Each ask of a bulk snooze is a write of its own, kept apart: when the browser refuses to keep
+// one of three, only that one's row says a reload loses it, and in the words of one ask's snooze,
+// since the other two are kept.
+test("a bulk snooze whose one keep storage refuses says only that ask's snooze will not survive a reload", async () => {
+  const served = {
+    rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" }), issueAsk({ id: "ask-3" })],
+  };
+  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnooze>>>();
+  answerAskSnoozes().mockImplementation((id) => {
+    const answer = Promise.withResolvers<AskSnooze>();
+    answers.set(id, answer);
+    return answer.promise;
+  });
+  const storage = window.sessionStorage;
+  const setItem = storage.setItem;
+  Object.defineProperty(storage, "setItem", {
+    configurable: true,
+    value: (name: string, value: string) => {
+      if (name.startsWith("dispatch.write:") && value.includes('"ask-snooze:ask-2"')) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      setItem.call(storage, name, value);
+    },
+    writable: true,
+  });
+  const { client, getInbox, hook } = renderBesideInbox(served, useAskSnoozeMany);
+  const indicator = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toHaveLength(3));
+    let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
+    act(() => {
+      submitted = hook.result.current.write.submit(["ask-1", "ask-2", "ask-3"], UNTIL);
+    });
+    await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2", "ask-3"]));
+    await act(settle);
+    expect(
+      writesOf(client)
+        .rows()
+        .map(({ storageRefused, target, what }) => ({ storageRefused, target, what }))
+    ).toEqual([
+      { storageRefused: false, target: "ask-snooze:ask-1", what: "the snooze" },
+      { storageRefused: true, target: "ask-snooze:ask-2", what: "the snooze" },
+      { storageRefused: false, target: "ask-snooze:ask-3", what: "the snooze" },
+    ]);
+    const pending = within(indicator.container).getByRole("region", { name: "Pending changes" });
+    expect(pending).toHaveTextContent(
+      "This browser refused to keep the snooze, so a reload loses it. It is still being sent."
+    );
+    expect(pending.textContent).not.toContain("asks");
+    await act(async () => {
+      for (const answer of answers.values()) answer.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    expect(await submitted).toEqual({ failed: [] });
+  } finally {
+    indicator.unmount();
+    hook.unmount();
+    getInbox.mockRestore();
+    Object.defineProperty(storage, "setItem", {
+      configurable: true,
+      value: setItem,
+      writable: true,
+    });
   }
 });
 
@@ -929,6 +1002,157 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     getInbox.mockRestore();
   }
 });
+
+for (const { action, title } of [
+  { action: "Retry", title: "Retry in Pending changes clears the row snooze's stopped note" },
+  { action: "Discard", title: "Discard in Pending changes clears the row snooze's stopped note" },
+] as const) {
+  test(title, async () => {
+    const served = { rows: [issueAsk({ id: "ask-1" })] };
+    const snooze = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+    );
+    const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
+    try {
+      await onFakeClock(async () => {
+        act(() => hook.result.current.write.submit(UNTIL));
+        await stopTheLateWrite(client);
+        expect(hook.result.current.write.error).toContain("Dispatch has not confirmed the snooze");
+        const writes = writesOf(client);
+        const [row] = writes.rows();
+        if (row?.status !== "refused") throw new Error("No stopped snooze");
+        expect(row.refusal).toBeInstanceOf(SendStoppedError);
+
+        if (action === "Retry") {
+          const answer = Promise.withResolvers<AskSnooze>();
+          snooze.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(row.id));
+          await tick(0);
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: row.id, status: "sending" }),
+          ]);
+          expect(hook.result.current.write.error).toBeUndefined();
+          await act(async () => answer.resolve({ snoozed_until: UNTIL }));
+        } else {
+          act(() => expect(writes.discard(row.id)).toBe(true));
+          expect(hook.result.current.write.error).toBeUndefined();
+        }
+        expect(hook.result.current.write.failed).toBe(false);
+      });
+    } finally {
+      hook.unmount();
+      getInbox.mockRestore();
+      client.clear();
+    }
+  });
+}
+
+for (const { title, count, retry } of [
+  {
+    title: "a stopped write stays kept and Discard in Pending changes ends the bulk snooze note",
+    count: 1,
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the bulk snooze note before its answer arrives",
+    count: 1,
+    retry: true,
+  },
+  {
+    title:
+      "a stopped write stays kept and Discard of one of three stopped snoozes in Pending changes counts two",
+    count: 3,
+    retry: false,
+  },
+]) {
+  test(title, async () => {
+    const served = {
+      rows: Array.from({ length: count }, (_, index) => issueAsk({ id: `ask-${index + 1}` })),
+    };
+    const candidates = served.rows.map((ask): InboxListRow => ({ ask, kind: "ask" }));
+    const rows = new Map(candidates.map((row) => [rowId(row), row]));
+    const drawnIds = new Set(rows.keys());
+    const { client, getInbox, hook } = renderBesideInbox(served, () =>
+      useInboxSelection({
+        asOf: undefined,
+        candidates,
+        drawnIds,
+        filters: {},
+        order: () => [...rows.keys()],
+        rows,
+        showDismissed: false,
+      })
+    );
+    const snooze = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+    );
+    try {
+      await onFakeClock(async () => {
+        act(() => hook.result.current.write.selectAll());
+        const writes = writesOf(client);
+        let submitted: Promise<void> | undefined;
+        act(() => {
+          submitted = hook.result.current.write.snoozePick(UNTIL);
+        });
+        await tick(SEND_DEADLINE_MS + 1_000);
+        const late = writes.rows();
+        expect(late).toHaveLength(count);
+        act(() => {
+          for (const row of late) {
+            expect(row.status).toBe("late");
+            expect(writes.stop(row.id)).toBe(true);
+          }
+        });
+        await tick(60_000);
+        await act(async () => submitted);
+        const stopped = writes.rows();
+        expect(stopped).toHaveLength(count);
+        for (const row of stopped) {
+          if (row.status !== "refused") throw new Error("No stopped snooze");
+          expect(row.claimed).toBe(false);
+          expect(row.refusal).toBeInstanceOf(SendStoppedError);
+        }
+        expect(hook.result.current.write.snoozeRefusal).toContain(
+          `Dispatch has not confirmed the snooze of ${count} of ${count}`
+        );
+        const first = stopped[0];
+        if (first === undefined) throw new Error("No stopped snooze");
+
+        if (retry) {
+          const answer = Promise.withResolvers<AskSnooze>();
+          const before = snooze.mock.calls.length;
+          snooze.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(first.id));
+          await tick(0);
+          expect(hook.result.current.write.snoozeRefusal).toBeUndefined();
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: first.id, key: first.key, status: "sending" }),
+          ]);
+          expect(snooze).toHaveBeenCalledTimes(before + 1);
+          await act(async () => answer.resolve({ snoozed_until: UNTIL }));
+        } else {
+          act(() => expect(writes.discard(first.id)).toBe(true));
+          expect(writes.rows().map(({ id }) => id)).toEqual(stopped.slice(1).map(({ id }) => id));
+          if (count === 3) {
+            expect(hook.result.current.write.snoozeRefusal).toEqual(
+              expect.stringContaining("Dispatch has not confirmed the snooze of 2 of 3")
+            );
+            act(() => {
+              for (const row of stopped.slice(1)) expect(writes.discard(row.id)).toBe(true);
+            });
+          }
+          expect(hook.result.current.write.snoozeRefusal).toBeUndefined();
+          expect(writes.rows()).toEqual([]);
+        }
+      });
+    } finally {
+      hook.unmount();
+      client.clear();
+      getInbox.mockRestore();
+    }
+  });
+}
 
 // The reader's ask counts hold no row a snooze could
 // patch on its press, so the Inbox number moves on the snooze's own answer as well as on its

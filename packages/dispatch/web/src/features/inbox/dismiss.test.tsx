@@ -15,7 +15,7 @@ import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-libr
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
@@ -34,10 +34,18 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "../../api/types";
+import type {
+  DispatchEvent,
+  InboxDismissResponse,
+  InboxRow,
+  MyAnswersResponse,
+  MyReplyRow,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
@@ -45,6 +53,7 @@ import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
   dismissRefusalText,
+  dismissStoppedText,
   dismissThreadRow,
   inboxDismissBody,
   useInboxDismiss,
@@ -137,6 +146,16 @@ test("a press under the narrowing changes the threads the list answers at or bef
   expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(row)] }))).toBe(true);
   expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(replyRow("c9"))] }))).toBe(
     false
+  );
+});
+
+test("a dismissal under the narrowing says dismiss, not move to the Inbox", () => {
+  const input = { filters: {}, through: AS_OF };
+  expect(dismissRefusalText(input, "not found")).toBe(
+    "Could not dismiss every selected thread: not found."
+  );
+  expect(dismissStoppedText(input, new SendStoppedError())).toBe(
+    "Dispatch has not confirmed the dismissal of every selected thread: it may have been made. Dismissing them again sends a new write."
   );
 });
 
@@ -296,8 +315,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
 
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
-  expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  const input = { rows: [dismissThreadRow(replyRow("c1"))] };
+  expect(alert.textContent).toBe(dismissRefusalText(input, "not found"));
+  expect(dismissRefusalText(input, "not found")).toBe("Could not dismiss 1 thread: not found.");
   // Back in the list, in the place it held.
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
@@ -770,6 +790,136 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   });
 });
 
+function refuseWriteKeep(): () => void {
+  const storage = window.sessionStorage;
+  const setItem = storage.setItem;
+  Object.defineProperty(storage, "setItem", {
+    configurable: true,
+    value: (key: string, value: string) => {
+      if (key.startsWith("dispatch.write:")) throw new Error("Storage refused");
+      setItem(key, value);
+    },
+    writable: true,
+  });
+  return () => {
+    Object.defineProperty(storage, "setItem", {
+      configurable: true,
+      value: setItem,
+      writable: true,
+    });
+  };
+}
+
+for (const [outcome, title] of [
+  [
+    "storage",
+    "the paged Select all move to the Inbox names every selected thread when storage refused it (will not survive a reload)",
+  ],
+  [
+    "stopped",
+    "the paged Select all move to the Inbox names every selected thread when the reader stopped it",
+  ],
+  [
+    "refused",
+    "the paged Select all move to the Inbox names every selected thread when Dispatch refused it",
+  ],
+] as const) {
+  test(title, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const restoreStorage = outcome === "storage" ? refuseWriteKeep() : undefined;
+    const dismissed = answerInboxDismisses();
+    const answer = Promise.withResolvers<InboxDismissResponse>();
+    dismissed.mockReturnValue(answer.promise);
+    const client = seeded([]);
+    const loaded = { ...threadsRead([replyRow("c1")]), next_cursor: "next", total: 2 };
+    const offPage = replyRow("c9");
+    // The page asks for the next page to fill the list; it never comes, so the list holds one of
+    // the two threads the Select all moves.
+    const nextPage = Promise.withResolvers<typeof loaded>();
+    spyOn(api, "listMyReplies").mockImplementation(async (options) =>
+      options?.cursor === "next" ? nextPage.promise : loaded
+    );
+    const dismissedKey = dismissedThreadsQuery().queryKey;
+    client.setQueryData(dismissedKey, { pageParams: [undefined], pages: [loaded] });
+    renderInbox(client, "/?show=done", <PendingWritesIndicator />);
+    try {
+      expect(rowIds()).toEqual(["reply:c1"]);
+      await user.click(screen.getByLabelText("Select Root"));
+      await user.click(screen.getByRole("button", { name: "Select all" }));
+      await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+      await settle();
+      const body = dismissed.mock.calls[0]?.[0];
+      expect(body).toEqual({ dismiss_through: AS_OF, kind: ["reply", "agent"], restore: true });
+      if (body === undefined) throw new Error("No move was pressed");
+      expect(dismissesThread(offPage, body)).toBe(true);
+
+      if (outcome === "storage") {
+        expect(writesOf(client).rows()).toMatchObject([
+          { storageRefused: true, what: "the move of every selected thread back to the Inbox" },
+        ]);
+        expect(screen.getByRole("region", { name: "Pending changes" })).toHaveTextContent(
+          "This browser refused to keep the move of every selected thread back to the Inbox, so a reload loses it. It is still being sent."
+        );
+        await act(async () => answer.resolve({ dismissed: 2 }));
+      } else if (outcome === "stopped") {
+        await tick(SEND_DEADLINE_MS);
+        const pending = within(screen.getByRole("region", { name: "Pending changes" }));
+        await user.click(pending.getByRole("button", { name: "Stop trying" }));
+        await act(async () =>
+          answer.reject(new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Down")))
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Dispatch has not confirmed the move of every selected thread back to the Inbox: it may have been made. Moving them back again sends a new write."
+        );
+      } else {
+        await act(async () => answer.reject(new ApiError(404, { error: "not found" })));
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Could not move every selected thread back to the Inbox: not found."
+        );
+      }
+    } finally {
+      cleanup();
+      client.clear();
+      restoreStorage?.();
+      realClock();
+    }
+  });
+}
+
+test("a dismissal that names its rows still counts them in its stopped, refused and storage-refused words", async () => {
+  const user = userEvent.setup();
+  const restoreStorage = refuseWriteKeep();
+  const dismissed = answerInboxDismisses();
+  const answer = Promise.withResolvers<InboxDismissResponse>();
+  dismissed.mockReturnValue(answer.promise);
+  const rows = [replyRow("c1"), replyRow("c9")];
+  const client = seeded(rows);
+  renderInbox(client, "/", <PendingWritesIndicator />);
+  try {
+    for (const selection of screen.getAllByLabelText("Select Root")) {
+      await user.click(selection);
+    }
+    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await settle();
+    expect(writesOf(client).rows()).toMatchObject([
+      { storageRefused: true, what: "the dismissal of 2 threads" },
+    ]);
+    expect(screen.getByRole("region", { name: "Pending changes" })).toHaveTextContent(
+      "This browser refused to keep the dismissal of 2 threads, so a reload loses it. It is still being sent."
+    );
+    const input = { rows: rows.map(dismissThreadRow) };
+    expect(dismissStoppedText(input, new SendStoppedError())).toBe(
+      "Dispatch has not confirmed the dismissal of 2 threads: it may have been made. Dismissing them again sends a new write."
+    );
+    await act(async () => answer.reject(new ApiError(404, { error: "not found" })));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not dismiss 2 threads: not found.");
+  } finally {
+    cleanup();
+    restoreStorage();
+  }
+});
+
 /** Done over the answered question `ask-1`, which waits on bob now and whose thread the reader
  * dismissed, and the dismissed Comment thread `c1`. The answer history says question even when
  * the thread was started by a typed Decision block. */
@@ -922,8 +1072,9 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   expect(byKind).not.toHaveBeenCalled();
 });
 
-// A server that serves no route by type refuses the press. The rows return with the refusal;
-// the request never falls back to the broader route by kind.
+// A server that serves no route by type refuses the press. The rows return with the refusal,
+// which names every selected thread as the paged Select all names them; the request never falls
+// back to the broader route by kind.
 test("an old server's 404 refuses the Move to Inbox by type and puts the rows back", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
@@ -954,7 +1105,7 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
-      "Could not move 2 threads back to the Inbox"
+      "Could not move every selected thread back to the Inbox"
     )
   );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
@@ -1084,6 +1235,87 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
     client.clear();
   }
 });
+
+for (const { title, retry } of [
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the Inbox's dismissal note",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the Inbox's dismissal note before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    const dismissed = answerInboxDismisses();
+    for (const restore of [false, true]) {
+      dismissed.mockRejectedValue(
+        new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+      );
+      // Done draws its rows newest handled first, so the dismissed rows carry the times that
+      // put c1 first.
+      const rows = restore
+        ? [
+            replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+            replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+          ]
+        : [replyRow("c1"), replyRow("c9")];
+      const client = seeded(restore ? [] : rows);
+      if (restore) {
+        client.setQueryData(dismissedThreadsQuery().queryKey, {
+          pageParams: [undefined],
+          pages: [threadsRead(rows)],
+        });
+      }
+      jest.useFakeTimers();
+      try {
+        renderInbox(client, restore ? "/?show=done" : "/");
+        await tick(0);
+        expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+        await userOnFakeClock().click(
+          document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]') as HTMLElement
+        );
+        await stopTheLateWrite(client);
+
+        const writes = writesOf(client);
+        const [stopped] = writes.rows();
+        if (stopped?.status !== "refused") throw new Error("No stopped dismissal");
+        expect(stopped.claimed).toBe(false);
+        expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          restore
+            ? "Dispatch has not confirmed the move"
+            : "Dispatch has not confirmed the dismissal"
+        );
+
+        if (retry) {
+          const answer = Promise.withResolvers<InboxDismissResponse>();
+          const before = dismissed.mock.calls.length;
+          dismissed.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(stopped.id));
+          await tick(0);
+          expect(screen.queryByRole("alert")).toBeNull();
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: stopped.id, status: "sending" }),
+          ]);
+          expect(dismissed).toHaveBeenCalledTimes(before + 1);
+          await act(async () => answer.resolve({ dismissed: 1 }));
+        } else {
+          act(() => expect(writes.discard(stopped.id)).toBe(true));
+          expect(screen.queryByRole("alert")).toBeNull();
+          expect(writes.rows()).toEqual([]);
+        }
+      } finally {
+        cleanup();
+        client.clear();
+        realClock();
+      }
+    }
+  });
+}
 
 // A bulk snooze the reader stopped may have been saved: the bar says so apart from any refusal,
 // and that the next pick is a press of its own, rather than "Could not snooze" in the stopped

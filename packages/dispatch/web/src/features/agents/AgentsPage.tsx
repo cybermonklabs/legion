@@ -85,6 +85,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import {
   AGENT_GROUP_LABELS,
@@ -152,6 +153,7 @@ function useAgentDeliveryRetry(
   return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    what: DEFAULT_WRITE_WHAT,
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
     method: "POST",
@@ -400,6 +402,7 @@ function AgentMessageList({
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,
+    what: DEFAULT_WRITE_WHAT,
     // A landing with no answer to give has the store read every query again.
     onSuccess: (next) => {
       setShowCleared(false);

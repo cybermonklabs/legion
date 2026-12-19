@@ -5,6 +5,7 @@ import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
@@ -148,6 +149,7 @@ export function writePin(
       detail,
       kind: pinWrite,
       label: `${applied.op === "pin" ? "Pin" : "Unpin"} on ${issueKey}`,
+      what: DEFAULT_WRITE_WHAT,
       presentation: "indicator",
       target: `pin:${issueKey}`,
       method: "PUT",

@@ -1457,6 +1457,7 @@ go_test(
         "keyed_write_guard_test.go",
         "large_write_arguments_test.go",
         "late_index_publication_test.go",
+        "late_read_mark_test.go",
         "latest_event_id_plan_test.go",
         "legion_admission_blocks_test.go",
         "legion_board_facts_test.go",

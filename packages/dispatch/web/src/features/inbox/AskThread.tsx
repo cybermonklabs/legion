@@ -420,6 +420,7 @@ export function AskReplyComposer({
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press) => `Reply on “${press.questionWords}”`,
+    what: REPLY_WORDS.what,
     made: REPLY_WORDS.made,
     // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
     // press's own landing lets it go, and the thread shows the reply.
@@ -462,6 +463,7 @@ export function AskReplyComposer({
     drawnFor: inboxWrites === undefined ? options.drawnFor : undefined,
     inline: true,
     label: options.label,
+    what: options.what,
     made: options.made,
     mutationKey,
     onKeptSuccess: options.onKeptSuccess,

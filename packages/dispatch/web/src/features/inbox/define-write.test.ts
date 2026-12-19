@@ -8,7 +8,7 @@ import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/clie
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { plainWrite, Writes, writesOf } from "../writes/write-store";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -238,24 +238,68 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
   });
 });
 
-test("a reload sends no kept Define again", async () => {
-  const held = Promise.withResolvers<Definition>();
-  const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
-    return held.promise;
+/** The names of the writes the page's storage keeps (`write-storage.ts`, `dispatch.write:<key>`). */
+function keptSlots(): string[] {
+  const slots: string[] = [];
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const name = sessionStorage.key(index);
+    if (name?.startsWith("dispatch.write:") === true) slots.push(name);
+  }
+  return slots;
+}
+
+test("a kept Define declines a reload: no row, no kept record and no request, and the Define still out ends at its bound", async () => {
+  await onFakeClock(async () => {
+    const held = Promise.withResolvers<Definition>();
+    const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
+      return held.promise;
+    });
+    const replay = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
+    restores.push(send, replay);
+    const before = keptSlots();
+    const pressing = signedIn();
+    let first: Promise<unknown> | undefined;
+    act(() => {
+      first = runningDefine(pressing, { ask_id: "ask-1" }, "lease").definition.catch(
+        (error: unknown) => error
+      );
+    });
+    await settle();
+    const kept = keptSlots().filter((slot) => !before.includes(slot));
+    expect(kept).toHaveLength(1);
+
+    const reloaded = signedIn();
+    const view = render(
+      createElement(
+        QueryClientProvider,
+        { client: reloaded },
+        createElement(PendingWritesIndicator)
+      )
+    );
+    try {
+      act(() => writesOf(reloaded).resume("alice"));
+      await settle();
+      expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+      expect(writesOf(reloaded).unreadable()).toEqual([]);
+      expect(writesOf(reloaded).rows()).toEqual([]);
+      expect(keptSlots().filter((slot) => kept.includes(slot))).toEqual([]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(replay).not.toHaveBeenCalled();
+
+      await tick(DEFINE_BOUND_MS);
+      const error = await first;
+      expect(error).toBeInstanceOf(WriteBoundError);
+      expect((error as Error).message).toBe("Dispatch did not answer within 145 seconds");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(replay).not.toHaveBeenCalled();
+      expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+    } finally {
+      view.unmount();
+      held.resolve(definitionOf());
+      await settle();
+    }
   });
-  const replay = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
-  restores.push(send, replay);
-  const client = signedIn();
-  const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
-  const reloaded = new Writes(client);
-  reloaded.resume("alice");
-  await settle();
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(replay).not.toHaveBeenCalled();
-  expect(reloaded.rows()).toEqual([]);
-  held.resolve(definitionOf());
-  await first.definition;
 });
 
 test("sign-out drops the running Define and the next press starts anew", async () => {

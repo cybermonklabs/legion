@@ -107,6 +107,12 @@ export class SendStoppedError extends Error {
   }
 }
 
+/** Whether a surface still shows `refusal`: it keeps a verdict, but shows a stop only while
+ *  the write store still holds that stop (`useHeldStops`). */
+export function stillShown(held: readonly SendStoppedError[], refusal: unknown): boolean {
+  return !(refusal instanceof SendStoppedError) || held.includes(refusal);
+}
+
 /** The `SendStoppedError` of an unkeyed write (`PUT` or `DELETE`) that ended without Dispatch's
  *  verdict after its request went out (`refusalFrom`): the change may have been made
  *  (`UNKEYED_CHANGE_WORDS`), and its Retry makes the same change again rather than asking under a
@@ -191,6 +197,14 @@ export class WriteDiscardedError extends Error {
  */
 export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
+}
+
+/** Whether a write ended without Dispatch's verdict after a request of it went out, or may have:
+ *  the reader stopped it, its key expired, or a reload rebuilt it as stopped once its request had
+ *  gone out (`refusalFrom`) - not a reload's interruption before anything went out
+ *  (`SendInterruptedError`). */
+export function endedUnconfirmedWithoutReload(error: unknown): error is SendStoppedError {
+  return error instanceof SendStoppedError && !(error instanceof SendInterruptedError);
 }
 
 /** The refusals `writeUnderKey` ended a write with after an attempt of that write that may have

@@ -53,7 +53,7 @@ import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { DISCARD_LABEL } from "../writes/write-words";
+import { DEFAULT_WRITE_WHAT, DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -239,6 +239,7 @@ function DecisionControls({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
+    what: DEFAULT_WRITE_WHAT,
     method: "POST",
     // The sum of the text this node showed: a decision the agent changed since is refused
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
@@ -264,6 +265,7 @@ function DecisionControls({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
+    what: "your change",
     ...changeWrite(issueKey, documentId, decision.ref),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves

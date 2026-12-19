@@ -87,6 +87,7 @@ function AnswerSurface({
 }): ReactNode {
   const write = useInboxAnswerWrite(writes, ASK.id, {
     label: () => "Answer",
+    what: "your answer",
     request: (press: AskPress) => answerAskRequest(press.ask.id, answerAskInput(press.ask, [], "")),
   });
   seen.press = write?.mutate;
@@ -146,6 +147,7 @@ test("switching answer surfaces keeps the write state without handing its payloa
   function Surface({ scope, writes }: { scope: string; writes: OutstandingAnswerWrites }) {
     seen.write = useInboxAnswerWrite(writes, ASK.id, {
       label: () => "Answer",
+      what: "your answer",
       onSuccess: () => {
         landed.push(scope);
       },

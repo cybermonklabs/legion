@@ -584,6 +584,55 @@ test("a stopped list write whose shell Retry an older build refuses is sent agai
   expect(sessionStorage.getItem(`dispatch.write:${keyAt(3)}`)).toBeNull();
 });
 
+// The write made in place of a refused list goes under a new key, and its record is written first:
+// the old key's record is let go only once that save succeeds. Where the browser refuses the new
+// save, the old record stays, the row does not say a reload loses it (a record of it stands),
+// leaving still asks (the edit is unconfirmed), and a reload before the answer takes the write up
+// from the old record under the old key.
+test("a priority text fallback whose new key cannot be saved keeps the old record, and a reload before the answer takes it up", async () => {
+  const { answer, client, keyAt, read, reload, rename, sentAt } = pageWrites();
+  await read(0, "Old");
+  const writes = writesOf(client);
+  await onFakeClock(async () => {
+    void rename("A", "Old");
+    void rename("AB", "Old");
+    await sentAt(0);
+    await answer(0, false);
+    expect(await sentAt(1)).toEqual({ expected: { title: ["A", "Old"] }, title: "AB" });
+    const old = keyAt(1) ?? "";
+    expect(sessionStorage.getItem(`dispatch.write:${old}`)).not.toBeNull();
+
+    // Replaced on the storage itself, as happy-dom's Proxy keeps a method put there by `spyOn`
+    // as an item and a replacement made on the prototype never reaches the storage.
+    const real = window.sessionStorage.setItem;
+    const replaced = { configurable: true, writable: true };
+    Object.defineProperty(window.sessionStorage, "setItem", {
+      ...replaced,
+      value: () => {
+        throw new DOMException("Storage refused the write", "QuotaExceededError");
+      },
+    });
+    const restore = () =>
+      Object.defineProperty(window.sessionStorage, "setItem", { ...replaced, value: real });
+    restores.push(restore);
+    await answer(1, listRefused());
+    expect(await sentAt(2)).toEqual({ expected: { title: "A" }, title: "AB" });
+    const moved = keyAt(2) ?? "";
+    expect(moved).not.toBe(old);
+    expect(writes.rows()).toMatchObject([{ key: moved, storageRefused: false }]);
+    expect(sessionStorage.getItem(`dispatch.write:${old}`)).not.toBeNull();
+    expect(sessionStorage.getItem(`dispatch.write:${moved}`)).toBeNull();
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(true);
+
+    restore();
+    reload();
+    expect(await sentAt(3)).toEqual({ expected: { title: ["A", "Old"] }, title: "AB" });
+    expect(keyAt(3)).toBe(old);
+  });
+});
+
 // "AB", which names "A" and "Old", goes late, and the reader presses Stop trying while its
 // attempt is out; an older build then refuses its list. Nothing more goes out: the write ends
 // stopped, as she asked, naming its one text now, "A", under a key of its own, and the field hears

@@ -1,16 +1,21 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 
+import { endAsAReload } from "../../__tests__/draft-matrix-fixture";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, issuePatchRequest, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS, SendExpiredError, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { resetWriteStorage } from "../writes/write-storage";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -49,6 +54,271 @@ function dispatchHoldingAssignee() {
   });
   return { held, patchIssue };
 }
+
+const unreachable = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
+const notAllowed = new ApiError(422, {
+  code: "ASSIGNEE_NOT_ALLOWED",
+  error: "Dispatch refused the assignee",
+});
+
+test("a stopped write stays kept when a new pick of the field is pressed, and after that pick is refused and the page reloads it is still there for Retry or Discard", async () => {
+  jest.useFakeTimers();
+  const patchIssue = answerIssuePatches().mockImplementation((_key, input) =>
+    Promise.reject(input.assignee === "alice" ? unreachable : notAllowed)
+  );
+  let page = renderAssignee();
+  try {
+    act(() => page.hook.result.current.submit("alice"));
+    await stopTheLateWrite(page.client);
+    const [stopped] = writesOf(page.client).rows();
+    expect(stopped).toMatchObject({ claimed: false, status: "refused" });
+    const slot = `dispatch.write:${stopped?.key}`;
+    expect(keptWrites()).toEqual([slot]);
+
+    act(() => page.hook.result.current.submit("bob"));
+    expect(page.hook.result.current.stopped).toBeUndefined();
+    await tick(0);
+    expect(page.hook.result.current.error).toBe(notAllowed.message);
+    expect(keptWrites()).toContain(slot);
+    expect(writesOf(page.client).rows()).toContain(stopped);
+    const attempts = patchIssue.mock.calls.length;
+
+    endAsAReload(() => {
+      page.hook.unmount();
+      resetWriteStorage();
+    });
+    page = renderAssignee();
+    const writes = writesOf(page.client);
+    act(() => writes.resume("alice"));
+    await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts);
+    const kept = writes.rows().find((row) => row.key === stopped?.key);
+    expect(kept).toMatchObject({
+      claimed: false,
+      refusal: expect.any(SendStoppedError),
+      status: "refused",
+    });
+    act(() => expect(writes.discard(kept?.id ?? 0)).toBe(true));
+    expect(keptWrites()).not.toContain(slot);
+  } finally {
+    page.hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("a stopped write stays kept when its same-key Retry waits its turn and a newer pick that Dispatch then refuses joins: the Retry is not discarded and the record stays", async () => {
+  jest.useFakeTimers();
+  const blocker = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation((_key, input) =>
+    input.priority === 2
+      ? blocker.promise
+      : Promise.reject(input.assignee === "alice" ? unreachable : notAllowed)
+  );
+  const { client, hook } = renderAssignee();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await stopTheLateWrite(client);
+    const stoppedKey = patchIssue.mock.calls[0]?.[2].key;
+    const slot = `dispatch.write:${stoppedKey}`;
+
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-1 set to P2",
+          presentation: "indicator",
+          request: issuePatchRequest("CORE-1", { priority: 2 }),
+          target: "issue:CORE-1",
+        })
+        .catch(() => {});
+    });
+    const { retry } = hook.result.current;
+    expect(retry).toBeDefined();
+    act(() => retry?.());
+    await tick(0);
+    expect(writes.rows().find((row) => row.key === stoppedKey)).toMatchObject({
+      sent: true,
+      status: "queued",
+    });
+
+    act(() => hook.result.current.submit("bob"));
+    await tick(0);
+    expect(writes.rows().find((row) => row.key === stoppedKey)?.status).toBe("queued");
+    expect(keptWrites()).toContain(slot);
+    const beforeRelease = patchIssue.mock.calls.length;
+    await act(async () => blocker.resolve({ key: "CORE-1", priority: 2 } as Issue));
+    await tick(0);
+    expect(patchIssue.mock.calls[beforeRelease]?.[1]).toEqual({ assignee: "alice" });
+    expect(patchIssue.mock.calls[beforeRelease]?.[2].key).toBe(stoppedKey);
+
+    await stopTheLateWrite(client);
+    expect(patchIssue.mock.calls.at(-1)?.[1]).toEqual({ assignee: "bob" });
+    expect(hook.result.current.error).toBe(notAllowed.message);
+    expect(writes.rows().find((row) => row.key === stoppedKey)).toMatchObject({
+      claimed: false,
+      status: "refused",
+    });
+    expect(keptWrites()).toContain(slot);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+for (const { title, action } of [
+  {
+    title:
+      "a stopped write stays kept with the picker mounted: the picker shows its stopped note and Retry beside the indicator's Retry and Discard, and the picker's Retry goes out under the original key",
+    action: "picker",
+  },
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the picker's stopped note and Retry",
+    action: "discard",
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the picker's stopped note before its answer arrives",
+    action: "retry",
+  },
+] as const) {
+  test(title, async () => {
+    jest.useFakeTimers();
+    const { held, patchIssue } = dispatchHoldingAssignee();
+    const { client, hook } = renderAssignee();
+    const writes = writesOf(client);
+    try {
+      act(() => hook.result.current.submit("alice"));
+      await stopTheLateWrite(client);
+      const [row] = writes.rows();
+      expect(row).toMatchObject({
+        claimed: false,
+        status: "refused",
+      });
+      expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
+      expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+      expect(hook.result.current.stopped).toContain("Dispatch has not confirmed");
+      const { retry } = hook.result.current;
+      expect(retry).toBeDefined();
+      const stopped = patchIssue.mock.calls.length;
+      const answer = Promise.withResolvers<Issue>();
+
+      if (action === "picker") {
+        held.answering = true;
+        act(() => retry?.());
+      } else if (action === "discard") {
+        act(() => expect(writes.discard(row?.id ?? 0)).toBe(true));
+      } else {
+        patchIssue.mockReturnValueOnce(answer.promise);
+        act(() => writes.retry(row?.id ?? 0));
+      }
+      await tick(0);
+      expect(hook.result.current.stopped).toBeUndefined();
+      expect(hook.result.current.retry).toBeUndefined();
+      if (action !== "discard") {
+        expect(patchIssue).toHaveBeenCalledTimes(stopped + 1);
+        expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(row?.key);
+      }
+      if (action === "retry") {
+        expect(writes.rows()).toEqual([
+          expect.objectContaining({ key: row?.key, status: "sending" }),
+        ]);
+        await act(async () => answer.resolve({ assignee: "alice", key: "CORE-1" } as Issue));
+      }
+      expect(writes.rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+    } finally {
+      hook.unmount();
+      patchIssue.mockRestore();
+      realClock();
+    }
+  });
+}
+
+test("a stopped write stays kept when the picker unmounts before the stop settles, and Pending changes shows it with Retry and Discard without a reload", async () => {
+  jest.useFakeTimers();
+  const answer = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockReturnValueOnce(answer.promise)
+    .mockRejectedValue(notAllowed);
+  const { client, hook } = renderAssignee();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const [late] = writes.rows();
+    expect(late?.status).toBe("late");
+    act(() => expect(writes.stop(late?.id ?? 0)).toBe(true));
+    hook.unmount();
+    await act(async () => answer.reject(unreachable));
+    await tick(0);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({
+      claimed: false,
+      key: late?.key,
+      status: "refused",
+    });
+    expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
+    expect(keptWrites()).toEqual([`dispatch.write:${late?.key}`]);
+
+    const attempts = patchIssue.mock.calls.length;
+    act(() => writes.retry(row?.id ?? 0));
+    await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts + 1);
+    expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(late?.key);
+    const [retried] = writes.rows();
+    expect(retried?.status === "refused" && retried.refusal).toBe(notAllowed);
+    act(() => expect(writes.discard(retried?.id ?? 0)).toBe(true));
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("the picker retries an expired pick under a new key and replaces the stopped row", async () => {
+  jest.useFakeTimers();
+  const answer = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockReturnValueOnce(answer.promise)
+    .mockRejectedValue(notAllowed);
+  const { client, hook } = renderAssignee();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+    await act(async () => answer.reject(unreachable));
+    await tick(60_000);
+
+    const [stopped] = writes.rows();
+    expect(stopped).toMatchObject({ refusal: expect.any(SendExpiredError), status: "refused" });
+    expect(keptWrites()).toEqual([`dispatch.write:${stopped?.key}`]);
+    const { retry } = hook.result.current;
+    expect(retry).toBeDefined();
+    act(() => retry?.());
+    await tick(0);
+
+    const newKey = patchIssue.mock.calls[1]?.[2].key;
+    expect(newKey).toBeDefined();
+    expect(newKey).not.toBe(stopped?.key);
+    expect(writes.rows()).toEqual([
+      expect.objectContaining({ key: newKey, refusal: notAllowed, status: "refused" }),
+    ]);
+    expect(keptWrites()).toEqual([`dispatch.write:${newKey}`]);
+    expect(patchIssue).toHaveBeenCalledTimes(2);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
 
 // A pick the reader stopped belongs to the save that made it, never to the login it carried.
 // Here the stopped save of alice had reached Dispatch, a save of bob landed after it, and the

@@ -32,7 +32,7 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
@@ -1647,6 +1647,64 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
   }
 });
 
+// A broadcast the reader stopped stays in Pending changes, and the dialog says it only while the
+// store holds it: Discard there, or a Retry before its answer arrives, ends the dialog's note.
+async function checkStoppedBroadcast(action: "discard" | "retry") {
+  const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+  const createBroadcast = spyOn(api, "createBroadcast").mockRejectedValue(unavailable);
+  const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status please.");
+    await user.click(screen.getByRole("button", { name: "Send to 2" }));
+    await tick(0);
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
+    const writes = writesOf(dialog.queryClient);
+    const [stopped] = writes.rows();
+    if (stopped?.status !== "refused") throw new Error("No stopped broadcast");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(screen.queryByText(STOPPED_NOTES.message)).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const answer = Promise.withResolvers<BroadcastCreated>();
+      const before = createBroadcast.mock.calls.length;
+      createBroadcast.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(screen.queryByText(STOPPED_NOTES.message)).toBeNull();
+      expect(writes.rows()).toEqual([
+        expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+      ]);
+      expect(createBroadcast).toHaveBeenCalledTimes(before + 1);
+      await act(async () =>
+        answer.resolve(
+          broadcast("Status please.", [planner.session_id, reviewer.session_id], () => [])
+        )
+      );
+    }
+  } finally {
+    realClock();
+    createBroadcast.mockRestore();
+    getBroadcast.mockRestore();
+    dialog.restore();
+  }
+}
+
+test("a stopped write stays kept and Discard in Pending changes ends the compose dialog's note", () =>
+  checkStoppedBroadcast("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the compose dialog's note before its answer arrives", () =>
+  checkStoppedBroadcast("retry"));
+
 // Escape, Cancel and a click on the backdrop ask before they discard a message, in the words
 // and with the controls of the one-recipient composer's own ask, and Keep leaves the message as
 // it was. With no message they close the dialog at once.
@@ -1763,6 +1821,9 @@ test.each([
   const changed = resend === "same address, edited text";
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
   const kept = !retry && (state !== "refused" || moved);
+  // A send the reader stopped, or whose key ran out, may have landed: it is in Pending changes from
+  // the stop on, beside the dialog's own note. A refused or interrupted one is on the dialog alone.
+  const stoppedHere = state === "stopped" || state === "expired";
   // A comment's own words (`SEND_KIND_WORDS`): what may have been posted, or was not sent.
   const note = {
     expired:
@@ -1799,7 +1860,15 @@ test.each([
     });
     expect(pane.getByText(note)).toBeVisible();
     expect(field).toHaveValue(original);
-    expect(pending()).not.toBeInTheDocument();
+    const shownAtStop = pending();
+    if (stoppedHere) {
+      if (shownAtStop === null) throw new Error("Pending changes did not show the stopped send");
+      expect(within(shownAtStop).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(shownAtStop).getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(within(shownAtStop).getByRole("button", { name: "Discard" })).toBeVisible();
+    } else {
+      expect(shownAtStop).not.toBeInTheDocument();
+    }
 
     const attempts = send.mock.calls.length;
     if (aged) await jump(IDEMPOTENCY_KEY_TTL_MS);
@@ -1857,7 +1926,8 @@ test.each([
     } else {
       expect(old).toBeUndefined();
     }
-    expect(pending()).not.toBeInTheDocument();
+    if (kept && stoppedHere) expect(pending()).toBeInTheDocument();
+    else expect(pending()).not.toBeInTheDocument();
     await user.click(pane.getByRole("button", { name: "Done" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
     if (kept) {
@@ -1982,7 +2052,7 @@ test.each([
     await pickIssue(user);
     await write(user, "Comment", word);
     await stopCompose(user, "comment");
-    expect(pending()).not.toBeInTheDocument();
+    expect(pending()).toBeInTheDocument();
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the comment was not attempted");
     expect(first[0].path).toBe("/api/v1/issues/CORE-1/comments");
@@ -2006,7 +2076,7 @@ test.each([
       send.mockResolvedValueOnce(message(builder.session_id, secondWord, []));
       await user.click(pane.getByRole("button", { name: "Send" }));
       await tick(0);
-      expect(pending()).not.toBeInTheDocument();
+      expect(pending()).toBeInTheDocument();
       await user.click(pane.getByRole("button", { name: "Done" }));
     } else if (exit === "Cancel's Discard" || exit === "the editor's Discard") {
       const other = renderSessionRow(builder, dialog.queryClient);
@@ -2025,7 +2095,7 @@ test.each([
       await pickRecipients(user, ["Reviewer"]);
       await user.click(pane.getByTitle("Remove Planner from this comment"));
       expect(pane.queryByText(STOPPED_NOTES.comment)).not.toBeInTheDocument();
-      expect(pending()).not.toBeInTheDocument();
+      expect(pending()).toBeInTheDocument();
       if (exit === "Cancel's Discard") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else {
@@ -2052,7 +2122,7 @@ test.each([
       return;
     } else {
       await user.clear(pane.getByRole("textbox", { name: "Comment" }));
-      expect(pending()).not.toBeInTheDocument();
+      expect(pending()).toBeInTheDocument();
       if (exit === "Cancel") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else if (exit === "backdrop") {
@@ -2144,7 +2214,7 @@ test("a returning recipient can send to another issue and still retry the origin
     );
     expect(pane.getByText(/sent to CORE-1/i)).toBeVisible();
     expect(pane.getByText(directWarning)).toBeVisible();
-    expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Pending changes" })).toBeVisible();
     const changedAt = send.mock.calls.length;
     send.mockImplementationOnce(() => refuseOnNextTick(refusal));
     await user.click(pane.getByRole("button", { name: "Send" }));
@@ -2174,14 +2244,16 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
     dialog.restore();
     const recovery = within(screen.getByRole("region", { name: "Pending changes" }));
-    expect(recovery.getByText(/The new comment was refused/)).toBeVisible();
-    expect(recovery.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    // The stopped direct message stays beside the refused comment, each with its own Retry.
+    expect(recovery.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+    const refusedRow = recovery.getByText(/The new comment was refused/).closest("li");
+    if (refusedRow === null) throw new Error("Pending changes has no row for the refused comment");
     const recoveredAt = send.mock.calls.length;
     send.mockResolvedValueOnce({
       ...comment(planner.session_id, word, "sent"),
       issue_key: "CORE-2",
     });
-    await user.click(recovery.getByRole("button", { name: "Retry" }));
+    await user.click(within(refusedRow).getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(send.mock.calls[recoveredAt]?.[0]).toEqual(changed[0]);
     expect(send.mock.calls[recoveredAt]?.[1].key).not.toBe(changed[1].key);
@@ -2450,7 +2522,7 @@ test("an expired Compose send warns that the same text can be delivered twice", 
 });
 
 test.each(["Cancel", "reload"] as const)(
-  "a stopped direct message carried to an issue recovers only in its session after %s",
+  "a stopped direct message carried to an issue recovers in its session and in Pending changes after %s",
   async (exit) => {
     const word = "Keep this direct message.";
     const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
@@ -2493,7 +2565,7 @@ test.each(["Cancel", "reload"] as const)(
         view = renderRecovery(client);
         act(() => writesOf(client).resume("alice"));
       }
-      expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Pending changes" })).toBeVisible();
       session = renderSessionRow(planner, client);
       const turn = within(within(session.container).getByTestId("agent-send-held"));
       expect(turn.getByText(word)).toBeVisible();
@@ -2620,7 +2692,17 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
       answer.resolve(message(planner.session_id, body, [attempt(planner.session_id, "sent")]))
     );
     expect(pane.getByRole("region", { name: "Where your message went" })).toBeVisible();
-    expect(writes.rows()).toMatchObject([{ status: "late", target: "session:reviewer-session" }]);
+    // The switch Compose stopped may have landed, so it stays kept and unclaimed for Retry or
+    // Discard.
+    expect(writes.rows()).toMatchObject([
+      { status: "late", target: "session:reviewer-session" },
+      {
+        claimed: false,
+        refusal: expect.any(SendStoppedError),
+        status: "refused",
+        target: "session:planner-session",
+      },
+    ]);
   } finally {
     dialog.restore();
     realClock();

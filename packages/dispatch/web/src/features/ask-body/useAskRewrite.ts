@@ -9,6 +9,7 @@ import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 
 /** One press of Rewrite: the ask it rewrites (`AskPress`), and its question as the write's label
  *  names it (`AskAnswerForm.questionLabel`). */
@@ -70,6 +71,7 @@ export function useAskRewrite({
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
+    what: DEFAULT_WRITE_WHAT,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
     onSettled: (_answer, _error, press) => {

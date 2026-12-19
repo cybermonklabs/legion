@@ -21,6 +21,7 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { storeAgentState } from "./unread";
 
 /** One press of a pin control: the session, and what the press makes of it. */
@@ -110,6 +111,7 @@ export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Prom
     // followed, so a change of any agent's title draws nothing that holds this write again.
     label: ({ pinned, sessionId }) =>
       `${pinned ? "Pin" : "Unpin"} ${resolveAgent({ sessionId, storedTitle: undefined }, registryTitlesNow(queryClient)).name}`,
+    what: DEFAULT_WRITE_WHAT,
     onError: reread,
     onMutate: ({ pinned, sessionId }) => {
       const at = new Date().toISOString();

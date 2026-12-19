@@ -137,7 +137,6 @@ test("the row it writes holds the bytes, not a File", async () => {
   expect(row?.name).toBe(NAME);
   expect(row?.type).toBe(TYPE);
   expect(row?.lastModified).toBe(LAST_MODIFIED);
-  expect(typeof row?.at).toBe("number");
 });
 
 test("a row kept in the shape before this version comes back as its file", async () => {
@@ -160,20 +159,27 @@ test("a row of neither shape is nothing to resume with", async () => {
   expect(await files.get("never-kept")).toBeUndefined();
 });
 
-test("keepOnly keeps the login's own rows from within the day, in either shape", async () => {
+test("keepOnly keeps every file of the login whatever its age and removes another login's files (old file)", async () => {
   const now = Date.now();
   const stale = now - IDEMPOTENCY_KEY_TTL_MS - 1;
   await files.put("mine", "alice", upload());
-  await keepRow({ at: stale, file: upload(), key: "old", login: "alice" });
+  const current = await rowOf("mine");
+  await keepRow({ ...current, at: stale, key: "old", login: "alice" });
+  await keepRow({ ...current, at: now, key: "theirs", login: "bob" });
+  await keepRow({ at: stale, file: upload(), key: "old-before", login: "alice" });
   await keepRow({ at: now, file: upload(), key: "mine-before", login: "alice" });
-  await keepRow({ at: now, file: upload(), key: "theirs", login: "bob" });
+  await keepRow({ at: now, file: upload(), key: "theirs-before", login: "bob" });
 
-  await files.keepOnly("alice", now);
+  await files.keepOnly("alice");
 
-  expect(await files.get("mine")).toBeInstanceOf(File);
-  expect(await files.get("mine-before")).toBeInstanceOf(File);
-  expect(await files.get("old")).toBeUndefined();
+  for (const key of ["old", "old-before", "mine", "mine-before"]) {
+    const back = await files.get(key);
+    expect(back).toBeInstanceOf(File);
+    expect(back?.name).toBe(NAME);
+    expect(back === undefined ? null : await bytesOf(back)).toEqual([...BYTES]);
+  }
   expect(await files.get("theirs")).toBeUndefined();
+  expect(await files.get("theirs-before")).toBeUndefined();
 });
 
 test("a file let go is not there to resume with", async () => {
@@ -186,8 +192,7 @@ test("a file let go is not there to resume with", async () => {
 });
 
 // A delete while the put is still reading the file's bytes is the write landing, or the reader
-// discarding it: the file is gone, and a put that began before it must not write the row back,
-// which would keep a file for a write that no longer exists until `keepOnly` reaps it.
+// discarding it: the file is gone, and a put that began before it must not write the row back.
 test("a file let go while its put is reading the bytes is not written back", async () => {
   const { file, release } = slowUpload();
   const kept = files.put("k6", "alice", file);
@@ -201,8 +206,7 @@ test("a file let go while its put is reading the bytes is not written back", asy
 });
 
 // The sweep ends every row but the signed-in person's, and a put still reading its bytes has no
-// row yet to be found by: it is marked by what it is for - whose it is, and when it began - so
-// another person's upload cannot land behind the sweep that was clearing them.
+// row yet to be found by: it is marked by its login so it cannot land behind the sweep.
 test("a put of another person's file, still reading its bytes, is not written back", async () => {
   const { file, release } = slowUpload();
   const kept = files.put("k7", "bob", file);

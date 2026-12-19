@@ -1325,8 +1325,9 @@ test("unknown outcome: Request changes dialog shows Still sending with Stop tryi
     );
     expect(within(dialog).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
-    writesOf(queryClient).clear();
+    // The stopped review stays kept; unmounted first, the chip draws nothing of its clearing.
     view.unmount();
+    writesOf(queryClient).clear();
     realClock();
   }
 });

@@ -12,7 +12,7 @@ import {
   type WriteKind,
   type Writes,
 } from "../writes/write-store";
-import { STOPPED_SEND_WORDS } from "../writes/write-words";
+import { DEFAULT_WRITE_WHAT, STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
 /** What one press of Send handed the queue: the request, the key it goes under, and the selection
@@ -189,6 +189,7 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
       ...broadcastWrite(send),
       detail: { input: send.input, picked: send.picked, pressed, selected: send.selected },
       kind: broadcastSend,
+      what: DEFAULT_WRITE_WHAT,
     })
     .catch(() => {});
 }

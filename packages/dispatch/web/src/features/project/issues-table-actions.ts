@@ -31,6 +31,7 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { IN_WORK_STATUSES, statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
@@ -54,6 +55,25 @@ interface Notice {
   kind: "success" | "error";
   text: string;
 }
+
+/** The stopped writes named in an action's failure, including a batch that settled after one
+ *  of its stopped rows already left Pending changes. */
+class TableWriteFailure extends Error {
+  constructor(
+    message: string,
+    readonly stops: readonly SendStoppedError[],
+    cause: unknown
+  ) {
+    super(message, { cause });
+  }
+}
+
+function withFailureContext(message: string, error: unknown): Error {
+  return error instanceof TableWriteFailure
+    ? new TableWriteFailure(message, error.stops, error)
+    : new Error(message);
+}
+
 interface DuplicateEpic {
   keys: readonly string[];
   title: string;
@@ -232,9 +252,13 @@ export function useIssueTableActions({
   // What an interrupted action is recorded under, which is the set it was started on: one
   // priority's work table resumes its own action and not the table of the priority beside it.
   const recoveryKey = listingName(listing);
-  const recovery = useTableRecovery(recoveryKey, (text) =>
-    setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
-  );
+  const reportRecovery = (text: string | undefined) =>
+    setNotice(
+      text === undefined
+        ? undefined
+        : { kind: text.startsWith("Changes not saved") ? "error" : "success", text }
+    );
+  const recovery = useTableRecovery(recoveryKey, reportRecovery);
   /** Every issue of this table's listing, read afresh in one whole read, as a table read in pages
    *  swaps to once its whole read answers: what an action checks itself against. */
   const listAll = () =>
@@ -242,13 +266,20 @@ export function useIssueTableActions({
       ? api.listIssues({ project: listing.project })
       : everyAdvancesIssue(listing);
 
-  const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
+  const request = <T>(
+    value: WriteRequest<T>,
+    label: string,
+    what: string,
+    issue: string,
+    key: string
+  ) => {
     actionWriteBegins(actionPress.current);
     const answer = writes.run({
       kind: plainWrite,
       detail: null,
       key,
       label,
+      what,
       presentation: "indicator",
       request: value,
       target: `issue:${issue}`,
@@ -281,6 +312,7 @@ export function useIssueTableActions({
         const answer = await request(
           issuePatchRequest(key, input),
           `Update ${key} from the issues table`,
+          `the change to ${key}`,
           key,
           write
         ).catch((error: unknown) => {
@@ -330,9 +362,10 @@ export function useIssueTableActions({
       });
       const unconfirmed = notes.join("");
       const saved = `${operations.length - failed.length} of ${operations.length} changes saved.`;
-      throw new Error(
+      throw new TableWriteFailure(
         `${saved}${unsaved}${unconfirmed} Retry each failed change in Pending changes.`,
-        { cause: (stopped[0] ?? refused[0])?.error }
+        stopped.map(({ error }) => error),
+        (stopped[0] ?? refused[0])?.error
       );
     }
     return operations.map(({ key }) => key);
@@ -391,10 +424,16 @@ export function useIssueTableActions({
         setMoved(new Set(changed));
       }
     } catch (error) {
-      if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE" && duplicate)
+      if (error instanceof ApiError && error.code === "POSSIBLE_DUPLICATE" && duplicate) {
         duplicate(error);
-      else
+      } else if (
+        error instanceof TableWriteFailure &&
+        error.stops.some((stop) => !writes.refusedWith(stop))
+      ) {
+        reportRecovery(recovery.remaining());
+      } else {
         setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
       unwatch();
       if (actionPress.current === press) actionPress.current = null;
@@ -465,10 +504,12 @@ export function useIssueTableActions({
   const moveIntoWork = async (epic: string, id?: string) => {
     const write = newSendKey();
     recovery.record({ intoWork: write }, id);
+    const what = `the move of ${epic} into work`;
     try {
       const answer = await request(
         statusChangeRequest(epic, INTO_WORK),
         `Move ${epic} into work from the issues table`,
+        what,
         epic,
         write
       );
@@ -478,7 +519,6 @@ export function useIssueTableActions({
       // place of the error's own, a composer's. Finish makes a step of an action again: it checks
       // the epic again and asks before it moves it. A Retry in Pending changes would send the move
       // past those checks.
-      const what = `the move of ${epic} into work`;
       const why =
         error instanceof SendStoppedError
           ? id === undefined
@@ -690,11 +730,12 @@ export function useIssueTableActions({
       try {
         await apply([operation], record.id, minted);
       } catch (error) {
-        throw new Error(
+        throw withFailureContext(
           failure(
             operations.slice(index).map(({ key }) => key),
             error
-          )
+          ),
+          error
         );
       }
     }
@@ -817,6 +858,7 @@ export function useIssueTableActions({
           detail: recoveryKey,
           key,
           label: `Create epic “${title}”`,
+          what: `the epic “${title}”`,
           presentation: "indicator",
           method: "POST",
           write: (bounds) =>
@@ -951,6 +993,7 @@ export function useIssueTableActions({
           body: { body },
         },
         `Record the merge reason on ${from}`,
+        DEFAULT_WRITE_WHAT,
         from,
         reason
       );
@@ -997,8 +1040,9 @@ export function useIssueTableActions({
           record.id
         );
       } catch (error) {
-        throw new Error(
-          `The source epic ${from} remains open. ${error instanceof Error ? error.message : String(error)}`
+        throw withFailureContext(
+          `The source epic ${from} remains open. ${error instanceof Error ? error.message : String(error)}`,
+          error
         );
       }
       if (!recovery.active(record.id)) return undefined;

@@ -1162,6 +1162,59 @@ describe("Stop", () => {
   });
 });
 
+// The stopped stop stays in Pending changes, and the view says it only while the store holds it:
+// Discard there, or a Retry before its answer arrives, ends the view's note.
+async function checkStoppedStop(action: "discard" | "retry") {
+  const interrupt = mockInterrupt().mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [RUNNING_TURN],
+    responding: true,
+  });
+  await onFakeClock(async () => {
+    await userOnFakeClock().click(stopButton());
+    await jump(SEND_DEADLINE_MS);
+    const writes = writesOf(view);
+    const stopTurn = () => writes.rows().find((row) => row.label === "Stop turn");
+    const late = stopTurn();
+    expect(late?.status).toBe("late");
+    act(() => writes.stop(late?.id ?? 0));
+    await jump(30 * 60_000);
+    expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+      "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+    );
+    const stopped = stopTurn();
+    if (stopped?.status !== "refused") throw new Error("No stopped stop of the turn");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(screen.queryByTestId("agent-stop-outcome")).toBeNull();
+      expect(stopTurn()).toBeUndefined();
+    } else {
+      const answer = Promise.withResolvers<AgentInterruptResponse>();
+      const before = interrupt.mock.calls.length;
+      interrupt.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(screen.queryByTestId("agent-stop-outcome")).toBeNull();
+      expect(stopTurn()).toEqual(expect.objectContaining({ id: stopped.id, status: "sending" }));
+      expect(interrupt).toHaveBeenCalledTimes(before + 1);
+      await act(async () => answer.resolve(STOPPED));
+    }
+  });
+}
+
+test("a stopped write stays kept and Discard in Pending changes ends the live view's stop note", () =>
+  checkStoppedStop("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the live view's stop note before its answer arrives", () =>
+  checkStoppedStop("retry"));
+
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {
   answerRegistry(agents, {
     listAgentStates: api.listAgentStates as Mock<typeof api.listAgentStates>,

@@ -57,9 +57,11 @@ async function writeOnto<T>(
   write: Attempt<T>
 ): Promise<RefusedWrite | undefined> {
   try {
-    await press(writes, label, method, write);
+    await press(writes, label, what, method, write);
     return undefined;
   } catch (error) {
+    // Keep the stop object on the partial filing: Retry or Discard ends only that note, not
+    // the fact that the create already made the issue.
     return { ...unconfirmedWrite(error, "the write did not reach Dispatch."), what };
   }
 }
@@ -83,7 +85,7 @@ export async function fileNewIssue(
   writes: Writes,
   { project, settings, words }: NewIssueWrite
 ): Promise<FiledIssue | undefined> {
-  const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
+  const issue = await press(writes, `New issue “${words}”`, "the new issue", "POST", (bounds) =>
     api.createIssue(
       { project, title: words, ...(settings.label === "" ? {} : { labels: [settings.label] }) },
       bounds

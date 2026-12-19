@@ -545,6 +545,7 @@ export function ApprovalChip({
     // runs under. A refusal of its form is kept for that document's request too.
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
+    what: REVIEW_WORDS.what,
     made: REVIEW_WORDS.made,
     onSettled: () => submitGuard.release(),
     request: ({ artifact: reviewed, input }: DocumentReview) =>

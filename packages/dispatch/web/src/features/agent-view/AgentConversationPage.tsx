@@ -38,8 +38,14 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { useAgentStates } from "../refs/agent-registry";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  SendStoppedError,
+  stillShown,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useHeldStops } from "../writes/write-store";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
@@ -388,6 +394,7 @@ export function AgentConversationPage({
       request.kind === "model"
         ? `Switch ${label}'s model to ${request.value}`
         : `Switch ${label}'s thinking level to ${request.value}`,
+    what: "the switch",
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
       void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
@@ -397,11 +404,15 @@ export function AgentConversationPage({
   });
   // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
   // press or its outcome. An undefined result is still pending; null means an uncertain stop.
+  // A stop of the reader's is said only while the store holds it, so Retry or Discard in Pending
+  // changes ends what this view says of it (`stillShown`).
   const [stopPress, setStopPress] = useState<{
     turnId: string;
     ended: boolean;
     result?: string | null;
+    refusal?: unknown;
   } | null>(null);
+  const held = useHeldStops();
   if (
     stopPress !== null &&
     !stopPress.ended &&
@@ -411,8 +422,9 @@ export function AgentConversationPage({
   ) {
     setStopPress({ ...stopPress, ended: true });
   }
-  const stopOutcome =
-    stopPress?.result === null
+  const stopOutcome = !stillShown(held, stopPress?.refusal)
+    ? undefined
+    : stopPress?.result === null
       ? stopPress.ended
         ? "The turn has ended."
         : "The session did not answer. The turn may still stop."
@@ -421,6 +433,7 @@ export function AgentConversationPage({
   const stopWrite = useKeyedWrite({
     inline: true,
     label: () => "Stop turn",
+    what: STOPPED_TURN_STOP_WORDS.what,
     made: STOPPED_TURN_STOP_WORDS.made,
     request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
     target: () => `stop:${sessionId}`,
@@ -430,6 +443,7 @@ export function AgentConversationPage({
     stopping.current = true;
     setStopPress({ ended: false, turnId });
     let result: string | null;
+    let refusal: unknown;
     try {
       const answer = await stopWrite.mutateAsync(turnId);
       switch (answer?.outcome) {
@@ -447,6 +461,7 @@ export function AgentConversationPage({
           result = "Dispatch could not confirm whether the turn stopped.";
       }
     } catch (error) {
+      refusal = error;
       // A stop that ended without Dispatch's verdict - the reader stopped it, its key ran out, or
       // Dispatch refused it after an attempt that may have landed unseen - may have been made, so
       // it never says the turn could not be stopped, as Dispatch's own refusal or an error does.
@@ -466,7 +481,7 @@ export function AgentConversationPage({
     } finally {
       stopping.current = false;
     }
-    setStopPress((press) => (press === null ? null : { ...press, result }));
+    setStopPress((press) => (press === null ? null : { ...press, refusal, result }));
   };
   // Each message is a write of its own in the app's write store, held for its session rather than
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The

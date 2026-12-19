@@ -28,6 +28,7 @@ import {
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
 import {
+  keyExpired,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
@@ -54,14 +55,15 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
 > & {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the storage-refused note names the write as. */
+  readonly what?: string | ((variables: TVariables) => string);
   /** What the write does once it lands, in the reader's words (`WriteSpec.made`): what the
    *  shell's rows say it may have been once it ends without Dispatch's verdict. Left out,
    *  `saved`. A function names it per press, for one hook whose presses are made for surfaces
    *  that say it in words of their own (an Inbox's answers, `outstanding-answers.ts`). */
   readonly made?: string | ((variables: TVariables) => string | undefined);
-  /** Whether this surface shows a refusal itself (a form the reader is in front of): the
-   *  indicator then shows the write only while it is out. A function decides it per write, from
-   *  its variables and the refusal, when Dispatch refuses it. */
+  /** Whether this surface shows Dispatch's refusal itself. A function decides it per write,
+   *  from its variables and the refusal. A stopped write stays in Pending changes either way. */
   readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   /** An upload's file, kept across a reload with the write. */
   readonly file?: (variables: TVariables) => File | undefined;
@@ -353,15 +355,22 @@ export interface KeyedPress<TVariables> {
 /** A press as the hook makes it and holds it. */
 interface Press<TVariables> extends KeyedPress<TVariables> {
   readonly key: string;
+  readonly replaces?: number;
+}
+
+interface HeldPress<TVariables> {
+  readonly press: Press<TVariables>;
+  readonly refusal: SendStoppedError;
+  readonly id: number | undefined;
+  readonly keyedSent: boolean;
 }
 
 /** `useMutation`'s result, with the one "made, but Dispatch lost its answer" state every create
  *  form shows (`LandedWithoutAnswer`): the last press that landed with `null`, until the next
  *  press starts or the form lets it go (`forgetUnanswered`, on an edit); and the Retry of a press
- *  the reader stopped, which the surface makes again (`retry`, `stopped`, `again`). The shell's
- *  pending writes can make a stopped press again or drop it too; once that lands or is dropped
- *  the hook lets the press go and, where it is the press the hook made last, clears its error,
- *  as `useKeyedWrite` says. */
+ *  the reader stopped, which the surface makes again (`retry`, `stopped`, `again`, `replace`).
+ *  A Retry or Discard in Pending changes lets the press go and clears its error if it was the
+ *  last press the hook made, as `useKeyedWrite` says. */
 export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   TData | null,
   DefaultError,
@@ -371,28 +380,33 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly unanswered: UnansweredLanding<TVariables> | undefined;
   readonly forgetUnanswered: () => void;
   /** The surface's Retry of its newest press, the press its refusal is about. Where the reader
-   *  stopped that press it is made again, under its key (`again`): it may have reached Dispatch,
-   *  which answers a `POST` or a `PATCH` under that key with what it did there, and a `PUT` or a
+   *  stopped that press, Retry uses its key while Dispatch holds it (`again`). Dispatch
+   *  answers a `POST` or a `PATCH` under that key with what it did there, and a `PUT` or a
    *  `DELETE`, which sends no key, is the same change made again. Where Dispatch refused it, the
    *  Retry is a new press of the same variables under a new key, since Dispatch would answer the
    *  old key with that refusal. Nothing where the hook has made no press. */
   readonly retry: () => void;
   /** The press the reader stopped that `wanted` picks out by its variables, or `undefined` where
    *  the hook holds no stopped press that is that one. The hook holds every press that ended
-   *  stopped and has not been made again, landed by the shell's Retry or dropped by its Discard,
-   *  newest first, each under the key its attempts went out under. More than one press of a hook
-   *  can be out at once - a paste of several files is several presses - and the refusal a surface
-   *  shows follows its newest press, which is not always the press the reader stopped last. So
-   *  such a surface's Retry names the press its refusal is about, under `retriesUnderItsKey` of
-   *  that refusal, and makes that press again (`again`). */
+   *  stopped and still has to retry, newest first: not made again, nor retried, landed or dropped
+   *  from Pending changes. More than one press of a hook can be out at once - a paste of several
+   *  files is several presses - and the refusal a surface shows follows its newest press, which
+   *  is not always the press the reader stopped last. So such a surface's Retry names the press
+   *  its refusal is about and makes it again (`again`). */
   readonly stopped: (
     wanted: (variables: TVariables) => boolean
   ) => KeyedPress<TVariables> | undefined;
-  /** Makes `press`, which `stopped` handed back, again under its own key, and says whether it
-   *  did. It leaves the presses the hook holds while it is out, and is held again, under the same
-   *  key, if the reader stops it again. A press the hook does not hold - out again already, or
-   *  decided - is not made, and `again` returns `false`. */
-  readonly again: (press: KeyedPress<TVariables>) => boolean;
+  /** Makes `press` again under its key while Dispatch holds it, or under a new key once it
+   *  is spent. With `reportExpiry`, the first Retry under a spent key sends nothing and reports
+   *  that the key expired; a Retry after that refusal uses a new key. Returns false if the hook
+   *  no longer holds that stopped press. */
+  readonly again: (
+    press: KeyedPress<TVariables>,
+    options?: { readonly reportExpiry: true }
+  ) => boolean;
+  /** Replaces a stopped press with new variables under a new key. Returns false if the hook
+   *  no longer holds that stopped press. */
+  readonly replace: (press: KeyedPress<TVariables>, variables: TVariables) => boolean;
   /** The method of the newest press's request where the reader stopped that press, the press
    *  `retry` makes again, so a surface's sentence of that Retry reads it here rather than stating
    *  it a second time (`endedStopped`, `stoppedWriteNote`); `undefined` while the newest press did
@@ -582,17 +596,17 @@ function pressCallbacks<TData, TVariables, TContext>(
  * The shell's pending writes show a stopped press too, from the stop on, and can make it again
  * (`Writes.retry`) or drop it (`Writes.discard`): the hook never claims it (`Writes.claim` takes
  * only a conflict), so the surface's note and the shell's row act on the one write. The row has no
- * `alert` role, as no row of Pending changes has (`PendingWritesIndicator`).
- * Once that write lands or is discarded, the hook holds the press no longer and, where it is the
- * press the hook made last (`mutate`, `mutateAsync` or `again`), clears its error (`reset`), so
- * the surface's note that Dispatch has not confirmed it goes with the row. No press of the hook
- * awaited that landing, so none of the surface's own callbacks run for it; the store reads every
- * query again instead, as it does for each landing of a plain write no press awaited
- * (`plainWrite`, `Writes.#landed`). The press the hook made last is not always the newest press
- * React drew (`variables`): a press made just before that landing is not drawn yet, and it keeps
- * its own pending state and its refusal. The surface's own Retry of the press (`retry`, `again`)
- * lets the stopped row go as it makes the press again under the same key (`Writes.supersede`), so
- * the shell's line never names the write twice.
+ * `alert` role, as no row of Pending changes has (`PendingWritesIndicator`). A Retry or Discard
+ * there ends the surface's stopped note at once, without waiting for the Retry's answer: the hook
+ * lets the press go when its refused row leaves or changes state, and clears its error (`reset`)
+ * only if it was the press the hook made last (`mutate`, `mutateAsync`, `again` or `replace`),
+ * even if React has not drawn that press yet: a press made just before is not drawn yet, and it
+ * keeps its own pending state and its refusal. No press of the hook awaits that Retry, so none of
+ * the surface's own callbacks run for it; the store reads every query again instead, as it does
+ * for each landing of a plain write no press awaited (`plainWrite`, `Writes.#landed`). The
+ * surface's own Retry of the press (`retry`, `again`, `replace`) takes the stopped row's place as
+ * it makes the press again (`WriteSpec.replaces`), so the shell's line never names the write
+ * twice.
  *
  * A Retry (`retry`, `again`) runs the newest render's `write` or `request`, and its callbacks,
  * with the press's own variables. So a press carries every value they read - an upload's base
@@ -636,6 +650,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   request,
   subject,
   target,
+  what,
   write,
   ...options
 }: KeyedWriteOptions<TData, TVariables, TContext, D, K>): KeyedWriteResult<
@@ -647,11 +662,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   /** Every key pressed by this hook instance, so this instance shows its own press through its
    *  own mutation state rather than `kept` or `keptPending`. */
   const ownKeys = useRef(new Set<string>());
-  /** Every press the reader stopped that is neither made again, landed by the shell's Retry nor
-   *  dropped by its Discard, newest first. Each is reached by its own object alone: `again` of
-   *  the handle `stopped` gave, or `retry` of the newest press. */
-  const held = useRef<readonly Press<TVariables>[]>([]);
-  /** The press the hook made last (`mutate`, `mutateAsync`, `again`), set as it is made, before
+  // Each stopped press is reached by its own object, never by its variables.
+  const held = useRef<HeldPress<TVariables>[]>([]);
+  /** The press the hook made last (`mutate`, `mutateAsync`, `again`, `replace`), set as it is
+   *  made, before
    *  TanStack tells React of it. */
   const newestMade = useRef<Press<TVariables> | undefined>(undefined);
   const [unanswered, setUnanswered] = useState<UnansweredLanding<TVariables> | undefined>(
@@ -686,35 +700,22 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        replaces: press.replaces,
         subject: subject?.(variables),
+        what: typeof what === "function" ? what(variables) : what,
       } as const;
-      // A press made again under its own key (`again`) whose stopped row the shell's line still
-      // shows lets that row go right before `writes.run` puts the press in its place, in the same
-      // synchronous turn, so the line names the write once; a throw in `onMutate` or while the
-      // request is built leaves the row, with its Retry and Discard.
-      const replaceStoppedRow = () => {
-        const stopped = writes
-          .rows()
-          .find((row) => isStoppedRow(row) && !row.claimed && row.pressedKey === key);
-        if (stopped !== undefined) writes.supersede(stopped.id);
-      };
       let started: Promise<TData | null>;
       if (request !== undefined) {
-        const builtRequest = request(variables);
-        const builtTarget = target(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
-          request: builtRequest,
-          target: builtTarget,
+          request: request(variables),
+          target: target(variables),
           write: write === undefined ? undefined : (bounds) => write(variables, bounds),
         });
       } else {
-        const builtMethod = methodOf(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
-          method: builtMethod,
+          method: methodOf(variables),
           write: (bounds) => write(variables, bounds),
         });
       }
@@ -724,8 +725,18 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           return answer;
         },
         (error: unknown) => {
-          if (retriesUnderItsKey(error instanceof Error ? error : undefined)) {
-            held.current = [press, ...held.current];
+          if (error instanceof SendStoppedError) {
+            const row = writes
+              .rows()
+              .find(
+                (row) => row.pressedKey === key && row.status === "refused" && row.refusal === error
+              );
+            held.current.unshift({
+              id: row?.id,
+              keyedSent: row?.keyed === true && row.sent,
+              press,
+              refusal: error,
+            });
           }
           throw error;
         }
@@ -805,21 +816,41 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   );
   const stopped = useCallback(
     (wanted: (variables: TVariables) => boolean) =>
-      held.current.find((press) => wanted(press.variables)),
+      held.current.find(({ press }) => wanted(press.variables))?.press,
     []
   );
-  const again = useCallback(
-    (press: KeyedPress<TVariables>) => {
-      const made = held.current.find((each) => each === press);
-      if (made === undefined) {
-        return false;
-      }
-      held.current = held.current.filter((each) => each !== made);
+  const makeAgain = useCallback(
+    (
+      press: KeyedPress<TVariables>,
+      variables: TVariables,
+      keyMode: "replace" | "report-expiry" | "automatic"
+    ) => {
+      const index = held.current.findIndex((each) => each.press === press);
+      const stopped = held.current[index];
+      if (stopped === undefined) return false;
+      const { id, keyedSent, press: previous, refusal } = stopped;
+      const newKey =
+        keyMode === "replace" ||
+        !retriesUnderItsKey(refusal) ||
+        (keyMode === "automatic" && keyedSent && keyExpired(previous.key, Date.now()));
+      const made = { key: newKey ? newSendKey() : previous.key, replaces: id, variables };
+      held.current.splice(index, 1);
+      ownKeys.current.add(made.key);
       newestMade.current = made;
       makePress(made);
       return true;
     },
     [makePress]
+  );
+  const again = useCallback<KeyedWriteResult<TData, TVariables, TContext>["again"]>(
+    (press, options) =>
+      makeAgain(press, press.variables, options?.reportExpiry ? "report-expiry" : "automatic"),
+    [makeAgain]
+  );
+  const replace = useCallback(
+    (press: KeyedPress<TVariables>, variables: TVariables) =>
+      makeAgain(press, variables, "replace"),
+    [makeAgain]
   );
   const newest = mutation.variables;
   // Built only once the newest press ended stopped, when its request went out: a press whose
@@ -829,8 +860,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       ? methodOf(newest.variables)
       : undefined;
   const retry = useCallback(() => {
-    if (newest !== undefined && !again(newest)) mutate(newest.variables);
-  }, [again, mutate, newest]);
+    if (newest === undefined) return;
+    if (mutation.error instanceof SendStoppedError) again(newest);
+    else mutate(newest.variables);
+  }, [again, mutate, mutation.error, newest]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   // What this surface reads of `drawnFor` beside its own presses: the late state of its newest
   // press (matched by `Write.pressedKey`), and every write of the subject it did not press.
@@ -846,20 +879,27 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     },
   });
 
-  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
-  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
-  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
-  // press made just before the landing, which React has not drawn yet, keeps its own state. The
-  // outcome is known by the key the write was pressed under (`Write.pressedKey`), which the write
-  // its kind made in its place keeps though it went under a key of its own (`WriteKind.fallback`).
+  // A held press whose stopped row the store no longer holds under that stop - made again or
+  // dropped from Pending changes, or landed - is let go (the hook's doc says what follows), and
+  // where it is the press the hook made last, its error is cleared. That is read from the press as
+  // it was made (`newestMade`) and not as React last drew it, so a press made just before, which
+  // React has not drawn yet, keeps its own state.
   const { reset } = mutation;
   useEffect(
     () =>
-      writes.onOutcome((outcome) => {
-        const key = outcome.write.pressedKey;
-        if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
-        held.current = held.current.filter((press) => press.key !== key);
-        if (key === newestMade.current?.key) reset();
+      writes.subscribe(() => {
+        const presses = held.current;
+        if (presses.length === 0) return;
+        let resetNewest = false;
+        for (let index = presses.length - 1; index >= 0; index--) {
+          const stopped = presses[index];
+          if (stopped?.id === undefined || writes.refusedWith(stopped.refusal)) {
+            continue;
+          }
+          presses.splice(index, 1);
+          if (stopped.press === newestMade.current) resetNewest = true;
+        }
+        if (resetNewest) reset();
       }),
     [reset, writes]
   );
@@ -874,6 +914,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     mutate,
     mutateAsync,
     owns,
+    replace,
     retry,
     stopped,
     unanswered,

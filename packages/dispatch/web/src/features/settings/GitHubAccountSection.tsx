@@ -31,6 +31,7 @@ export function GitHubAccountSection(): ReactNode {
   const disconnect = useKeyedWrite({
     inline: true,
     label: () => "Disconnect GitHub",
+    what: "the GitHub disconnect",
     method: "DELETE",
     write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
     onSuccess: (status) => {

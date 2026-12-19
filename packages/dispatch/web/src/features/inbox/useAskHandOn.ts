@@ -117,6 +117,7 @@ function handOnWrite(
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
+    what: HAND_ON_STOPPED_WORDS.what,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });

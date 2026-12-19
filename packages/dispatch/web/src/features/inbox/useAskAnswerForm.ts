@@ -553,10 +553,10 @@ export function useAskAnswerForm({
   };
   const keptPressOf = (id: number) =>
     pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
-  // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
-  // the shell's indicator shows the answer only while it is out. The row's removal from the
-  // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
-  // Inbox's own hold on the row while the write is out (`outstanding-answers.ts`). Each press
+  // The card says why an answer was refused, in the ask's own words, beside the draft it holds.
+  // Pending changes also shows a stopped answer. The row's removal from the Inbox and its
+  // restore on a refusal are the decline's too, and are written once, beside the Inbox's
+  // own hold on the row while the write is out (`outstanding-answers.ts`). Each press
   // carries the ask it answers: `retry()` runs the newest render's `request` and callbacks with
   // the press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
@@ -566,6 +566,7 @@ export function useAskAnswerForm({
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
+    what: ASK_FORM_WORDS.stopped.answer,
     made: ASK_FORM_WORDS.stopped.answer_done,
     // This card, when chosen under `KeptRetryHold`, receives a kept Retry's refusal for the ask and
     // versions it draws now, and handles it as a refusal of its own press. The Retry's captured
@@ -697,6 +698,7 @@ export function useAskAnswerForm({
     drawnFor: clarificationSubject(ask.id),
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    what: ASK_FORM_WORDS.stopped.clarification,
     made: ASK_FORM_WORDS.stopped.clarification_done,
     // A kept question back that lands from its Retry here does what a press's own landing does,
     // but the box lets its words go only while it still holds them: words the reader typed there

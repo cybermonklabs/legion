@@ -60,6 +60,8 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly scope?: string;
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the storage-refused note names the write as. */
+  readonly what: string | ((variables: TVariables) => string);
   /** What the write does once it lands, in the reader's words (`KeyedWriteOptions.made`). */
   readonly made?: string;
   /** The request the press sends (`KeyedWriteMade`), kept from the press so a reload with nothing
@@ -133,8 +135,8 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
  * it takes away for an answer and keeps for a reply - takes nothing out and holds no read. Every
  * write of these reads the reader's ask counts again once it settles (`myAsksKey`): an answer, a
  * decline or a question back moves whose turn the ask is, which the Inbox number counts, and the
- * counts hold no row to take out at once. The write is inline: the surface shows a refusal itself,
- * over what the reader wrote, so the shell's indicator carries the write only while it is out.
+ * counts hold no row to take out at once. The write is inline: the surface shows Dispatch's
+ * refusal over what the reader wrote. Pending changes also shows a stopped write.
  * Each press keeps the press it began under (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
@@ -151,6 +153,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,
+    what: (press) => {
+      const { what } = surfaceOf(press);
+      return typeof what === "function" ? what(press) : what;
+    },
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
     // Made from its request, so the store keeps it from the press, and the subject of the
     // surface that made it (`answer:<ask id>`, ...): a reload that ends it without Dispatch's

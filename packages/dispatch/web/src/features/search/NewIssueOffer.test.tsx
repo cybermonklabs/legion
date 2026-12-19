@@ -6,14 +6,15 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { firstCriterion } from "./new-issue";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -311,3 +312,77 @@ test("a write onto the issue the person stopped says it may have landed, not tha
     bar.restore();
   }
 });
+
+for (const { title, retry } of [
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the offer's stopped note",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the offer's stopped note before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    for (const partial of [false, true]) {
+      const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+      const transport = partial ? bar.uploadArtifact : bar.createIssue;
+      transport.mockRejectedValue(
+        new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
+      );
+      const answer = Promise.withResolvers<Issue>();
+      const artifact = Promise.withResolvers<ArtifactUploadResponse>();
+      try {
+        const offer = await offerFor(userEvent.setup());
+        jest.useFakeTimers();
+        await userOnFakeClock().click(offer);
+        await stopTheLateWrite(bar.queryClient);
+        expect(screen.getByTestId("search-new-issue-said")).toHaveTextContent(
+          "Dispatch has not confirmed"
+        );
+        const writes = writesOf(bar.queryClient);
+        const [stopped] = writes.rows();
+        if (stopped?.status !== "refused") throw new Error("No stopped filing write");
+        expect(stopped.claimed).toBe(false);
+        expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+        const before = transport.mock.calls.length;
+        if (retry) {
+          if (partial) bar.uploadArtifact.mockReturnValueOnce(artifact.promise);
+          else bar.createIssue.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(stopped.id));
+          await tick(0);
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+          ]);
+          expect(transport).toHaveBeenCalledTimes(before + 1);
+        } else {
+          act(() => expect(writes.discard(stopped.id)).toBe(true));
+          expect(writes.rows()).toEqual([]);
+        }
+        if (partial) {
+          expect(screen.getByTestId("search-new-issue-said")).toHaveTextContent(
+            /^CORE-7 is made\.$/
+          );
+          expect(screen.getByRole("option", { name: "Open CORE-7" })).toBeInTheDocument();
+        } else {
+          expect(screen.queryByTestId("search-new-issue-said")).toBeNull();
+          expect(
+            screen.getByRole("option", { name: `Make a new issue from “${words}”` })
+          ).toBeInTheDocument();
+        }
+        if (retry) {
+          await act(async () => {
+            if (partial) artifact.resolve({} as ArtifactUploadResponse);
+            else answer.resolve(issue("CORE-7"));
+          });
+        }
+      } finally {
+        bar.restore();
+        realClock();
+      }
+    }
+  });
+}

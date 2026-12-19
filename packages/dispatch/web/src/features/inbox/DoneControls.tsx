@@ -132,6 +132,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
     inline: true,
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
+    what: "the Agree mark",
     // The marks are read again before the press lets go, so the control never draws the old
     // mark between its answer and the read.
     onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),

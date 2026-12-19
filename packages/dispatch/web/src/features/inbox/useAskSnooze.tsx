@@ -230,6 +230,8 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    what: ({ until }: AskSnoozePress) =>
+      until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze,
     made: SNOOZE_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
@@ -291,11 +293,11 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
 
 /** One ask whose snooze Dispatch did not confirm: one it refused, with the reason it gave - the
  *  same message the per-row control shows, so a sign-out never reads like a validation refusal -
- *  or one the reader stopped (`stopped`), which may have been saved and is no refusal, so it
- *  carries no reason. */
+ *  or one the reader stopped (`stopped`), which may have been saved and carries the store's
+ *  stopped error so the bar knows when Pending changes retries or discards it. */
 export type AskSnoozeFailure =
   | { readonly askId: string; readonly reason: string; readonly stopped: false }
-  | { readonly askId: string; readonly stopped: true };
+  | { readonly askId: string; readonly refusal: SendStoppedError; readonly stopped: true };
 
 export interface AskSnoozeManyWrite {
   /** True while a bulk save is in flight. */
@@ -337,6 +339,8 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       // optimistic write with `pending` raised and no row rolled back. No caller sends an empty
       // id, so this is where that stays true rather than a case to handle.
       const writeOf = ids.map((id) => ({ id, request: askSnoozeRequest(id, until) }));
+      // Each write carries one ask's snooze, so each names only that, as a row's own snooze does.
+      const what = until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze;
       setPending((count) => count + 1);
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
@@ -361,6 +365,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               inline: true,
               kind: plainWrite,
               label: "Ask snoozed",
+              what,
               made: SNOOZE_STOPPED_WORDS.made,
               presentation: "indicator",
               request,
@@ -372,7 +377,8 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
           const result = results[index];
           if (result === undefined || result.status !== "rejected") return [];
           const reason: unknown = result.reason;
-          if (reason instanceof SendStoppedError) return [{ askId, stopped: true }];
+          if (reason instanceof SendStoppedError)
+            return [{ askId, refusal: reason, stopped: true }];
           return [
             {
               askId,

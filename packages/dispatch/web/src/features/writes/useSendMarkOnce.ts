@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { WriteRequest } from "../../api/client";
 import { plainWrite, useWrites } from "./write-store";
+import { DEFAULT_WRITE_WHAT } from "./write-words";
 
 /** One read mark: what it is for (`key`) and what a send carries (`value`). */
 export interface ReadMark<T> {
@@ -30,8 +31,8 @@ export interface SendMarkOnceOptions<T, R> {
 /**
  * The write every read mark makes: `request(mark.value)` once per `mark.key`, whenever the server
  * still needs it (`shouldSend`), as a quiet write of the one write store (`Writes`): tried under
- * its key like any write and kept across a reload, never shown, and let go if Dispatch has not
- * confirmed it five minutes after it was made. The key, not the value, decides when to write, so
+ * its key like any write, kept across a reload when storage accepts it, and retried under a new
+ * key if the old one expires without an answer. The key, not the value, decides when to write, so
  * a caller that rebuilds its value on every render sends nothing more, and a retry carries the
  * value the mark was made with. A mark that ends without landing - refused, or let go - while it
  * is the view's latest has its key forgotten, so it is sent again when `shouldSend` or `wake`
@@ -67,6 +68,7 @@ export function useSendMarkOnce<T, R>({
         detail: null,
         kind: plainWrite,
         label: "Read mark",
+        what: DEFAULT_WRITE_WHAT,
         presentation: "quiet",
         request,
         target: latest.current.target,

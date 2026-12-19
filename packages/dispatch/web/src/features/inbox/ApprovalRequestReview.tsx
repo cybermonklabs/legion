@@ -262,6 +262,7 @@ export function ApprovalRequestReview({
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
     drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
+    what: APPROVAL_REQUEST_WORDS.what,
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
     scope: "request-approval",

@@ -2270,9 +2270,9 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "prose",
   },
   {
-    file: `${FEATURES}/inbox/useInboxSelection.ts`,
-    holds: "the server's own words for why it refused a snooze",
-    written: "first.reason",
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the dialog's own words for why its send was refused or stopped (`refusalWords`)",
+    written: "shownRefusal",
   },
   {
     file: `${FEATURES}/issue-page/IssueActionsMenu.tsx`,

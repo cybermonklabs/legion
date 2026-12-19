@@ -369,6 +369,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
+    what: STOPPED_UPLOAD_WORDS.what,
     // Refresh the list even when Dispatch stored the file but returned no reference.
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
@@ -433,20 +434,31 @@ export function useDraftUploadWithCounter<Draft = void>({
         return;
       }
       retryGuard.guard(() => {
-        // The refusal on screen is the newest press's, which is not always the press the reader
-        // stopped last, so match this press's exact variables, including its owner, draft and
-        // picker marker. A refusal Dispatch decided has no stopped press of its own to make again.
-        const stopped = retriesUnderItsKey(upload.error ?? undefined)
-          ? upload.stopped((variables) => variables === last)
-          : undefined;
+        const isStopped = endedStopped(upload);
+        const stopped = isStopped ? upload.stopped((variables) => variables === last) : undefined;
+        const { draft, file, owner, uploadSource } = last;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.uploadSource);
+          if (isStopped) retryGuard.release();
+          else void send([file], owner, draft, uploadSource);
           return;
         }
-        // The very same press, base and all: nothing is read for it, so the write counts as
-        // pending from here, as `send` counts one of its own.
-        add(1, last.draft);
-        upload.again(stopped);
+        // A stopped press retries under its own key. If Dispatch no longer holds the key, that
+        // Retry sends nothing and shows the expired note. Only a Retry from that note reads the
+        // document's current base and uses a new key, keeping the old record until the new one is
+        // saved or goes out.
+        const sameKey = retriesUnderItsKey(upload.error ?? undefined);
+        add(1, draft);
+        if (sameKey) {
+          upload.again(stopped, { reportExpiry: true });
+          return;
+        }
+        void captureUploadBase(owner, file).then((base) => {
+          if (!upload.replace(stopped, { base, draft, file, owner, uploadSource })) {
+            // Pending changes may have retried or discarded the row while the base was read.
+            settle(undefined, draft);
+            retryGuard.release();
+          }
+        });
       });
     },
     selectFiles: (event, owner, draft) => {
@@ -592,6 +604,7 @@ export function useArtifactUpload(
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
+    what: "the upload",
     onSettled: () => pressGuard.release(),
     onSuccess: (result) => {
       // Stored either way: the staged file and its summary go, so a second press sends nothing;

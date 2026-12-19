@@ -20,9 +20,9 @@ import type {
 } from "../../../api/types";
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
-import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { signedInLogin, useWrites } from "../../writes/write-store";
+import { signedInLogin, useHeldStops, useWrites } from "../../writes/write-store";
 
 /** The code of Dispatch's refusal of a write that would put a parent's status out of line with
  *  its children's (R24): a parent is done only when each child is done, and while a child is in
@@ -133,8 +133,10 @@ export interface ParentStatusQuestion extends StatusPick {
   readonly choices: readonly ParentStatusChoice[];
   /** The option whose write is out. */
   readonly writing: ParentStatusOption | undefined;
-  /** Why the chosen write was refused. The question then takes no other write. */
+  /** Why the chosen write was refused; for a stopped write, only while the store holds it. */
   readonly refusal: string | undefined;
+  /** The chosen write ended without resolving the question. No new choice can be sent. */
+  readonly choiceEnded: boolean;
   readonly choose: (option: ParentStatusOption) => void;
   /** Keep as it is, Cancel, Escape and a navigation: closes, and writes nothing. */
   readonly close: () => void;
@@ -188,7 +190,7 @@ interface Asking {
   readonly changed: readonly StatusChangeEntry[];
   readonly checks: Readonly<Partial<Record<ParentStatusOption, ParentStatusCheck>>>;
   readonly writing: ParentStatusOption | undefined;
-  readonly refusal: string | undefined;
+  readonly refusal: { text: string; error: unknown } | undefined;
 }
 
 /** Reads again each issue `changed` names: what a status change wrote, or a refused one wrote
@@ -249,6 +251,7 @@ export function useParentStatusMove(): ParentStatusMove {
   const [pending, setPending] = useState<StatusPick>();
   const [refusal, setRefusal] = useState<unknown>();
   const [asking, setAsking] = useState<Asking>();
+  const held = useHeldStops();
   /** Whether a move is checking or asking: current in the task that starts one, so a second
    *  press in that task waits for the check (`checking`) or, while the question is open, does
    *  nothing. */
@@ -267,6 +270,7 @@ export function useParentStatusMove(): ParentStatusMove {
   const change = useKeyedWrite({
     inline: true,
     label: ({ input, key }: StatusChangePress) => `${key} set to ${statusText(input.status)}`,
+    what: "this status change",
     target: ({ key }) => `issue:${key}`,
     request: ({ input, key }) => statusChangeRequest(key, input),
   });
@@ -453,7 +457,7 @@ export function useParentStatusMove(): ParentStatusMove {
           );
           return;
         }
-        const reason = writeRefusal(client, error);
+        const reason = { text: writeRefusal(client, error), error };
         setAsking((current) =>
           current === undefined
             ? current
@@ -473,11 +477,18 @@ export function useParentStatusMove(): ParentStatusMove {
     end({ kind: "kept" });
   };
 
+  // Pending changes owns the choice after Retry or Discard. End the question as well as its note.
+  const stoppedChoiceHandled = !stillShown(held, asking?.refusal?.error);
+  useEffect(() => {
+    if (stoppedChoiceHandled) end({ kind: "kept" });
+  }, [end, stoppedChoiceHandled]);
+
   const question: ParentStatusQuestion | undefined =
-    asking === undefined
+    asking === undefined || stoppedChoiceHandled
       ? undefined
       : {
           changed: asking.changed,
+          choiceEnded: asking.refusal !== undefined,
           choices: choicesFor(asking.issues).map((option) => ({
             check: asking.checks[option] ?? { state: "checking" },
             option,
@@ -486,7 +497,7 @@ export function useParentStatusMove(): ParentStatusMove {
           close,
           issues: asking.issues,
           key: asking.pick.key,
-          refusal: asking.refusal,
+          refusal: asking.refusal?.text,
           status: asking.pick.status,
           writing: asking.writing,
         };

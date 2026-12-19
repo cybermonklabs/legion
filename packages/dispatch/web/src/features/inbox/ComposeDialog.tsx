@@ -80,10 +80,10 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
-import { useWriteSelection, useWrites } from "../writes/write-store";
+import { useHeldStops, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
@@ -415,10 +415,15 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
   // The key of the multi-recipient write out, and what the refusal of the last one says
-  // (`refusalWords`).
+  // (`refusalWords`) beside that refusal: a stop is said only while the store holds it, so Retry
+  // or Discard in Pending changes ends what the dialog says of it (`stillShown`).
   const [out, setOut] = useState<string | null>(null);
   const outNow = useRef(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ readonly refusal: Error; readonly text: string } | null>(
+    null
+  );
+  const held = useHeldStops();
+  const shownRefusal = refusal !== null && stillShown(held, refusal.refusal) ? refusal.text : null;
   const [sent, setSent] = useState<Sent | null>(null);
   // Whether Escape, Cancel or the backdrop asked to discard the message, and the control in the
   // dialog that held the focus then, which Keep gives it back to.
@@ -532,6 +537,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         detail: { input: send.input },
         inline: true,
         kind: composeBroadcast,
+        what: SEND_KIND_WORDS.message.what,
       })
       .then(
         (answer) => {
@@ -544,7 +550,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           outNow.current = false;
           setOut(null);
           // A broadcast is a message (`STOPPED_SEND_WORDS`).
-          setRefusal(refusalWords(refused, "message", write.method));
+          setRefusal({ refusal: refused, text: refusalWords(refused, "message", write.method) });
           // The request comes back as it went. Sent again unchanged, it goes under its own key
           // where it ended without Dispatch's verdict, and under a new one where Dispatch refused
           // it; any edit sends a new request under the key the press made.
@@ -595,6 +601,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
+        what: SEND_KIND_WORDS[sendKind(request)].what,
         write: sendAttempt(request),
       })
       .then(
@@ -608,7 +615,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           outNow.current = false;
           refusedComment.current = { error: refused, request };
           setOut(null);
-          setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
+          setRefusal({
+            refusal: refused,
+            text: refusalWords(refused, sendKind(request), sendMethod(request)),
+          });
         }
       );
   };
@@ -722,9 +732,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
             <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
           </div>
         ) : null}
-        {refusal === null ? null : (
+        {shownRefusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">
-            {refusal}
+            {shownRefusal}
           </p>
         )}
       </div>

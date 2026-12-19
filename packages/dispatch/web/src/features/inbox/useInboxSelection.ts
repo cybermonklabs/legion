@@ -7,11 +7,12 @@
  * arrived. The bar (`SelectionBar`) reports one press downward and renders what it is told.
  */
 
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { type SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
+import { useHeldStops } from "../writes/write-store";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { rangeOf } from "./selection-range";
@@ -30,16 +31,28 @@ import {
  * snooze the reader stopped is no refusal - it may have been saved - so those are said apart
  * (`snoozeStoppedText`).
  */
-function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): string | undefined {
-  const refused = failed.filter(
-    (failure): failure is Extract<AskSnoozeFailure, { stopped: false }> => !failure.stopped
-  );
-  const unconfirmed = snoozeStoppedText(failed.length - refused.length, of);
-  const first = refused[0];
+function snoozeRefusalText(
+  failed: readonly AskSnoozeFailure[],
+  of: number,
+  held: readonly SendStoppedError[]
+): string | undefined {
+  let stopped = 0;
+  let refused = 0;
+  let first: string | undefined;
+  const reasons = new Set<string>();
+  for (const failure of failed) {
+    if (failure.stopped) {
+      if (stillShown(held, failure.refusal)) stopped++;
+    } else {
+      first ??= failure.reason;
+      reasons.add(failure.reason);
+      refused++;
+    }
+  }
+  const unconfirmed = snoozeStoppedText(stopped, of);
   if (first === undefined) return unconfirmed;
-  const reasons = new Set(refused.map(({ reason }) => reason));
   // The reason is the server's own words for why it refused the snooze.
-  const head = `Could not snooze ${refused.length} of ${of}: ${first.reason}`;
+  const head = `Could not snooze ${refused} of ${of}: ${first}`;
   const others = reasons.size - 1;
   const said =
     others === 0 ? `${head}.` : `${head}, and ${others} other reason${others === 1 ? "" : "s"}.`;
@@ -244,7 +257,18 @@ export function useInboxSelection({
   const bulkWrite = useAskSnoozeMany();
   const [snoozing, setSnoozing] = useState<ReadonlySet<string>>(() => new Set());
   const barRef = useRef<HTMLElement>(null);
-  const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
+  const [snoozeFailures, setSnoozeFailures] = useState<{
+    failed: readonly AskSnoozeFailure[];
+    total: number;
+  }>();
+  const held = useHeldStops();
+  const snoozeRefusal = useMemo(
+    () =>
+      snoozeFailures === undefined
+        ? undefined
+        : snoozeRefusalText(snoozeFailures.failed, snoozeFailures.total, held),
+    [snoozeFailures, held]
+  );
   /** The asks Dispatch refused in the bar's newest pick (`snoozeRefused`). */
   const refusedPick = useRef<ReadonlySet<string>>(new Set());
   /** The rows the reader has pressed Dismiss on here, by `rowId`, from the press until the page
@@ -283,7 +307,7 @@ export function useInboxSelection({
     range.current = NO_ANCHOR;
     setMarked(new Set());
     setAllRows(false);
-    setSnoozeRefusal(undefined);
+    setSnoozeFailures(undefined);
   }, [setMarked]);
   // The marks as this render drew them, so a mark tells a row being marked from one being
   // unmarked while `onMark` stays as stable as `useMarkedKeys` makes it.
@@ -353,7 +377,7 @@ export function useInboxSelection({
   // second pick retries exactly those.
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
-    setSnoozeRefusal(undefined);
+    setSnoozeFailures(undefined);
     refusedPick.current = new Set();
     setSnoozing(new Set(ids));
     return bulkWrite.submit(ids, until).then(({ failed }) => {
@@ -367,7 +391,7 @@ export function useInboxSelection({
       // effects with it, as the project List's bar does (`issues-table-actions.ts`).
       flushSync(() => {
         setSnoozing(new Set());
-        setSnoozeRefusal(snoozeRefusalText(failed, ids.length));
+        setSnoozeFailures({ failed, total: ids.length });
         const taken = new Set(ids.filter((id) => !refused.has(id)));
         if (taken.size > 0) {
           range.current = pruneRange(range.current, (id) => !taken.has(id));

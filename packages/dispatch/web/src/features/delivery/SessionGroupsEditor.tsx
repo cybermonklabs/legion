@@ -379,6 +379,7 @@ export function SessionGroupsEditor({
   const save = useKeyedWrite({
     inline: true,
     label: (change: GroupChange) => `Session groups: ${change.what}`,
+    what: (change) => change.what,
     onSuccess: () => {
       setSelected([]);
       void queryClient.invalidateQueries({

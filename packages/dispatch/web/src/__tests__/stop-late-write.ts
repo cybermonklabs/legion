@@ -16,10 +16,12 @@ import { onFakeClock, onRealTurns, tick } from "./fake-clock";
  *  (`jest.useFakeTimers()`), which `tick` moves. */
 export async function stopTheLateWrite(queryClient: QueryClient): Promise<void> {
   await tick(SEND_DEADLINE_MS + 1_000);
-  const [late] = writesOf(queryClient).rows();
-  expect(late?.status).toBe("late");
+  const late = writesOf(queryClient)
+    .rows()
+    .find((row) => row.status === "late");
+  if (late === undefined) throw new Error("No late write to stop");
   act(() => {
-    writesOf(queryClient).stop(late?.id ?? 0);
+    expect(writesOf(queryClient).stop(late.id)).toBe(true);
   });
   await tick(60_000);
 }

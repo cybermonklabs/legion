@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import type { Ask } from "../../api/types";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError, stillShown } from "../writes/keyed-write";
 import {
   type HeldRetryRefusal,
   type KeptRetryHold,
@@ -22,7 +22,13 @@ import {
   useKeyedWrite,
   useSubjectWrites,
 } from "../writes/useKeyedWrite";
-import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
+import {
+  useHeldStops,
+  useWrites,
+  type Write,
+  type WriteOutcome,
+  type Writes,
+} from "../writes/write-store";
 
 /** What every press a card makes of an ask carries - a hand-on, an answer, a decline, a reply, a
  *  question back: the ask it is of. `retry()` runs the newest render's `request` and callbacks
@@ -119,7 +125,8 @@ let nextPressOrder = 0;
  * one can be out at once. Each press carries the ask it is of (`askIdOf`), and a Retry runs the
  * newest render's `write` with the press's own values, so every byte a Retry sends rides in the
  * press. A refusal stays with its ask until the ask's next press, or until a control lets it go
- * (`forget`), and so does a refused Retry of a kept write the hold holds for the ask.
+ * (`forget`), and so does a refused Retry of a kept write the hold holds for the ask. Pending
+ * changes retrying or discarding a stopped write also ends its note here.
  * `options.onError` runs before the press is decided failed, so a rollback is in the cache
  * before the Inbox lets go of the row, and the render that lets go of it draws the row as the
  * rollback left it.
@@ -137,6 +144,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
   keepsLanded?: (askId: string) => boolean
 ): AskWrites<P> {
   const [newest, setNewest] = useState<ReadonlyMap<string, AskPressState<P>>>(() => new Map());
+  const held = useHeldStops();
   const retries = useAskRetryRefusals();
   // Dispatch's decision on `press`: a landing (`failure` undefined) or a refusal or a stop. Where
   // a newer press of the same ask has taken this press's place, the decision changes nothing.
@@ -174,13 +182,22 @@ export function useAskWrites<TData, P, TContext = unknown>(
       ),
     []
   );
-  return useMemo(() => {
+  const result = useMemo(() => {
+    // Hide a stop even if Pending changes removed it before this hook received the failure.
+    let filtered: Map<string, AskPressState<P>> | undefined;
     const out = new Set<string>();
     const live = new Set<string>();
-    for (const [askId, { state }] of newest) {
+    for (const [askId, entry] of newest) {
+      const { state } = entry;
+      if (state === "failed" && !stillShown(held, entry.failure)) {
+        filtered ??= new Map(newest);
+        filtered.delete(askId);
+        continue;
+      }
       if (state === "out") out.add(askId);
       if (state !== "landed") live.add(askId);
     }
+    const shown = filtered ?? newest;
     // The ask's next press takes the place of its last one, and of a refused Retry the hold
     // holds for the ask.
     const holdOut = (press: P) => {
@@ -204,7 +221,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       },
       forgetLanded,
       live,
-      newest,
+      newest: shown,
       out,
       owns,
       press: (press: P) => {
@@ -213,7 +230,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       },
       retries,
       retry: (askId: string) => {
-        const entry = newest.get(askId);
+        const entry = shown.get(askId);
         if (entry?.state !== "failed") return;
         const { press } = entry;
         holdOut(press);
@@ -221,7 +238,10 @@ export function useAskWrites<TData, P, TContext = unknown>(
         if (kept === undefined || !again(kept)) mutate(press);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, owns, retries, stopped]);
+  }, [again, askIdOf, forgetLanded, held, mutate, newest, owns, retries, stopped]);
+  // Drop stopped presses the store no longer holds, rather than keeping their drafts in this map.
+  if (result.newest !== newest) setNewest(result.newest);
+  return result;
 }
 
 /** Whether the surfaces drawn under it are drawn in a question's short row beside the reading

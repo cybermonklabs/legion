@@ -12,6 +12,7 @@ import {
   type Writes,
   writesOf,
 } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import type { DefinitionPlace } from "./ask-rewrite";
 
 /** How long a Define may go without Dispatch's answer, from its press: past it the Define ends
@@ -135,6 +136,7 @@ export function runningDefine(
         method: "POST",
         presentation: "quiet",
         subject,
+        what: DEFAULT_WRITE_WHAT,
         write: (bounds) => defineAttempt(place, words, bounds),
       })
       .then((answer) => {

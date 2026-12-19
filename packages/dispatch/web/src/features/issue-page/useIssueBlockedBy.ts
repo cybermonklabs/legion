@@ -90,6 +90,7 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
     inline: true,
     label: (keys: readonly string[]) =>
       keys.length === 0 ? `${issueKey} waits on nothing` : `${issueKey} waits on ${keys.join(" ")}`,
+    what: `what ${issueKey} waits on`,
     target: () => `issue:${issueKey}`,
     request: (keys: readonly string[]) => issuePatchRequest(issueKey, { blocked_by: [...keys] }),
     onSettled: () => guard.release(),
