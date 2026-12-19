@@ -259,7 +259,7 @@ func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound 
 	if err != nil {
 		t.Fatalf("POST /api/v1/artifacts/_test/quiesce: no answer within %s: %v", bound, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read the quiesce hook's answer: %v", err)
