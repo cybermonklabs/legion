@@ -27,6 +27,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Backfills](../../../../docs/site/src/content/docs/dispatch/server/backfills.md)
 
+- [CI intake](../../../../docs/site/src/content/docs/dispatch/server/ci-intake.md)
+
 - [Dispatch store and migrations](../../internal/dispatch/store/README.md)
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
