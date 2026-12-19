@@ -31,7 +31,7 @@ Each case is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-dae
 | `head-migrates` | this checkout's `TestOutboxUnreadableHeadMigrates` | migrate the run's database with this checkout's migrations, `outbox.lane` among them, and write no row: pass |
 | `base-on-head-schema` | the base's `TestOutboxUnreadableBaseOnHeadSchema` | write a `notice` and a `retro_bound` with no stored lane, boot on the database this checkout migrated, answer `/readyz` and `GET /legion/v1/state` 200, and run each row within 75 s: pass |
 | `this-build` | this checkout's `TestOutboxUnreadableRows` | the steps below: pass |
-| `base-retries` | the base's `TestOutboxUnreadableRows` | fail, with `crit-row-unread` failing at `row-4-attempts` on 3 attempts or more; its other steps are printed as they came |
+| `base-retries` | the base's `TestOutboxUnreadableRows` | fail, with `crit-row-unread` failing at `row-4-attempts` and `unknown-field-runs` at `row-7-runs`, each on 3 attempts or more; its other steps are printed as they came |
 
 Before its boot, `TestOutboxUnreadableRows` writes, where no row of `OUTBOX-1` stands yet, these rows of the project `OUTBOX`, all due now:
 
@@ -45,9 +45,12 @@ Before its boot, `TestOutboxUnreadableRows` writes, where no row of `OUTBOX-1` s
 
 5. a `merge_forward` on `OUTBOX-3` whose `why` is `probe-why`;
 
-6. a `retro_bound` on `OUTBOX-1`, of its lifecycle lane, and a `notice` on `OUTBOX-4`.
+6. a `retro_bound` on `OUTBOX-1`, of its lifecycle lane, and a `notice` on `OUTBOX-4`;
 
-Where those rows stand already, as in `base-retries`, it reads them as `this-build` left them.
+7. a `notice` on `OUTBOX-6` that carries the key `probeOther`, which no `crit` names.
+
+Where rows 1 to 6 stand already, as in `base-retries`, it reads them as `this-build` left them.
+It writes row 7 wherever the outbox holds none: `this-build` finishes it, so the base meets a row 7 of its own in `base-retries`.
 The window is 75 s after `/readyz` first answers 200: two of the outbox's 30 s sweeps and a margin.
 Each step runs as a subtest of its own and prints `== <step>`, what it read, and `ok <step>` or `FAIL <step> at <assertion>`.
 
@@ -58,10 +61,11 @@ Each step runs as a subtest of its own and prints `== <step>`, what it read, and
 | `unknown-kind-holds-its-lane` | rows 2 and 3 stand as they did, with no attempt and no lease | `row-2-kept`, `row-3-waits` |
 | `unknown-why-unread` | row 5 stands as it did | `row-5-kept` |
 | `other-lanes-run` | each row of 6 left the outbox or recorded an attempt | `row-6-runs` |
+| `unknown-field-runs` | at the end of the window, row 7 has left the outbox: the build ignores its key `probeOther`, reads it as any notice, and finishes it, undelivered, since its issue has no architect | `row-7-runs` |
 | `one-line-each` | the daemon's log names each of rows 2, 4 and 5 in one line that the build cannot read it, and no other row | `one-line` |
 | `count-by-kind` | the daemon's count of the rows it cannot read is `probe_unknown_kind` 1, `notice` 1 and `merge_forward` 1 | `count` |
 
-The base decodes each payload strictly and retries row 4 on its backoff of 1 s, 2 s and 4 s, so its attempts pass 3 within the window.
+The base decodes each payload strictly, refuses rows 4 and 7 for the key each carries, and retries both on its backoff of 1 s, 2 s and 4 s, so the attempts of each pass 3 within the window.
 With `--base-commit` set to this checkout's own head, `base-retries` passes where the script requires a failure, and the script exits 1.
 
 `OUTBOX_UNREADABLE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the run's transcript and a directory for each case, with that case's transcript, the `nats-server`'s log, the daemon's own (`daemon.log`) and the driver's output (`proof.log`).

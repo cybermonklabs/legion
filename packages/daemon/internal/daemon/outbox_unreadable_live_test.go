@@ -55,11 +55,14 @@ const outboxUnreadableBootWait = 2 * time.Minute
 // logs for it, written out because the base tree this file is laid over has no constant of it.
 const outboxUnreadableLogText = "this build cannot read the outbox row, so the row stays in place, unrun, and its lane waits behind it"
 
-// The rows' payloads. Both builds read each but two: the earlier build refuses the crit notice's
-// key probeKey and the merge forward's why probe-why, and this build leaves both rows unread.
+// The rows' payloads. This build reads each but two: it leaves unread the crit notice, whose crit
+// names its key probeKey, and the merge forward, whose why is probe-why. The earlier build refuses
+// both, and the other notice too, for its key probeOther, which no crit names and this build
+// ignores.
 const (
 	outboxUnreadableNotice       = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap"}`
 	outboxUnreadableCritNotice   = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap","probeKey":1,"crit":["probeKey"]}`
+	outboxUnreadableOtherNotice  = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap","probeOther":1}`
 	outboxUnreadableMergeForward = `{"role":"merger","step":"ask","head":"4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47","base":"main","phase":"merging","pullRequest":86,"why":"probe-why"}`
 	outboxUnreadableRetroBound   = `{"generation":1}`
 )
@@ -144,10 +147,12 @@ func TestOutboxUnreadableBaseOnHeadSchema(t *testing.T) {
 //  3. a later notice on issue 1 waits behind it on that lane;
 //  4. a notice on issue 2 carries the key probeKey, and its crit names it;
 //  5. a merge_forward on issue 3 carries the why probe-why;
-//  6. a retro_bound on issue 1, of its lifecycle lane, and a notice on issue 4 are due now.
+//  6. a retro_bound on issue 1, of its lifecycle lane, and a notice on issue 4 are due now;
+//  7. a notice on issue 6 carries the key probeOther, which no crit names.
 //
-// Where those rows stand already, an earlier case wrote them, and the case reads them as it finds
-// them.
+// Where rows 1 to 6 stand already, an earlier case wrote them, and the case reads them as it finds
+// them. Row 7 is written wherever the outbox holds none: this build finishes it, so the earlier
+// build, which runs after this build on the same rows, meets a row 7 of its own.
 func TestOutboxUnreadableRows(t *testing.T) {
 	// Not parallel: a live proof on the one database LEGION_E2E_OUTBOX_UNREADABLE_DSN names, the one
 	// NATS server LEGION_E2E_NATS_URL names and the file LEGION_E2E_DAEMON_LOG names.
@@ -158,6 +163,7 @@ func TestOutboxUnreadableRows(t *testing.T) {
 	later := r.row("row 3", r.key(1), "notice", "board", outboxUnreadableNotice)
 	lifecycle, notice := r.row("row 6's lifecycle row", r.key(1), "retro_bound", "lifecycle", outboxUnreadableRetroBound),
 		r.row("row 6's notice", r.key(4), "notice", "board", outboxUnreadableNotice)
+	other := r.row("row 7", r.key(6), "notice", "board", outboxUnreadableOtherNotice)
 	ordered := []*outboxUnreadableRow{kind, later, crit, why, lifecycle, notice}
 	if r.count(`select count(*) from outbox where issue = $1`, r.key(1)) == 0 {
 		if r.exists(`select to_regclass('outbox_kinds') is not null`) {
@@ -173,7 +179,14 @@ func TestOutboxUnreadableRows(t *testing.T) {
 		}
 		r.note("found rows 1-6: %s", r.ids(ordered))
 	}
-	r.boot(ordered)
+	if r.find(other); other.id == 0 {
+		r.write(other, true)
+		r.note("wrote row 7, as row %d", other.id)
+	} else {
+		r.note("found row 7: row %d", other.id)
+	}
+	watched := []*outboxUnreadableRow{kind, later, crit, why, lifecycle, notice, other}
+	r.boot(watched)
 
 	r.step("boots-and-serves", r.bootsAndServes)
 	r.step("crit-row-unread", func() {
@@ -194,9 +207,16 @@ func TestOutboxUnreadableRows(t *testing.T) {
 		}
 		r.note("%s and %s each left the outbox or recorded an attempt", lifecycle.name, notice.name)
 	})
+	r.step("unknown-field-runs", func() {
+		r.awaitWindow()
+		if got := r.columns(other.id); got.present {
+			r.fails("row-7-runs", "row %d stands with %d attempts", other.id, got.attempts)
+		}
+		r.note("row 7 (row %d) left the outbox", other.id)
+	})
 	r.step("one-line-each", func() {
 		lines := r.unreadableLines()
-		for _, row := range ordered {
+		for _, row := range watched {
 			want := 0
 			if row == kind || row == crit || row == why {
 				want = 1
@@ -259,7 +279,9 @@ func (r *outboxUnreadableLive) boot(rows []*outboxUnreadableRow) {
 }
 
 // key is the project's issue n.
-func (r *outboxUnreadableLive) key(n int) string { return fmt.Sprintf("%s-%d", outboxUnreadableProject, n) }
+func (r *outboxUnreadableLive) key(n int) string {
+	return fmt.Sprintf("%s-%d", outboxUnreadableProject, n)
+}
 
 func (r *outboxUnreadableLive) row(name, issue, kind, lane, payload string) *outboxUnreadableRow {
 	return &outboxUnreadableRow{name: name, issue: issue, kind: kind, lane: lane, payload: payload}
