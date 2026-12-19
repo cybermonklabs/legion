@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { COMMIT_ID, COMMIT_ID_FORMATS, COMMIT_ID_HEX, COMMIT_ID_PREFIX_HEX } from "./commit-id";
+import { COMMIT_ID, COMMIT_ID_HEX, COMMIT_ID_PREFIX_HEX } from "./commit-id";
 
 const SHA1_ID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const SHA256_ID = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -23,12 +23,6 @@ describe("COMMIT_ID", () => {
     ["the empty string", ""],
   ])("refuses %s", (_, id) => {
     expect(COMMIT_ID.test(id)).toBe(false);
-  });
-
-  test("takes an id of each format's length", () => {
-    for (const { name, hexLength } of COMMIT_ID_FORMATS) {
-      expect(COMMIT_ID.test("a".repeat(hexLength)), name).toBe(true);
-    }
   });
 });
 

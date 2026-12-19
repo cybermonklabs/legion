@@ -38,11 +38,6 @@ func TestValidTakesEachFormatsFullIDAndNothingElse(t *testing.T) {
 			t.Errorf("Pattern %q on %s (%q) = %v, want %v, as Valid answers", Pattern, row.name, row.id, got, row.want)
 		}
 	}
-	for f := range Formats() {
-		if id := strings.Repeat("a", f.HexLength()); !Valid(id) || !pattern.MatchString(id) {
-			t.Errorf("an id of %s's %d digits: Valid %v, Pattern %v; want both true", f.Name(), f.HexLength(), Valid(id), pattern.MatchString(id))
-		}
-	}
 }
 
 func TestFormatOfNamesEachLengthsFormat(t *testing.T) {

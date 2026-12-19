@@ -134,6 +134,7 @@ go_test(
         "tree_check_convergence_test.go",
         "tree_check_dispatch_test.go",
         "tree_check_identity_test.go",
+        "tree_check_ref_test.go",
         "tree_check_resume_test.go",
         "tree_check_settle_test.go",
         "tree_check_test.go",
