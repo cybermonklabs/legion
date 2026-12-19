@@ -402,17 +402,17 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
     phase: "plan",
     planDocument: `dispatch://${issue}/artifact/plan-md@v${citesPlanVersion}`,
     planVersion: citesPlanVersion,
-    requiredSkills: { implementer: ["skill://legion-worker"] },
+    requiredSkills: { implementer: ["skill://legion-fast-feedback"] },
     schemaVersion: 1,
     summary: `The plan for ${issue}, round ${version}.`,
   };
 }
 
 /** The daemon's copy of the sentence its task names a predecessor's handoff record in (task,
- *  packages/daemon/internal/workflow/effects.go), with `{word}`, `{version}` and `{issue}` for the
- *  three values it is written from. A workflow test holds that copy to the task the daemon writes
- *  (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its own
- *  that could drift from the daemon's. */
+ *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}` and `{issue}`
+ *  for the three values it is written from. A workflow test holds that copy to the task the daemon
+ *  writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its
+ *  own that could drift from the daemon's. */
 const handoffLineExtract = path.join(
   import.meta.dir,
   "../../packages/daemon/internal/workflow/handoff_line_extract.txt"

@@ -28,6 +28,17 @@ func init() {
 	programbound.Register(&heldReadBound)
 }
 
+// ownBound is a guard's bound for one read: own where a test of this package set one for its
+// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
+// registered bound through programbound, the registered variable itself, so that cmd/legion's
+// tests can still give it their deadline.
+func ownBound(own time.Duration, registered *time.Duration) time.Duration {
+	if own != 0 {
+		return own
+	}
+	return programbound.Of(registered)
+}
+
 // fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
 var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 
@@ -54,15 +65,35 @@ func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, ob
 // against dir (againstDir), as git read it for the push. An empty url names no destination.
 // A read that cannot run, fails or outlasts heldReadBound is an error naming url without its
 // credential, never a destination read as holding nothing.
+//
+// Where the guard's environment names the deployment's git origin with a CA bundle
+// (workspace.GitOriginFrom over workspace.GitBaseURLVariable and workspace.GitOriginCAFileVariable,
+// which every launch of a daemon with `git_base_url` is told), the command line carries one more
+// pair, http.<base>/.sslCAInfo=<bundle> (workspace.GitOrigin.CAPair): git applies it to URLs under
+// that base alone, so a read of any other host keeps the system's trust, and nothing of it is read
+// from a configuration file or an inherited GIT_CONFIG entry. An origin those variables name
+// malformed, or a bundle with no base, is an error, so the push is refused rather than read under
+// a trust nobody configured. A role sets the environment of the git that runs this hook, so this
+// is the deployment's defence and no boundary against the role (workspace.GitOrigin). With neither
+// variable the command line is the one it was before the setting existed.
 func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string, error) {
 	if url == "" {
 		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
 	}
-	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	base := g.base()
+	origin, err := workspace.GitOriginFrom(func(name string) (string, bool) { return lookup(base, name) })
+	if err != nil {
+		return nil, fmt.Errorf("the git origin the destination is read under: %w", err)
+	}
+	args := heldReadCredential
+	if pair, ok := origin.CAPair(); ok {
+		args = slices.Concat(heldReadCredential, []string{"-c", pair[0] + "=" + pair[1]})
+	}
+	bounded, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
-		argv:    gitArgv(slices.Concat(heldReadCredential, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
+		argv:    gitArgv(slices.Concat(args, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
 		dir:     "/",
 		inherit: heldReadInherits,
 		env:     readsNoConfigFile,
@@ -191,7 +222,7 @@ func againstDir(dir, url string) string {
 // nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
 // hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
 // SHA-256 repository as a ref name or an abbreviated id. commitTips's echo comparison keeps
-// both out of the exclusions.
+// both out of the exclusions. record.IsCommitID is the same check, kept twice (it says why).
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

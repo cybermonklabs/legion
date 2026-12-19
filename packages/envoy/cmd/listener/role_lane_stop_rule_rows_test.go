@@ -31,7 +31,7 @@ var notSentForward = fmt.Errorf("%w: bus: %w: %w", bus.ErrNotSent, bus.ErrReconn
 // keepNotBackInTime is a keep whose connection does not come back before its window ends: it waits
 // for its context and fails, as the stored publish does then (bus.Client.PublishStoredAck), with no
 // send made, so nothing answers bus.ErrUnacknowledged.
-func keepNotBackInTime(ctx context.Context, _ string, _ contracts.Envelope, _ string) (bus.StoredAck, error) {
+func keepNotBackInTime(ctx context.Context, _ string, _ contracts.Envelope, _ string, _ bus.Keep) (bus.StoredAck, error) {
 	<-ctx.Done()
 	return bus.StoredAck{}, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
 }
@@ -39,15 +39,15 @@ func keepNotBackInTime(ctx context.Context, _ string, _ contracts.Envelope, _ st
 // countingForward is forward with every forward it starts counted on forwards and, once the
 // answer to the countedth has come back, answered closed: a row stops the listener between two
 // attempts, while no forward is in flight.
-func countingForward(forward func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error), forwards *atomic.Int32, counted int32, answered chan struct{}) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+func countingForward(forward roleForwardStart, forwards *atomic.Int32, counted int32, answered chan struct{}) roleForwardStart {
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		signal := func() {
 			if n == counted {
 				close(answered)
 			}
 		}
-		wait, err := forward(ctx, subject, item, msgID, timeout, bound)
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep, bound)
 		if err != nil {
 			signal()
 			return nil, err
@@ -148,7 +148,7 @@ func TestAHeldMessageWhosePublishesSentNothingEndsAtTheStopAsUnstored(t *testing
 	var forwards atomic.Int32
 	answered := make(chan struct{})
 	cfg := harness.config
-	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		return nil, notSentForward
 	}, &forwards, 2, answered)
 	cfg.keepPublish = keepNotBackInTime
@@ -180,10 +180,10 @@ func TestAHeldMessageAnsweredNoRespondersAtEachAttemptEndsAtTheStopAsUnstored(t 
 	var forwards atomic.Int32
 	answered := make(chan struct{})
 	cfg := harness.config
-	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, noResponders }, nil
 	}, &forwards, 2, answered)
-	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 		return bus.StoredAck{}, natsgo.ErrNoStreamResponse
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
@@ -269,18 +269,18 @@ func TestAHeldMessageWhoseKeepOutcomeIsUnknownEndsAtTheStopAsUnknown(t *testing.
 				// The role's live holder is forwarded each attempt, which sends nothing; the one
 				// keep is the stop's, and nothing acknowledges it.
 				var forwards atomic.Int32
-				cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+				cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 					return nil, notSentForward
 				}, &forwards, 3, answered)
-				cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+				cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 					return bus.StoredAck{}, unacknowledged
 				}
 			} else {
 				// Nobody claims the role, so each attempt keeps the message, and nothing
 				// acknowledges those keeps; the stop's keep sends nothing.
-				cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+				cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 					if stopped.Load() {
-						return keepNotBackInTime(ctx, subject, item, msgID)
+						return keepNotBackInTime(ctx, subject, item, msgID, keep)
 					}
 					if keeps.Add(1) == 3 {
 						defer close(answered)
@@ -348,14 +348,14 @@ func TestAHeldMessageWhoseForwardIsStillInProcessEndsAtTheStopAsUnknown(t *testi
 			var forwards atomic.Int32
 			answered := make(chan struct{})
 			cfg := harness.config
-			cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+			cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 				if row.keep == nil {
 					return func() (bus.StoredAck, error) { return bus.StoredAck{}, row.forward }, nil
 				}
 				return nil, row.forward
 			}, &forwards, 2, answered)
 			if row.keep != nil {
-				cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+				cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 					return bus.StoredAck{}, row.keep
 				}
 			}

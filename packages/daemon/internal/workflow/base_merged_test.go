@@ -52,7 +52,7 @@ const bmBranch = "legion/" + bmY
 // request recorded merged. The notice moves nothing: X, Z and W keep the phase, the hold and the
 // admission slot they were seeded with. Y's own outcome is what merged gives it in each case: it
 // waits in verifying with no pr-merged notice where the merge takes the awaitsMerge path, or it
-// stays in reviewing with its pr-merged notice.
+// stays in reviewing with its pr-merged notice, which names its pull request.
 //
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
@@ -91,7 +91,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
 			applyMerge := func(id string) {
 				t.Helper()
-				if result, err := intake.ApplyFact(context.Background(), pool, "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -164,9 +164,8 @@ func TestBaseMergedNotice(t *testing.T) {
 				if got := issueAt(t, pool, bmY); got != phase.Reviewing {
 					t.Fatalf("Y stands in %s after its merge, want reviewing", got)
 				}
-				reason := "pull request #12 merged while " + bmY + " was in reviewing, not merging"
-				if len(merged) != 1 || merged[0].Reason != reason {
-					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
+				if len(merged) != 1 || !strings.Contains(merged[0].Reason, "sjawhar/legion#12") {
+					t.Fatalf("Y's pr-merged notices = %+v, want one naming sjawhar/legion#12", merged)
 				}
 			default:
 				if got := issueAt(t, pool, bmY); got != phase.Verifying {
@@ -195,17 +194,17 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key, Base: base,
 			HeadSHA: key + "-head", Failing: []string{}}
 	}
-	seedIssue(t, pool, issue(bmY, bmY, nil, at, "U"))
+	seedAt(t, pool, issue(bmY, bmY, nil, at, "U"), at)
 	seedTreeLifecycle(t, pool, bmY)
 	seedPR(t, pool, pullRequest(bmY, 12, "main"))
-	seedIssue(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"))
+	seedAt(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmX, Index: 0})
 	seedPR(t, pool, pullRequest(bmX, 34, bmBranch))
-	seedIssue(t, pool, issue(bmW, bmW, nil, phase.Implementing, "X"))
+	seedAt(t, pool, issue(bmW, bmW, nil, phase.Implementing, "X"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmW, Index: 1})
 	seedPR(t, pool, pullRequest(bmW, 56, "main"))
 	if child {
-		seedIssue(t, pool, issue(bmZ, bmY, new(bmY), phase.Implementing, "V"))
+		seedAt(t, pool, issue(bmZ, bmY, new(bmY), phase.Implementing, "V"), phase.Implementing)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})

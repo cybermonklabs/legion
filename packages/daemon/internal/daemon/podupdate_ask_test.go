@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -60,9 +59,10 @@ func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
 // since the architect's process runs in the pod too. The message is the sweep's text unchanged,
-// under the row's own key, so a retried row is one delivery. When the publisher has taken it, the
-// executor writes the one line the production check greps for, with the row, the issue, the round,
-// the pod, the claim, the role and the topic.
+// under this claim's key of the row (record.UpdateAskKey), so a retried row is one delivery and the
+// wait route tells the ask from news for this claim alone (record.IsUpdateAskKey). When the
+// publisher has taken it, the executor writes the one line the production check greps for, with
+// the row, the issue, the round, the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
 	for i, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
@@ -79,8 +79,13 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 			if len(published) != 1 {
 				t.Fatalf("publishes = %#v, want the one ask", published)
 			}
-			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) || got.key != record.OutboxKey(row.ID) {
-				t.Fatalf("the ask went as %#v, want %q on %s under %s", got, askedText, topic, record.OutboxKey(row.ID))
+			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) {
+				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
+			}
+			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			if key := published[0].key; key != record.UpdateAskKey(token, row.ID) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
+					key, role, row.ID, record.UpdateAskKey(token, row.ID))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {
@@ -155,13 +160,13 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	}
 }
 
-// Every publish failure but a role with no holder, a message the stream refuses
-// (TestPodUpdateAskTheStreamRefusesEndsTheRow) and every other answer the listener gives the ask
-// however often it is sent (notify.FinalRefusal, which
-// TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer holds) keeps the row's retry: a
-// holder that did not confirm the ask in time can take it on the next attempt, and a listener that
-// answered 503, 408 or 429 sender_rate_limited can take it once its outage, its clock or the
-// sender's count allows. No published line is written for any of them.
+// Every publish failure but a role with no holder keeps the row's retry: a holder that did not
+// confirm the ask in time can take it on the next attempt, a holder that does not advertise the
+// delivery mode can be replaced by another session on the role, and a forward the listener's own
+// NATS grant denies goes through once an operator changes that grant. No published line is
+// written for any of them. Each attempt of the row publishes under one key, the attempt that goes
+// through among them, and a second row of the round under a key of its own: the listener takes a
+// key once, so the retried row is one delivery and the second row is not taken for its repeat.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
@@ -169,9 +174,8 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	row := askRow(t, 77, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefused{Status: http.StatusServiceUnavailable},
-		notify.ErrRefused{Status: http.StatusRequestTimeout},
-		notify.ErrRefused{Status: http.StatusTooManyRequests, Code: notify.ReasonSenderRateLimited},
+		notify.ErrRefusedByHolder{Holder: "ses_i"},
+		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)
@@ -183,26 +187,27 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the failed asks logged %v, want no published line", published)
 	}
-}
-
-// An ask the message bus stream refuses (409 under the listener's streamRefusedPrefix: a sealed
-// stream, an ask past its maxima) is refused however often it is sent, until an operator changes
-// the stream, so the row ends with one ERROR line naming it, its issue, its round, its role, its
-// topic and the stream's refusal, and no published line.
-func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
-	t.Parallel()
-	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: listener returned 409 Conflict: %w",
-		notify.ErrStreamRefused{Message: streamRefusal})}
-	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
-	row := askRow(t, 78, claim.RoleImplementer)
-
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the ask the stream refused = %v, want the row ended", err)
+	second := askRow(t, 78, claim.RoleImplementer)
+	if err := runner.execute(context.Background(), second); err == nil {
+		t.Fatalf("the ask of row %d was taken while every publish fails, want its retry", second.ID)
 	}
-	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "round": askedRound,
-		"role": string(claim.RoleImplementer), "topic": notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))})
-	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
-		t.Fatalf("the refused ask logged %v, want no published line", published)
+	publisher.err = nil
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the attempt of row %d once the publish goes through = %v, want the row finished", row.ID, err)
+	}
+	token, tester := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	keys := publisher.keys()
+	if len(keys) != 5 {
+		t.Fatalf("the attempts published under the keys %q, want five: row %d's four and row %d's one", keys, row.ID, second.ID)
+	}
+	if first := keys[0]; keys[1] != first || keys[2] != first || keys[4] != first || keys[3] == first {
+		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
+			keys, row.ID, second.ID)
+	}
+	for _, key := range []string{keys[0], keys[3]} {
+		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
+		}
 	}
 }
 

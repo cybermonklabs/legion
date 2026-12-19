@@ -1,9 +1,10 @@
 /** @stack real the rows draw what the server stored and indexed - a document's blocks, the
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
-import type { Locator, Page } from "@playwright/test";
+import { DisplayTreeSchema } from "@legion/contracts";
+import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 
-import type { Actor, IssueDecisions } from "../web/src/api/types";
+import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -15,6 +16,8 @@ import {
   NODE_TYPE_NAMES,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
+import { wordsOf } from "../web/src/features/refs/tree-fragment";
 import { setLiveSessions } from "./agents";
 import { createComment, deleteComment, getAsk, getIssue, listComments } from "./api";
 import { nextFrames } from "./frames";
@@ -52,6 +55,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -121,13 +125,14 @@ async function writerFramesPass(page: Page): Promise<void> {
 
 // c-row-layout: every row at both widths, read off the page's own layout (R1, R4, R5, R8).
 // SLOW(>=2s): a seeded issue of every kind of node, loaded at two widths with each load waited
-// out to a 1.5 s quiet window, a third load read row by row, and a picture opened.
+// out to a 1.5 s quiet window, the 1440 px load read row by row as well, and a picture opened.
 test("a node draws its kind at the right of its row and every node starts at one left edge @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedRows, async (page, seeded) => {
-    for (const size of [DESKTOP, PHONE]) {
+    // Each width is a load waited out to its quiet window, then read whole.
+    const readAt = async (size: typeof DESKTOP | typeof PHONE) => {
       await page.setViewportSize(size);
       const settling = watchApiRequests(page);
       await openIssue(page, seeded.key);
@@ -193,11 +198,12 @@ test("a node draws its kind at the right of its row and every node starts at one
           ),
         `${where}: a row reads a target of its own for a reference its words cite`
       ).toEqual([]);
-    }
+    };
+    await readAt(DESKTOP);
 
-    await page.setViewportSize(DESKTOP);
-    await openIssue(page, seeded.key);
-    await expectSeedDrawn(page, seeded);
+    // The same 1440 px load, read row by row. The reading above changes nothing on the page but
+    // the branches `expectSeedDrawn` unfolds and the focus it leaves on no row, which is where
+    // a load read by `expectSeedDrawn` stands.
     const rows = await drawnRows(page);
     // No row for the issue, which the header names (R8).
     expect(
@@ -321,8 +327,8 @@ test("a node draws its kind at the right of its row and every node starts at one
     await parent.locator("button[data-node-bullet]").click();
     await expect(parent).toHaveAttribute("aria-expanded", "true");
 
+    await readAt(PHONE);
     // At 390 px a focused comment's Reply is under 44 px (R1).
-    await page.setViewportSize(PHONE);
     const comment = await focusRow(page, seeded.comment);
     expect((await rowAct(comment, "reply").boundingBox())?.height ?? 1e6).toBeLessThan(44);
   });
@@ -1114,5 +1120,116 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
       ),
       "a press on a row's act wrote something"
     ).toEqual([]);
+  });
+});
+
+// Coverage without Dispatch-Trees supplies real plain words, so the held names read is the
+// only source of r-cites' marked reading.
+// SLOW(>=2s): every node kind seeded, a coverage response read without trees, and the names
+// response held until the statement draws from its fallback parse.
+test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seed = async () => {
+    const seeded = await seedRows();
+    const reference = buildDispatchReference({
+      block: { id: "r-cites" },
+      key: seeded.key,
+      kind: "artifact",
+      slug: seeded.slugs.spec,
+    });
+    // Coverage addresses this block through /spec. Its document draft reads the /artifact alias.
+    // A real citation puts that exact alias in the page's first batched names request too.
+    await createComment(seeded.key, { body: reference });
+    return { reference, seeded };
+  };
+  await phase(browser, seed, async (page, { reference, seeded }) => {
+    const rowId = blockNodeId(seeded.slugs.spec, "r-cites");
+    const coveragePath = `/api/v1/issues/${seeded.key}/coverage`;
+    await page.route(`**${coveragePath}`, async (route) => {
+      // The real server omits optional trees without this header. No response data is invented.
+      const headers = { ...route.request().headers() };
+      delete headers["dispatch-trees"];
+      await route.continue({ headers });
+    });
+    const coverageResponse = answerTo(page, "GET", coveragePath);
+    const targetsPath = "/api/v1/reference-targets";
+    const release = Promise.withResolvers<void>();
+    const targets = Promise.withResolvers<{ response: APIResponse; route: Route }>();
+    const issueReference = buildDispatchReference({ key: seeded.key, kind: "issue" });
+    await page.route(`**${targetsPath}?**`, async (route) => {
+      const refs = new URL(route.request().url()).searchParams.getAll("ref");
+      if (!refs.includes(reference)) return route.continue();
+      const response = await route.fetch();
+      // Hold every request for this block, including a link's own read, so none supplies it early.
+      // The tree's batch also names the issue itself.
+      if (refs.includes(issueReference)) targets.resolve({ response, route });
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await openIssue(page, seeded.key);
+      const coverage = await coverageResponse;
+      expect(coverage.status()).toBe(200);
+      const covered = (await coverage.json()) as IssueCoverage;
+      const statements = (covered.requirements ?? []).filter(
+        (requirement) => requirement.block_id === "r-cites"
+      );
+      expect(statements, "coverage did not supply the seeded statement's fallback").toHaveLength(1);
+      expect(
+        statements[0]?.text_tree,
+        "coverage bypassed the fallback with a tree"
+      ).toBeUndefined();
+      expect(statements[0]?.text).toContain("The measured rows are in");
+
+      const { response, route } = await targets.promise;
+      expect(route.request().headers()["dispatch-trees"]).toBe("1");
+      expect(response.status()).toBe(200);
+      const answered = (await response.json()) as ReferenceTargets;
+      const supplied = (answered.targets ?? []).filter((target) => target.ref === reference);
+      expect(supplied, "the held response did not contain the seeded target").toHaveLength(1);
+      expect(supplied[0]?.gone).toBe(false);
+      const serverTree = DisplayTreeSchema.parse(supplied[0]?.text_tree);
+      expect(wordsOf(serverTree)).toContain("The measured rows are in");
+      expect(wordsOf(serverTree)).toContain("One row per node, and one edge per row.");
+
+      await unfoldEveryBranch(page);
+      const row = nodeRow(page, rowId);
+      await expect(row, "the seeded statement is not drawn exactly once").toHaveCount(1);
+      await focusRow(page, rowId);
+      // The direct child is MarkdownBody's outer root, not a nested renderer or a row's facts.
+      const body = rowWords(row).locator(":scope > div > .dispatch-markdown");
+      await expect(body).toHaveCount(1);
+      await expect(body).toBeVisible();
+      await expect(body).toContainText("The measured rows are in");
+      await expect(body).toContainText("One row per node, and one edge per row.");
+      await expect(body.locator("p")).not.toHaveCount(0);
+      await expect(
+        body.locator("strong"),
+        "the fallback already drew the server's mark"
+      ).toHaveCount(0);
+      const captured = await body.evaluateHandle((element) => element);
+      try {
+        const released = page.waitForResponse((answer) => answer.url() === route.request().url());
+        release.resolve();
+        const delivered = await released;
+        expect(delivered.status()).toBe(200);
+        // This mark is absent from coverage's plain words. It proves the server tree was painted.
+        await expect(body.locator("strong")).toHaveText("measured");
+        await expect(body).toContainText("One row per node, and one edge per row.");
+        expect(
+          await body.evaluate(
+            (current, original) => original.isConnected && current === original,
+            captured
+          ),
+          "arriving server tree unmounted and remounted RowText's body container"
+        ).toBe(true);
+      } finally {
+        await captured.dispose();
+      }
+    } finally {
+      release.resolve();
+    }
   });
 });

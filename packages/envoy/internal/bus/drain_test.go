@@ -192,14 +192,14 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			forwards <- err
 			return
 		}
-		forward, err := client.StartRequestStoredTo(context.Background(), holderSubject, contracts.Envelope{
+		forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{
 			EventID:       "evt-" + string(message.Data),
 			Source:        "agent",
 			SourceEventID: "source-" + string(message.Data),
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t))
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t), bus.Keep{})
 		if err != nil {
 			forwards <- err
 			return
@@ -209,7 +209,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush role subscription: %v", err)
 	}
 	for _, body := range []string{"first", "second"} {
@@ -217,7 +217,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			t.Fatalf("publish %s: %v", body, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush publishes: %v", err)
 	}
 	testwait.Receive(t, "the first role message to reach its handler", started)

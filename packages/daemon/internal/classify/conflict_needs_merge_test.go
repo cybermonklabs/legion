@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -15,6 +16,14 @@ func issueIn(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208
 // heldFrom is that issue held from at.
 func heldFrom(at phase.Phase) record.Issue {
 	return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
+}
+
+// reviewerRunsAt says whether issue runs a reviewer's step at the phase it stands at
+// (record.StandsAt), held or not, as the workflow reads it for the task a decision is of: a join
+// whose review step runs, as tester+reviewer runs at testing. A held join answers true here, and
+// the decision's own hold test (reviewOpen) is what keeps its round closed.
+func reviewerRunsAt(issue record.Issue) bool {
+	return issue.RunsAt(record.StandsAt(issue), claim.RoleReviewer)
 }
 
 var (
@@ -115,7 +124,7 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contexts := GreenContexts(tc.pr)
-			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, contexts)
+			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, reviewerRunsAt(tc.issue), tc.line, &tc.pr, nil, tc.rules, contexts)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -123,7 +132,11 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 				return
 			}
 			at := record.StandsAt(tc.issue)
-			ask := record.MergeForwardMessage{Role: record.MergeForwardAsker(at), Step: record.MergeForwardAsk, Head: head, Base: "main",
+			asker := claim.RoleImplementer
+			if at == phase.Merging {
+				asker = claim.RoleMerger
+			}
+			ask := record.MergeForwardMessage{Role: asker, Step: record.MergeForwardAsk, Head: head, Base: "main",
 				Phase: at, PullRequest: 42, Why: got}
 			if got == record.ConflictCheckNotGreen {
 				if ask.Checks = RequiredWithNoPass(tc.rules, contexts); len(ask.Checks) == 0 {
@@ -161,8 +174,11 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
 				HeadChecks: tc.checks, CheckRuns: tc.runs}
-			if got := ConflictNeedsMerge(issue, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
-				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
+			joined := record.Issue{Phase: phase.Testing, Running: []record.RunningStep{{Phase: phase.Testing, Role: "reviewer"}}}
+			for _, at := range []record.Issue{issue, joined} {
+				if got := ConflictNeedsMerge(at.Phase, at.Hold, reviewerRunsAt(at), phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+					t.Errorf("ConflictNeedsMerge(%s, running %+v) = %q, want %q", at.Phase, at.Running, got, tc.want)
+				}
 			}
 		})
 	}
@@ -170,8 +186,19 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 	t.Run("held from reviewing", func(t *testing.T) {
 		held := record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing}}
 		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
-		if got := ConflictNeedsMerge(held, phase.Order, &pr, &reviewer, nil, nil); got != "" {
+		if got := ConflictNeedsMerge(held.Phase, held.Hold, reviewerRunsAt(held), phase.Order, &pr, &reviewer, nil, nil); got != "" {
 			t.Errorf("ConflictNeedsMerge = %q, want none", got)
+		}
+	})
+	t.Run("held join and testing without a reviewer still defer", func(t *testing.T) {
+		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, HeadChecks: record.HeadChecksConcluded}
+		for _, at := range []record.Issue{
+			{Phase: phase.Testing},
+			{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Running: []record.RunningStep{{Phase: phase.Testing, Role: "reviewer"}}},
+		} {
+			if got := ConflictNeedsMerge(at.Phase, at.Hold, reviewerRunsAt(at), phase.Order, &pr, &reviewer, requiresCI, nil); got != "" {
+				t.Errorf("ConflictNeedsMerge(%+v) = %q, want the round to defer", at, got)
+			}
 		}
 	})
 }
@@ -244,7 +271,7 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, CheckedHead: head, Failing: []string{},
 				HeadChecks: tc.checks, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1, Head: head, Conclusion: record.RunSucceeded}}}
 			green := GreenContexts(pr)
-			got := ConflictNeedsMerge(tc.issue, tc.line, &pr, nil, tc.rules, green)
+			got := ConflictNeedsMerge(tc.issue.Phase, tc.issue.Hold, reviewerRunsAt(tc.issue), tc.line, &pr, nil, tc.rules, green)
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -261,17 +288,22 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 // A merge-state read that finds a head conflicting reads the head's checks wherever the decision
 // on the conflict reads them: in each phase where ConflictNeedsMerge
 // decides by the base's rules, and held from each, since a required check with no pass waits
-// there while a check of the head runs; and in reviewing itself after a technical handoff at the
-// head, where technicalReviewNeedsMerge decides on concluded checks alone. Nowhere else does the
-// decision read them: testing, reviewing without that handoff or held from it, retro, merging, and
-// an acceptance no step of the task follows. It is asked at the read that confirms the conflict as
-// well as at a later read, so a pull request whose record does not name the head as conflicting
-// yet answers as one that does.
+// there while a check of the head runs; and in an open review round after a technical handoff at
+// the head, in reviewing itself or at a join whose review step runs (tester+reviewer at testing),
+// where technicalReviewNeedsMerge decides on concluded checks alone. Nowhere else does the
+// decision read them: testing with no review step running, reviewing or a join without that
+// handoff or held from it, retro, merging, and an acceptance no step of the task follows. It is
+// asked at the read that confirms the conflict as well as at a later read, so a pull request whose
+// record does not name the head as conflicting yet answers as one that does.
 func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 	const head = "h2"
 	handoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}
 	olderHandoff := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: "h1"}
 	decided := &record.PhaseRow{HandoffRecord: "review", HandoffCommit: head, Decision: &record.ReviewDecision{State: "approved", Head: head}}
+	joined := issueIn(phase.Testing)
+	joined.Running = []record.RunningStep{{Phase: phase.Testing, Role: "tester"}, {Phase: phase.Testing, Role: "reviewer"}}
+	heldJoin := heldFrom(phase.Testing)
+	heldJoin.Running = joined.Running
 	for _, tc := range []struct {
 		name     string
 		issue    record.Issue
@@ -294,6 +326,10 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 		{"held from reviewing after a technical handoff at the head", heldFrom(phase.Reviewing), phase.Order, handoff, false},
 		{"testing", issueIn(phase.Testing), phase.Order, nil, false},
 		{"held from testing", heldFrom(phase.Testing), phase.Order, nil, false},
+		{"testing after a technical handoff at the head, with no review step running", issueIn(phase.Testing), phase.Order, handoff, false},
+		{"a join whose review step runs, after a technical handoff at the head", joined, phase.Order, handoff, true},
+		{"a join whose review step runs, with no technical handoff", joined, phase.Order, nil, false},
+		{"held from a join after a technical handoff at the head", heldJoin, phase.Order, handoff, false},
 		{"retro", issueIn(phase.Retro), phase.Order, nil, false},
 		{"retro of a task whose acceptance a step follows", issueIn(phase.Retro), reviewedAfter, nil, false},
 		{"merging", issueIn(phase.Merging), phase.Order, nil, false},
@@ -310,7 +346,7 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 				{"the read that confirms it", record.PullRequest{State: record.PullRequestOpen, HeadSHA: head,
 					ConflictRead: &record.ConflictRead{Head: head, Base: "main"}}},
 			} {
-				if got := ConflictReadsHeadChecks(tc.issue, tc.line, tc.reviewer, read.pr); got != tc.want {
+				if got := ConflictReadsHeadChecks(tc.issue.Phase, tc.issue.Hold, reviewerRunsAt(tc.issue), tc.line, tc.reviewer, read.pr); got != tc.want {
 					t.Errorf("at %s, ConflictReadsHeadChecks = %t, want %t", read.name, got, tc.want)
 				}
 			}

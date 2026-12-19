@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -519,12 +520,13 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	}
 }
 
-// countedBasisDispatch is basisDispatch counting each document's approval reads, each issue's
-// reads and each ask's reads, and answering failure to every read of the document, issue or ask
-// failing names.
+// countedBasisDispatch is basisDispatch counting each document's approval reads and reviews
+// reads, each issue's reads and each ask's reads, and answering failure to every read of the
+// document, issue or ask failing names.
 type countedBasisDispatch struct {
 	*basisDispatch
 	approvalReads map[string]int
+	reviewReads   map[string]int
 	issueReads    map[string]int
 	askReads      map[string]int
 	failing       string
@@ -532,7 +534,13 @@ type countedBasisDispatch struct {
 }
 
 func newCountedBasisDispatch(client *basisDispatch) *countedBasisDispatch {
-	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, issueReads: map[string]int{}, askReads: map[string]int{}}
+	return &countedBasisDispatch{basisDispatch: client, approvalReads: map[string]int{}, reviewReads: map[string]int{}, issueReads: map[string]int{},
+		askReads: map[string]int{}}
+}
+
+func (d *countedBasisDispatch) Reviews(ctx context.Context, artifactID string) ([]dispatch.Review, error) {
+	d.reviewReads[artifactID]++
+	return d.basisDispatch.Reviews(ctx, artifactID)
 }
 
 func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -898,9 +906,9 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 				string(record.OutboxKindPendingBasisSeed), basisSeedRoot).Scan(&attempts, &nextAt, &lastError); err != nil {
 				t.Fatalf("read the seed after its failed run: %v; want it still queued, as a row finished refused is not", err)
 			}
-			if attempts != 1 || !nextAt.Equal(now.Add(record.RetryBackoff(0))) || !strings.Contains(lastError, tc.failure.Error()) {
+			if attempts != 1 || !nextAt.Equal(now.Add(fault.Backoff(0))) || !strings.Contains(lastError, tc.failure.Error()) {
 				t.Fatalf("the seed is on attempt %d, due at %s, with error %q; want attempt 1 due at %s, after its first backoff, keeping %q",
-					attempts, nextAt, lastError, now.Add(record.RetryBackoff(0)), tc.failure.Error())
+					attempts, nextAt, lastError, now.Add(fault.Backoff(0)), tc.failure.Error())
 			}
 			if gate := rig.gate(); !gate.PendingOnBasis() || record.GateOpen(gate) {
 				t.Fatalf("the spec step = %#v, want it still waiting: no read opened or ended it", gate)

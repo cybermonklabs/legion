@@ -76,8 +76,8 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		name, replacement string
 		change            func(t *testing.T, peer *roomPeer, replacement string) (afterReads func())
 		// loads says the change is the room's new load, whose own render is counted apart, as
-		// the first load of any room's is: the load holds that rendering weakly
-		// (residentRendering.loaded), and the reads after it build and render at most once each.
+		// the first load of any room's is: the load keeps that rendering on roomRendering, and
+		// the reads after it build and render at most once each.
 		loads bool
 	}{
 		{"browser edit", "The browser changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
@@ -154,6 +154,15 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 					want.check(t, service, id)
 				}()
 			} else {
+				// The change's appends land before the reads, as in
+				// TestConcurrentFirstReadsOfOneVersionShareOneBuild: a browser's append raises the
+				// stored head as it commits and takes that version into the room's cursor only after
+				// (appendRoomTx), and a read between the two answers the stored document merged with
+				// the room's updates (heldDocument) and renders it, so two reads that land there break
+				// the bound below. The append lingers roomAppendLinger of real time first, so where it
+				// lands depends on the machine. The held row above has no append to wait for: its
+				// update reaches the room's persistence only once the reads release it.
+				waitForLandedAppends(t, service, id)
 				want.check(t, service, id)
 			}
 			// The version has one rendering and one entry: a build that takes the rendering the

@@ -175,6 +175,11 @@ const HandoffBodiesMaxIDs = 20
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = 1048576
 
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = 10000
+
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the `dispatch search`
 // command's cannot drift apart.
@@ -200,14 +205,47 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // `dispatch search` command's account of it cannot drift apart.
 const SearchKindDepth = 100
 
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the `dispatch search` command's account of it cannot drift apart.
+const SearchTotalCap = 1000
+
+// SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
+// present: the most document vectors one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. To decide which documents fit, the search counts at most one
+// window more than this of the windows the reader may see; a window the reader may not see is
+// inspected and not counted. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// packages/contracts so the server's budget and the tools' account of it cannot drift apart.
+const SearchOwnWindowDocumentWindows = 250
+
+// SearchOwnWindowCommentWindows is the comment window budget of a meaning search of the present,
+// apart from the document one. Generated from SEARCH_OWN_WINDOW_COMMENT_WINDOWS in
+// packages/contracts.
+const SearchOwnWindowCommentWindows = 50
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
+
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
+// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -223,34 +261,43 @@ const (
 // The names of the frames one answer's stream carries: text as the answer arrives, item for each
 // thing the answer cites, cut when the answer reached its word cap, changed when the server did
 // not pass the answer on as the model wrote it, none when the model produced no answer text at
-// all, and end and error, the two that end a stream. A text frame carries plain text, every
-// ASCII punctuation byte of it backslash-escaped, which closes markdown's own constructs, so a
-// renderer makes no link, image, tag or code span of any of it; an escape closes none of GFM's
-// literal autolinks, so a word a renderer would link on its own is dropped from the answer
-// rather than sent; and an item frame is where the links of an answer live, each carrying a
-// cited item's own href.
+// all, replace when the server's check refused an answer that had begun to stream or the model
+// began its answer again, which voids every text, item, cut, changed and none frame before it,
+// wait while a model call of the run waits out a 429 the model service answered, with the moment
+// the wait ends, and with none once it ended, and end and error, the two that end a stream. A text
+// frame carries plain text, every ASCII punctuation byte of it backslash-escaped, which closes
+// markdown's own constructs, so a renderer makes no link, image, tag or code span of any of it; an
+// escape closes none of GFM's literal autolinks, so a word a renderer would link on its own is
+// dropped from the answer rather than sent; and an item frame is where the links of an answer
+// live, each carrying a cited item's own href.
 // Generated from GOING_EVENT_TEXT, GOING_EVENT_ITEM, GOING_EVENT_CUT,
-// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_END and GOING_EVENT_ERROR in
-// packages/contracts so the frames the server writes and the frames the page reads cannot drift
-// apart.
+// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_REPLACE, GOING_EVENT_WAIT, GOING_EVENT_END
+// and GOING_EVENT_ERROR in packages/contracts so the frames the server writes and the frames the
+// page reads cannot drift apart.
 const GoingEventText = "text"
 const GoingEventItem = "item"
 const GoingEventCut = "cut"
 const GoingEventChanged = "changed"
 const GoingEventNone = "none"
+const GoingEventReplace = "replace"
+const GoingEventWait = "wait"
 const GoingEventEnd = "end"
 const GoingEventError = "error"
 
-// The codes an error frame carries: the run reached its window without an answer, the deployment
-// has no text model configured, the model service refused or failed, and a post the run was
-// given was deleted after it. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
-// GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED and GOING_ERROR_ANSWER_WITHDRAWN in
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
+const GoingErrorServerBusy = "SERVER_BUSY"
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
@@ -283,9 +330,11 @@ const GoingModelCallMax = 4
 // apart.
 const GoingWordsMax = 2000
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it. Generated
-// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
-// cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
 const GoingRunWindow = 30000 * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
@@ -350,6 +399,13 @@ const SpecCheckObservedEnd = 1381
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = 60000 * time.Millisecond
 
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the `dispatch` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = 100
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
@@ -405,6 +461,7 @@ var DispatchEventTypes = []string{
 	"artifact.human_edited",
 	"artifact.removed",
 	"artifact.renamed",
+	"artifact.restored",
 	"artifact.version",
 	"ask.anchor_refreshed",
 	"ask.answered",
@@ -419,6 +476,7 @@ var DispatchEventTypes = []string{
 	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
+	"check.state_changed",
 	"child.added",
 	"child.removed",
 	"child.status",
@@ -433,6 +491,7 @@ var DispatchEventTypes = []string{
 	"decision.kept",
 	"deploy.recorded",
 	"document.retired",
+	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",
@@ -455,6 +514,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"references.published",
 	"result.recorded",
 	"result.retracted",
 	"role.undelivered",
@@ -473,6 +533,26 @@ var DispatchEventTypes = []string{
 	"user_thread_state.updated",
 }
 
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = "job_recorded"
+
+var CheckCICasesNotEnded = []string{
+	"not_completed",
+	"absent",
+	"no_head",
+	"github_unreadable",
+	"read_failed",
+	"not_started",
+}
+
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
 // order a page lists them. Generated from DISPATCH_SIGN_IN_SCOPES in packages/contracts, so the
 // broker that takes a sign-in's scopes, the verifier that reads its tokens and the clients and
@@ -480,6 +560,7 @@ var DispatchEventTypes = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
 }
 
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
@@ -513,6 +594,12 @@ const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and `dispatch artifact`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = "Dispatch-Text-Refusal"
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = "X-Dispatch-Snippet-Repository-ID"
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
@@ -604,17 +691,35 @@ const ProjectNameMax = 80
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
 // outside the Proof schema, before any sync. The code also closes a browser that hands back the
-// history a rebuild of its document replaced, with a reason of its own. Generated from
-// DOCUMENT_SCHEMA_CLOSE_CODE and DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's
-// close and the dashboard's reading of it cannot drift apart.
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
+const DocumentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = 4410
+const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
-// with DocumentBusyCloseReason it is to close a browser Dispatch cannot serve for now. No server
-// sends either code yet.
+// close a browser whose update the document refuses. The server sends only the update-refused
+// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
+// It does not send that refusal for a deletion, a child count or order rule, an update that only
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -639,6 +744,13 @@ const DocumentBusyCloseReason = "DOC_BUSY"
 // apart.
 const DocumentClientIdParameter = "client_id"
 const DocumentClientIdMessagePrefix = "dispatch.client_id:"
+
+// DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
+// after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
+// JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
+// smallest refused clock. Older pages ignore it. Generated from
+// DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
+const DocumentUpdateRefusedMessagePrefix = "dispatch.update_refused:"
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -739,12 +851,34 @@ const IdempotencyKeyCommitted = "KEY_COMMITTED"
 const IdempotencyKeyInvalid = "KEY_INVALID"
 const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
 
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
+
+const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
+const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and
 // the clients' account of them cannot drift apart.
 const IdempotencyKeyTTL = 86400000 * time.Millisecond
 const IdempotencyLease = 60000 * time.Millisecond
+
+// IdempotencyRunLimit bounds a keyed handler after its client's cancellation is taken off.
+// Generated from IDEMPOTENCY_RUN_LIMIT_MS in packages/contracts so clients wait for the same run
+// limit the server enforces, plus IdempotencyLease for the last renewal to lapse.
+const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
 // that holds no history answers only the present, and it refuses every as_of with this code. A
@@ -786,6 +920,51 @@ const DispatchAsOfAbsentHeader = "Dispatch-As-Of-Absent"
 // the header once.
 const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = "history:v1"
+const HistoryBlockIDPrefix = "history-v1-p"
+const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+	HistoricalTreeContentMarkdown             = "markdown"
+	HistoricalTreeContentFile                 = "file"
+	HistoricalTreeContentMissing              = "missing"
+	HistoricalTreeContentNodes                = "nodes"
+	HistoricalTreeBoundaryRecordingEvent      = "recording_event"
+	HistoricalTreeBoundaryNone                = "none"
+	HistoricalTreeBoundaryCommitPosition      = "commit_position"
+	HistoricalTreeMembershipComplete          = "complete"
+	HistoricalTreeMembershipIncomplete        = "incomplete"
+	HistoricalTreePartQuery                   = "query"
+	HistoricalTreePartContext                 = "context"
+	HistoricalTreePartComments                = "comments"
+	HistoricalTreeReasonNoRecordingEvent      = "no_recording_event"
+	HistoricalTreeReasonUnrecordedWrite       = "unrecorded_write"
+	HistoricalTreeReasonOtherOwner            = "other_owner"
+	HistoricalTreeReasonRelationHistory       = "relation_history"
+	HistoricalTreeMemberRequired              = "required"
+	HistoricalTreeMemberUnknown               = "unknown"
+	HistoricalTreeMemberInapplicable          = "inapplicable"
+	HistoricalTreeMemberUnknownOrInapplicable = "unknown_or_inapplicable"
+	HistoricalTreeMemberExcluded              = "excluded"
+)
+
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three
 // heartbeats plus one whole listener call fit inside the live window, so two refreshes may fail
@@ -795,17 +974,18 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
-// SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
-// the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
-// Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the
-// Legion daemon's copy of it, which times its last re-hold of a notice, are one number.
+// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
+// freshness uses the session registry's live/gone windows instead. Generated from
+// SESSION_CLAIM_STALE_MS in packages/contracts.
 const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond
@@ -830,6 +1010,17 @@ const DispatchLoginChanged = "LOGIN_CHANGED"
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = "Dispatch-Asks"
 
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = "Dispatch-Document-Retired"
+const DispatchDocumentRetiredValue = "?1"
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.
@@ -846,24 +1037,26 @@ const IDAmbiguous = "ID_AMBIGUOUS"
 const DispatchSignInRequired = "SIGN_IN_REQUIRED"
 
 // DispatchReadOnlyToken is the code of the 403 for a request by a read-only token (any token that
-// holds read, a broker's or a personal one) to a route outside the read class: the route ran
-// nothing, and the request wrote only the record of the token's use. Generated from
-// DISPATCH_READ_ONLY_TOKEN in packages/contracts so the server's refusal and every client's
-// reading of it cannot drift apart.
+// holds read, a broker's or a personal one) to a route outside the read class and the
+// caller-introspection routes: the route ran nothing, and the request wrote only the record of
+// the token's use. Generated from DISPATCH_READ_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
-// to a route the approve list does not name, or for its answer of an ask that is not an approval
-// request: nothing ran and nothing was recorded. Generated from DISPATCH_APPROVE_ONLY_TOKEN in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// to a route outside the approve list and the caller-introspection routes, or for its answer
+// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
+// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
+// client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a read that holds no past answer: GET /ws/live, and each read route
-// that does not answer as_of except GET /api/v1/whoami and GET /api/v2/me. A route that answers
-// as_of answers such a token as of its cut, and GET /api/v1/whoami and GET /api/v2/me name the cut.
-// No /api/v2 route answers as_of. The route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
+// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
+// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
+// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
+// The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
@@ -1016,6 +1209,16 @@ const (
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
 )
+
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = "probe"
+
+// DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
+// answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's
+// reply is missing, timed out or invalid. Generated from DISPATCH_AGENT_HISTORY_PROBE_HEADER in
+// packages/contracts so the server and the dashboard name it once.
+const DispatchAgentHistoryProbeHeader = "X-Dispatch-Agent-History-Probe"
 
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.

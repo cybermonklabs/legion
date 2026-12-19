@@ -356,9 +356,6 @@ func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := l.conn.Flush(); err != nil {
-		return nil, err
-	}
 	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
 		return l.owner.holdsRefusal(l.subject, sentAt)
 	}); err != nil {
@@ -449,12 +446,11 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 }
 
-// An open of an existing bucket (OpenKeyValue, a rebuild's and the listener's task relay's) whose
-// lookup the server refuses under the connection's grant ends with that refusal, naming the
-// subject refused, as a start's lookup does (TestADeniedBucketLookupIsNotSentAgain): the server
-// answers the refused STREAM.INFO with nothing, and the open reads the refusal from the
-// connection's record. The test pins that an open names the refused subject, which the task relay
-// logs as the subject the listener's grant is missing.
+// An open of an existing bucket (OpenKeyValue, a rebuild's among them) whose lookup the server
+// refuses under the connection's grant ends with that refusal, naming the subject refused, as a
+// start's lookup does (TestADeniedBucketLookupIsNotSentAgain): the server answers the refused
+// STREAM.INFO with nothing, and the open reads the refusal from the connection's record. The test
+// pins that an open names the refused subject, the subject the caller's grant is missing.
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_open"
@@ -586,7 +582,7 @@ func refusalOfAnotherSubject(t *testing.T, relay *testnats.UnansweredRelay, owne
 			t.Fatalf("publish to %s, which the connection's grant does not cover: %v", subject, err)
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
 	// Both refusals must be in the record before one is taken: nats.go hands each -ERR to the

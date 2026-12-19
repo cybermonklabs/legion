@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +91,7 @@ type sourceMapRig struct {
 func newSourceMapRig(t *testing.T, assets DashboardAssets, onClock clock.Clock) sourceMapRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		dashboardAssets: assets, clock: onClock,
@@ -270,7 +271,7 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, releaseAll)
 	assets := holdingSourceMap(storedSourceMapName)
 	assets.hold = func(_ context.Context, key string) error {
 		entered <- key
@@ -345,7 +346,7 @@ func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, releaseAll)
 	// One stall: the first read to reach the store takes it, and every later read is held until
 	// the test releases it.
 	stall := make(chan struct{}, 1)

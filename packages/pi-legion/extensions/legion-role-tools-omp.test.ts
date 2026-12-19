@@ -11,6 +11,8 @@ import {
   type ToolResult,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 
 // Acceptance 1 of LEGION-630, and LEGION-631's deletion of the tool_call hook, on the real Oh My
 // Pi: no Legion role is refused a tool, and nothing a pane runs is refused. A root architect runs
@@ -19,13 +21,13 @@ import {
 // operation-log rule refused — and every result reaches the model as a success, the last one
 // jj's own usage text. Only the real binary shows that its own tools (bash, write, read, the
 // hashline edit) run unrefused under the extension.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
-// pi-legion job installs (.github/actions/install-omp) before its `bun test` runs this file; on
-// the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server each pane
-// runs against: a session's only inbound is the consumer the listener builds for it, relayed on
-// its own relay subject, so a pane with no NATS server registers nothing and claims nothing
-// (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide the
-// only run of the check on the host that ships it (`ompNatsGuard`).
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs (.github/actions/install-omp) before //packages/pi-legion:bun_test runs
+// this file; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server
+// each pane runs against: a session's only inbound is the consumer the listener builds for it,
+// relayed on its own relay subject, so a pane with no NATS server registers nothing and claims
+// nothing (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide
+// the only run of the check on the host that ships it (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** Every pane runs in this tree; a root architect's own issue is the tree. */
@@ -47,17 +49,6 @@ const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
-
-/** Runs `jj` with a test identity, so it commits in CI too, failing loudly on a non-zero exit. */
-async function runJj(jj: string, args: readonly string[]): Promise<void> {
-  const child = Bun.spawn([jj, ...args], {
-    env: { ...process.env, JJ_USER: "Legion Test", JJ_EMAIL: "legion-test@example.invalid" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-  if (code !== 0) throw new Error(`jj ${args.join(" ")} exited ${code}:\n${stderr}`);
-}
 
 /**
  * Runs one pane of `role` on the real Oh My Pi (`runLegionPane`). `root` makes the pane the
@@ -90,13 +81,17 @@ async function toolsPane(
       },
       prepare: async ({ workspace, bin }) => {
         // The pane's PATH is the harness's fixed one plus `bin`, and CI's jj lives in ~/.local/bin
-        // (.github/actions/install-jj): the jj this test process finds is linked into `bin`, so
-        // the pane's `jj log` runs the one that made its workspace.
-        const jj = Bun.which("jj");
-        if (jj === null) throw new Error("jj is not on PATH");
+        // (.github/actions/install-jj): the jj binary this test process's `jj` runs (`jjBinary`) is
+        // linked into `bin`, so the pane's `jj log` runs the one that made its workspace.
+        const scratch = path.dirname(workspace);
+        const jj = await jjBinary(scratch);
         await symlink(jj, path.join(bin, "jj"));
-        await runJj(jj, ["git", "init", workspace]);
-        await runJj(jj, ["-R", workspace, "describe", "-m", "role tools scratch"]);
+        const env = {
+          PATH: process.env.PATH ?? "",
+          ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+        };
+        await runTool(jj, scratch, env, ["git", "init", workspace]);
+        await runTool(jj, workspace, env, ["describe", "-m", "role tools scratch"]);
       },
     },
     cleanup

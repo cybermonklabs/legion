@@ -12,7 +12,7 @@
 # NO CASE RUNS A BROWSER, A SUITE OR A NETWORK CALL: each one is a file, /proc and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-samples.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway
@@ -198,23 +198,24 @@ check "and the CPU reading, with its groups" \
   "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used [0-9][0-9]* CPU-seconds over [0-9][0-9]* samples: browser .*everything else .*$')"
 
 echo "case: the Dispatch server is counted under dispatch, by the program it runs"
-# Stand-ins named as run-server.sh execs the server: the path the browser jobs'
-# DISPATCH_E2E_SERVER_BIN names, which the pattern before this case fell through to `everything
-# else`, and the `./dispatch-e2e` a local run builds. The first is a copy of bash spinning, so the
-# reading has CPU to give it; the broker's `cipherd` beside it in the same directory is not the
-# server and must stay out. The case waits until both servers are in two ticks, the second five
+# Stand-ins named as run-server.sh execs the server: the path under a browser target's runfiles
+# that DISPATCH_E2E_SERVER_BIN names (.github/scripts/dispatch-browser-built-inputs.sh), and the
+# `./dispatch-e2e` a local run builds. The first is a copy of bash spinning, so the reading has
+# CPU to give it; the broker's command `broker` beside it in the same directory is not the server
+# and must stay out. The case waits until both servers are in two ticks, the second five
 # seconds after the first, so the spinner's second reading is a difference over a whole tick. It
 # waits on the file rather than a clock, since awk writes a tick's lines when it exits and a fixed
 # sleep could read a tick half written; the 30 s bound only ends a wait for lines that never come,
 # which the checks then report.
 dir=$(fixture dispatch-server)
-mkdir -p "$dir/out/dispatch-e2e-broker"
-cp "$(command -v bash)" "$dir/out/dispatch-e2e-broker/dispatch"
-cp "$(command -v sleep)" "$dir/out/dispatch-e2e-broker/cipherd"
+binaries="$dir/runfiles/_main/packages/envoy/dispatch_e2e_binaries"
+mkdir -p "$binaries"
+cp "$(command -v bash)" "$binaries/dispatch"
+cp "$(command -v sleep)" "$binaries/broker"
 cp "$(command -v sleep)" "$dir/dispatch-e2e"
-"$dir/out/dispatch-e2e-broker/dispatch" -c 'while :; do :; done' &
+"$binaries/dispatch" -c 'while :; do :; done' &
 server=$!
-"$dir/out/dispatch-e2e-broker/cipherd" 60 &
+"$binaries/broker" 60 &
 broker=$!
 (cd "$dir" && exec ./dispatch-e2e 60) &
 local_server=$!
@@ -228,7 +229,7 @@ for _ in $(seq 150); do
 done
 kill "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
 wait "$sampler" "$server" "$broker" "$local_server" 2>/dev/null || true
-check "the server at the browser jobs' path is a dispatch line of two ticks" \
+check "the server at a browser target's runfiles path is a dispatch line of two ticks" \
   "$(is "$([ "$(lines_of "$server")" -ge 2 ] && echo yes)" yes)"
 check "and so is the server a local run builds" \
   "$(is "$([ "$(lines_of "$local_server")" -ge 2 ] && echo yes)" yes)"

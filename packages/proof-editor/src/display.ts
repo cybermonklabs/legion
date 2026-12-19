@@ -22,6 +22,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
+export { drawCellLineWidths } from "./cell-line-widths";
 export {
   type BlockMark,
   type BlockWidget,
@@ -53,3 +54,4 @@ export type {
   ReferenceCandidate,
   ReferenceTarget,
 } from "./reference-decorations";
+export { isTaskFormCommentParagraph } from "./task-form-comment";

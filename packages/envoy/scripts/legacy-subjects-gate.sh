@@ -38,7 +38,11 @@
 #        claude-envoy-v<version> for claude-envoy and codex-envoy), as daemon-release-gate.sh judges
 #        a pin. A build behind or beside the commit makes it false; a connection that names no
 #        build, a server that does not answer, a census that moved between its pages and one that
-#        enumerates no connection make it unknown.
+#        enumerates no connection make it unknown. The event store's reader, Redpanda Connect, is
+#        judged by its user, clickhouse/<user key>, which the auth callout gives no other client:
+#        it names no build, as no program but Legion's can, and builds no subject, reading only its
+#        durables, which (b) judges; a census of no connection but its own and the reader's is
+#        unknown.
 #   (a3) The publishers: every user of the hub that may publish a notification subject runs a
 #        listener pin at or after --new-form-commit. The users are read from the hub's auth.conf,
 #        the key of a ConfigMap the --hub-statefulset's pods mount, in the shape infra/core's
@@ -110,9 +114,12 @@
 #     machine it was read as: the start-time gauge of a listener outside the cluster must name the
 #     machine the operator gave, and a pod's must name its container's ENVOY_MACHINE_ID when it names
 #     one, so a URL serving another listener is UNKNOWN, never that machine's count. Every listener
-#     with its durable on the bus (listener-<machine>, bus.ListenerDurable), bound now or not, must
-#     be one of those: one that is not is UNKNOWN by name, so a listener nobody named, or one offline
-#     at the reading, is never left out of the count while its durable lasts.
+#     with its durable on the bus (listener-<machine>, bus.ListenerDurable; in the fresh naming mode
+#     listener-<machine>~<random>, whose machine is read from its metadata envoy.logical, the
+#     durable's name, and never from the name past its ~), bound now or not, must be one of those:
+#     one that is not is UNKNOWN by name, so a listener nobody named, or one offline at the
+#     reading, is never left out of the count while its durable lasts. A fresh name whose
+#     envoy.logical does not name the durable before its last ~ is UNKNOWN by its name.
 #   - Over NATS, from a one-off Job in namespace envoy that connects as the in-cluster listener
 #     does (lib/legacy-subjects-gate-nats.sh): who the server says the connection is, the stream's
 #     info, every consumer of the stream, the stream's subjects under notifications.dispatch.issue.>,

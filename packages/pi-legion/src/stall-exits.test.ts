@@ -15,10 +15,10 @@ import {
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
 import type { LegionSessionKind } from "./classify";
+import { createStallTeller } from "./stall-evidence";
 // The import below is this file's merge-base check: on the merge base there is no `./stall-exits`,
 // so every test here fails to resolve rather than passing vacuously.
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
-import { createStallTeller } from "./stall-teller";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -226,8 +226,8 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
         recordStep: (record) => {
           steps.push(record);
         },
-        tellStopped: (call, reason) => {
-          stopped.push({ call, reason });
+        tellStopped: (call, stop) => {
+          stopped.push({ call, reason: stop.reason });
         },
       },
       aborter: { abortTurn: () => {}, sendMessage: () => {} },
@@ -366,12 +366,13 @@ test("a run whose evidence and owner's notice were not written does not reach th
       throw new Error("the daemon is not asked for the controller's own notice");
     },
     publisher: async () => undefined,
+    reportStopped: async () => {
+      throw new Error("the controller's own session reports no stopped ladder");
+    },
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },
-    // Nothing is published here, so no re-send ever reads the open calls.
-    openCalls: () => [],
-    log: { debug: () => {}, info: () => {}, warn: () => {} },
+    log: { debug: () => {}, warn: () => {} },
   });
   const rig = ladder(exits, {
     tellOverdue: teller.tellOverdue,

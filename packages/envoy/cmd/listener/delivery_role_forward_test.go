@@ -62,9 +62,9 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Cleanup(cfg.attemptCache.Stop)
 				var forwardErr error
 				forwards := 0
-				cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+				cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 					forwards++
-					wait, err := forwardThrough(ctx, subject, item, msgID, timeout, bound)
+					wait, err := forwardThrough(ctx, subject, item, msgID, timeout, keep, bound)
 					if err != nil {
 						forwardErr = err
 						return nil, err

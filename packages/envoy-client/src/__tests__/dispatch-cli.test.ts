@@ -1,24 +1,38 @@
-import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
 import {
+  CHECK_STATES_UNSETTLED,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_READ_ONLY_TOKEN,
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { keyedLayer } from "../../test/keyed-layer";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
@@ -33,6 +47,11 @@ import {
 import { DRY_RUN_HELP } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DISPATCH_WRITE_RETRY,
+  stillRunningText,
+} from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -69,7 +88,7 @@ const LONG_THREAD = "11111111-1111-4111-8111-111111111111";
 const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
-  "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. open-items v14 lists every row.";
+  "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words
@@ -362,7 +381,8 @@ let blocksServer = { tableRows: true };
  *  `after` and `limit` as Dispatch pages them. `queries` records each events request's query. */
 let eventLog = { last: 40, served: 40, queries: [] as string[] };
 /** DSP-1's handoffs as the handoff routes store them, oldest first: each write the next version
- *  of its phase, written by the actor it names, its body kept as the text sent. */
+ *  of its phase, written by the actor it names, its body kept as the text sent; step_session is
+ *  the session of the step a handoff the issue's Legion daemon wrote reports. */
 const handoffs: {
   id: string;
   issue_key: string;
@@ -371,6 +391,7 @@ const handoffs: {
   author: unknown;
   created_at: string;
   body: string;
+  step_session?: string;
 }[] = [];
 /** The store ends every document with a line feed, so a text without one comes back with one. */
 const keptText = (markdown: string): Response =>
@@ -398,8 +419,7 @@ const server = Bun.serve({
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     // An upload is multipart where it carries a file and JSON where it carries inline content,
     // as the route takes both: a file's part is recorded as the text it carried, since the
-    // recorder below parses every body as JSON and would throw on those bytes
-    // (`dispatch-askgate.test.ts` reads an upload the same way).
+    // recorder below parses every body as JSON and would throw on those bytes.
     if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
@@ -489,6 +509,23 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
+    }
+    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+      return Response.json(
+        {
+          line: RESULT_DRY_RUN_LINE,
+          result: {
+            id: "res-1",
+            verdict: body.verdict,
+            role: "implementer",
+            session: "ses-1",
+            check_block_id: body.check,
+            check_issue_key: "DSP-1",
+            commit_sha: body.commit,
+          },
+        },
+        { status: 201 }
+      );
     }
     if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
@@ -968,7 +1005,6 @@ const unasked = (why: string): string =>
 const RESULT_ARGS = {
   issue: "DSP-1",
   check: "k1",
-  role: "implementer",
   verdict: "pass",
   commit: "1111111111111111111111111111111111111111",
 };
@@ -978,6 +1014,147 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
+  // A write Dispatch is, or may be, still running waits past the command's usual minute, so the
+  // command says so once, under the write's key, so its caller does not stop it as a hang.
+  test.each([false, true])(
+    "stderr reports the run wait once, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      try {
+        const keys: string[] = [];
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
+            return fetch(request);
+          }
+          keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+          if (keys.length !== 1) return fetch(request);
+          if (!silent) return keyInFlight();
+          jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+          return hang(init?.signal);
+        }) as typeof fetch;
+        let stderr = "";
+        const code = await runDispatchCli(
+          ["message", "--issue", "DSP-1", "--body", "Deliverable landed."],
+          environment(omp),
+          {
+            stdout: () => undefined,
+            stderr: (text) => {
+              stderr += text;
+              queueMicrotask(() => jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0));
+            },
+            readText: (path) => readFileSync(path, "utf8"),
+            cwd: stateDir,
+            fetchImpl,
+          }
+        );
+
+        expect(code, stderr).toBe(0);
+        expect(keys.length).toBeGreaterThan(1);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        const notices = stderr.split("\n").filter((line) => line !== "");
+        expect(notices).toHaveLength(1);
+        const notice = notices[0] ?? "";
+        expect(notice).toContain(keys[0] as string);
+        expect(notice).toContain(stillRunningText(!silent));
+        // The most it waits: longer than the usual minute, and no longer than Dispatch's run window
+        // and the last answer's silence bound.
+        const [, minutes = "0", seconds = "0"] =
+          /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
+        const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
+        expect(mostMs).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
+        expect(mostMs).toBeLessThanOrEqual(
+          DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  // The stored answer is not the end of either command: resolving a document comment reads its
+  // owner next, and closing an issue posts the reason before it writes the issue's status.
+  test.each(["resolve-comment", "issue-update"] as const)(
+    "%s completes its remaining requests after collecting a write past the default minute",
+    async (command) => {
+      jest.useFakeTimers();
+      try {
+        const commentId = "55555555-5555-4555-8555-555555555555";
+        const artifactId = "66666666-6666-4666-8666-666666666666";
+        const slowPath =
+          command === "resolve-comment"
+            ? `/api/v1/comments/${commentId}/resolve`
+            : "/api/v1/issues/DSP-1/messages";
+        const keys: string[] = [];
+        const following: string[] = [];
+        let firstWriteAt: number | undefined;
+        let collected = false;
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          init?.signal?.throwIfAborted();
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "POST" && path === slowPath) {
+            firstWriteAt ??= performance.now();
+            keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+            if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
+            collected = true;
+            return Response.json(
+              command === "resolve-comment"
+                ? { id: commentId, issue_key: null, artifact_id: artifactId }
+                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+            );
+          }
+          if (collected) following.push(`${request.method} ${path}`);
+          if (path === `/api/v1/artifacts/${artifactId}`) {
+            return Response.json({
+              id: artifactId,
+              issue_key: null,
+              project: "ACME",
+              slug: "notes-md",
+              name: "notes.md",
+            });
+          }
+          if (path === "/api/v1/issues/DSP-1") {
+            return Response.json({
+              ...issue,
+              ...(request.method === "PATCH" ? { status: "done" } : {}),
+            });
+          }
+          throw new Error(`unexpected ${request.method} ${path}`);
+        }) as typeof fetch;
+        const argv =
+          command === "resolve-comment"
+            ? ["resolve-comment", "--comment", commentId]
+            : ["issue-update", "--issue", "DSP-1", "--status", "done", "--reason", "Completed."];
+        let result: { code: number; stdout: string; stderr: string } | undefined;
+        const running = run(argv, omp, "", { fetchImpl }).then((answer) => {
+          result = answer;
+        });
+        await turnsUntil(
+          `${command} to finish after the stored answer`,
+          () => result !== undefined,
+          {
+            each: () => {
+              if (firstWriteAt !== undefined && !collected) jest.advanceTimersByTime(1_000);
+            },
+          }
+        );
+        await running;
+
+        expect(result?.code, JSON.stringify(result)).toBe(0);
+        expect(collected).toBe(true);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(following).toEqual([
+          command === "resolve-comment"
+            ? `GET /api/v1/artifacts/${artifactId}`
+            : "PATCH /api/v1/issues/DSP-1",
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   test("refuses without DISPATCH_HOST, naming it, and sends nothing", async () => {
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_SESSION_ID: "ses-1",
@@ -1067,6 +1244,24 @@ describe("the dispatch CLI", () => {
     );
   });
 
+  test("handoff-read names the step's session after the daemon that wrote the handoff for it", async () => {
+    handoffs.push({
+      author: { id: "legion-daemon:DSP", kind: "session", proven: true },
+      body: '{"head":"abc"}',
+      created_at: "2026-10-26T00:00:01Z",
+      id: "00000000-0000-4000-8000-000000000001",
+      issue_key: "DSP-1",
+      phase: "test",
+      step_session: "ses-tester",
+      version: 1,
+    });
+    const read = await run(["handoff-read", "DSP-1", "--phase", "test"], omp);
+    expect(read.code).toBe(0);
+    expect(read.stdout).toBe(
+      'DSP-1 test handoff, version 1 (id 00000000-0000-4000-8000-000000000001), written by session legion-daemon:DSP for session ses-tester at 2026-10-26T00:00:01Z\n{"head":"abc"}\n'
+    );
+  });
+
   test("handoff-write refuses a body that is not one JSON object, dry run included, sending nothing", async () => {
     for (const argv of [
       ["handoff-write", "DSP-1", "--phase", "plan", "--body-file", "-"],
@@ -1080,6 +1275,102 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  // A test handoff whose wait for the check states runs out is answered 503
+  // CHECK_STATES_UNSETTLED, which Dispatch keeps under the call's key. Here the first attempt hears
+  // nothing past the client's silence cut (20 s, on Bun's fake clock), the poll under its key finds
+  // that run still in flight, and the next poll gets the refusal the run stored: the command prints
+  // it and exits 1, starting no attempt that a later settle could let through, and nothing is
+  // recorded. A second command mints its own key and records version 1.
+  test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
+    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
+    const keys: string[] = [];
+    const inFlight = {
+      code: IDEMPOTENCY_KEY_IN_FLIGHT,
+      error: "an earlier request with this key is still running",
+    };
+    const unsettled = {
+      code: CHECK_STATES_UNSETTLED,
+      error:
+        "the check states the results of DSP-1 changed are not all published 30s after this handoff began, so nothing was recorded: write the handoff again",
+    };
+    // Each attempt of the test handoff is answered in turn under the key it carries: the first
+    // never, so the client cuts it off; then the run still in flight; then the refusal the run
+    // stored. Any other request goes to the stand-in Dispatch.
+    const scripted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST" || new URL(request.url).pathname !== path) {
+        return fetch(request);
+      }
+      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+      keys.push(key);
+      switch (keys.length) {
+        case 1: {
+          const { promise, reject } = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          if (signal?.aborted) reject(signal.reason);
+          else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return await promise;
+        }
+        case 2:
+          return Response.json(inFlight, {
+            status: 409,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, "Retry-After": "1" },
+          });
+        case 3:
+          return Response.json(unsettled, {
+            status: 503,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+          });
+        default:
+          // A retry after the stored refusal would now succeed and persist in the real
+          // stand-in's handoff store. The empty-store assertion must detect that mistake too.
+          return fetch(request);
+      }
+    }) as typeof fetch;
+
+    jest.useFakeTimers();
+    let ended: { code: number; stdout: string; stderr: string } | undefined;
+    try {
+      const call = run(argv, omp, '{"tested":"H1"}', { fetchImpl: scripted }).then((result) => {
+        ended = result;
+      });
+      await turnsUntil("the first attempt to go out", () => keys.length === 1, {
+        each: () => jest.advanceTimersByTime(1),
+      });
+      jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+      await turnsUntil("the command to end", () => ended !== undefined, {
+        each: () => jest.advanceTimersByTime(100),
+      });
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(1);
+    expect(ended?.stdout).toContain(`${CHECK_STATES_UNSETTLED}: `);
+    expect({ attempts: keys.length, keys: new Set(keys).size }).toEqual({ attempts: 3, keys: 1 });
+    expect(handoffs).toEqual([]);
+
+    const fresh: string[] = [];
+    const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && new URL(request.url).pathname === path) {
+        fresh.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+      }
+      return fetch(request);
+    }) as typeof fetch;
+    const again = await run(argv, omp, '{"tested":"H1"}', { fetchImpl: counted });
+    expect(again).toEqual({
+      code: 0,
+      stdout:
+        "Recorded the test handoff of DSP-1, version 1 (id 00000000-0000-4000-8000-000000000001)\n",
+      stderr: "",
+    });
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(keys[0]);
+    expect(handoffs).toHaveLength(1);
+  });
+
   test("an empty session id counts as unset", async () => {
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_HOST: "omp",
@@ -1091,17 +1382,22 @@ describe("the dispatch CLI", () => {
   });
 
   // The CLI asks a route no build answered three more times, 1, 2 and 4 s apart (jittered), before
-  // it says so: the test waits those seconds.
-  test("answers against a Dispatch without the route says its build is older than the answers route, exit 1", async () => {
-    const { code, stdout } = await run(["answers"], omp);
-    expect(code).toBe(1);
-    expect(stdout).toBe(
-      `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
-    );
-    expect(requests.map((request) => request.path)).toEqual(
-      Array(4).fill("/api/v1/agents/ses-1/answers")
-    );
-  });
+  // it says so: the test waits those seconds, past Bun's 5000 ms default, so the row takes
+  // test:main's guard of its own and a bare `bun test` of this file holds it too.
+  test(
+    "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
+    async () => {
+      const { code, stdout } = await run(["answers"], omp);
+      expect(code).toBe(1);
+      expect(stdout).toBe(
+        `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
+      );
+      expect(requests.map((request) => request.path)).toEqual(
+        Array(4).fill("/api/v1/agents/ses-1/answers")
+      );
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("an unknown flag is refused in command syntax, with an example", async () => {
     const { code, stdout } = await run(["message", "--issue", "X", "--isue", "Y"], omp);
@@ -1149,8 +1445,6 @@ describe("the dispatch CLI", () => {
       "DSP-1",
       "--check",
       "k1",
-      "--role",
-      "implementer",
       "--verdict",
       "pass",
       "--commit",
@@ -1167,7 +1461,7 @@ describe("the dispatch CLI", () => {
       '- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.',
       '- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.',
       '- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.',
-      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
+      "- Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
       "",
     ].join("\n");
     for (const call of [argv, [...argv, "--dry-run"]]) {
@@ -1209,9 +1503,9 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
+  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
   // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy, an AskGate block), which exits 1.
+  // tells it from a write Dispatch refused (a near copy), which exits 1.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -1266,7 +1560,42 @@ describe("the dispatch CLI", () => {
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
+    expect(requests[0]?.body).not.toHaveProperty("role");
     expect(existsSync(join(stateDir, "sessions", "ses-1", "results.jsonl"))).toBe(false);
+  });
+
+  // The command sends no role: Dispatch records the role that the session holds on the issue.
+  // It takes --role for one release, because the role prompts and skills that sessions already
+  // run tell them to pass it, and it warns on stderr that it did not send it.
+  test("dispatch result records with no --role, and sends no role where the call names one", async () => {
+    const recorded = [
+      "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
+      "",
+      "Pull request body line:",
+      RESULT_DRY_RUN_LINE,
+      "",
+    ].join("\n");
+    const unsent =
+      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role: a later release refuses it.\n";
+    expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
+    expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
+      code: 0,
+      stdout: recorded,
+      stderr: unsent,
+    });
+    const dry = await run([...RESULT_ARGV, "--role", "tester", "--dry-run"], omp);
+    expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
+
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results/dry-run",
+    ]);
+    const { issue: _, ...fields } = RESULT_ARGS;
+    for (const request of requests) {
+      expect(request.body, request.path).toMatchObject(fields);
+      expect(request.body, request.path).not.toHaveProperty("role");
+    }
   });
 
   // The dry run needs Dispatch as the record does, so with Dispatch off it is refused in the
@@ -1973,38 +2302,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // With DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run runs no step, so a markdown --path file that
-  // is not there, which the check made once the flags are read leaves, is never read: the dry run
-  // prints the arguments and sends nothing.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run of a markdown --path file that is not there prints the arguments", async () => {
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "gone.md"];
-    const dry = await run([...argv, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" });
-    expect(dry).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "gone.md" }, null, 2)}\n`,
-      stderr: "",
-    });
-    expect(requests).toEqual([]);
-  });
-
   // A markdown --path file that is neither a regular file nor a directory is not read, as a file
-  // Dispatch stores as its bytes is not (review round 13 of INFRA-4224): a FIFO stats with size 0,
-  // and the check made once the flags are read waited forever on its read, so AskGate's own dry run
-  // (DISPATCH_DRY_RUN_LOCAL=1) hung where it had returned at once. With the variable and without
-  // it, the dry run prints the arguments, writes nothing on stderr and sends no request: the dry
-  // run's step asks no file round trip about a file it holds no bytes of. A read that waits fails
-  // the test by its timeout.
-  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it, with DISPATCH_DRY_RUN_LOCAL=1 and without", async () => {
+  // Dispatch stores as its bytes is not: a FIFO stats with size 0, and a read of one that no
+  // process writes waits forever. The dry run prints the arguments, writes nothing on stderr and
+  // sends no request: the dry run's step asks no file round trip about a file it holds no bytes
+  // of. A read that waits fails the test by its timeout.
+  test("an upload's dry run of a markdown --path file that is a FIFO prints the arguments without reading it", async () => {
     execFileSync("mkfifo", [join(stateDir, "f.md")]);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", "f.md", "--dry-run"];
     const json = `${JSON.stringify({ issue: "DSP-1", name: "a.md", path: "f.md" }, null, 2)}\n`;
-    for (const local of ["1", undefined]) {
-      requests.length = 0;
-      const named = `DISPATCH_DRY_RUN_LOCAL=${local ?? "unset"}`;
-      const dry = await run(argv, { ...omp, DISPATCH_DRY_RUN_LOCAL: local });
-      expect(dry, named).toEqual({ code: 0, stdout: json, stderr: "" });
-      expect(requests, named).toEqual([]);
-    }
+    const dry = await run(argv, omp);
+    expect(dry).toEqual({ code: 0, stdout: json, stderr: "" });
+    expect(requests).toEqual([]);
   });
 
   // INFRA-4224: the call of a markdown --path file asks the file round trip about the bytes it
@@ -2424,8 +2733,8 @@ describe("the dispatch CLI", () => {
     }
   });
 
-  // A dry run whose round trip cannot run passes and says why on stderr: an AskGate that runs the
-  // call after a failed dry run would post the write unreviewed. The JSON stays alone on stdout.
+  // A dry run whose round trip cannot run passes and says why on stderr. The JSON stays alone on
+  // stdout.
   test("an upload's dry run passes when the round trip fails, naming the failure on stderr", async () => {
     const cases = [
       {
@@ -2483,15 +2792,6 @@ describe("the dispatch CLI", () => {
       );
       expect(dry.stderr, argv.join(" ")).toEndWith(" The call is refused for the same reason.\n");
     }
-    expect(requests).toEqual([]);
-  });
-
-  // AskGate reads the arguments alone: with DISPATCH_DRY_RUN_LOCAL=1 the dry run asks Dispatch
-  // nothing, and the call refuses a respelled text itself.
-  test("with DISPATCH_DRY_RUN_LOCAL=1 an upload's dry run checks the arguments alone, sending nothing", async () => {
-    roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
-    const dry = await run([...UPLOAD, "--dry-run"], { ...omp, DISPATCH_DRY_RUN_LOCAL: "1" }, NOTES);
-    expect(dry).toEqual({ code: 0, stdout: NOTES_JSON, stderr: "" });
     expect(requests).toEqual([]);
   });
 
@@ -3576,7 +3876,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://dispatch`, "Exit 2 is a
+  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
   // usage error"). The browser row this replaced asserted 1 until cybermonklabs/legion#2781 made
   // the codes distinct.
   //
@@ -3635,7 +3935,7 @@ describe("the dispatch entry as its own process", () => {
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
   // INFRA-1201), and what the writer reads is the whole of the server's message, which says
   // where the question belongs. The refusal now opens with the server's code, because
-  // `skill://dispatch` has every agent branch on the code and the command printed none
+  // `skill://using-dispatch` has every agent branch on the code and the command printed none
   // (dispatch://INFRA-1523); the message that INFRA-1201's row was written for follows it
   // unchanged. It runs the entry twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
@@ -3981,8 +4281,7 @@ describe("the dispatch CLI's envoy.json", () => {
         ...child,
       });
       expect(stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
-      // An agent in a Python cell reads this first. With a made-up session id, the CLI finds no
-      // AskGate record, so the write posts with no review.
+      // An agent in a Python cell reads this first.
       expect(stdout).toContain("From an agent's session, send the command as a bash call.");
       expect(stdout).toContain("set DISPATCH_SESSION_ID to the id of your own session");
       expect(code).toBe(2);
@@ -4320,7 +4619,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
+  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
   // nothing: a caller that reads the status must not be told an issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [

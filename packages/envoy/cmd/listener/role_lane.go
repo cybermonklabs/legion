@@ -549,7 +549,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			continue
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(f.stopCtx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, f.cfg.holdBoundOf(forward.held))
+		wait, err := f.cfg.forwardRole(f.stopCtx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{}, f.cfg.holdBoundOf(forward.held))
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -664,24 +664,27 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, forward.msgID(subject), ack.Sequence, cfg.holdBoundOf(forward.held))
 	}
 	forward.item = forwarded
-	return judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late)
+	return judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late, bus.Keep{})
 }
 
 // judgeStoredCopy settles a forward's own acknowledged copy once its resolution may be late or
 // its holder has no session record. forward.item is the envelope already forwarded, including
-// its forward mark. Both the first forward (judgeStoredForward) and a forward past a withdrawal
-// mark (forwardPastLateFrame) use the same claim and withdrawal rules.
-func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool) (storedVerdict, error) {
+// its forward mark, and keep the keep headers it was forwarded with, which its withdrawal mark
+// carries: none for the lane's own forward, the frame's for a forward past a mark. Both the first
+// forward (judgeStoredForward) and a forward past a withdrawal mark (forwardPastLateFrame) use the
+// same claim and withdrawal rules.
+func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool, keep bus.Keep) (storedVerdict, error) {
 	role, _ := roleOfLaneTopic(forward.item.Topic)
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	if late && ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
-		frame, storedAt, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
+		frame, stored, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
 		cancelRead()
 		if err != nil {
 			return storedDelivered, fmt.Errorf("read back the copy its forward met at sequence %d on %s: %w", ack.Sequence, subject, err)
 		}
-		late = roles.ForwardStoredTooLate(forward.resolvedAt, storedAt, listenerLaneForwardTimeout) && frameStoredLate(frame, storedAt)
+		late = roles.ForwardStoredTooLate(forward.resolvedAt, stored.Time, listenerLaneForwardTimeout) && frameStoredLate(frame, stored.Time)
+		keep = stored.Keep
 	}
 	var why error
 	var withdrawn bool
@@ -705,11 +708,11 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 				return storedDelivered, nil
 			}
 		}
-		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence)
+		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence, keep)
 	case late:
 		why = fmt.Errorf("%w: resolved %s ago, the fence is %s and the wait %s",
 			roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
-		withdrawn, err = withdrawLateForward(ctx, cfg, role, forward.sessionID, forward.item, ack.Sequence)
+		withdrawn, err = withdrawLateForward(ctx, cfg, role, forward.sessionID, forward.item, ack.Sequence, keep)
 	default:
 		return storedDelivered, nil
 	}
@@ -1269,7 +1272,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 		subject := contracts.LegacyAgentSubject(held.pinned)
 		window := forwardWindow(share, f.cfg.client)
 		var ack bus.StoredAck
-		ack, err = f.cfg.forwardAndWait(share, subject, forward.forwarded(), forward.msgID(subject), window, f.cfg.holdBoundOf(held))
+		ack, err = f.cfg.forwardAndWait(share, subject, forward.forwarded(), forward.msgID(subject), window, bus.Keep{}, f.cfg.holdBoundOf(held))
 		switch {
 		case err == nil:
 			var verdict storedVerdict
@@ -1317,7 +1320,7 @@ func (f *roleForwarder) settleBeforeTheDrop(ctx context.Context, item contracts.
 	}
 	forward := held.pinnedForward(item)
 	subject := contracts.LegacyAgentSubject(held.pinned)
-	ack, err := f.cfg.forwardAndWait(ctx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, f.cfg.holdBoundOf(held))
+	ack, err := f.cfg.forwardAndWait(ctx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{}, f.cfg.holdBoundOf(held))
 	if err != nil {
 		if roleForwardEnded(ctx, f.cfg.readStreamCaptures, subject, err, f.streamReadWindow()) {
 			f.endForward(forward, err)
@@ -1418,6 +1421,7 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
 // Nats-Msg-Id when it is not empty, which is what keeps the stream to one copy per message and
 // holder however many attempts a send makes (roleForward.msgID).
+// A positive keep time writes the frame's keep headers, which a takeover copies.
 //
 // Each forward's window, timeout from the call, is armed on clk, and the publish, its
 // confirmation and the read of the stream's acknowledgement all end with it: the real clock in
@@ -1437,14 +1441,14 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // and every send again for the refusal above take it, so a cancel of ctx ends the forward where it
 // is (the role lane's stop, roleForwarder.stopCtx). The wait still releases the reply subscription
 // of each forward it was handed.
-func startRoleForward(client *bus.Client, clk clock.Timeouts) func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		window, cancel := clock.WithShownTimeout(clk, ctx, timeout)
 		if bound.passed() {
 			cancel()
 			return nil, fmt.Errorf("%w: %w", bus.ErrNotSent, errPastHoldBound)
 		}
-		forward, err := client.StartRequestStoredWithin(window, subject, item, msgID)
+		forward, err := client.StartRequestStoredWithin(window, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -1457,7 +1461,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) func(ctx context.C
 						return bus.StoredAck{}, errPastHoldBound
 					}
 					var err error
-					if forward, err = client.StartRequestStoredWithin(window, subject, item, msgID); err != nil {
+					if forward, err = client.StartRequestStoredWithin(window, subject, item, msgID, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}
@@ -1470,6 +1474,9 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) func(ctx context.C
 		}, nil
 	}
 }
+
+// roleForwardStart publishes a frame and returns its acknowledgement wait.
+type roleForwardStart func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

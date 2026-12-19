@@ -26,6 +26,7 @@ type turnStop struct {
 	requests        []stopRequest
 	queued          int
 	deferred, retry bool
+	probeFailed     bool
 	bound           <-chan time.Time
 	started         time.Time
 }
@@ -96,7 +97,7 @@ func (b *bridge) sendFirstInterrupt() {
 		return
 	}
 	p.deferred = false
-	p.retry = b.stepping && (!b.stepInitialized || b.commandInit || b.commandResult)
+	p.retry = b.stepping() && (!b.native.initialized || b.commandInit || b.commandResult)
 	b.interrupt()
 }
 

@@ -41,7 +41,7 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 // agent is answered with.
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
-	sh := dialShim(t, record.address, launch.BootToken)
+	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
 		return d.claim(launch.Claim).State == string(supervise.StateShimConnected)
 	})
@@ -538,7 +538,7 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	refused := errors.New("the cluster refused the Sandbox delete")
 	rt.FailReleaseOf(token, refused)
-	err = run(context.Background(), cfg, quietLogger(), o)
+	err = run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
 	if err == nil || !strings.Contains(err.Error(), "stop "+string(token)) || !strings.Contains(err.Error(), refused.Error()) {
 		t.Fatalf("the operator's daemon whose stop of the controller failed booted with %v, want a refusal naming the stop of %s", err, token)
 	}

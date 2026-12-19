@@ -2,9 +2,13 @@
 
 [The rule above](a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon) bounds a *re-read*: the route answers at the horizon it has, so the test asks again.
 A test waiting for the event feed's `events_start` has nothing to ask again.
-That frame does not come at once, and the replay follows it: `feedEvents` writes it only once `events.Horizon.Await` has returned
-(`packages/envoy/internal/dispatch/api/live_events.go`, `event_stream_relay.go`), and every event write of Dispatch's database holds the horizon back until it ends, so the frame is as late as the longest event write open there: a test's own fixture, or the server's own writes on a loaded machine.
-No fixed deadline bounds that, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
+That frame does not come at once, and the replay follows it: `feedEvents` writes it only once `events.Horizon.Await` has returned (`packages/envoy/internal/dispatch/api/live_events.go`, `event_stream_relay.go`).
+`Await` returns once an observation it took is proven, and `Horizon.record` (`packages/envoy/internal/dispatch/events/horizon.go`) proves an observation once every event writer older than its observer has ended, or at once when the newest id the observation saw is at or below the horizon already proven.
+So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
+A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
+A write that holds the frame back can hold it until the write ends, so the frame can be as late as the longest such write: a test's own fixture, or the server's own writes on a loaded machine.
+The frame can also come while such a write is still open: once every write older than an earlier observation that saw the same newest id has ended, that observation can be proven, and the frame's observation is proven with it, so one held write is not a reliable barrier for the first frame.
+No fixed deadline bounds how late the frame can be, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 
 So no wait on the horizon has a clock of its own.
 `horizontest` (`packages/envoy/internal/dispatch/horizontest`) is an ordinary package so that `internal/dispatch/api` and `cmd/dispatch`, the two packages whose tests use its horizon wait, can share it.
@@ -45,6 +49,15 @@ A hold shorter than the bound extends the wait.
 A holder the wait read itself holds for its own age, on the database's clock.
 Short thresholds are why the Horizon runs one diagnosis at a time:
 at a `warnEvery` below that diagnosis bound, several scans at once would queue for the two connections of the horizon's own pool, ahead of the observation the waiting reader needs.
+
+The horizon tests in `live_events_horizon_test.go` that run on the live-socket rig (every one but the persisted-horizon row, whose socket dials a second process) run their sockets' read deadlines on a held fake (`liveSocketClock: clocktest.Held()`), so a late pong on a loaded machine never ends a socket.
+What the pong deadline guarded for those rows, a read loop that keeps reading while the horizon is held, the stays-alive row (`TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld`) checks with the page's marker (`sendMarker`): an unsubscribe that names no sub, which the socket's read loop refuses itself, at once (`liveSocketFrame`'s `INVALID_FRAME` for `""`), before any wait on the horizon.
+The heartbeats the row waits for first come from each socket's writer, which would go on writing if a subscription's start held the read loop on the horizon, so they show the socket open, not its read loop reading.
+So once both sockets' heartbeats have come, and before the horizon is released, the row sends the marker on each socket and reads its refusal past the heartbeats (`socketClient.refusal`): a read loop held on the horizon would answer no marker until the hold ended, and the wait for its refusal would fail by name at the drain.
+
+The whole-log rows, `TestTheRelaysFirstStartDoesNotReadTheWholeEventLog`, `TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen` and `TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen`, count the rows of events read through `countEventsRead`.
+Every statement the count sends after its connect runs on one `testwait.Context(t)`: at its start its read of `search_term_totals`, its reads of the transactions that hold an id (`heldTransactionIDs`) and its statistics flush and read (`eventsTuplesRead`), and in the counter it returns `eventsTuplesRead` again, so a count statement that stops answering fails its row by name at the drain, before the binary's deadline, rather than holding the row to the package timeout.
+The count's connect runs on that context too, so a connect that stops answering ends at the drain as well; the store's configuration it copies also carries a connect timeout, measured from when the store's URL was made (`testdb.WithConnectDeadline`), and a stalled connect ends at whichever of the two comes first.
 
 The [2 s pulse above](a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon) does not prove such a test: a hold shorter than the wait's own bound delays no `events_start` past it.
 These waits were proved while a transaction in any database on the server held the horizon back, under a rolling hold in another database, a new 25 s transaction every second, held so that it was still open when the socket subscribed and not merely when `go test` started:

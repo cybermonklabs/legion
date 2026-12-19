@@ -11,13 +11,10 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// documentRebuiltCloseReason is the reason refuseRetiredClients closes a browser with. The editor
-// reads only the close's code (DocumentSchemaCloseCode).
-const documentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
 // rebuildUpload stores op as a fresh history of the document in place of an append when
 // refuseUndecodable refuses its live state and recordLiveOperation permits the rebuild: one seed
@@ -130,7 +127,7 @@ func uploadRebuildRefused(cause string) error {
 		ErrDocumentTooLarge, maxUpdateItems, cause, next)
 }
 
-func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
+func readRetiredClients(ctx context.Context, q store.Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
 	rows, err := q.Query(ctx, `select client from doc_retired_clients where artifact_id = $1`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's retired clients: %w", err)
@@ -189,7 +186,7 @@ func (s *Service) refuseRetiredClients(info websocket.PeerUpdateInfo) error {
 			if _, retired := instance.retired[client]; retired {
 				s.log().Info("dispatch: refused a browser's update carrying the history its document's rebuild replaced",
 					"room", info.Room, "update_bytes", len(info.Update), "client", uint64(client))
-				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: documentRebuiltCloseReason}
+				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentRebuiltCloseReason}
 			}
 		}
 	}

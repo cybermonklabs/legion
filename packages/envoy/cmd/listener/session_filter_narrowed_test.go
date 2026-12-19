@@ -139,7 +139,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		if err != nil {
 			t.Fatalf("store the marker for %s on %s: %v", sessionID, markerSubject, err)
 		}
-		pull, err := rig.consumers.Pull(ctx, sessionID)
+		pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 		}
@@ -199,7 +199,9 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test")
+		if err := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); err != nil {
+			t.Errorf("the repair lost its connection: %v", err)
+		}
 		if built == 0 {
 			t.Errorf("the repair built no target through registeredTarget")
 		}
@@ -268,7 +270,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		bustest.RestoreStream(t, js, original.Config)
 		published := []string{teamT, teamU, newerX, contracts.LegacyAgentSubject(sesA)}
 		for _, subject := range published {
-			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-restore-"+subject))); err != nil {
+			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-restore-"+subject)), natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("store a message on %s after the restore: %v", subject, err)
 			}
 		}
@@ -308,7 +310,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 		for _, subject := range []string{contracts.LegacyAgentSubject(sesA), lane, teamV} {
-			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-earlier-"+subject))); err != nil {
+			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "narrowed-earlier-"+subject)), natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("store a message on %s: %v", subject, err)
 			}
 		}

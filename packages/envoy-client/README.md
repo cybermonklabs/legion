@@ -23,30 +23,43 @@ An explicit omission at a cut has an empty snapshot that keeps that cut and show
 Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
 the shared answer cache.
 
+## Turn-end stale-ask reminder
+
+`src/stale-asks.ts` (`@legion/envoy-client/stale-asks`) decides the turn-end reminder of a session's old open asks for the three host adapters, the Envoy plugins of Oh My Pi, Claude Code and Codex CLI: each reads its session's open asks (`GET /api/v1/asks/open?author_session=<id>`) when a main agent's turn ends, and `evaluateStaleAsks` answers whether to continue that turn once, with what prompt, and what the session's ledger holds next.
+It makes no request and reads no clock: the host passes the snapshot, the ledger and its time.
+An open ask is old at 24 hours (`DEFAULT_STALE_ASK_SECONDS`); `ENVOY_STALE_ASK_HOURS` sets that age in hours, at least one second once floored, `0` turns the check off, and an unset, empty or unreadable value reads as the default (`staleAskThresholdSeconds`).
+An old ask is due unless a reminder named it less than that same span before the snapshot's `as_of` (the host's time where `as_of` is unreadable), so one left open because its facts still hold is named again one span later and not at every turn's end.
+The prompt lists the due asks and then the session's other open asks, each oldest first, with its age, kind, whom it waits on, owner, question head, id and link, and ends with the instructions for the cases its due asks are in: a question (check its facts, rewrite it with `dispatch edit-ask`, close it with `dispatch resolve-ask` or leave it open), an approval request (which Dispatch refuses to reword, so its instructions never name that command, and which `dispatch request-approval` hands back), a person's reply (answered in the ask's thread first), and an approval request a newer version moved (handed back by `dispatch request-approval`, never by a reply); a Codex prompt adds how to run those commands through the `envoy` MCP server's `dispatch` tool.
+It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
+Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
+
 ## Running the suite
 
-`bun run test` runs two `bun test` commands, each with the row-deadline preload
-(`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one
+`bun run test` runs two `bun test` commands, each with the row-deadline preload (which
+`bunfig.toml` loads for every `bun test` here) and one
 `--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs
-the four files whose rows take far longer than the rest once they set no guard of their own
-(`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
-`dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
-`@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command
-that runs it, with a failure that names what it waited for, and it cannot read a row's own number.
-A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
-otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
-slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
-rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
-bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
-files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437 and hold no shared wait. No row's own guard is shorter than
-a shared wait inside it. Each says why beside its number.
+the two files whose rows take far longer than the rest once they set no guard of their own
+(`broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`); the first runs every
+other file. A wait of
+`@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
+failure that names what it waited for, and it cannot infer a row's own timeout argument; the
+command supplies that guard by default.
+For a shared wait in a row that keeps a guard of its own (`test`'s third argument), declare that
+same value with `useRowGuard` (`@legion/test-fixtures/deadline`), so the wait ends before that
+guard instead.
+A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from
+`@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
+read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
+readings each guard was sized on, and names the rows that keep a guard of their own: those of the
+files a Bazel target of the `test-arm64` leg runs with a bare `bun test <file>`, the files whose
+`setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
+they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
+No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
-Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
-preload that calls `jest.setTimeout` governs the first test file of a run only, and
-`BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4. So a bare `bun test`
-here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's
-script.
+Bun reads the guard from the command line alone.
+`bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
+So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
+The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, or their file's `HANG_GUARD_MS` through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -130,9 +143,7 @@ listener's relay of its durable consumer (the "Session consumers" item of "Runti
 `packages/envoy/docs/architecture.md`). A
 host makes one per session, subscribes its `subject` (`notifications.envoy.deliver.<session id>`)
 before it registers, passes `registration()` as the registration's `delivery` field, and gives the
-registration's answer to `answered`, which says whether that answer is the first of the current
-epoch. It hands `receive` each relay message. A message carrying the `Envoy-Task-Claim` header
-goes to the host's `onTaskValue` at once, unanswered, and moves no resume point. The delivery
+registration's answer to `answered`. It hands `receive` each relay message. The delivery
 decodes the frame's `Envoy-*` headers (`decodeRelayFrame`), answers `received` on the frame's
 reply subject before any host work, and hands the host the frames one at a time in stream order
 (`ConsumerDeliveryHost.deliver`): the next waits until `deliver` returns or the host calls
@@ -152,8 +163,30 @@ changed, so a host writes only changes. A session with no resume point of its ow
 consumer created at the first message the stream holds on its own agent subject, and at the
 stream's end only when it holds none, so a message stored for it before it registered reaches it.
 A registration answer that reports a gap
-or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
+or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. A gap
+answered to a resume point above the consumer's start on the same stream (the stream went back
+under it, as after a restore that keeps its id) lowers the resume point to that start less one, so
+the next heartbeat is not answered the same gap; a gap answered to a resume point on another
+stream is told only as `stream_recreated`. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. Each such `nak` goes just after `refused:<class>` on each of the
+frame's reply subjects: a host's own `nak`, each `nak` of `close`, and the `nak` of a throw that
+comes again; the client's give-up and a frame that arrives after `close` send none. An episode
+runs from the host's first refusal to the next frame the host places (it answers the frame `done`,
+or its `deliver` returns without a throw, which for an async host is its promise resolving;
+`release` places nothing), or to `close`. A give-up's `done`, and the `done` of a frame the host
+never got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it while the relay still awaits that frame: at the placement
+for `taken`, and before the `refused:` body of the first frame `close` answers for `closed`. A
+`close` that answers no frame publishes none. The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
@@ -326,10 +359,13 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, before the server drops the user the old one was
-admitted as; a renewal that fails is retried at 2 s doubling to a minute and warned about once,
-then every 30 minutes, never naming the token. It reads the connection's status too: a server
-that refuses the live token in hand is warned of at once, and at that token's second refusal the
+reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+that fails is retried at 2 s doubling to a minute and warned about once, then every 30 minutes,
+never naming the token. The auth service answers a session's user with ten minutes at most,
+whatever the token's life, so the server also closes the connection then
+(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+the token. The keeper reads the connection's status too: a server that refuses the live token in
+hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
@@ -363,18 +399,18 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
+key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
+natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
-A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
-its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
-that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
-`stop` it answers, which aborts a start still running and stops a stack that started, so a
-`beforeAll` the guard cut off leaves nothing running.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build,
+provisioning or wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps
+a start with that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll`
+calls the `stop` it answers, which aborts a start still running and stops a stack that started,
+so a `beforeAll` the guard cut off leaves nothing running.
 The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
 freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
 (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
@@ -386,58 +422,89 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
 `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
 target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
-`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
-session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
-the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs, with the one guard of that
+command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload.
+`bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
-natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
-`listener` built from this checkout (from `packages/envoy`,
-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
-that builds the two itself can take longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
+start, each built from this checkout as a regular file named as `go build` names it, but
+`./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
+stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
+`agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
+suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
+that lacks what it starts or holds it as no regular file. Build them from this checkout in
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
-a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/spec-check ./internal/testnats/cmd/calloutd
+go build -o <dir>/agent-secrets ./cmd/cipher
+```
+
+A CI leg whose part holds a test that inherits the variable builds
+`//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
+the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
+declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
+`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
+are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
+fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
+itself, for `natsd`, `fixturebuckets` and `listener`), and
+`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
+names or holds one it does not. Without the variable, each stack builds its own binaries in its
+scratch directory, which can take longer under load than the guard allows.
+
+`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
+a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
+else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it,
-and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
-anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
-writing to that server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
-real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
-(one run of the CLI as the session a row names, with its exit status and both streams),
-`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
-person's and the machine's writes, and the issue and document a row writes about; each file keeps
-the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
-`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
-another tree's build for a negative control. A test that uses this stack runs only with
-`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
-the variable set it fails rather than skips. So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+recorded result stores the role its session holds on the issue and not a role the request names,
+and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
+`dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
+requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
+document (Retired documents, below); each is the real CLI reading from or writing to that server,
+the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
+(also imported by relative path, not a package export), which holds the real CLI's `docEdit`,
+`docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
+the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
+holders, published as the Legion daemon publishes them), the person's and the machine's writes,
+and the issue and document a row writes about; each file keeps the constants and the sentences
+that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
+`dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
+negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
+needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
+skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts \
+  src/__tests__/retired-document-read.live.test.ts
 ```
 
-CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
-both a PostgreSQL and a Go.
+The launcher's default is trusted `X-Dispatch-User` header identity.
+`identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
+Use its `readDatabase` method to read the isolated database without exposing its DSN.
+`binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
+
+CI runs each as its own Bazel target (`//packages/envoy-client:bun_test_<lane>`) in `ci.yaml`'s
+`test-arm64` leg, which has both a PostgreSQL service and a Go.
+
+The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
+Its driver and candidate checkouts are pinned separately.
+[`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
 
 ## The listener's relay socket
 
@@ -486,11 +553,8 @@ host's, shared with its registrations, so only a registration the listener accep
 one follows every open. A repeated
 failure is logged once until its words change. Each reopen takes every live subscription again and
 reports `reconnect`, so the host registers a new epoch and the listener redelivers what it never
-acknowledged. A session on the socket is relayed no task frame (`TaskHeader`,
-`@legion/envoy-client/relay-frame`): only an edge listener serves the socket, and an edge listener
-runs no task relay. Each reopen still begins a new epoch, and `answered` reports the first answer
-of each. `follow()` opens the socket again for the session the name reads now, which a host runs
-when it moves to another session.
+acknowledged. `follow()` opens the socket again for the session the name reads now, which a host
+runs when it moves to another session.
 
 ## HTTP transport
 
@@ -507,29 +571,25 @@ host shows for it. The listener gives that answer only to a request that names i
 `Envoy-Reads: key-taken`, which the client sends on a send or a publish that names its source
 session; a call that names none gets the envelope the listener built for it, with `duplicate`,
 since the listener cannot tell that caller's own earlier attempt from another sessionless
-sender's. A publish returns the envelope and an optional role holder. A role publish's answers are
-told apart by status. 200 is a live holder that took the message, named by `holder`. 202 is a
-message the listener kept for one hour because no live session holds the role, with `kept`,
+sender's. A publish returns the envelope and an optional role holder. A role publish has three
+answers, told apart by status. 200 is a live holder that took the message, named by `holder`.
+202 is a message the listener kept for one hour because no live session holds the role, with `kept`,
 `keptReason` (`unclaimed`, or `holder_lapsed` with the `holder`, its `holderState` and its
 `lastSeen` when the claim's holder is not live) and `keptUntil`, the end of that hour in epoch
 milliseconds. The next session to hold the role live before `keptUntil` is handed the message. If
 none does, the listener drops it and sends the publishing session a dead letter, when the publish
 named that session as its source and the listener did not drop it more than an hour late. A
-listener of an earlier release sends no `keptUntil`, and answers 404 for a holder that is not live
-and for a keep that failed. 404 is nothing kept under a rule (`keep: false`, a role token no claim
-can name, or a keep the bus refuses however often it is sent), thrown as an `EnvoyApiError`, and
-the sender's own fallback must run. A sender that keeps a queue of its own passes `keep: false` to
-get the 404. A keep that failed on NATS is a 503 with `Retry-After: 1`, and the sender sends again.
-A send, publish or store write the stream refuses for the message itself (past the stream's
-maxima, or a sealed stream) is a 409 with no `Retry-After`, thrown at once as an `EnvoyApiError`:
-it fails again however often it is sent. Network failures, timeouts (5 s an attempt, the answer's
-body included), a 408 and 5xx responses retry once after 250 ms, under the same idempotency key; a
-4xx whose body does not arrive is still a refusal. A send any attempt of which got no answer, an
-unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even when a later attempt was
-refused: the message may or may not have arrived. The listener writes no 408, so one is a hop's
-timeout, and a hop can send one after it forwarded the whole request (an Envoy proxy's
-`stream_idle_timeout`, Google's load balancer's `client_timed_out`). The error names its
-`idempotencyKey` and says in `resendSafe` whether the listener's dedupe key for it
+listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown as an
+`EnvoyApiError`, and the sender's own fallback must run. A sender that
+keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
+attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
+wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
+refusal. A send any attempt of
+which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
+when a later attempt was refused: the message may or may not have arrived. The listener writes no
+408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
+Envoy proxy's `stream_idle_timeout`, Google's load balancer's `client_timed_out`). The error names
+its `idempotencyKey` and says in `resendSafe` whether the listener's dedupe key for it
 (`agent.<target>.<key>`) is one a repeat is recognised by (`MINTED_DEDUPE_KEY_PATTERN`); when it
 is, a resend under that key inside the 72-hour duplicate window is dropped as a repeat if the
 first copy arrived (`DELIVERY_DUPLICATE_WINDOW_MS` names the rare cases a recipient that restarted
@@ -550,8 +610,9 @@ once, and the caller decides whether to wait `retryAfterSeconds` and send the me
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after
-the record was written, when only the update of the consumer's filter met a NATS reconnect. A
-`subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
+the record was written, when only the update of the consumer's filter met a NATS reconnect or
+lost its request with its NATS connection.
+A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
@@ -650,6 +711,15 @@ A granted claim answers `{claimed: true, interest, warnings}`: `warnings` is wha
 says about the claim, each a sentence its caller logs, such as a handover of the replaced session
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
+`setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
+a retry after an unanswered attempt requires the role to be unheld or held by the same session
+or the predecessor named by the first claim.
+The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
+doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
+`retryState` preserves the first claim's predecessor and the conditional decision across outer retries.
+An older listener answers the conditional route 405, so the client resumes its normal legacy
+retry rules. An older listener cannot prevent a legacy retry from taking a role another session
+claimed after the unanswered attempt.
 `unregisterSession({sessionID, clientInstanceID?})` deletes the session's registry entry: with an
 instance id the listener deletes it only when the entry carries the same id or none, so a
 departing client instance never deletes the registration a successor instance made under the
@@ -730,9 +800,10 @@ session's own directory, comes ahead of any `ENVOY_CONFIG_FILE` an outer session
 `readEnvoyConfig(path, env, { cwd })` reads that file and a checkout's `<cwd>/.envoy/envoy.json`
 as written, running no command, and resolves to the result: every file it reads or looks for is
 read through `fs/promises`, so a read waiting on a loaded disk holds the read alone and never the
-process's event loop, as do `askgateSetting` and the files the `*_FILE` variables name
+process's event loop, as do `askNudgeSetting` and the files the `*_FILE` variables name
 (`readSecretFile`). Each section is strict: an unknown key is refused naming it, and
-so is a top-level `natsUrls`, which belongs in `envoy.natsUrls`. JSON that does not parse is
+so is a top-level `natsUrls`, which belongs in `envoy.natsUrls`; a top-level section no setting
+reads is ignored, with no error and no notice. JSON that does not parse is
 refused at its line and column, never with the parser's message, which quotes the text it stopped
 at. A missing chosen file contributes nothing and sets `missing`: each section is then on only when
 its variables name it, and a section still off says `no envoy.json at <path>: Dispatch is off`
@@ -904,24 +975,19 @@ the missing file's notice, the missing-file text for a section still off when a 
 the other on, the lost-`DISPATCH_URL` notice for Dispatch when `DISPATCH_TOKEN_FILE` is set and no
 server is named (below), or a section's own error (`Dispatch is off: <error>`,
 `Envoy is off: <error>`), then what a checkout's files hold that the session does not read (its
-`envoy` section, its `askgate` or `askNudge` section as `<section> in <checkout file> is not read; set it in
+`envoy` section, its `askNudge` section as `askNudge in <checkout file> is not read; set it in
 <session file>`, the file's own error while `DISPATCH_URL` replaces it, or its
 `.opencode/envoy.json`), then, for a session that opens a NATS connection (`nats` not `false`),
 that an Envoy that is on takes no inbound messages: `Envoy's inbound messages are off:
 <inbound.off>; the Envoy tools still work`. Otherwise a file that turns a section off, or holds no
 section for it, says nothing.
-`askgateSetting(file)` resolves to the session file's top-level `askgate` section, read now, on
-its own, so a section that does not parse never fails the Dispatch or Envoy read:
-`{"askgate":{"enabled":false}}` turns AskGate off (`{ enabled: false, error: null }`); no file, no
-section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
-read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
-`AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
-`askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
+`askNudgeSetting(file)` reads the session file's top-level `askNudge` section, read now, on its
+own, so a section that does not parse never fails the Dispatch or Envoy read.
 `{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
 A missing file or section leaves it on.
 An invalid setting leaves the file switch on, with an `error` naming the file and `askNudge.enabled`.
-Both session switches return `SessionSwitchSetting` and use one parser.
-It does not change Dispatch, Envoy or AskGate settings.
+It returns `SessionSwitchSetting`.
+It does not change Dispatch or Envoy settings.
 The caller supplies only the session's file, never a checkout's `.envoy/envoy.json`.
 `readEnvoyConfig` records a checkout's `askNudge` section in `checkout.askNudgeError`, not in `warnings`.
 `sessionSettings` includes it only in the startup notice, so Dispatch CLI calls print no notice for this section.
@@ -955,71 +1021,93 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-Every `POST` and `PATCH` of `DispatchClient` carries one key. Each JSON and multipart call mints a
-`crypto.randomUUID()` `Idempotency-Key` per `POST` and `PATCH` call, once (`#writeCall`), or uses
+`DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` POST.
+That route declares `NoRequestKey` and neither stores nor replays its answer.
+Raw `sendRoute` calls also carry no key.
+Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
 the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
-build's answer of no route. So Dispatch runs the write once however many attempts reach it and
+build's answer of no route.
+So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
-(`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
-`DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
+(`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what).
+A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` POST carries none, the `DELETE` of
+`deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
-answer's `Retry-After` passes, three sends at most. No Dispatch request follows a redirect
+runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
+answer's `Retry-After` passes, three sends at most.
+No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
 read as the write's answer, while a 307 or 308 sends it again to another origin without its
-credential. The body is encoded once
+credential.
+The body is encoded once
 for the whole call, a multipart form under a boundary of its own, since a retry whose bytes differ
-from the first attempt's is a different request to Dispatch and its key is refused. A transport
-failure, any 5xx, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT` (`retriesUnderKey`, the rule
-the page shares from `@legion/contracts`) are asked again under that key, `DISPATCH_WRITE_RETRY`'s
+from the first attempt's is a different request to Dispatch and its key is refused.
+A transport
+failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT`
+(`retriesUnderKey`, the rule the page shares from `@legion/contracts`) are asked again under that
+key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
-attempt started more than 30 s after the first. An attempt that goes 20 s without progress before
+attempt started more than 30 s after the first.
+An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
-whole deadline. Progress is a read of the body: a body of a megabyte or more goes out as a stream
+whole deadline.
+Progress is a read of the body: a body of a megabyte or more goes out as a stream
 read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body
-leaves in one write. The bound counts those reads, not the bytes that leave. Bun's fetch reads the
+leaves in one write.
+The bound counts those reads, not the bytes that leave.
+Bun's fetch reads the
 next 64 KiB only once the connection's buffers have room for it, and they hold megabytes, so on a
 slow line the reads come seconds apart and the last read comes while megabytes are still to go.
 An attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its
 bytes and Dispatch's answer after its last read take longer together, and either can happen while
-the upload is still going out. Measured in build pods
+the upload is still going out.
+Measured in build pods
 against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound: at 128 KiB/s an
 upload was cut off 20 s after its last read, 0.88 MiB of its 12 MiB short of the stand-in, and at
-64 KiB/s 20 s after a read part way through, 9.88 MiB short. Once an attempt was cut off for
-silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running the write, and its keyed
-layer finishes that run whatever the client does, so the write keeps asking every 3 s at most
-(`inFlightPauseMs`; a longer `Retry-After` is still waited),
-with no attempt started more than 55 s after the first (`inFlightWithinMs`), until the run's stored
-answer comes back: a write that takes Dispatch 50 s, or two silent attempts in a row, still ends in
-its answer. An upload (a body of a megabyte or more) keeps the five-attempt schedule, since each
-repeat sends its whole body again. No attempt of any write starts more than 55 s after the client
-was made, since its 60 s deadline counts from there; a caller with a bound of its own names it as
-the client's `deadlineMs`, and an `inFlightWithinMs` inside it, as `dispatch result --project`
-does (`ResultBound`). The credential is given that budget less the request's reserve
-(`#credentialSignal`), so a request's wait on a broker credential's trade ends inside it; the
-trade itself runs under its own 30 s bound, and goes on for every other request that shares it.
-The numbers come from the 3,612 `dispatch`
-write commands that succeeded between 2026-10-31 21:00Z and 2026-11-02 07:30Z, each timed whole
-(p50 1.8 s, p95 19.6 s, p99 45.5 s). All of it sits inside the call's own 60 s deadline, so a
-Dispatch that is down holds a `dispatch` command, and the session waiting on it, no longer than
-that.
+64 KiB/s 20 s after a read part way through, 9.88 MiB short.
+Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
+The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
+It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
+That window is read once, so repeated silence never extends it.
+The default 60 s deadline extends once to the first run window's end and one silence interval for the final answer.
+Later requests on that client share the same finite deadline, including the owner read or next write of a multi-step command.
+Neither a later request nor another run wait renews it.
+For each write that waits, the `dispatch` command prints one line on stderr saying that it waits, under which key and for how long at most.
+It says the write is still running only after Dispatch answered `409 KEY_IN_FLIGHT`; after silence alone it says it may still be running.
+A body of a megabyte or more keeps the five-attempt schedule, since each repeat sends it whole again: an upload, and a call that stores nothing with such a body, such as the round trip of text near a megabyte or of a file of about 768 KiB or more, which goes as base64 inside JSON.
+A call that stores nothing with a body under a megabyte, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
+Without evidence of a running write, no ask starts more than 55 s after the client was made.
+
+A caller's named `deadlineMs` or `signal` still ends the wait.
+In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and accept clients a 10 s deadline of their own, rather than holding an agent's turn or delivery queue for a whole server run.
+At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
+The same request under that key collects the outcome once Dispatch's run ends.
+Callers post no replacement error reply over a reply that may still be running.
+`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`).
+The credential gets the remaining budget less the request's reserve (`#credentialSignal`).
+Its trade still runs under its own 30 s bound for other requests that share it.
+The original retry and silence values come from 3,612 successful `dispatch` write commands timed whole between 2026-10-31 21:00Z and 2026-11-02 07:30Z (p50 1.8 s, p95 19.6 s, p99 45.5 s).
 How a write ends is one transition table (`write-outcome.ts`, `writeStep`), and the write
-loop (`#write`) decides nothing else. A write is in one of two states: nothing sent, or may have
-landed. An attempt may have landed when it got a 5xx, a 408 (`mayHaveReachedServer`: a hop in
+loop (`#sendWrite`) decides nothing else.
+A write is in one of two states: nothing sent, or may have landed.
+An attempt may have landed when it got a 5xx, a 408 (`mayHaveReachedServer`: a hop in
 front of Dispatch can answer 408 after it forwarded the write) or `409 KEY_IN_FLIGHT`, was cut off
 for silence (an upload's included), failed in transport after it went out (a reset after Dispatch
 read it), its answer's body broke off or was ended by the deadline or the caller's stop, or it was
 ended by either while it was in flight; a refused connection, a name that did not resolve and a
-429 reached nothing. Every answer's body is read inside its attempt, so a 2xx settles only once its
-body is read whole. From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
+429 reached nothing.
+Every answer's body is read inside its attempt, so a 2xx settles only once its body is read whole.
+From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
 untyped or non-JSON one; a bodiless 204 or 205 is one; not one that names no key back or another
-request's), `409 KEY_COMMITTED` (a landing) or a final refusal settles the write. Dispatch's keyed
+request's), `409 KEY_COMMITTED` (a landing) or a final refusal settles the write.
+Dispatch's keyed
 layer names exactly the request's key back on every answer it gives a keyed write, so only an
-answer that does can settle it. A final refusal is one of these:
+answer that does can settle it.
+A final refusal is one of these:
 
 - an answer marked `Idempotency-Replayed: ?1`: Dispatch's stored answer, or a recovery replay;
 - `422 KEY_REUSED`. Every attempt of one call sends the
@@ -1030,27 +1118,38 @@ answer that does can settle it. A final refusal is one of these:
   (`src/dispatch-http.ts`) mints one per call, `dispatch-keyed-writes.test.ts` ("send one
   Idempotency-Key per write call") shows five writes going under five keys, and
   `dispatch-write-outcomes.test.ts` fails any run whose attempts carried two keys. A caller that
-  names its own key (`projectArtifact`, `docEdit`) names one intent with it: AskGate's decision
-  record reads `KEY_REUSED` as another writer of that intent;
+  names its own key (`projectArtifact`, `docEdit`) names one intent with it, so `KEY_REUSED` there
+  means another writer of that intent;
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
-  that answer for the key.
+  that answer for the key;
+- a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
+  check states its issue's results changed ran out, which records nothing, from a release whose
+  test handoff waits for its check states. Dispatch keeps it for
+  the key on every route, as it keeps another 5xx only of a run that keeps its failure
+  (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
+  such as the poll after an attempt cut off for silence, is answered it again, replayed, rather
+  than writing the handoff once the states settle later.
+  `dispatch handoff-write` prints it as `CHECK_STATES_UNSETTLED: …` and exits 1; a second
+  `dispatch handoff-write` mints a new key and records the handoff once the states are published.
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
-after the handler committed, so the write may have landed (`uncommitted-401`). A refusal made
+after the handler committed, so the write may have landed (`uncommitted-401`).
+A refusal made
 before the key claim echoes no key (a 401, a 403, a 413, `400 REQUEST_BODY_UNREADABLE`), and
-neither does a build without the keyed layer, so each leaves the write unsettled. The key decides
+neither does a build without the keyed layer, so each leaves the write unsettled.
+The key decides
 only how a final answer reads; every retry goes regardless.
-Each clause holds only once every replica runs `b1c42d1d7d` (below). Every resend starts within
-55 s of the first attempt, far below the 24 h `IdempotencyKeyTTL`
-(`packages/envoy/internal/contracts/generated.go`), after which Dispatch deletes a key and claims
-a later request under it fresh. A 2xx that is no answer of Dispatch
+Each clause holds only once every replica runs `b1c42d1d7d` (below).
+Even the run wait is far shorter than the 24 h `IdempotencyKeyTTL` (`packages/envoy/internal/contracts/generated.go`), after which Dispatch deletes a key and claims a later request under it fresh.
+A 2xx that is no answer of Dispatch
 settles nothing from either state: one whose body is empty or not typed JSON (a captive portal's
 200 page; every Dispatch write answers JSON, or a bodiless 204 or 205), whatever key it names back,
 and one that names no key back, or another request's key, whatever its body (a proxy's page, a
 gateway's own JSON 201), since every answer the keyed layer gives a keyed write names its key back
-(`foreign-2xx`). Every other end — a 3xx,
+(`foreign-2xx`).
+Every other end — a 3xx,
 a page something in Dispatch's place wrote, a refusal Dispatch's auth made before its keyed layer
 ran (a 401, `403 READ_ONLY_TOKEN`, a second `401 BROKER_TOKEN_NOT_ACTIVE`), a credential that
 cannot present, no route to the end, the deadline, the caller's stop, or no attempt or time left,
@@ -1059,33 +1158,54 @@ write's key as its `key`.
 Before anything may have landed, a write that ends is told that event's own error: the refusal (a
 3xx included, which says nothing reached Dispatch), the transport's failure (a refused connection
 on every attempt is told as Dispatch being unreachable), the credential's, the deadline's or the
-stop's. A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
+stop's.
+A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
 is presented again on the write's pacing, and before anything may have landed a deadline or a stop
 that ends the wait after it ends the write with that credential's error (after a landing, the write
 is unsettled with the deadline's or the stop's own); a trade still unanswered, a pod's registration
 still pending (each told only once the credential has waited out its share of the deadline) and a
-credential refused for good end the write at once. A write presents as one identity. Dispatch keys
+credential refused for good end the write at once.
+A write presents as one identity.
+Dispatch keys
 a write per login, the person or the service and never the session (`requestKeyLogin`), so a repeat
-as another person or as the machine is a new key there and could run the write twice. The client's
+as another person or as the machine is a new key there and could run the write twice.
+The client's
 pin is stricter than that key on purpose: an identity is the session and the broker variables the
 client was made from as well as the sign-in it trades (`RequestCredential.identity`), since the
-client cannot tell whether another session trades as the same person. So once an attempt may have
+client cannot tell whether another session trades as the same person.
+So once an attempt may have
 landed, a presentation as another identity (a sign-out, a sign-in, a session switch) is never sent,
 and the write ends unsettled with its key; before that, a repeat reaches no handler and goes as the
-new identity. One change no identity sees is the broker binding another person to the same sign-in
-between two trades of one write; the broker does not do that today. When the write ends unsettled,
+new identity.
+One change no identity sees is the broker binding another person to the same sign-in between two trades of one write; the broker does not do that today.
+When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
-it again, since a new command sends it under a new key. A call that writes nothing (the markdown
-round trip, the related search, a result's dry run) never leaves "nothing sent", so it keeps its
-own answers.
+it again, since a new command sends it under a new key; a write whose deadline ended while
+Dispatch may still run it (`running`) says instead that the same request under its key collects
+the outcome.
+A call that writes nothing (the markdown round trip, the related search, a result's dry run)
+never leaves "nothing sent", so it keeps its own answers.
 
-The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`). Each POST or PATCH declares the row its callers read and whether it stores anything. The markdown round trip, related-item check and result dry run store nothing. A successful answer is usable only when the table settles on it (it names this call's key back, and its body, read whole, is JSON or a bodiless 204 or 205) and it matches the row; extra members from a newer server are allowed. Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one: it is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry. An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing. A non-storing route instead reports `DispatchAnswerMissingError`. A 2xx without the matching key cannot settle a storing write.
+The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`).
+Each keyed POST or PATCH declares the row its callers read and whether it stores anything.
+The unkeyed `deliveryRank` POST bypasses that table and returns its complete JSON answer.
+The markdown round trip, related-item check and result dry run store nothing.
+A successful keyed answer is usable only when the table settles on it and it matches the row.
+It must name this call's key back, with its body read whole as JSON or a bodiless 204 or 205.
+Extra members from a newer server are allowed.
+Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one.
+It is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry.
+An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing.
+A non-storing keyed route instead reports `DispatchAnswerMissingError`.
+A 2xx without the matching key cannot settle a storing write.
 
-Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every `POST` and `PATCH` route
-(the deploy order below says when the client may rely on that). A retry
-therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
+Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on its `POST` and `PATCH` routes,
+except read-only computations declared `NoRequestKey`, such as delivery rank.
+The deploy order below says when the client may rely on that.
+A keyed retry therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
-Dispatch 5xx, a 408, a 429 and `409 KEY_IN_FLIGHT` each retry within the write's pacing and
+Dispatch 5xx (but `503 CHECK_STATES_UNSETTLED`, which Dispatch keeps for the key), a 408, a 429 and
+`409 KEY_IN_FLIGHT` each retry within the write's pacing and
 deadline. `dispatch-keyed-resend.test.ts` uses a Bun stand-in that stores one comment for a retry
 under its key while `/healthz` is unavailable. `dispatch-keyed-resend-live.test.ts` starts a real
 Dispatch whose first caller lookup answers 503 before it stores anything, then proves the client's
@@ -1122,9 +1242,9 @@ cut short, split by markup or overlapping another leaves no such piece. A body n
 part is text is named
 by its size in bytes; only a body with nothing in it is "an empty body". A status that cannot clear
 answers the same until the Dispatch URL, or whatever
-answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry, as may
-a POST whose route stores nothing (the markdown round trip, the related search, a result's dry
-run), and so
+answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry.
+So may the unkeyed `deliveryRank` POST or a keyed POST whose route stores nothing
+(the markdown round trip, the related search, a result's dry run), and so
 may a write answered 429, the gateway's own rate limit, which it sends before it forwards anything
 (`mayHaveReachedDispatch` false); a write answered 5xx or 408 may or may not have reached Dispatch,
 since a gateway can time a request out after it forwarded it, so the advice is to check whether it
@@ -1184,14 +1304,19 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`); its message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+before any handler runs (`tokenNotChecked`), and its `503 CHECK_STATES_UNSETTLED`, a test
+handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
+(`isStoredKeyAnswer`), which is thrown as the `DispatchServiceError` it is. The unsettled write's
+message says to check whether it took effect before retrying it, with no words of a key. A body
+lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
 reached no server, such as a refused connection or a CONNECT the airlock proxy refused
-(`AirlockTunnelRefusedError`), are thrown as they are. A GET is never unsettled. The POSTs whose
-routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
+(`AirlockTunnelRefusedError`), are thrown as they are.
+A GET and the read-only `deliveryRank` POST are never unsettled.
+The latter returns Dispatch's 5xx and 408 as read refusals, without GET's extra 503 retries.
+The keyed POSTs whose routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
 dry run, keep their key and their attempts but are no writes, so none of their endings is a
 `DispatchWriteUnsettledError`: a refusal or a transport failure is thrown as a read's would be,
 with none of these words; a silence cut names the request ("<request> made no progress for 20 s,
@@ -1215,7 +1340,12 @@ command's own write that lands this way fails the command (exit 1) with that lin
 means: a picture upload (nothing else was written: run the call again, which uploads it as its
 next version), or the closing reason of `issue-update --status done` (the close was not sent: read
 the issue's messages for the reason, then close with one that points at it). The close's own
-`PATCH` landing this way is the command's write, and exits 0. A `POST` that writes nothing
+`PATCH` landing this way is the command's write, and exits 0.
+The `PATCH` of
+`dispatch issue blocker add` or `dispatch issue blocker remove` landing this way exits 1 instead:
+only its answer's `needs_change` tells a change from a Dispatch older than the member, which
+ignores it, so the line adds that whether the links changed is unknown and to read the issue.
+A `POST` that writes nothing
 (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`) made nothing either, so that
 replayed 2xx is no landing: the client asks the call once more under a new key, which runs it
 afresh, and a second such answer is a `DispatchAnswerNotKeptError` (`code` `ANSWER_NOT_KEPT`,
@@ -1488,7 +1618,9 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, or
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing, which
+the command prints as the refusal it is, or
 where it got no answer after it went out or its answer's body broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
@@ -1563,8 +1695,9 @@ lapses, until one ordinary trade renews it (the token files, below).
 Under a read-only token, a write prints Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
 `dispatch whoami` says that the credential may only read, and names its cut where it has one.
 Under a cut, each of the seven read commands reads Dispatch as of the cut, and the cut replaces
-any `--as-of` the call gives (Reads at a past time, below). Any other read of a route that holds
-no past answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
+any `--as-of` the call gives (Reads at a past time, below). The caller-introspection routes,
+currently `GET /api/v2/openapi`, answer with no cut. Any other read of a route that holds no past
+answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
 `dispatch issues` is not one of the seven: it reads no whoami first and sends no `as_of`.
 `GET /api/v1/issues` answers a token that carries a cut as of that cut, so under such a token
 `dispatch issues` lists the issues as they stood at the cut, with no `Left out at` line. A line of
@@ -1578,17 +1711,23 @@ route", "nobody holds it" or "no reason". A listing of the present keeps `null`.
 
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
-through a `bin/dispatch` shim. The command line has one command per spec, and `proxy` and
-`login`, which no spec defines and `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`
-(both below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
+through a `bin/dispatch` shim. The command line has one command per spec, and `proxy`,
+`login` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
+`COMMANDS_OUTSIDE_THE_SPECS` (all below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
-underscores (`issue-update`), one flag per field
+underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
+names: `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` are `issue blocker add`
+and `issue blocker remove`.
+It derives one flag per field
 (`reply_to_ask` → `--reply-to-ask`), `--<field>-file <path>` for every string (`-` reads stdin),
-`--no-<field>` for a boolean, `--clear-<field>` for a nullable field or a list, a repeated
+`--no-<field>` for a boolean, a repeated
 singular flag for a list (`--label a --label b`, `--option "Label: what it costs"`, split at the
 first `: `; a label holding `: ` goes in `--options-json`, which the generated command line uses
-for such a list), and `--<field>-json` for any other object. Only one flag of a call may read
-stdin. The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
+for such a list), and `--<field>-json` for any other object.
+`--clear-<field>` sends null for a nullable field, and `[]` for a list whose schema admits an empty one (no `minItems` above 0).
+A non-nullable list that requires an item has no clear flag: `--blocked-by` of the blocker commands is one.
+Only one flag of a call may read stdin.
+The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
 order mark as U+FEFF (`readFileText`, `dispatch-file-text.ts`, which `bin/dispatch.ts` hands
 `runDispatchCli`). Bytes that are not UTF-8, which it once stored as U+FFFD, refuse the command,
 for every field and every command, with exit 1, before anything is sent. A field that holds no
@@ -1713,12 +1852,10 @@ check and before anything that needs Dispatch, the command reads it once, as its
 (`documentFileRead`; the command table names the field, `DispatchCommand.documentPathField`), and
 refuses a file past 1 MiB by its size before it reads it and then by the bytes it read, and then
 the first U+0000 or byte that is not UTF-8 in those bytes, in the upload's words, which name the
-field `file` (`documentBytesRefusal`). All of this comes before AskGate's gate of the call too. The
-command hands the bytes it read to the dry run's step, which checks those bytes and does not read
-the file again, and to the call. Where AskGate reviews the call, its check reads the file a second
-time for its digest, and the call checks and sends the bytes that read took in place of the
-command's; otherwise the call checks and sends the command's bytes and does not read the file
-again. A file the command cannot read (missing, not readable, a directory) is no refusal of its
+field `file` (`documentBytesRefusal`). The command hands the bytes it read to the dry run's step,
+which checks those bytes and does not read the file again, and to the call, which checks and sends
+them and does not read the file again. A file the command cannot read (missing, not readable, a
+directory) is no refusal of its
 text: the argument check comes first, and then the dry run's step, where it runs, and the call
 read the file and answer with the read's own error.
 A file that is neither a regular file nor a directory (a FIFO, a device, a socket), whose read can
@@ -1761,12 +1898,7 @@ Dispatch without
 the route cannot check, and blank text whose check got no answer, the call uploads unchecked; a
 file the call asks about once more, and uploads unchecked if that gets no answer either; any other
 text the call refuses until Dispatch answers.
-The JSON stays alone on stdout. With
-`DISPATCH_DRY_RUN_LOCAL=1` an upload's dry run asks Dispatch nothing, for a caller that reads the
-arguments alone: it still refuses, once the flags are read, a text given inline, read from
-`--content-file` or from stdin, or in a Markdown `--path` file, for its bytes. The variable does
-not change a
-`dispatch result` record's dry run. That dry run asks Dispatch through
+The JSON stays alone on stdout. A `dispatch result` record's dry run asks Dispatch through
 the call itself (`dryRunAsksDispatch`): it needs Dispatch on, as the record does, reads what the
 record reads (this session's title among it), and after the arguments prints the pull-request body
 line Dispatch answers on `POST …/results/dry-run`, recording nothing. A retraction's dry run sends
@@ -1852,17 +1984,23 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
-scopes on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked; whatever
-is ticked, the session writes in Dispatch and works on Envoy as its own session within its
-person's projects, `person` adds acting as the person, and `p0` adds making work P0: setting P0,
-or moving, clearing or filing work under a P0 issue. A broker whose `BROKER_DISPATCH_SIGNIN` is
-off answers the request `400 invalid_scope` in its own words, which the command prints as it got
-them:
+scopes on Dispatch's machine-login page, which offers only the requested scopes and starts
+`person` and `issue-create` ticked and `p0` unticked. Whatever is ticked, the session writes in
+Dispatch and works on Envoy as its own session within its person's projects. `person` adds
+acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
+under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
+access, without acting as the person on other routes. The machine-login page and personal-token
+APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
+The setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create`; with it off, existing create behavior
+remains. Neither scope bypasses P0 or parent rules.
+A broker whose `BROKER_DISPATCH_SIGNIN` is off answers the request `400 invalid_scope` in its own
+words, which the command prints as it got them:
 "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off". A
 broker that predates sign-ins answers `400 invalid_scope` in its OAuth library's words, which
 this client does not know, and the command prints its own sentence in their place: "this broker
@@ -1873,6 +2011,36 @@ the sign-in; each refresh must answer the same scopes, or the refresh is refused
 revoke it, and the file kept. Its tokens hold those scopes alone, never `approve`, and its
 credential enrolls no session and reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
+
+`dispatch delivery-rank --project <KEY> --body-json <json>` reads the project's delivery rank
+through `POST /api/v1/projects/<KEY>/delivery-rank`.
+It writes no row and appends no event.
+It sends no `Idempotency-Key` because the read-only route neither stores nor replays its answer.
+The body requires `returned` and `starting`, each an array of strings.
+`holding` and `waiting` are optional arrays of strings.
+Dispatch checks key validity, duplicates, waiting membership and bounds.
+The command prints the complete answer as JSON, including `unread` and fields a later server adds.
+A Dispatch refusal prints its code and exits 1.
+Malformed JSON or an invalid body shape exits 2 before any request.
+
+From the checkout root, use the source entry before the worker image includes this command.
+Run it in the agent's existing Dispatch session, with the checkout's dependencies installed:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
+```
+
+Save that JSON object in `delivery-rank.json` to read it from a file:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
+  --body-json-file ./delivery-rank.json
+```
+
+`--body-json-file -` reads the same object from stdin.
+These are the existing object-operand flags, not the string-body flags of `dispatch api`.
+After the worker image includes the command, replace `bun packages/envoy-client/bin/dispatch.ts` with `dispatch`.
 
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
 request of a route under `/api/v1` that no other command sends (`apiCommand`,
@@ -1900,16 +2068,18 @@ would send percent-encoded, and one with a `.` or `..` segment, plain or percent
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
 credential goes to no other server and no other route. It sends the request again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-GET also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the answer's
+GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
 command's deadline; and once more after Dispatch answers that the token it presented is not live
 (Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE`: it
+other than its `503 BROKER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`: it
 exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
-which says so and to check whether it took effect before retrying it. On a 2xx answer it exits 0
+which says so and to check whether it took effect before retrying it. A test handoff it sends that
+Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's definite refusal, which recorded
+nothing: it exits 1 printing the refusal, with none of those words. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;
 any other 2xx body as it came, byte for byte, with nothing added and nothing else on standard
 output: a bodiless 204 as nothing, a body typed JSON that is empty or does not parse, and stored
@@ -1924,7 +2094,9 @@ something in Dispatch's place echoed the request, so the command exits 1 with
 whether it took effect before sending it again, and naming nothing of the body. Any other answer
 exits 1 with its code: a refusal is Dispatch's error with its code and, where Dispatch gives one,
 its hint
-(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), and an answer that is
+(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), but a GET refused with
+`503 SEARCH_BUSY` or `503 SEARCH_TIMEOUT` prints, in place of Dispatch's error, the advice
+`dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
 Code, a JSON answer longer than the output limit is written to a file the output names; a body
@@ -1940,18 +2112,10 @@ Its trade names the session `DISPATCH_SESSION_ID` holds, else `AGENT_SECRETS_SES
 session, which the fixed session of the job's broker entry answers; with none, the broker refuses
 the trade and the command exits 1 naming the refusal. With no Dispatch or no credential set it
 exits 2, naming those variables. It keeps no session's state there, since no session runs it:
-only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
-write, goes to the ledger of the session the environment names, if any, and a failure of the
-credential, the broker's refusal of the trade among them, or of the request records nothing. For
-a write, the AskGate record of every session the environment names
-(`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`, `CODEX_THREAD_ID`) is read,
-host or no host. Where any of them is on, or cannot be read, it sends only `GET`, and refuses
-every other method before any request with exit 1, naming the `dispatch` command that makes that
-write (`WRITE_ROUTES`), which AskGate reviews; the gate sits in the command itself, under a host
-and with none, and the refusal's ledger line carries AskGate's mark, so pi-envoy counts it. For a
-write, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_` or `-`) is a
-usage error that names the variable; a `GET` reads no AskGate record. Where every record is off,
-or the environment names no session (CI, a terminal, a script), every method is sent.
+only a refusal made before a credential is resolved, or a usage error, goes to the ledger of the
+session the environment names, if any, and a failure of the credential, the broker's refusal of
+the trade among them, or of the request records nothing.
+It sends every method in every session, under a host and with none.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`
@@ -1976,21 +2140,49 @@ steps:
       AGENT_SECRETS_MACHINE_AUDIENCE: <the broker's BROKER_EXCHANGE_GITHUB_AUDIENCE>
 ```
 
+`dispatch read`, `search`, `artifact`, `doc-edit` and `whoami` also run where no host is found
+(`commandHost`), as `dispatch api` does: the command table marks each `hostless`
+(`DispatchCommand.hostless`, `dispatch-commands/table.ts`), and `dispatch --help` names them.
+A program a systemd timer starts runs them so, on a device login of its own
+(`dispatch login --device`, then `AGENT_SECRETS_MACHINE_IDENTITY=device-login`) or any other
+credential above. Each reads Dispatch from the environment alone and no envoy.json
+(`unhostedDispatch`), and acts as the session `DISPATCH_SESSION_ID` names, which a broker trade
+names too; its writes name that session and no host. `dispatch artifact` and `dispatch doc-edit` write,
+and Dispatch refuses a write whose actor names another session than the credential proves
+(`ACTOR_SESSION_MISMATCH`), so where `DISPATCH_SESSION_ID` is unset, or blank as Go's `TrimSpace`
+reads it, each exits 2 before anything is sent, its dry run too:
+`dispatch <command> was not called: DISPATCH_SESSION_ID names no session. …`. Each
+runs every check of its own as it does under a host: `dispatch artifact` refuses an upload under a
+name its owner holds, and `dispatch whoami` refuses a call that names no session. With no Dispatch
+or no credential set, each exits 2 with `dispatch <command> was not called: no Dispatch is set; …`,
+naming those variables and not the host. It keeps no session's state: no ledger line, no memory of
+an ask it followed, and no file. With no host the output is never cut, so
+no long output is written to a file, and a result that shows pictures writes none of them: in place
+of their `- picture:` lines, one line says how many are not written to a file, and the result's
+`Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
+credential is resolved goes to the ledger of the session the environment names: a usage error the
+flags or the missing credential make. A refusal made after it goes to none, the same in a call and
+in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
+Dispatch's refusals.
+Every other command refuses to run with no host, with the usage error below.
+
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
 which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
 `claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
 QA override `ENVOY_SESSION_ID` wins as it does on the
 session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, and an empty variable counts as unset. `DISPATCH_SESSION_TITLE`, or the session
+naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+`DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for
 nothing configuring it or a file turning it off, and `dispatch: dispatch config: <error>` for what
 could not be read or used, each exiting 2. `DISPATCH_HOST` unset with
 `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
-directory), the follow notice the first time a call follows an ask, and every refusal. It exits 0
-on success. It exits 1 when Dispatch or AskGate refused the call, Dispatch failed, the command could
+directory; with no host, the line above in their place), the follow notice the first time a call
+follows an ask, and every refusal. It exits 0
+on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
 cannot use (above). A usage error
@@ -2020,12 +2212,12 @@ A reparent refused for a child, against the status it also wrote, is told to run
 first, in a call of its own, and the reparent after it, without `--status`.
 Either way, a call that carried `--expected-sequence` is told that the first of its two calls
 keeps that sequence, and that before the second it reads the issue again, decides the second
-call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
-example), and sends that read's `last_seq` in `--expected-sequence`.
+call's changes again from that read (a `--label` set from that read's `labels`, for example), and
+sends that read's `last_seq` in `--expected-sequence`.
 A fenced reparent after a status change is decided again the same way, so it is not told to keep
 the call's other flags.
 The sequence read again alone would let the second call write what the call decided on the old
-read, a whole `--blocked-by` list among it, over a link another session added between the calls.
+read, a whole `--label` set among it, over a label another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2080,10 +2272,8 @@ words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds wor
 member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
 test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
 for no member.
-It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
-leaves out, so that the readers already deployed can read its answers.
-The test lists those four keys and fails once `AbsentFields` names one of them, until that key
-leaves the list.
+It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
+The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
@@ -2104,6 +2294,13 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2189,6 +2386,7 @@ Child environments carry fixture credentials and no inherited Dispatch, Envoy or
 `body_base64` preserves the whole body, including binary bytes.
 The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
 `reads` indexes the named before-conversion, present and historical route answers.
+The issue route is read both as it is and with `referenced_by_count=none`, the form `DispatchClient.getIssue` sends.
 `runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
 Its `picture_lines` are extracted from actual CLI stdout.
 The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
@@ -2209,6 +2407,51 @@ An uncaptured request receives no invented HTTP answer, is recorded in `failures
 For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
 That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
 Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
+
+### Retired documents
+
+Dispatch retires a document (the pre-mortem conversion, the decisions step): it keeps its row,
+its versions and its address, takes no new text in it, and names it in
+no list of its issue's or its project's documents. A read command, one that `reads` in the
+command table (`read`, `doc-read` and the other five that take `--as-of`), still finds a document
+it names that way (`resolveArtifact`'s `retired`, `src/dispatch-commands/document-targets.ts`):
+`--artifact <slug>`, `--artifact <whole id>`, a `dispatch://…/artifact/<slug>` reference with or
+without `@v<N>`, an ask or a comment named through such a reference, and a block of one read at a
+cut.
+For issue documents, bare references resolved from the list and canonical references with a listed slug need no extra request.
+A canonical reference that falls back to a listed id or filename first probes the slug route.
+The resolution order stays the same: a bare reference is an id, a slug, then a filename, and a canonical reference is a slug first.
+Two more reads fill that order in for a retired document. A whole id,
+exactly as Dispatch writes one, that no listed document carries is asked of
+`GET /api/v1/artifacts/{id}` before a listed slug, and counts only for a document of the owner the
+call names, so another issue's document is never read under this one; no shorter id is ever sent
+there, since that route reads one as a prefix of any document's id. A slug is asked of
+`GET /api/v1/issues/{key}/artifacts/{slug}`: for a `dispatch://` reference before a listed id, and
+for a bare reference only once nothing listed answers to it, so a listed document's filename still
+wins over a retired document's slug. A project's document is read through
+`GET /api/v1/projects/{key}/artifacts/{slug}`, and a whole id that neither that route nor the
+project's list answers is read through `GET /api/v1/artifacts/{id}`, counting only for a document
+no issue owns whose project is the one named.
+
+Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
+(`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at
+the read's cut, never in the body that a client of an earlier release reads strictly.
+`DispatchClient.getArtifact`, `getIssueArtifact` and `getProjectArtifact` answer the artifact
+alone and tell a `DocumentRead`'s `retired` hook when the header is there. A read of a retired
+document prints `Retired: Dispatch retired this document, so no list of this issue's documents
+names it and it takes no new text; each version it saved stays readable, the latest at
+dispatch://<KEY>/artifact/<slug>@v<N>.`, and its approval line names no request for approval and
+no plan review, since its retirement superseded that approval and none of it stands again. The
+line comes only from the header: a document the list left out that Dispatch answers with no such
+header (one uploaded after the list was read, or any document a Dispatch older than the header
+answers) reads as any other. At a cut before the retirement the document is in its owner's list,
+and reads as it stood then.
+
+For issue documents, every other command resolves among the documents the issue lists, as before:
+`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
+These callers refuse a retired issue document's slug or id as one the issue does not hold.
+Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
+An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`
 
@@ -2244,26 +2487,21 @@ requests.
 
 The proxy sends two kinds of request, and refuses every other one:
 
-- a GET whose path starts with `/api/`
+- a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
-write, the write goes through that command, so AskGate reviews it wherever AskGate gates that
-command. The proxy's refusal of the write names that command, the first of its row of
+write, the proxy's refusal of the write names that command, the first of its row of
 `WRITE_ROUTES` (`src/dispatch-commands/api.ts`). Where no other `dispatch` command sends a write
-under `/api/v1`, the refusal names `dispatch api --method`, which sends it outside a session whose
-AskGate reviews Dispatch writes. The comment is the one write that a tool needs, such as a report
-that it posts at the end of a run.
+under `/api/v1`, the refusal names `dispatch api --method`, which sends it. The comment is the one
+write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
 
-The comment POST passes no AskGate review, because `dispatch proxy` is not one of the writes that
-AskGate gates (`gatedWrite`, `src/askgate-marker.ts`). The CLI asks for no AskGate marker for it,
-also where the session's AskGate record is in `block` mode. Dispatch's server checks no marker. So
-a role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with `curl`
-and no review. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for
-a comment that carries an `Idempotency-Key`.
+A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
+`curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
+comment that carries an `Idempotency-Key`.
 
 The proxy listens on a unix socket only, and opens no TCP port. The roles of a pod share the pod's
 network, so a TCP port would let another role act as this role's session. The proxy makes the
@@ -2418,9 +2656,19 @@ off with an error that says so, rather than writing with another credential besi
 `@legion/contracts` `src/dispatch-tools.ts` is the single source for the
 Dispatch specs behind the `dispatch` command: each one's name, description, field schemas
 and example. `dispatch-command.ts` derives one command and its flags from each spec, and no host
-adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
-which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
-holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+adds aliases or descriptions of its own. No spec defines `dispatch proxy`, `dispatch login` or
+`dispatch envoy-credential`, which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`:
+`dispatch-proxy-command.ts` holds the proxy's parser and help, `dispatch-login-command.ts` holds
+the login's help, and `dispatch-envoy-credential-command.ts` holds the credential command's
+parser and help.
+`dispatch envoy-credential --method <method> --url <url> [--session <id>]` prints the headers one
+request to the Envoy listener needs, one `Name: value` a line, for a shell command that calls the
+listener with curl and has no Envoy client of its own: the session's bearer, or its broker token
+with a DPoP proof bound to that method and URL, so each request asks again. It refuses a URL
+whose origin is not the listener the settings name, exits 3 where this machine has no credential
+at all (no bearer and no broker route), naming why on standard error, and 1 where it has one that
+could not be minted. Codex's `dispatch` tool refuses it: its answer would carry a live credential
+into the model's context.
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside
@@ -2432,8 +2680,9 @@ a move that makes the issue or a descendant inherit P0 follows the same scope ru
 `route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
-`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
-above that issue, below it, or between the two — and go as the server's `rank` field on the same
+`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue in the one board order
+across every project — directly above that issue, below it, or between the two, each an issue of
+any project the caller may see — and go as the server's `rank` field on the same
 PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
 in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
 message before the PATCH, so the close carries its note; an issue already closed when it is read
@@ -2443,6 +2692,18 @@ a PATCH that fails after the post names the posted message. The result is one li
 `priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
+
+`dispatch issue-update --issue <KEY> --remove-external-link <URL>` removes one exact linked URL.
+The command preserves every other link object, its kind and its relative order.
+It sends the remaining set, including `[]` for the last link, in one sequence-fenced PATCH.
+An explicit `--expected-sequence` wins.
+Otherwise the command uses the `last_seq` from the same read that supplied the links and refuses a missing or invalid sequence.
+A URL not linked from the issue exits 1 with `<URL> is not linked from <KEY>. Nothing was sent.`
+Neither refusal sends a PATCH.
+A concurrent update returns `409 ISSUE_CHANGED`, and the command does not retry.
+The removal cannot accompany additions, `--clear-external-links`, a closing reason, `--status done` or status-change options.
+The going catalogue does not take it: it answers `400 GOING_INPUT` before any request and names `dispatch issue-update --remove-external-link`.
+
 Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
 Moves and clears that make work inherit P0 follow the same rule.
 So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.
@@ -2477,13 +2738,20 @@ day whose answer carries no `due_date` says the day was not saved and exits 1
 stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
-posted first as for every close, and with `--expected-sequence` beside any other status, which
-the status change route reads as the PATCH does. The schema refuses them beside any other field,
-`--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
-before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
-issues under an issue together with it, and the command presents a token: that person does it on
-the issue's page in Dispatch (Close issue, then Move them with it). The answer names each issue
+the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, and with
+`--expected-sequence` beside any other status, which the status change route reads as the PATCH
+does. The schema refuses them beside any other field, and `--include-children` beside
+`--unlink-children`, before anything is sent (exit 2).
+A close with one of them first asks the route's dry run of the same status change
+(`DispatchClient.dryRunStatusChange`) and posts the reason only once that dry run passed, so a
+close the dry run refuses leaves no reason on the issue. The dry run's `409 PARENT_STATUS_CONFLICT`,
+which Dispatch answers whatever its setting, does not stop it. A close whose dry run passed, or
+answered that conflict, and which the call itself then refuses keeps the reason it posted, and the
+command's refusal says the reason landed.
+`--include-children` with `--status done` closes the open issues under the issue together with
+it, from any credential that may write the project. A Dispatch from before that refuses it to a
+token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
+1 and posts no reason. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
@@ -2493,11 +2761,33 @@ reason's message where there is one: in the order of the steps where the call ch
 where the call left its status as it was. A refusal names the issues the steps before it changed.
 A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
-PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
+PATCH, since a PATCH would write the status without the option, and, for a close, posts no reason. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
+`dispatch issue blocker add --issue <KEY> --blocked-by <KEY>` and `dispatch issue blocker remove`,
+with `--blocked-by` repeated for up to 20 keys, change only the blocked-by links they name: each
+sends one `PATCH /api/v1/issues/{key}` as the session actor, holding `needs_add` or `needs_remove`
+and no other member of the issue, and reads nothing first (`src/dispatch-commands/blockers.ts`).
+Dispatch merges the keys into the issue's links inside its own write, so every link the call does
+not name stays, and two calls that change one issue's links at once each keep their change. The
+result's first line comes from the answer, `KEY: blocked by A, C; added C; already blocked by A`,
+or `removed B; not blocked by D` for a removal: the issue's whole list after the write (`needs`,
+else `blocked_by`), and the keys the answer's `needs_change` names as changed. The write's
+recipients follow as every write prints them (`withWriteRecipients`). An answer without
+`needs_change` comes from a Dispatch older than the members, which ignores them: the command exits
+1, saying that the server is older and that the issue's links did not change (`needsChangeFrom`,
+`src/dispatch-commands/older-server.ts`).
+A `PATCH` that landed without its answer (`DispatchWriteLandedError`) has no `needs_change` either: the command exits 1, saying that whether the issue's links changed is unknown.
+Read them with `dispatch read --issue <KEY>`.
+Dispatch's own refusal prints with its code (`ISSUE_CLOSED: …`) and exits 1.
+Neither command takes `--clear-blocked-by`, since `--blocked-by` must name a key.
+`dispatch issue-update` takes no `--blocked-by` and no
+`--clear-blocked-by`: either is refused before any request (exit 2), naming the two commands.
+`dispatch issue --blocked-by` still sets the first list of a new issue.
 `dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.
+With no `--project`, `dispatch issues` reads every project's issues in that one board order
+(`order=rank`), a page at a time with `--limit` and `--offset`, and each line names its project.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
 name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown
@@ -2581,6 +2871,20 @@ the version the request names. The output names the state, the version and the a
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
 
+`dispatch artifact-rename --issue <KEY> --artifact <document> --name <name>` (or `--project
+<KEY>` in place of `--issue`) corrects a document's name: it resolves the document among the
+documents its owner lists, as a document write does, and sends `PATCH /api/v1/artifacts/{id}`
+with `{name, actor}` (`DispatchClient.renameArtifact`). The document keeps its slug, its
+`dispatch://` reference and the part it plays, and the output names the old name, the new one
+and the slug. `dispatch
+reopen-comment --comment <comment>`, `dispatch accept-suggestion --comment <comment>` and
+`dispatch reject-suggestion --comment <comment>` read `--comment` as `dispatch resolve-comment`
+reads it and send `POST /api/v1/comments/{id}/reopen`, `/accept` and `/reject` with `{actor}`
+(`reopenComment`, `acceptSuggestion`, `rejectSuggestion`). An accept's output also says when its
+answer's `lost` reports that the live document no longer holds the accepted text, or could not
+tell. Dispatch takes each of the four from any credential that may write the owner, and records
+the session as its writer. A refusal starts with Dispatch's code.
+
 `dispatch answer --ask <id> [--option <label>]... [--text-file <path>] --edited-at <time|null>`
 answers an open ask in the name of the person the credential names: what that person's answer on
 the ask's card records (`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an
@@ -2593,7 +2897,7 @@ an `--ask` that is not a whole ask id or a `dispatch://` reference holding one, 
 (exit 2). It reads the ask first (`GET /api/v1/asks/{id}`), and refuses an ask off the reference
 that names it, and an approval request, before any write (exit 2): an approval's answer is a
 review of a document version, and the refusal says the person reviews it on the document's page
-in Dispatch. It names no command, since AskGate does not review `dispatch review`. Then it
+in Dispatch, and names no command. Then it
 posts `{selected, text, expected_edited_at, actor}` to `POST /api/v1/asks/{id}/answer`
 (`DispatchClient.answerAsk`): the options chosen, or an empty list; the text, or null; the
 `edited_at` that `--edited-at` names, null for `null`; and the session as the actor. The command's
@@ -2606,6 +2910,4 @@ route needs the `person` scope, so Dispatch refuses a credential without it
 `403 OAUTH_SCOPE_REQUIRED`. Every other refusal, `400 INVALID_ANSWER`, `409 ASK_CLOSED`,
 `409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
 output names the ask, its issue, the person and the session Dispatch recorded, and the options and
-the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
-(`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
-answer route in such a session and names `dispatch answer`.
+the text of the answer it holds.

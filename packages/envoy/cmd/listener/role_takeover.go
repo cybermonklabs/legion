@@ -10,7 +10,7 @@
 // subject from the acknowledgement floor of its session consumer on and copies each role message of
 // the role under a minted dedupe key of its own (runTakeoverPasses, takenFrameDedupeKey), and writes
 // the record when it changed it or once its last write is takeoverRecordRefresh old; the claim
-// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptLane).
+// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptRole).
 // The session relay copies a role message whose role another session holds instead of delivering it
 // (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity alone
 // (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A
@@ -53,9 +53,10 @@ import (
 // forward's own wait; the pass that finishes the record has read it. A forward the stream did not
 // acknowledge inside that wait is no delivery to its sender (finishRoleForward, and the outbox's
 // and the publish route's own failures), so a copy stored later than the record's end is one its
-// sender is told failed. A record lives that long and not the stream's age, so the passes of the
-// three shared listeners read the previous holders' subjects of the last hour's takeovers alone,
-// not of three days' (TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning). A handover
+// sender is told failed. A keep time changes only how far a pass looks back before the claim,
+// not the forward fence. A record lives through that fence and not the stream's age, so the
+// passes of the three shared listeners read the previous holders' subjects of the last hour's
+// takeovers alone, not of three days' (TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning). A handover
 // record lives handoverRecordLife instead, the stream's retention, since no fence bounds when a
 // message to the replaced session is sent, counted from the last pass that found its replaced
 // session live where that is later than the claim (runTakeoverPass), so it lives on while that
@@ -231,8 +232,9 @@ const takenFrameKeyPrefix = "agent.takeover."
 // message id on role's kept lane keeps (takenFrameMsgID: bus.KeptMsgID of that key, then
 // keptFrameMark and the frame's sequence). For a copy whose key is the copy key of that key and
 // sequence it is item under that key; any other kept copy is item as it is. A copy of a copy - a
-// role that moved twice before its message was read - is named by the first copy's key, not the
-// message's own: the second copy's message id keeps only the key of the frame it copied.
+// role that moved twice before its message was read - is named here by the first copy's key:
+// the second copy's message id keeps only the key of the frame it copied. A keep-time expiry
+// notice names the original send's key from the keep header instead.
 func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
 	key, seq, ok := takenFrameOf(msgID, role)
 	if !ok || item.DedupeKey != takenFrameDedupeKey(key, seq) {
@@ -431,33 +433,60 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 }
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
-// role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole). An edge
-// listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
-// its grant publishes neither of (natsgrant.Edge).
-func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
+// role's guard and the handover's window, within ctx, which the listener's stop ends
+// (roleKeepGuards.run), it runs the passes of the role's takeover records (passRecords,
+// runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole), each run of them one
+// handOverTakenRole. As drainKeptRole does, it holds the guard across no wait for the main client's
+// connection: a call of the run that meets the loss of that connection, or finds it down, lets the
+// guard go while the wait is made, and takes it again once the connection is back, within the same
+// window, with a cursor write the run left unsettled settled first (keptRoleGuard.awaitReconnect).
+// An edge listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane,
+// which its grant publishes neither of (natsgrant.Edge).
+func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
 	}
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	release, taken := cfg.roleKeepDrains.hold(ctx, role)
-	if !taken {
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	if !guard.retake(ctx) {
 		return
 	}
-	defer release()
-	records, err := passRecords(ctx, cfg, role)
-	if err != nil {
-		cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
-			slog.String("role", role),
-			slog.String("error", err.Error()))
+	defer guard.letGo()
+	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role, guard))
+}
+
+// handOverTakenRole is runTakenRoleDrain's handover under guard, role's guard its caller holds: it
+// reads role's takeover records, runs their passes, and hands the role's kept lanes over
+// (handOverKeptRole). The reads and the passes are made under a context marked as made under the
+// guard (bus.WithLockHeld), as the handover's own calls are, so a call made while the main
+// client's connection is down sends nothing and answers the loss at once. A read or a pass that
+// answers the loss lets the guard go while the connection is waited for, and is made again, the
+// records read again, once it is back (keptRoleGuard.awaitReconnect); one whose wait did not find
+// the connection back ends the handover with the loss. A read of the records that fails otherwise
+// is logged at WARN, and the lanes are handed over with no pass run.
+func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
+	locked := bus.WithLockHeld(ctx)
+	for {
+		records, err := passRecords(locked, cfg, role)
+		if lostConnection(err) == nil {
+			if err != nil {
+				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
+					slog.String("role", role),
+					slog.String("error", err.Error()))
+			}
+			if _, err = runTakeoverPasses(locked, cfg, records); err == nil {
+				break
+			}
+		}
+		if !guard.awaitReconnect(ctx, cfg, err) {
+			return err
+		}
 	}
-	runTakeoverPasses(ctx, cfg, records)
-	_, err = handOverKeptRole(ctx, cfg, role, cfg.now)
-	reportKeptRoleDrain(cfg, role, err)
+	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 // passRecords is the takeover records this listener runs passes of, for role or for every role
@@ -467,8 +496,8 @@ func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 // since each begins with a read of the previous holder's consumer floor (takeoverStart), which
 // such a user may not make. So it leaves every pass to the listeners whose users may.
 func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]bus.StoredTakeoverRecord, error) {
-	if !cfg.holdsConsumerGrant(ctx) {
-		return nil, nil
+	if holds, err := cfg.holdsConsumerGrant(ctx); err != nil || !holds {
+		return nil, err
 	}
 	return cfg.client.TakeoverRecords(ctx, role)
 }
@@ -484,13 +513,19 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 // record another pass wrote, or the stream removed, since this pass read it
 // (bus.ErrTakeoverRecordMoved) is logged at debug too: its next pass reads it again.
 // It reports whether any pass attempted to publish a copy to its record's role, even if the
-// publish or the later record write failed.
-func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) bool {
+// publish or the later record write failed. A pass that answered the loss of the main client's
+// connection (bus.ErrRequestLostWithConnection) ends every pass and is returned, unlogged: its
+// caller holds the role's guard, lets it go and waits for the connection, and runs the passes
+// again once it is back (handOverTakenRole, sweptRoleHandover).
+func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) (bool, error) {
 	var mayHaveCopied bool
 	for _, stored := range records {
 		for !stored.Record.Finished && ctx.Err() == nil {
 			result, err := runTakeoverPass(ctx, cfg, stored)
 			mayHaveCopied = mayHaveCopied || result.mayHaveCopied
+			if lostConnection(err) != nil {
+				return mayHaveCopied, err
+			}
 			if err != nil {
 				refused := errors.Is(err, bus.ErrConsumerNotGranted)
 				level := slog.LevelWarn
@@ -503,7 +538,7 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 					slog.String("record", stored.Subject),
 					slog.String("error", err.Error()))
 				if refused {
-					return mayHaveCopied
+					return mayHaveCopied, nil
 				}
 				break
 			}
@@ -513,7 +548,7 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			}
 		}
 	}
-	return mayHaveCopied
+	return mayHaveCopied, nil
 }
 
 // takeoverRecordRefresh is how old a takeover record's last write may be before a pass that
@@ -523,8 +558,9 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // It is well inside the stream's age limit, so no record that is not finished ages out of the
 // stream for as long as some listener runs a pass of it at least every 72 hours less this, however
 // long the record lives (a handover record's life is the stream's retention); and short enough that
-// the hour a record copies from once that holder loses the role starts at most this much and one
-// sweep interval (roleWakeInterval) before the hour before it lost it. So a record nothing moves
+// the window a record copies from once that holder loses the role (each frame's keep window before
+// it lost it) starts at most this much and one sweep interval (roleWakeInterval) before that
+// window. So a record nothing moves
 // costs one write each time this has passed, whatever the number of listeners whose sweeps run its
 // passes, and no write in the sweeps between.
 const takeoverRecordRefresh = 15 * time.Minute
@@ -562,15 +598,16 @@ type takeoverPassResult struct {
 // Otherwise, on the record's first pass it finds where to start (takeoverStart): the floor of the
 // previous holder's session consumer, else the floor the listener recorded when it deleted that
 // consumer, else - on the sweep's pass after one that found neither, since a relay's restart
-// deletes a consumer and creates it again within moments - the first message stored roleKeepWindow
+// deletes a consumer and creates it again within moments - the first message stored maxRoleKeepWindow
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
 // until then. It then reads the previous holder's agent subject from there, at most the
 // configuration's scan bound (keptScanBound) of messages, and copies each role message of the
-// record's role stored roleKeepWindow before that base time or later to the role's kept lane
-// (keepTakenRoleFrame). Such a pass writes the record when it changed it (a new sequence, a missed
-// floor, the record finished), or once the record's last write is takeoverRecordRefresh old
-// (settle), so the stream's age limit never removes a record a pass still needs, and the next pass
+// record's role stored within its keep time before that base time or later. With no keep header
+// that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow). Such a pass writes the
+// record when it changed it (a new sequence, a missed floor, the record finished), or once the
+// record's last write is takeoverRecordRefresh old (settle), so the stream's age limit never
+// removes a record a pass still needs, and the next pass
 // reads only what is new; the first pass that starts more than takeoverRecordLife after the
 // claim's time and reads to the end marks it finished.
 //
@@ -600,9 +637,9 @@ type takeoverPassResult struct {
 // pass starts, since a message to a session has no hour.
 //
 // Fourth, where the replaced session's floor is unknown its pass starts at the first message the
-// stream holds on that session's subject, not an hour before the claim: a message to the session
-// stored earlier and never read is handed over too, at the cost of handing over again what the
-// session read in the stream's retention.
+// stream holds on that session's subject, not three hours before the claim: a message to the
+// session stored earlier and never read is handed over too, at the cost of handing over again
+// what the session read in the stream's retention.
 //
 // Fifth, its life is handoverRecordLife, the stream's retention, and not the keep window: a
 // message sent to the replaced session after the claim's hour is handed over too, since nothing
@@ -710,17 +747,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
-	since := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt)).Add(-roleKeepWindow)
+	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 	next := record.Next
 	if next == 0 {
-		start, missed, err := takeoverStart(ctx, cfg, record, agent, since, handover)
+		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
 		if missed {
 			// The next read of the consumer is the sweep's next pass, not this handover's next
 			// one: a relay's restart creates the consumer again within moments, and a read
-			// inside them would start from the hour before the claim needlessly.
+			// inside them would start from three hours before the claim needlessly.
 			record.FloorMissed = true
 			return settle(record, true, nil)
 		}
@@ -761,7 +798,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
 		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
-		if kind == takenRoleCopy && message.Time.Before(since) {
+		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 			kind = takenNone
 		}
 		if kind == takenNone {
@@ -787,7 +824,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			// Even an unanswered publish might have stored a copy.
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
-			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, frame.envelope(), message.Sequence); err != nil {
+			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, frame.envelope(), message.Sequence, message.Keep); err != nil {
 				return stop(err)
 			}
 			copied++
@@ -850,8 +887,8 @@ const (
 // whose earlier pass did not miss yet, so the pass ends and the next one reads the consumer again;
 // and on one that did, the start is the first message stored at or after since on the subject (a
 // stored-message read by start time), or for a handover the first message the stream holds on the
-// subject at all, or 0 for a subject that holds none: the floor is unknown, and what the previous
-// holder read in that hour, or for a handover in the stream's retention, is copied too.
+// subject at all, or 0 for a subject that holds none: the floor is unknown, and eligible
+// messages the previous holder already read may be copied too.
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
@@ -955,8 +992,10 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 }
 
 // keepTakenRoleFrame copies item, the frame stored at seq on a session's own subject, to role's
-// kept lane, as its envelope without the forward mark (contracts.RoleForwardDedupePrefix) and with
-// a dedupe key of its own (takenFrameDedupeKey), under takenFrameMsgID, and returns the stream's
+// lane for the frame's keep time, as its envelope without the forward mark
+// (contracts.RoleForwardDedupePrefix) and with a dedupe key of its own (takenFrameDedupeKey).
+// It keeps the frame's keep headers, which name the original send and set the window from the
+// copy's own store time. It publishes under takenFrameMsgID and returns the stream's
 // acknowledgement. The stream's duplicate answer is a copy already made, or the frame's withdrawal
 // mark (withdrawLateForward), which is no error: the acknowledgement names the message the stream
 // holds under that id. A clustered stream's refusal of an id still in process under another
@@ -968,13 +1007,14 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 // of a forward of Dispatch's delivery of a post, whose source event id and key prefix it keeps, so
 // the walk tells Dispatch of its end as it tells of the copy it was forwarded from
 // (bus.KeptCopyDispatchDelivery).
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) (bus.StoredAck, error) {
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	key := frameForwardKey(item.DedupeKey)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
 	msgID := takenFrameMsgID(key, role, seq)
+	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID)
+		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -1034,7 +1074,7 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // claim that cannot be read is no withdrawal and no answer of delivered. Neither is a mark whose
 // read fails or whose frame cannot be parsed: the lane keeps its pin and held count and retries on
 // its backoff, and the publish route answers 503 maybe_stored. The mark itself is
-// publishWithdrawalMark's.
+// publishWithdrawalMark's, with the frame's keep headers (keep).
 //
 // ctx bounds the claim read and every publish and read of the withdrawal, each of which has a
 // bound of its own as well: the role lane passes its stop context, so the stop cuts a withdrawal
@@ -1042,7 +1082,7 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // at that end its share of the stop's deadline (forwardPinnedOnceMore), so no step of the stop
 // outlives it; the publish route passes its send's context with the cancel and deadline taken off,
 // as the send's window may have ended while the forward was stored (roleSend.answeredLateForward).
-func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64) (bool, error) {
+func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
 	if faults := cfg.takeoverFaults.faults(); faults.beforeWithdraw != nil {
 		faults.beforeWithdraw(role, seq)
 	}
@@ -1053,19 +1093,19 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if current == holder {
 		return false, nil
 	}
-	return publishWithdrawalMark(ctx, cfg, role, forwarded, seq)
+	return publishWithdrawalMark(ctx, cfg, role, forwarded, seq, keep)
 }
 
 // publishWithdrawalMark publishes the withdrawal mark (withdrawnFrame) of forwarded, the role
-// message the stream stored at seq on its holder's own subject, to role's kept lane, under the
-// message id that a takeover pass's copy and the session relay's copy of that frame take
-// (takenFrameMsgID, keepTakenRoleFrame), and reports whether it withdrew the frame. It reads no
-// claim: each caller reads one first and publishes the mark only while it names a session other
-// than the frame's holder, or none, since a holder the claim still names reads the frame from its
-// own subject - withdrawLateForward, and the role lane's end of a message pinned to a holder whose
-// session has no record, before the message's keep or its forward to another holder
-// (judgeStoredForward). So the stream decides, in its own store of whichever comes first, which
-// one stands:
+// message the stream stored at seq on its holder's own subject, with its keep headers on role's
+// lane for the frame's keep time, under the message id that a takeover pass's copy and the
+// session relay's copy of that frame take (takenFrameMsgID, keepTakenRoleFrame), and reports
+// whether it withdrew the frame. It reads no claim: each caller reads one first and publishes the
+// mark only while it names a session other than the frame's holder, or none, since a holder the
+// claim still names reads the frame from its own subject - withdrawLateForward, and the role
+// lane's end of a message pinned to a holder whose session has no record, before the message's
+// keep or its forward to another holder (judgeStoredForward). So the stream decides, in its own
+// store of whichever comes first, which one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
 //     takeoverRecordLife): withdrawn. The sender's retry, or the role lane's next forward, resolves
@@ -1090,13 +1130,13 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 // Nothing is deleted. The forward stays on its holder's subject, and the mark stays on the kept
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
 // both.
-func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, forwarded contracts.Envelope, seq uint64) (bool, error) {
+func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
 	if cfg.edge != nil {
 		return false, errors.New("an edge listener cannot write a withdrawal mark")
 	}
 	key := frameForwardKey(forwarded.DedupeKey)
 	mark := withdrawnFrame(forwarded, key, seq)
-	subject := bus.KeptRoleSubject(role)
+	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	msgID := takenFrameMsgID(key, role, seq)
 	faults := cfg.takeoverFaults.faults()
 	var failed error
@@ -1108,7 +1148,7 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID)
+			return cfg.keepPublish(publishCtx, subject, mark, msgID, keep)
 		})
 		if err != nil {
 			cancel()
@@ -1141,18 +1181,18 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return false, failed
 }
 
-// keptMarkAt reports whether the message stored at seq on role's kept lane is a withdrawal mark
-// (isWithdrawnFrame) rather than a takeover copy. A read that fails, finds nothing at seq, or
-// cannot parse the frame or its dedupe key leaves the withdrawal unsettled. Every caller retains
-// the message for another attempt or answers the retryable 503; none treats that error as a mark.
+// keptMarkAt reports whether the message stored at seq on one of role's kept lanes is a withdrawal
+// mark (isWithdrawnFrame) rather than a takeover copy, regardless of its lane's cursor or whether
+// its keep time ended. A read that fails, finds nothing at seq, or cannot parse the frame or its
+// dedupe key leaves the withdrawal unsettled. Every caller retains the message for another attempt
+// or answers the retryable 503; none treats that error as a mark.
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
 	if read := cfg.takeoverFaults.faults().keptMarkRead; read != nil {
 		if err := read(role, seq); err != nil {
 			return false, err
 		}
 	}
-	subject := bus.KeptRoleSubject(role)
-	stored, err := readStoredAt(ctx, cfg.client, subject, seq)
+	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
 	if err != nil {
 		return false, err
 	}
@@ -1174,7 +1214,8 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
-// reports whether it took the frame, which the relay then does not send. It reads the frame's role
+// reports whether it took the frame, which the relay then does not send, and whether it ended the
+// frame: copied it and acknowledged it, so the consumer holds it no more. It reads the frame's role
 // first (readRoleFrame), from its topic and its role mark alone, each by its exact key, keeping its
 // event id beside them and no other field, so that read makes no allocation for each key a frame
 // holds: a frame that is no role message is not taken, at the cost of that read, and nor is a
@@ -1189,16 +1230,17 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // the relay, which sends it as it sends every frame, so a holder that continues while it still
 // holds its role receives its role messages. A claim naming another session, or none, has every
 // field of the frame read, the envelope field by field (roleFrame.envelope, as a takeover pass and
-// the kept lane's walk read it), and the frame copied to the role's kept lane (keepTakenRoleFrame)
-// and only then acknowledged, with one line naming the session, the role, the holder and the
-// event, and a handover of the lane started (runKeptRoleDrain), so the role's holder receives it
-// and not this session. That holds for an envelope the listener's wire rules or the envelope's own
-// refuse: the walk forwards its copy, with each value the envelope can hold (roleFrame.envelope
-// says which it leaves out), and the holder's reader judges it. The field-by-field read takes
-// every role message, so no role message the relay tells is ended here. A claim read, a read of
-// the mark that settled nothing, or a copy that failed has the frame given back to the server with
-// the delay its deliveries earn (relayNakDelayFor), neither sent nor acknowledged, so it is copied
-// or sent once they answer.
+// the kept lane's walk read it), and the frame copied with its keep headers to the role's lane for
+// its keep time (keepTakenRoleFrame) and only then acknowledged, with one line naming the session,
+// the role, the holder and the event, and a handover of the lane started (runKeptRoleDrain), so
+// the role's holder receives it and not this session. That holds for an envelope the listener's
+// wire rules or the envelope's own refuse: the walk forwards its copy, with each value the envelope
+// can hold (roleFrame.envelope says which it leaves out), and the holder's reader judges it. The
+// field-by-field read takes every role message, so no role message the relay tells is ended here.
+// A claim read, a read of the mark that settled nothing, or a copy that failed has the frame given
+// back to the server with the delay its deliveries earn (relayNakDelayFor), neither sent nor
+// acknowledged, so it is copied or sent once they answer: taken, and not ended. So is a withdrawn
+// or copied frame whose acknowledgement failed, which the consumer delivers again.
 //
 // The hand-over is at least once, not exactly once. The copy and the acknowledgement are two
 // steps, so a listener that stops between them, or an acknowledgement that fails, leaves the frame
@@ -1210,18 +1252,18 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // An edge listener takes no frame (cfg.edge): its grant publishes no kept role lane
 // (natsgrant.Edge), so a copy would never store and the frame would be given back at every
 // delivery. The frame goes to the session as every frame does.
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) (taken, ended bool) {
 	if m.cfg.edge != nil {
-		return false
+		return false, false
 	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
-		return false
+		return false, false
 	}
 	role := frame.role
 	// The id the relay's lines name; one that is not a string reads as none.
 	eventID, _ := fieldText("event_id", frame.eventID)
-	giveBack := func(why string, err error) bool {
+	giveBack := func(why string, err error) (bool, bool) {
 		nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
 		m.logger.Warn("listener session relay gave a role message back to the server: "+why,
 			slog.String("session_id", sessionID),
@@ -1229,7 +1271,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
-		return true
+		return true, false
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err != nil {
@@ -1241,9 +1283,11 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		case err != nil:
 			return giveBack("whether it was withdrawn from its session could not be read", err)
 		case !withdrawn:
-			return false
+			return false, false
 		}
+		ended = true
 		if err := msg.Ack(); err != nil {
+			ended = false
 			m.logger.Warn("listener session relay could not acknowledge a role message withdrawn from its session",
 				slog.String("session_id", sessionID),
 				slog.String("role", role),
@@ -1255,13 +1299,15 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq))
-		return true
+		return true, ended
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq); err != nil {
+	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, bus.KeepOf(msg.Header)); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
+	ended = true
 	if err := msg.Ack(); err != nil {
+		ended = false
 		m.logger.Warn("listener session relay could not acknowledge a role message it copied to the role's kept lane",
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
@@ -1275,7 +1321,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		slog.String("event_id", eventID),
 		slog.Uint64("stream_seq", msg.StreamSeq))
 	startHandover(m.cfg, role, runKeptRoleDrain)
-	return true
+	return true, ended
 }
 
 // relayClaimHolder is the session role's claim names for the session relay
@@ -1323,7 +1369,7 @@ func relayFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
 // roleKeepPublishWindow, armed on the delivery configuration's clock as a keep's is
 // (keepRoleMessageAt), or the error the relayCopy seam forces.
-func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
+func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, seq); err != nil {
 			return err
@@ -1331,6 +1377,6 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
-	_, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq)
+	_, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq, keep)
 	return err
 }

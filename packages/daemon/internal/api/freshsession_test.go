@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -33,8 +34,9 @@ import (
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded and the role of each
-// phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
+// a controller grant on the same server, with the workflow's facts recorded. The routes read which
+// role works each place of an issue's line from record.PlaceRole, as the start of a phase worker
+// whose process is gone reads it.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
@@ -561,7 +563,7 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 }
 
 // ruleResumingRestart is the phase's restart with the outbox lane behind it: the fact's own
-// commit hook posts the rule's resume that lane posts once the fact commits (store.OnCommit,
+// commit hook posts the rule's resume that lane posts once the fact commits (pg.OnCommit,
 // which is how the lane is woken), and that resume is what relaunches a claim no operator
 // suspended. The hook runs after the commit, as the lane does, because a machine event posted
 // inside the fact's transaction would wait on the fact lock that transaction holds.
@@ -573,7 +575,7 @@ type ruleResumingRestart struct {
 }
 
 func (r *ruleResumingRestart) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		r.posted = true
 		r.failed = r.resume()
 	})
@@ -917,8 +919,9 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 	}
 }
 
-// `controller` is no role the controller's own tool may name: the roles are the six a claim can
-// be on, and the project's controller is none of them. The refusal comes before the grant is
+// `controller` is no role the controller's own tool may name: the roles a claim can be on are
+// Legion's six and each role of the deployment, and the project's controller is none of them. The
+// refusal comes before the grant is
 // redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -928,7 +931,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 
@@ -1274,7 +1277,10 @@ type podSupervisor struct {
 	claims []supervise.Claim
 }
 
-func (s podSupervisor) Claims(context.Context) ([]supervise.Claim, error) {
+// IssueClaims answers the pod's claims for the pod's issue, which is what places a caller that
+// states no contract (placingClaims).
+func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
 	return s.claims, nil
 }
 
@@ -1288,8 +1294,8 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
+		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
+			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
 		},
 	}).Handler
 	return h

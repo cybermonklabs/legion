@@ -6,7 +6,6 @@ import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
-import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -14,6 +13,8 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -36,6 +37,17 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds
+// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
+// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
+// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
+// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+const inboxPrefix = "claude-envoy-inbox"
+const inboxDirectory = temporaryDirectories(inboxPrefix, {
+  root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
 
 const SESSION = "ses_claude"
 const DIRECT = legacyAgentSubject(SESSION)
@@ -112,8 +124,116 @@ test("a terminal session answers a relay frame received at once and done only on
   }
 })
 
+// Each refusal reaches the consumer with its class, which the summary of its episode names on the
+// reply subject of the next frame the session takes (`@legion/envoy-client/consumer-delivery`).
+// The session moved to another id (a `/clear`) before its relay closed: a frame that reaches the
+// old id's relay then is one the session is no longer on.
+test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, { connection: nats, notifier: held.notifier, client }),
+  )
+  try {
+    identity.set("ses_claude_cleared")
+    const moved = peerMessage("moved")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: moved.raw, reply: "_INBOX.moved" })
+    await waitFor(async () => nats.repliesOn("_INBOX.moved").includes("nak"), "the moved nak")
+    identity.set(SESSION)
+    const taken = peerMessage("taken-back")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: taken.raw, reply: "_INBOX.taken" })
+    await waitFor(async () => held.written.length === 1, "the taken frame's write")
+    held.pending[0]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.taken").includes("done"), "the taken done")
+
+    expect(nats.repliesOn("_INBOX.moved")).toEqual(["received", "refused:switch", "nak"])
+    expect(nats.repliesOn("_INBOX.taken")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:switch$/),
+      "done",
+    ])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+// The server's stop aborts the start signal before its shutdown closes the relay: a frame that
+// reaches the relay in between is refused as shutdown. The frame the session was already writing
+// is still taken, and its done carries that refusal's summary.
+test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const stop = new AbortController()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+      startSignal: stop.signal,
+    }),
+  )
+  try {
+    const writing = peerMessage("writing")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: writing.raw, reply: "_INBOX.writing" })
+    await waitFor(async () => held.written.length === 1, "the first frame's write")
+    stop.abort()
+    const late = peerMessage("late")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: late.raw, reply: "_INBOX.late" })
+    await waitFor(async () => nats.repliesOn("_INBOX.late").includes("nak"), "the late nak")
+    held.pending[0]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
+
+    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
+    expect(nats.repliesOn("_INBOX.writing")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
+      "done",
+    ])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+// The shutdown closes the relay while the session still writes a frame: the frame goes back to
+// the stream for whoever takes the session next, its class just before its nak, and the write
+// that ends after the close answers nothing more.
+test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  const writing = peerMessage("writing-at-stop")
+  nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: writing.raw, reply: "_INBOX.writing" })
+  await waitFor(async () => held.written.length === 1, "the frame's write")
+  const stopping = session.shutdown()
+  try {
+    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("nak"), "the nak")
+    held.pending[0]?.resolve()
+    await stopping
+
+    expect(nats.repliesOn("_INBOX.writing")).toEqual(["received", "refused:shutdown", "nak"])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await stopping
+  }
+})
+
 /** `legion claude-bridge`'s inbox, which answers each line once the test lets it. */
-async function heldInbox(directory: string) {
+async function heldInbox() {
   const lines: {
     readonly id: string
     readonly kind?: string
@@ -125,7 +245,7 @@ async function heldInbox(directory: string) {
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
-  const path = join(directory, "inbox.sock")
+  const path = join(inboxDirectory(), "inbox.sock")
   const server = createServer((socket: Socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -177,7 +297,7 @@ async function heldInbox(directory: string) {
 
 test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
   const directory = scratchState()
-  const inbox = await heldInbox(directory)
+  const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
@@ -202,8 +322,9 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
     await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
     inbox.lines[1]?.answer(false)
-    await waitFor(async () => nats.repliesOn("_INBOX.refused").length === 2, "nak")
-    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "nak"])
+    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
+    // The inbox error is a failed write: a throw that comes again, sent with its class.
+    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
 
     nats.emitRelay(SESSION, {
       subject: DIRECT,
@@ -215,8 +336,13 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
     expect(inbox.lines[2]?.id).toBe(refused.id)
     inbox.lines[2]?.answer(true)
-    await waitFor(async () => nats.repliesOn("_INBOX.again").length === 2, "done again")
-    expect(nats.repliesOn("_INBOX.again")).toEqual(["received", "done"])
+    await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
+    // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).
+    expect(nats.repliesOn("_INBOX.again")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
   } finally {
     await session.shutdown()
     inbox.close()
@@ -225,7 +351,7 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
 
 test("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
-  const inbox = await heldInbox(directory)
+  const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const messageId = "33333333-3333-4333-8333-333333333333"
@@ -265,10 +391,11 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
       capabilities: () => INBOX_CAPABILITIES,
       claudeStop: { inboxSocket: inbox.path, stopSocket: inbox.path },
       client,
-      router: (state, reply) =>
+      router: (state, reply, taken) =>
         createUserTurnRouter({
           state,
           reply,
+          taken,
           sessionId: () => SESSION,
           dispatch: async () =>
             ({
@@ -784,6 +911,144 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
+// The relay's restart at the ack floor creates the session's consumer again, which counts from 1,
+// so a BTW this session failed to take comes back with `Envoy-Delivered: 1`. It was asked while
+// the session could not take it, so it is late and passed over, as one delivered a second time
+// is (dispatch://INFRA-9279).
+test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+    }),
+  )
+  try {
+    const btw = btwFrame("refused")
+    // Every copy of one stored message carries the stored time the stream gave it.
+    const storedAt = new Date().toISOString()
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: btw.raw,
+      reply: "_INBOX.btw",
+      storedAt,
+    })
+    await waitFor(async () => notifier.written.length === 1, "the BTW's write")
+    notifier.pending[0]?.reject(new Error("the session could not take the BTW"))
+    expect(await nats.settled("_INBOX.btw")).toBe("nak")
+
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: btw.raw,
+      reply: "_INBOX.btw-restarted",
+      delivered: 1,
+      storedAt,
+    })
+    const after = peerMessage("after-restarted-btw")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
+    await waitFor(async () => notifier.written.length === 2, "the frame after the BTW")
+    expect(notifier.written.map((written) => written.eventId)).toEqual([btw.id, after.id])
+    // Passing the copy over places it, which ends the refusal episode the failed write opened.
+    expect(nats.repliesOn("_INBOX.btw-restarted")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+// A restart at the ack floor sends again the messages acked out of order above the floor, so a
+// BTW passed over and answered `done` can come back counted 1 while the client no longer holds it.
+// Passing it over settles its claim, so that copy is answered `done` and never runs.
+test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+    }),
+  )
+  try {
+    const btw = btwFrame("refused-twice")
+    const storedAt = new Date().toISOString()
+    const copy = (reply: string) => ({ subject: DIRECT, seq: 3, raw: btw.raw, reply, storedAt })
+    nats.emitRelay(SESSION, copy("_INBOX.btw"))
+    await waitFor(async () => notifier.written.length === 1, "the BTW's write")
+    notifier.pending[0]?.reject(new Error("the session could not take the BTW"))
+    expect(await nats.settled("_INBOX.btw")).toBe("nak")
+    nats.emitRelay(SESSION, copy("_INBOX.r1"))
+    expect(await nats.settled("_INBOX.r1")).toBe("done")
+
+    nats.emitRelay(SESSION, copy("_INBOX.r2"))
+    const after = peerMessage("after-second-restart")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
+    // A second write starts either way: the BTW again, run as live, or the frame after it.
+    await waitFor(async () => notifier.written.length >= 2, "a second write")
+    expect(notifier.written.map((written) => written.eventId)).toEqual([btw.id, after.id])
+    expect(nats.repliesOn("_INBOX.r2")).toEqual(["received", "done"])
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+test("a BTW passed over as delivered twice is not run when a restart counts it 1", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+    }),
+  )
+  try {
+    const btw = btwFrame("late-then-restarted")
+    const storedAt = new Date().toISOString()
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: btw.raw,
+      reply: "_INBOX.btw",
+      delivered: 2,
+      storedAt,
+    })
+    expect(await nats.settled("_INBOX.btw")).toBe("done")
+
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: btw.raw,
+      reply: "_INBOX.restarted",
+      storedAt,
+    })
+    const after = peerMessage("after-restart")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
+    // A first write starts either way: the BTW, run as live, or the frame after it.
+    await waitFor(async () => notifier.written.length >= 1, "a first write")
+    expect(notifier.written.map((written) => written.eventId)).toEqual([after.id])
+    expect(nats.repliesOn("_INBOX.restarted")).toEqual(["received", "done"])
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
 // The acceptance line of dispatch://INFRA-771: no Envoy session receives from a plain NATS
 // subscription. The whole subscription set is asserted, never the presence of the relay subject,
 // so a core subscription added back on any followed subject fails here. Oh My Pi's plugin holds
@@ -897,56 +1162,6 @@ test("a reconnect begins a new epoch and registers it at once", async () => {
     expect(renewed).toBeString()
     expect(renewed).not.toBe(firstEpoch)
   } finally {
-    await session.shutdown()
-  }
-})
-
-test("a task frame goes to the session's task values and nowhere else, and the first answer of each epoch tells them the relay began again", async () => {
-  const directory = scratchState()
-  const nats = new FakeNats()
-  const notifier = heldNotifier()
-  const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-  const relayed: RelayTaskValue[] = []
-  let epochs = 0
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: nats,
-      notifier: notifier.notifier,
-      client,
-      taskValues: {
-        relayed: (value) => relayed.push(value),
-        epoch: () => {
-          epochs += 1
-        },
-      },
-    }),
-  )
-  const claim = "legion-legion-legion-208-implementer"
-  const bucketEpoch = "2026-11-13T16:21:44.123456789Z"
-  try {
-    await waitFor(async () => epochs === 1, "the first epoch's answer")
-    nats.emitTaskFrame(SESSION, { claim, epoch: bucketEpoch, revision: 12, task: 4 })
-    nats.emitTaskFrame(SESSION, { claim, epoch: bucketEpoch, revision: 13 })
-    await waitFor(async () => relayed.length === 2, "the two task frames")
-    expect(relayed).toEqual([
-      { claim, epoch: bucketEpoch, revision: 12, op: "put", task: 4 },
-      { claim, epoch: bucketEpoch, revision: 13, op: "delete" },
-    ])
-    // A task frame is no message of the session's consumer: nothing is written into the
-    // conversation, and nothing is answered.
-    expect(notifier.written).toEqual([])
-    expect(nats.published).toEqual([])
-
-    // Another answer in the same epoch tells nothing; a reconnect begins another epoch.
-    const before = registrations.length
-    session.capabilitiesChanged()
-    await waitFor(async () => registrations.length > before, "another registration")
-    await settled()
-    expect(epochs).toBe(1)
-    nats.emitStatus("reconnect")
-    await waitFor(async () => epochs === 2, "the new epoch's answer")
-  } finally {
-    for (const write of notifier.pending) write.resolve()
     await session.shutdown()
   }
 })

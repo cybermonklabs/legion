@@ -3,7 +3,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
-import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
+import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -259,8 +259,8 @@ interface DeclinePress extends AskPress {
  * an approval request is answered with Approve or Request changes, and the server refuses a
  * decline of one - and, since every surface that shows an ask draws the ask body, whose actions
  * menu opens this, writing it here reaches all of them: the Inbox row, the reading pane, the
- * Conversation, a document's decision block, the margin, Dashboard and the Answers page. The body
- * owns whether the dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
+ * Conversation, a document's decision block, the margin and Dashboard. The body owns whether the
+ * dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does
  * (`useOutstandingAnswerWrite`). Inside an Inbox the Inbox holds the write, by ask, as it holds
@@ -277,7 +277,6 @@ interface DeclinePress extends AskPress {
  */
 export function DeclineControl({
   ask,
-  decline,
   marks,
   onDeclined,
   onOpenChange,
@@ -285,7 +284,6 @@ export function DeclineControl({
   palette = "main",
 }: {
   ask: Ask;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   marks?: TextMarks;
   /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;
@@ -306,8 +304,7 @@ export function DeclineControl({
   // press carries that line as it reads at the press, so it names its own ask's question too.
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
-    method: "POST",
-    write: (press, bounds) => decline(press.ask.id, press.input, bounds),
+    request: (press) => declineAskRequest(press.ask.id, press.input),
     onSettled: () => submitGuard.release(),
     onSuccess: (declined, press) => {
       setOpen(false);

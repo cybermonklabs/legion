@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -217,7 +218,7 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -318,7 +319,7 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 // its record on a connection of its own: every block whose question restates an ask is offered
 // that ask with its state on the item, and every block's check is recorded.
 // On the request's one connection mark, one check's open cursor had the pool refuse another's
-// ask-state read and record (store.ErrNestedAcquire), which dropped the state and the row. Every
+// ask-state read and record (poolguard.ErrNestedAcquire), which dropped the state and the row. Every
 // ask shares a word with every block and carries a long answer, so each check reads every ask's
 // state and its cursor stays open over several network reads, which is when the others collided.
 func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {

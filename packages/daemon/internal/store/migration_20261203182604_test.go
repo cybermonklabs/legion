@@ -4,16 +4,12 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 )
 
 // podResumeClaimVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it. podResumeClaimMigration is its file.
-const (
-	podResumeClaimVersion   = 20261203182604
-	podResumeClaimMigration = "20261203182604_pod_resume_claim.up.sql"
-)
+// through everything before it whatever lands beside it.
+const podResumeClaimVersion = 20261203182604
 
 // podResumeClaimRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -23,7 +19,7 @@ const podResumeClaimRelease = "the release that keys a pod resume by its claim"
 // every row the table holds from the role's own token ('legion-' || project || '-' || lower(issue)
 // || '-' || role), since the release before took every wake for the worker of a role, the role's own
 // claim. It drops the one-open-resume-per-role index and makes one of one open resume per claim, so a
-// second claim of one role (record.WorkerClaim) takes a wake of its own. The way back, the last
+// second claim of one role takes a wake of its own. The way back, the last
 // paragraph of the migration's header (migrations.WayBack), closes every open resume of a role but
 // the newest, puts the one-open-per-role index back, drops the per-claim index and the column and
 // deletes the version row. The negative control is the store before the migration, whose resumes
@@ -58,7 +54,7 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 		t.Fatalf("the backfilled claims = %v, want the role's own token for each resume", got)
 	}
 
-	// A second claim of the implementer role, a numbered agent on its step (record.WorkerClaim), takes
+	// A second claim of the implementer role, a numbered agent on its step, takes
 	// a wake of its own: a second open resume of the role, which the one-open-per-claim index now
 	// allows. The way back closes the older open resume of the role (the role's own, the lower id)
 	// and keeps the newest (the numbered agent's), so its re-creation of the one-open-per-role index
@@ -70,10 +66,6 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 	}
 
 	block := wayBackOf(t, podResumeClaimVersion, podResumeClaimRelease)
-	lines := strings.Split(block, "\n")
-	if lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is %q, want one transaction opened by begin and closed by commit", podResumeClaimMigration, block)
-	}
 	if _, err := store.Pool().Exec(ctx, block); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

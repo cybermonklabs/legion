@@ -31,11 +31,11 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "todo", phase.Admitted, "c"), P0)
 	high := withPriority(linePartIssue("ACME-4", "ACME-4", "todo", phase.Admitted, "d"), P1)
 	none := linePartIssue("ACME-5", "ACME-5", "todo", phase.Admitted, "e")
-	line, ok := OrderLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
+	line, ranked, ok := RankLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
 		Setting: PriorityFirst, Bands: []RankBand{{Band: "P0", Starting: []string{child.Key}}},
 	})
-	if !ok || line[0].Priority != P0 {
-		t.Fatalf("the decision must place the child in the P0 band: %v", line)
+	if !ok || ranked != 1 || line[0].Priority != P0 {
+		t.Fatalf("the decision must place the child in the P0 band: %v, %d ranked", line, ranked)
 	}
 	for _, tc := range []struct {
 		rule SlotRule
@@ -99,7 +99,7 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 
 // countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
 // (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
-// which names the outbox's lease test in store.go.
+// which names the outbox's lease test in store_outbox_leases.go.
 func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}

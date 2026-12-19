@@ -43,8 +43,13 @@ func driftOf(kind runtime.DriftKind) runtime.DriftReason {
 	return runtime.DriftReason{Kind: kind, Text: string(kind) + " held, now handed"}
 }
 
-// sweepsSettled is n sweeps a minute apart, each followed by every machine deciding what the sweep
-// posted to it, so a round a sweep opened is recorded on the claims before they are read.
+// sweepsSettled is n sweeps a minute apart, each followed by every machine the rig supervises
+// deciding what the sweep posted to it, so a round a sweep opened is recorded on the claims before
+// they are read. Every machine is the rig's own roles' and the claim of each other issue the rig
+// seeds beside its own (driftingIssue): a sweep opens that issue's round too, and asks its roles
+// only at a sweep that reads the round recorded (askRound). Left deciding, that issue's machine
+// would have the ask queued at a later sweep, which a test counting the asks (noRoundOver) would
+// take for its own sweeps'.
 func (r *podUpdateRig) sweepsSettled(n int) {
 	r.t.Helper()
 	for i := range n {
@@ -52,8 +57,12 @@ func (r *podUpdateRig) sweepsSettled(n int) {
 			r.clock.advance(time.Minute)
 		}
 		r.tick()
-		for role := range r.tokens {
-			r.awaitPosted(role)
+		var supervised []claim.Token
+		for token := range r.sup.everyMember {
+			supervised = append(supervised, token)
+		}
+		for _, token := range supervised {
+			r.awaitPostedOf(token, "the machine of "+string(token))
 		}
 	}
 }
@@ -303,11 +312,11 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	rig.driftsBy(driftOf(runtime.DriftImage))
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps before the lane")
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.awaitClaim(claim.RoleImplementer, "the stale claim to be relaunched onto the daemon's plugins", func(c supervise.Claim) bool {
 		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion()
 	})
@@ -339,11 +348,11 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}
 	rig.driftsBy(driftOf(runtime.DriftImage))
 	rig.sweepsSettled(3)
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps over a pod with a Claude Code claim on another contract")
 	if c := rig.claimOf(claim.RoleReviewer); c.State != supervise.StateReady {

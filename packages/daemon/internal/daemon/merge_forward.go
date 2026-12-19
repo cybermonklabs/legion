@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -18,30 +19,30 @@ import (
 // dispatch://INFRA-4374 R1) to the Envoy topic of the claim it names (record.MergeForwardMessage.
 // Claim), which the workflow read as the worker on the step of the role it names, or, for a row
 // that names none, of that role's own token on the row's issue (record.ClaimOrOwn), and to nothing
-// else: the ask that the implementer, or in merging the merger, merge the base forward and push,
+// else: the ask that the agent of the task's implementation step, or in merging the merger, merge the base forward and push,
 // the hold that tells the worker of the phase the issue stays in to stop writing the workspace
 // while it does, and, once the merge lands, the landed to that worker, and a queued review, which
-// nothing writes, to the reviewer (payload.Message, with the repository of the pull request as
+// nothing writes, to the reviewer (payload.MessageOf, with the repository of the pull request as
 // this attempt reads it). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released role that is not told never merges, and the
-// conflicting head stands with no CI and nobody at work on it. So the row is delivered as
-// deliverHeld delivers a held message: a released role is woken, and the row waits until a session
-// holds the role.
+// no phase start carries the ask, so a released role that is not told - the agent of the
+// implementation step, or the merger - never merges, and the conflicting head stands with no CI
+// and nobody at work on it. So the row is delivered as deliverHeld delivers a held message: a
+// released role is woken, and the row waits until a session holds the role.
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
-// leftMergeForwardAt lists each case). The rule reads the roles the deployment the daemon's engine
-// holds defines (r.deployment, workflow.Engine.Deployment): a row to a role that deployment no
-// longer defines is no longer delivered, since a wake would resume a claim whose launch then
-// fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
-// landed would otherwise tell the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake, the publish and a
-// final refusal of the message (the stream's or any other), which ends the row with one ERROR
-// line - is deliverHeld's, as it is a merge-queue removal's.
+// leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
+// this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
+// row to a role neither defines, one a restart since it was queued dropped among them, is no
+// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
+// run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
+// the worker to wait for a head that already came.
+// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
+// deliverHeld's, as it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of
@@ -58,9 +59,7 @@ import (
 // under that lock, and the workflow sends the ask to a launch the row did not reach
 // (workflow.MergeForwardAskEnded). The row is the workflow's, and the executor writes no row of
 // the ask and no launch of the record's ask: it deletes its own row and hands the workflow what
-// it read. The one end that does not take it is a final refusal of the message (the stream's or
-// any other), which finishes the row as any row finishes (deliverHeld says why). The other steps
-// end as they always did: no ready leaves anything to them.
+// it read. The other steps end as they always did: no ready leaves anything to them.
 func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage) error {
 	if r.notices == nil {
 		return errors.New("merge-forward message executor has no Envoy publisher")
@@ -77,7 +76,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	var left string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload.PullRequest, payload.Role, payload.Step, payload.Head)
+		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)
@@ -98,17 +97,26 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
-		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
-		attributes:    attributes,
-		claimEnded:    "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		streamRefused: "outbox merge-forward message finished undelivered: the message bus stream refused the message",
-		refused:       "outbox merge-forward message finished undelivered: the listener refuses it however often it is sent",
-		delivered:     "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
-		creditUnnamedHolder: ask,
-		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
+	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
+	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// (record.MergeForwardMessage.MessageOf). Whether it is one is read once for the attempt, for the
+	// row's issue (supervise.Deps.RoleCommits), and the delivery takes that answer
+	// (heldMessage.reviews); a read that fails leaves the row to its next attempt.
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, payload.Role)
+	if err != nil {
+		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
+	}
+	message := payload.MessageOf(row.Issue, *pr, reviews)
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
+		attributes: attributes,
+		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
+		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask, reviews: reviews,
+		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
@@ -125,7 +133,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}

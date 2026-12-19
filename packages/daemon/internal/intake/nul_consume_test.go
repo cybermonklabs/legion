@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -56,7 +58,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	}); err != nil {
 		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
 	}
-	js, stream, logs := runNULConsumers(t, pool)
+	js, stream, logs, _ := runNULConsumers(t, pool)
 
 	n := strconv.Itoa(nulNumber)
 	// The listener's normalizer marshals the review's fields as strings, so the payload carries
@@ -94,7 +96,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Implementing, "in_progress", claim.RoleImplementer)
-	js, stream, logs := runNULConsumers(t, pool)
+	js, stream, logs, feed := runNULConsumers(t, pool)
 
 	subject := "notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated"
 	// Dispatch marshals the event, so its payload carries the NUL as \u0000 and the envelope,
@@ -107,6 +109,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 			"labels": []string{"legion"}, "resolved_repo": nulRepo, "blocked_by": []string{}, "claim": nil,
 		},
 	})
+	feed.Store(nulIssue, 4012, event)
 	sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
 		"event_id": "dispatch-4012", "source": "dispatch", "source_event_id": "4012", "topic": subject,
 		"dedupe_key": "dispatch-4012", "issued_at": int64(1_795_510_800_000), "payload_summary": nulIssue + " issue updated",
@@ -128,10 +131,11 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 
 // runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
 // the daemon runs, applying facts through store.NewPool(pool), the pool every fact of the daemon
-// is written through. The consumer and the handlers log at warn and above into the returned
-// buffer, which is where a refused fact's error, and its SQLSTATE, is to be read. GitHub answers
-// that every reviewer can write to the repository.
-func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer) {
+// is written through, and reading each Dispatch fact back from the feed it answers, which a row
+// fills before it publishes its event. The consumer and the handlers log at warn and above into
+// the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
+// GitHub answers that every reviewer can write to the repository.
+func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -140,14 +144,16 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 10, nulProject, log)
+	feed := &dispatchtest.Feed{}
 	// The window bounds the review's store read (whether its pull request is recorded) and is not
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
 	// message delivered a second time, which these rows count. It is what is left of the test
 	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
 	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
-		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
-		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
+		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
+		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -161,7 +167,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 			t.Errorf("Run: %v", err)
 		}
 	})
-	return js, stream, logs
+	return js, stream, logs, feed
 }
 
 // acknowledgedOnce waits for the durable consumer named to acknowledge the message at stream
@@ -205,10 +211,11 @@ func requestContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// seedNULIssue records nulIssue as a root standing in at with the status given, slotted, with its
-// Dispatch mirror row, its tree's lifecycle open under the workflow and the claim of the role
-// working its phase, so the admission pass after each fact that runs one finds the tree as a
-// running daemon leaves it (seedRedeliveredIssue says why each row is there).
+// seedNULIssue records nulIssue as a root standing in at with the status given, as its walk leaves
+// it there (recordtest.SeedAt: its plan, the runs before at ended and at's run open under the
+// claim of the role working it), slotted, with its Dispatch mirror row, its tree's lifecycle open
+// under the workflow and that role's claim, so the admission pass after each fact that runs one
+// finds the tree as a running daemon leaves it (seedRedeliveredIssue says why each row is there).
 func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()
@@ -221,10 +228,9 @@ func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status strin
 		t.Fatalf("the %s token of %s: %v", role, nulIssue, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
-			handed_over, last_dispatch_seq, repo, default_branch, github_repo)
-			values ($1, $1, $2, 'widgets', null, $3, 1, $4, $4, 'M', true, 1, $5, 'main', $5)`,
-			nulIssue, nulProject, string(at), status, nulRepo); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: nulIssue, Tree: nulIssue, Project: nulProject, Title: "widgets",
+			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "M", HandedOver: true, LastDispatchSeq: 1,
+			Repo: nulRepo, DefaultBranch: "main", GitHubRepo: nulRepo}, at); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq) values ($1, $2, $3, '{}', 1)`,

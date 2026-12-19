@@ -10,7 +10,13 @@ import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { askWaitingOnPerson } from "../inbox/list-row";
-import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
+import {
+  type AskHandOnWrite,
+  type AskHandOnWrites,
+  AskHandOnWritesContext,
+  useAskHandOn,
+  useInboxAskHandOn,
+} from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -20,7 +26,9 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -34,7 +42,7 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  * row whose hand-on is out or refused. The card itself hands its ask on from its menu
  * (`useAskCardMenu`'s Hand this question to…, which opens `PeoplePicker`).
  *
- * The badge is the server's own answer (`waiting_on_person`: whoever the ask was handed to,
+ * The badge is the server's own answer (`waiting_on_person`: the explicit recipient,
  * else the assignee of its issue, else the default assignee of its project, which every project
  * names), and it is the trigger of the shared list's single pick (`MultiSelect`), whose text box
  * narrows the people as the reader types: a pick of somebody else is the hand-on, in one step,
@@ -53,7 +61,9 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  *
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
- * reader pressed it, as `AssignToMe` does.
+ * reader pressed it, as `AssignToMe` does; a hand-on of this ask a reload ended without
+ * Dispatch's verdict shows there too while the control is drawn, beside its row in Pending
+ * changes (`AskHandOnWrite.kept`), with Retry and Discard.
  *
  * Inside an Inbox the write is not the card's: the Inbox holds every card's hand-on, by ask
  * (`useAskHandOnWrites`), reached through the context it provides (`AskHandOnWritesContext`)
@@ -89,7 +99,7 @@ export function AskHandOn({
   return writes === undefined ? (
     <OwnAskHandOn ask={ask} assignee={assignee} marks={marks} />
   ) : (
-    <HandOnControl ask={ask} assignee={assignee} marks={marks} write={writes.of(ask)} />
+    <InboxAskHandOn ask={ask} assignee={assignee} marks={marks} writes={writes} />
   );
 }
 
@@ -106,6 +116,29 @@ function OwnAskHandOn({
   return <HandOnControl ask={ask} assignee={assignee} marks={marks} write={useAskHandOn(ask)} />;
 }
 
+/** The hand-on of a card drawn inside an Inbox, as the Inbox's write of the ask
+ *  (`useInboxAskHandOn`). */
+function InboxAskHandOn({
+  ask,
+  assignee,
+  marks,
+  writes,
+}: {
+  ask: Ask;
+  assignee: string | null;
+  marks: TextMarks | undefined;
+  writes: AskHandOnWrites;
+}): ReactNode {
+  return (
+    <HandOnControl
+      ask={ask}
+      assignee={assignee}
+      marks={marks}
+      write={useInboxAskHandOn(writes, ask)}
+    />
+  );
+}
+
 /** The badge, the list it opens and the refusal under them, drawn from `write`: the Inbox's
  *  hand-on of the ask, or the card's own. */
 function HandOnControl({
@@ -120,7 +153,13 @@ function HandOnControl({
   write: AskHandOnWrite;
 }): ReactNode {
   const [wanted, setWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: wanted });
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) follows the people list no
+  // more than it reads it, until it comes near.
+  const people = useQuery({
+    ...usersQuery(),
+    enabled: wanted,
+    subscribed: !useContext(ReferenceReadsHeld),
+  });
   const [open, setOpen] = useState(false);
   const page = usePageWords();
   // The trigger is held (`aria-disabled`, which keeps the focus on it) from the pick until the
@@ -231,15 +270,37 @@ function HandOnControl({
           {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
         </span>
       )}
+      <HandOnOutcome className="basis-full" marks={marks} write={write} />
+    </div>
+  );
+}
+
+/**
+ * What a hand-on's write ended in, under the control or the turn line that hosts it: a refusal
+ * says why, with its Retry, and a hand-on a reload ended without Dispatch's verdict says so, with
+ * Retry and Discard (`AskHandOnWrite.kept`). `className` places each line in its host.
+ */
+export function HandOnOutcome({
+  className,
+  marks,
+  write,
+}: {
+  className: string;
+  marks?: TextMarks;
+  write: AskHandOnWrite;
+}): ReactNode {
+  return (
+    <>
       {write.failed ? (
-        <span className="basis-full" {...marks?.authorText}>
+        <div className={className} {...marks?.authorText}>
           <QueryError
             message={write.error ?? ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
           />
-        </span>
+        </div>
       ) : null}
-    </div>
+      {write.kept === undefined ? null : <KeptNoteNotice className={className} kept={write.kept} />}
+    </>
   );
 }

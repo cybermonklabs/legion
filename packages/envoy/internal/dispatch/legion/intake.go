@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -160,11 +161,12 @@ const refusedLine = "legion intake: the database refuses a state message for goo
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
 // a ReadRetryAfter for each project that owes a read, and more often only where the message comes
 // back before the read is due. It names the read the message calls for (reason, "" for none), how
-// many times this durable has delivered the message (delivery, which a take-over starts again at
-// 1), and which of the hold's hand-backs this is as the cursor counts them (handBack, which a
-// take-over keeps; stateMaxHolds). It is logged only for a hand-back HandBackAfter admits
-// (delivery.HeldMessage.HandBackAfter), and such a delivery logs no line of reportEvery and no
-// refusedLine; a whole read it made logs its own line before it (finishWhole).
+// many times this durable has delivered the message (delivery, which a take-over that creates the
+// durable again starts again at 1), and which of the hold's hand-backs this is as the cursor counts
+// them (handBack, which every take-over keeps; stateMaxHolds). It is logged only for a hand-back
+// HandBackAfter admits (delivery.HeldMessage.HandBackAfter), once that hand-back is made, so the
+// message's next delivery can log its own line first. Such a delivery logs no line of reportEvery
+// and no refusedLine; a whole read it made logs its own line before it (finishWhole).
 const heldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
 
 // writeReleasedLine is the log line of a message whose hold of its project's owed whole read a
@@ -190,9 +192,14 @@ const (
 )
 
 // A database step that fails is tried again in place, after applyFirstRetry and twice as long
-// after each failure after it, up to applyLastRetry, for as long as the handling lasts, unless the
-// database refused it for good (refusedForGood). NewIntake gives each intake these two as its
-// firstRetry and lastRetry, which a test shrinks on its own intake.
+// after each failure after it, up to applyLastRetry (Intake.applyBackoff), for as long as the
+// handling lasts, unless the database refused it for good (refusedForGood). NewIntake gives each
+// intake these two as its firstRetry and lastRetry, which a test shrinks on its own intake.
+// applyFirstRetry, the base, is how soon a step whose failure was brief is tried again, so such a
+// failure holds its project's runner about a second. applyLastRetry, the cap, bounds what a
+// database that keeps refusing costs, one try and one InProgress every 30 s for each project held,
+// and keeps the InProgress that each wait sends well inside stateAckWait, so NATS does not
+// redeliver a message still in hand.
 const (
 	applyFirstRetry = time.Second
 	applyLastRetry  = 30 * time.Second
@@ -236,6 +243,10 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
+	// stateReaders is what a whole read presents to each project's daemon (fetchWhole): the
+	// read-only bearers of DISPATCH_LEGION_STATE_TOKEN_DIR, each only to the daemon URL
+	// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to; the zero value presents none.
+	stateReaders StateReaders
 	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
 	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
 	// outside tests: takenOver then runs its body itself.
@@ -270,20 +281,22 @@ type reportKey struct {
 
 // NewIntake builds the intake on natsClient, a client opened for it alone (a bus.Client holds one
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
-// (ReserveLeases), and reading the settings again on each signal of settingsWake: in the server,
-// the shared listener's wake on SettingsChannel.
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
-	in := newIntake(pool, settingsWake)
+// (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
+// shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
+// bearer readers holds for it, only at the URL bound to it (StateReaders).
+func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) *Intake {
+	in := newIntake(pool, settingsWake, readers)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
-// newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
-// every field NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and
-// every map. NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs
-// on no runner of a durable.
-func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
-	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
+// newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
+// presenting the read-only bearers readers holds (the zero value for none), with every field
+// NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and every map.
+// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
+// runner of a durable.
+func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
+	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
 }
@@ -308,19 +321,20 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // StartIntake runs an Intake until ctx is cancelled, on a bus client of its own that connect opens
 // under intakeConnectionName, and returns the error of a connect that fails with nothing started.
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
-// NewIntake reads the settings again on.
+// NewIntake reads the settings again on, and readers the read-only bearers its whole reads present
+// and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS).
 //
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
 // stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
-	intake := NewIntake(client, pool, leases, settingsWake)
+	intake := NewIntake(client, pool, leases, settingsWake, readers)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -648,11 +662,13 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a
 // wait for an error: a database step that fails is retried in place, so a runner never moves past
-// a message it could not apply. While it waits it tells NATS the message is still in hand
+// a message it could not apply. Its waits run on the real clock, doubling from in.firstRetry up to
+// in.lastRetry (applyBackoff). While it waits it tells NATS the message is still in hand
 // (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
 // ended first.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
-	wait := in.firstRetry
+	backoff := in.applyBackoff()
+	wait := backoff.Next(0)
 	for ctx.Err() == nil {
 		result, err := step(ctx)
 		if err == nil {
@@ -666,15 +682,18 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
 		in.inProgress(msg)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, wait) != nil {
+			break
 		}
-		wait = min(2*wait, in.lastRetry)
+		wait = backoff.Next(wait)
 	}
 	return outcomeDone, false
+}
+
+// applyBackoff is untilDone's schedule of waits between the tries of a database step that failed,
+// read by the wait it last used (Next): in.firstRetry doubling up to in.lastRetry.
+func (in *Intake) applyBackoff() retry.Backoff {
+	return retry.Backoff{Base: in.firstRetry, Cap: in.lastRetry}
 }
 
 // inProgress tells NATS a message is still in hand, which restarts its ack wait. nil is work that

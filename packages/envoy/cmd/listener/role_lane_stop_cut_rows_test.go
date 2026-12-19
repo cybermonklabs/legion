@@ -23,7 +23,7 @@ import (
 
 // keepThatNeverAnswers is a keep whose publish NATS never answers: it waits for its context to
 // end and fails with the context's error, as a keep over a connection whose replies are lost does.
-func keepThatNeverAnswers(ctx context.Context, _ string, _ contracts.Envelope, _ string) (bus.StoredAck, error) {
+func keepThatNeverAnswers(ctx context.Context, _ string, _ contracts.Envelope, _ string, _ bus.Keep) (bus.StoredAck, error) {
 	<-ctx.Done()
 	return bus.StoredAck{}, ctx.Err()
 }
@@ -83,7 +83,7 @@ func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) 
 	cfg := harness.config
 	cfg.client = slow
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}
@@ -167,7 +167,7 @@ func TestAStopDuringTheDeployedStreamReadEndsTheReadAtTheStop(t *testing.T) {
 		return captures, read
 	}
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}
@@ -238,7 +238,7 @@ func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) 
 	cfg := harness.config
 	cfg.claims = claims
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			claims.stopAnswering.Store(true)
 			return nil, fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent)
@@ -309,7 +309,7 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	cfg.claims = claims
 	cfg.keepPublish = keepThatNeverAnswers
 	cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			close(entered)
 			<-release
@@ -367,13 +367,13 @@ func TestAKeepARuleRefusesAtTheStopIsLoggedAsAFailure(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
-			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				return bus.StoredAck{}, row.failure
 			}
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"refused-at-the-stop", "refused-at-the-stop")
 			parent, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err := keepRoleMessage(parent, cfg, "refused-at-the-stop", item); err == nil {
+			if _, err := keepRoleMessage(parent, cfg, "refused-at-the-stop", item, bus.Keep{}); err == nil {
 				t.Fatal("the keep succeeded, want its failure")
 			}
 			logs := harness.logs.String()
@@ -414,7 +414,7 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 	var mu sync.Mutex
 	var msgIDs []string
 	cfg := harness.config
-	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, msgID string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep, _ holdBound) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		msgIDs = append(msgIDs, msgID)
 		first := len(msgIDs) == 1
@@ -487,16 +487,16 @@ func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t 
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Unix(0, now.Load()) }
 	keep := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepHeaders bus.Keep) (bus.StoredAck, error) {
 		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
-			return keepThatNeverAnswers(ctx, subject, item, msgID)
+			return keepThatNeverAnswers(ctx, subject, item, msgID, keepHeaders)
 		}
-		return keep(ctx, subject, item, msgID)
+		return keep(ctx, subject, item, msgID, keepHeaders)
 	}
 	real := startRoleForward(harness.client, clock.Real())
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keepHeaders bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
-			return real(ctx, subject, item, msgID, timeout, bound)
+			return real(ctx, subject, item, msgID, timeout, keepHeaders, bound)
 		}
 		return func() (bus.StoredAck, error) {
 			moveRole(t, harness, role, second)
@@ -551,7 +551,7 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 	var mu sync.Mutex
 	var msgIDs []string
 	cfg := harness.config
-	cfg.forwardRole = func(ctx context.Context, subject string, _ contracts.Envelope, msgID string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, _ contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep, _ holdBound) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		msgIDs = append(msgIDs, msgID)
 		first := len(msgIDs) == 1
@@ -623,7 +623,7 @@ func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"cut-role-forward", "cut-role-forward")
 	const window = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
-	wait, err := forward(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, holdBound{})
+	wait, err := forward(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{}, holdBound{})
 	if err != nil {
 		t.Fatalf("start the forward: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
 	}
 
 	control := listenerTestEnvelope(contracts.RoleTopicPrefix+"cut-role-forward", "uncut-role-forward")
-	wait, err = forward(context.Background(), subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond, holdBound{})
+	wait, err = forward(context.Background(), subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond, bus.Keep{}, holdBound{})
 	if err != nil {
 		t.Fatalf("start the forward, control: %v", err)
 	}

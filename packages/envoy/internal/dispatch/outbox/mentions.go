@@ -877,6 +877,13 @@ func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
 
+type mentionAction struct {
+	outcomes    mentionOutcomes
+	key         string
+	destination string
+	state       mentionState
+}
+
 // leftTo reports what becomes of the copy of the comment at destination, which key's attempts
 // decide. A destination a fallback row owns is the fallback pass's, so the copy is skipped. A
 // mention that reached the session delivered the comment, so the copy is skipped. A
@@ -935,14 +942,9 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 	}
 	state := holds.state(key)
 	if state == mentionAbandoned {
-		settled, err := d.comment.settleAbandoned(holds.outcomes.kind, key)
-		if err != nil {
-			d.failed = append(d.failed, err)
-			holds.outcomes.states[key] = mentionSending
-			return copyLeftToTheMention
-		}
-		state = settled
-		holds.outcomes.states[key] = settled
+		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
+		d.mentionPending = true
+		return copyLeftToTheMention
 	}
 	if unnamed && state > mentionSending && holds.liveUnnamed() {
 		// An attempt whose role this read could name no holder for is live, and nothing here
@@ -963,11 +965,9 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		if _, ok := d.delivered[destination]; ok {
 			return copyLeftToTheMention
 		}
-		if err := d.comment.holdFallbackCopy(holds.outcomes.kind, key, destination); err != nil {
-			d.failed = append(d.failed, err)
-			return copyLeftToTheMention
-		}
-		d.mentions.held[destination] = struct{}{}
+		d.planMention(mentionAction{
+			outcomes: holds.outcomes, key: key, destination: destination, state: state,
+		})
 		return copyLeftToTheMention
 	}
 	return copyGoes
@@ -1067,7 +1067,7 @@ func payloadHasMentions(payload any) bool {
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would
-// be refused a second connection (store.ErrNestedAcquire) and fail whichever of the two asked for
+// be refused a second connection (poolguard.ErrNestedAcquire) and fail whichever of the two asked for
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
@@ -1100,7 +1100,7 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
 // it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it
 // reading or recording meanwhile on the scan's one tracked context would be refused a second
-// connection (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
+// connection (poolguard.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
 // way round, fails this settle and backs its event off. The gate is a no-op for a batch run by
 // itself and for the fallback pass, neither of which has lanes. The receipts are published once
 // the transaction has committed, outside the gate.
@@ -2006,4 +2006,18 @@ func fallbackDelivered(records []fallbackRecord, at time.Time) graphWrite {
 		}
 	}
 	return write
+}
+
+func (action mentionAction) same(other mentionAction) bool {
+	return action.outcomes.kind == other.outcomes.kind && action.key == other.key &&
+		action.destination == other.destination && action.state == other.state
+}
+
+func (d *destinations) planMention(action mentionAction) {
+	for _, prior := range d.actions {
+		if action.same(prior) {
+			return
+		}
+	}
+	d.actions = append(d.actions, action)
 }

@@ -24,6 +24,7 @@ import (
 // and is an outage of the App rather than a fault of this workspace — spend nothing and are
 // retried for ever (INFRA-1480).
 func TestAPhaseTaskAdoptsTheRoleIdentityBeforeThePrompt(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name string
@@ -92,6 +93,7 @@ const (
 // adopts nothing and so writes no such line, and an adoption the shim refuses writes its refusal
 // in this line's place.
 func TestAnAdoptionTheShimAnswersOkIsLogged(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name    string
@@ -167,6 +169,7 @@ func controllerClaim() Claim {
 // identity asked for, where a workflow role's adoption would ask for an App the controller has none
 // of and keep the task from it.
 func TestTheControllersTaskReachesItWithNoWorkingCopyAdopted(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, controllerClaim())
 	var asked []claim.Role
 	h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
@@ -188,8 +191,7 @@ func TestTheControllersTaskReachesItWithNoWorkingCopyAdopted(t *testing.T) {
 	}
 }
 
-// testerToken and testerClaim are the tester of the implementer's own issue (queuedClaim): two
-// roles of one issue, and so of the one jj workspace its roles share.
+// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
 const testerToken claim.Token = "legion-LEGION-209-tester"
 
 func testerClaim() Claim {
@@ -203,12 +205,10 @@ func testerClaim() Claim {
 	}
 }
 
-// The roles of an issue work one jj workspace, so the adoption a phase task makes of its working
-// copy is not the adopting claim's own act: run while another role is in a turn, it moves that
-// role's worker onto a fresh commit mid-write, and the work it goes on to do lands authored by
-// this role (dispatch://INFRA-714). The tester's task therefore waits while the implementer's
-// turn is open, and is adopted and sent when that turn ends — once, whatever arrives after it.
+// Adopting the shared working copy during another role's turn moves that worker onto a fresh
+// commit mid-write and gives its later work the adopting role's author.
 func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name string
@@ -228,8 +228,8 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 			h := newHarnessOf(t, testerClaim())
 			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 			implementing := true
-			h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-				if issue != testerClaim().Issue || except != testerToken || !implementing {
+			h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+				if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !implementing {
 					return "", false
 				}
 				return testToken, true
@@ -265,12 +265,10 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 	}
 }
 
-// Background work of a role — a subagent, a job — goes on writing the working copy the issue's
-// roles share after the role's turn ended, so a phase task that would adopt that working copy
-// waits while a claim of its issue reports such work running. The hold reads the claim's issue,
-// adopts and sends nothing while the report stands, and the sweep's next observation after the
-// work ends adopts and sends the task, once.
+// Background work can keep writing the shared working copy after its role's turn ends.
+// A phase task that would adopt it waits while IssueBackgroundWork reports such work.
 func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -278,8 +276,8 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	var asked []string
 	const limit = 4 * time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (AdoptionBackgroundHold, error) {
-		asked = append(asked, issue)
+	h.deps.IssueBackgroundWork = func(_ context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error) {
+		asked = append(asked, adoption.Issue)
 		if !running {
 			return AdoptionBackgroundHold{}, nil
 		}
@@ -348,13 +346,14 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 
 // A deployment with no outbox still diagnoses the hold without claiming it told the architect.
 func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "tester", Email: "tester@example.com"}, nil
 	}
 	h.deps.AdoptionBackgroundLimit = time.Hour
 	since := h.clock.Now()
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		return AdoptionBackgroundHold{Holder: testToken, Since: since}, nil
 	}
 	attempts := 0
@@ -389,6 +388,7 @@ func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
 // answer came back. The agent is asked first: one that says it is in a turn records the claim
 // working, and nothing is adopted or sent. The end of that turn adopts and sends the task, once.
 func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -419,11 +419,13 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 }
 
 // When the agent says it is streaming while an earlier prompt of this same phase task is still
-// outstanding (noTurn rotated the pending id because the first prompt's turn had not started), that
-// turn is the earlier prompt's own rather than a foreign turn whose end sends the task again.
-// adoptionHeld records the claim working with the earlier-prompt line, adopts and prompts nothing
-// more, and the late agent_start confirms the task under the agent-reported turn line.
+// outstanding (noTurn took the task back, under its id, because the first prompt's turn had not
+// started), that turn is the earlier prompt's own rather than a foreign turn whose end sends the
+// task again. adoptionHeld records the claim working with the earlier-prompt line, adopts and
+// prompts nothing more, and the late agent_start confirms the task under the agent-reported turn
+// line.
 func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -434,8 +436,8 @@ func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.wantCalls("AdoptWorkingCopy", 1)
 
-	// The wait for the first prompt's turn runs out, keeping first outstanding while rotating the
-	// pending id. At the next sweep the agent is streaming in first's pre-turn work.
+	// The wait for the first prompt's turn runs out, keeping first outstanding. At the next sweep
+	// the agent is streaming in first's pre-turn work.
 	h.advance(testRPC)
 	h.conn.SetStreaming(true)
 	h.observe(runtime.Alive)
@@ -496,18 +498,19 @@ func (c *getStateCountingConn) GetState(ctx context.Context) (runtime.ConnState,
 // trigger while that turn runs. Once the other claim's turn ends, the probes run and the task is
 // adopted and sent once.
 func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	implementing := true
-	h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-		if issue != testerClaim().Issue || except != testerToken || !implementing {
+	h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+		if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !implementing {
 			return "", false
 		}
 		return testToken, true
 	}
 	bgReads := 0
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		bgReads++
 		return AdoptionBackgroundHold{}, nil
 	}
@@ -551,14 +554,15 @@ func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
 // task rather than letting two roles adopt the shared working copy together. This test covers the
 // background-work read's window only, not the get_state round trip's.
 func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	otherSending := false
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) {
 		return testToken, otherSending
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		// The implementer's send becomes visible while the tester reads activity reports.
 		otherSending = true
 		return AdoptionBackgroundHold{}, nil
@@ -577,6 +581,7 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 // When the agent says it is streaming at that send, adoptionHeld records the claim working, so the
 // reregister row must allow StateWorking rather than reporting a move outside its destinations.
 func TestReregisterReleasingAPluginRoundRecordsAStreamingAgentWorking(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -616,6 +621,7 @@ func TestReregisterReleasingAPluginRoundRecordsAStreamingAgentWorking(t *testing
 // taken from the role working in that copy — which is also why such a prompt waits for no turn of
 // another role, and for no background work: it has no adoption to hold back.
 func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var asked []claim.Role
 	h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
@@ -623,11 +629,11 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
 	reads := 0
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) {
 		reads++
 		return testerToken, true
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		reads++
 		return AdoptionBackgroundHold{Holder: testerToken, Kinds: []string{"subagent"}}, nil
 	}
@@ -646,4 +652,287 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 	if reads != 0 {
 		t.Fatalf("the issue's turns and background work were read %d times, want none: a delivery that adopts nothing is held by neither", reads)
 	}
+}
+
+func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.T) {
+	t.Parallel()
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	const limit = 4 * time.Hour
+	h.deps.AdoptionBackgroundLimit = limit
+	inTurn := true
+	holder := testToken
+	h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+		if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !inTurn {
+			return "", false
+		}
+		return holder, true
+	}
+	bgRunning := false
+	var bgSince time.Time
+	h.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
+		if !bgRunning {
+			return AdoptionBackgroundHold{}, nil
+		}
+		return AdoptionBackgroundHold{Holder: testToken, Kinds: []string{"subagent"}, Since: bgSince}, nil
+	}
+	var notices []AdoptionBackgroundStall
+	h.deps.AdoptionBackgroundStalled = func(_ context.Context, waiting Claim, stall AdoptionBackgroundStall) (bool, error) {
+		if waiting.Token != testerToken {
+			t.Errorf("waiting token = %s, want %s", waiting.Token, testerToken)
+		}
+		notices = append(notices, stall)
+		return true, nil
+	}
+	h.restart()
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	firstHold := h.clock.Now()
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	if len(notices) != 0 {
+		t.Fatalf("notices at first turn hold = %+v, want none", notices)
+	}
+
+	// The first holder ends its turn and holds briefly on background work, then a second holder
+	// takes a turn before the tester can adopt. Age still counts from firstHold.
+	h.advance(limit / 2)
+	inTurn = false
+	bgRunning = true
+	bgSince = h.clock.Now()
+	h.observe(runtime.Alive)
+	h.advance(limit / 4)
+	bgRunning = false
+	inTurn = true
+	holder = reviewerToken
+	h.advance(limit/4 - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 0 {
+		t.Fatalf("notices just below the limit = %+v, want none", notices)
+	}
+
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices at the limit = %+v, want one", notices)
+	}
+	got := notices[0]
+	if !got.Turn || got.Holder != reviewerToken || got.DeliveryID != "outbox:1" || got.Phase != phase.Testing || !got.Since.Equal(firstHold) || got.Age != limit {
+		t.Fatalf("turn notice = %+v, want Turn=true holder=%s delivery=outbox:1 phase=%s since=%s age=%s",
+			got, reviewerToken, phase.Testing, firstHold, limit)
+	}
+	if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="queued for architect"`); len(lines) != 1 {
+		t.Fatalf("queued turn-stall warning logged %d times, want once", len(lines))
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	holder = testToken
+	h.advance(time.Hour)
+	h.observe(runtime.Alive)
+	h.must(IssueTurnEnded{Claim: testerToken})
+	if len(notices) != 1 {
+		t.Fatalf("notices after further turns and holder change = %+v, want still one", notices)
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	inTurn = false
+	h.must(IssueTurnEnded{Claim: testerToken})
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:1" {
+		t.Fatalf("sent %+v, want outbox:1 once the turn hold cleared", sent)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.must(StreamTurnStart{Claim: testerToken})
+	h.must(StreamTurnEnd{Claim: testerToken})
+	if c := h.claim(); c.Pending != nil || c.State != StateIdle {
+		t.Fatalf("after task 1 completed: state=%s pending=%+v, want idle with no pending task", c.State, c.Pending)
+	}
+
+	inTurn = true
+	holder = testToken
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:2", Task: "test the follow-up", Phase: phase.Testing, Generation: 6})
+	secondHold := h.clock.Now()
+	if len(notices) != 1 {
+		t.Fatalf("notices at start of delivery 2 = %+v, want only delivery 1's notice", notices)
+	}
+	h.advance(limit - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices just below delivery 2's limit = %+v, want still one", notices)
+	}
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if len(notices) != 2 {
+		t.Fatalf("notices after delivery 2 reached the limit = %+v, want two", notices)
+	}
+	got = notices[1]
+	if !got.Turn || got.Holder != testToken || got.DeliveryID != "outbox:2" || !got.Since.Equal(secondHold) || got.Age != limit {
+		t.Fatalf("delivery 2 turn notice = %+v, want Turn=true holder=%s delivery=outbox:2 since=%s age=%s",
+			got, testToken, secondHold, limit)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.wantPrompts(1)
+}
+
+func TestATurnAdoptionNoticeRetriesAfterAWriteError(t *testing.T) {
+	t.Parallel()
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
+	t.Run("write error retries on the next decision", func(t *testing.T) {
+		h := newHarnessOf(t, testerClaim())
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		const limit = time.Hour
+		h.deps.AdoptionBackgroundLimit = limit
+		holder := testToken
+		h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return holder, true }
+		writeErr := errors.New("outbox unavailable")
+		attempts := 0
+		var notices []AdoptionBackgroundStall
+		h.deps.AdoptionBackgroundStalled = func(_ context.Context, _ Claim, stall AdoptionBackgroundStall) (bool, error) {
+			attempts++
+			if attempts == 1 {
+				return false, writeErr
+			}
+			notices = append(notices, stall)
+			return true, nil
+		}
+		h.restart()
+		h.reach(StateReady)
+
+		h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+		firstHold := h.clock.Now()
+		h.advance(limit)
+
+		err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("first attempt at limit returned %v, want %v", err, writeErr)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("recorded notices after failed write = %+v, want none", notices)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours"); len(lines) != 0 {
+			t.Fatalf("warn lines after failed write = %v, want none", lines)
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+
+		holder = reviewerToken
+		h.advance(5 * time.Minute)
+		h.observe(runtime.Alive)
+		h.observe(runtime.Alive)
+		if attempts != 2 || len(notices) != 1 {
+			t.Fatalf("after retry: attempts=%d notices=%+v, want 2 attempts and 1 notice", attempts, notices)
+		}
+		got := notices[0]
+		if !got.Turn || got.Holder != reviewerToken || !got.Since.Equal(firstHold) || got.Age != limit+5*time.Minute {
+			t.Fatalf("retried turn notice = %+v, want Turn=true holder=%s since=%s age=%s",
+				got, reviewerToken, firstHold, limit+5*time.Minute)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="queued for architect"`); len(lines) != 1 {
+			t.Fatalf("queued turn-stall warning logged %d times, want once", len(lines))
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+	})
+
+	t.Run("unwritten result logs once without retrying", func(t *testing.T) {
+		h := newHarnessOf(t, testerClaim())
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		h.deps.AdoptionBackgroundLimit = time.Hour
+		h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return testToken, true }
+		attempts := 0
+		h.deps.AdoptionBackgroundStalled = func(context.Context, Claim, AdoptionBackgroundStall) (bool, error) {
+			attempts++
+			return false, nil
+		}
+		h.restart()
+		h.reach(StateReady)
+
+		h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+		h.advance(time.Hour)
+		h.observe(runtime.Alive)
+		h.observe(runtime.Alive)
+
+		if attempts != 1 {
+			t.Fatalf("notice attempts = %d, want 1", attempts)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="not written"`); len(lines) != 1 {
+			t.Fatalf("unwritten turn-stall warning logged %d times, want once", len(lines))
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+	})
+}
+
+func TestATurnAdoptionHoldSurvivesRebuildAndResetsOnDaemonRestart(t *testing.T) {
+	t.Parallel()
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	const limit = 4 * time.Hour
+	var notices []AdoptionBackgroundStall
+	h, s := refusingHarness(t, testerClaim(), func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return testToken, true }
+		h.deps.AdoptionBackgroundLimit = limit
+		h.deps.AdoptionBackgroundStalled = func(_ context.Context, _ Claim, stall AdoptionBackgroundStall) (bool, error) {
+			notices = append(notices, stall)
+			return true, nil
+		}
+	})
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	firstHold := h.clock.Now()
+	h.advance(limit / 2)
+
+	readsBefore := s.readCount()
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: testerToken}); !errors.Is(err, s.err) {
+		t.Fatalf("turn start during first rebuild returned %v, want %v", err, s.err)
+	}
+	s.refuseWhere(nil)
+	if s.readCount() <= readsBefore {
+		t.Fatalf("store reads = %d (before %d), want a rebuild read after the refused PutClaim", s.readCount(), readsBefore)
+	}
+	h.wantState(StateReady)
+
+	h.advance(limit / 2)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 || !notices[0].Turn || !notices[0].Since.Equal(firstHold) || notices[0].Age != limit {
+		t.Fatalf("notices after rebuild reached limit = %+v, want one Turn=true from %s with age %s", notices, firstHold, limit)
+	}
+
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: testerToken}); !errors.Is(err, s.err) {
+		t.Fatalf("turn start during second rebuild returned %v, want %v", err, s.err)
+	}
+	s.refuseWhere(nil)
+	h.advance(time.Hour)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices after post-warning rebuild = %+v, want still one", notices)
+	}
+
+	h.restart()
+	h.observe(runtime.Alive)
+	restartedHold := h.clock.Now()
+	if len(notices) != 1 {
+		t.Fatalf("notices right after daemon restart = %+v, want still one until the fresh clock reaches limit", notices)
+	}
+	h.advance(limit - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices just below the restarted limit = %+v, want still one", notices)
+	}
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 2 || !notices[1].Turn || !notices[1].Since.Equal(restartedHold) || notices[1].Age != limit {
+		t.Fatalf("notices after restarted clock reached limit = %+v, want second Turn=true from %s with age %s", notices, restartedHold, limit)
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
 }

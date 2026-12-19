@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -81,11 +82,15 @@ type growth struct {
 // then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
 // first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
-	if err := g.margin.refusal(); err != nil {
-		return err
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
 	}
-	if err := g.anchors.refusal(); err != nil {
-		return err
+	if g.anchors.after != nil {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
@@ -139,11 +144,17 @@ func weigh(before, after rendering) error {
 // cold reads at once to 1,223 MiB, past the production task's 1,024 MiB.
 const maxMarginBytes = pmdoc.MaxDocumentBytes
 
+// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
+func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
+
 // maxMarginRecordBytes is the most text one margin record may hold: a comment's body and its
 // replies, or a suggestion's and the replacement it proposes. A record is written whole every time
 // it changes - a reply, an edit, a resolve, an accept - so it also bounds what each of those writes
 // adds to the document's stored history.
 const maxMarginRecordBytes = 256 << 10
+
+// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
+func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 // marginWatch is the margin records one write changes on its transaction's fork, each as it was
 // before the write. A comment's or suggestion's projection (ProjectMark) is the only server write
@@ -200,6 +211,9 @@ func (w *marginWatch) refusal() error {
 // asks anchored by a session whose id was 200 KB left a 210-byte rendering over six megabytes of
 // live document. It is as much as the margin may hold.
 const maxAnchorBytes = maxMarginBytes
+
+// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
+func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
 
 // anchorWatch is a write's document tree before it and after it, whose anchor marks refusal
 // weighs. before is nil for a write that repairs a tree outside the schema (applyLive), whose marks
@@ -330,4 +344,32 @@ func refuseUndecodable(fork *crdt.Doc) error {
 			ErrDocumentTooLarge, maxUpdateItems)
 	}
 	return nil
+}
+
+// refuseRetryPastDecodeCap is refuseUndecodable's refusal of a placement retry, the identical batch
+// at an anchor a refusal names, which writes valid over fork, the request's copy of the live
+// document, judged against held, the tree the retry's batch starts from, as the write judges its
+// own (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
+// trial reaches. It writes valid over a private copy of fork, so fork and any room publishing it
+// never see the trial, and judges the copy as the record step judges the write. It runs only on the
+// refusal path.
+func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+	if fork == nil {
+		return errors.New("a placement retry has no live document to weigh against the decode cap")
+	}
+	if err := refuseUndecodable(fork); err != nil {
+		return err
+	}
+	copied := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(fork, nil), nil); err != nil {
+		return err
+	}
+	// GetXmlFragment takes the document lock, which the transaction holds.
+	fragment := copied.GetXmlFragment(fragmentName)
+	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
+	}); err != nil {
+		return err
+	}
+	return refuseUndecodable(copied)
 }

@@ -5,7 +5,6 @@ import {
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
-  type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
 import {
@@ -13,6 +12,7 @@ import {
   type Op,
   type PathParams,
   type PathsOf,
+  type paths,
   type Query,
   type QueryParams,
   type RequestBody,
@@ -23,7 +23,14 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import {
+  cookieHeader,
+  forgetVerifiedSessions,
+  verifiedPersonOf,
+  verifiedSessionCookies,
+} from "./verified-identity";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -138,7 +145,7 @@ export function devSignInError(login: string, status: number, responseText: stri
 }
 
 /** The people the reset re-creates, each with a `user_sessions` row at generation 0
- *  (`resetDatabaseOnce`, e2e/seed.ts): the only logins whose session cookie outlives a reset. */
+ *  (`resetDatabaseOnce`, e2e/reset.ts): the only logins whose session cookie outlives a reset. */
 export const resetLogins: readonly string[] = ["alice", "bob"];
 
 /** One cached session cookie, of one login signed in at one process. */
@@ -148,7 +155,7 @@ interface CachedSession {
    *  is not a login. */
   login: string;
   /** Whether the cookie names generation 0, which is where the reset puts `user_sessions` back
-   *  (e2e/seed.ts). A cookie minted after a sign-out names a later generation, and the server
+   *  (e2e/reset.ts). A cookie minted after a sign-out names a later generation, and the server
    *  admits only the login's current one (identity.CookieIdentity.Login), so the reset would
    *  leave such a cookie refused rather than usable. */
   atGenerationZero: boolean;
@@ -221,7 +228,7 @@ export function reusableSessionCookie(login: string): Promise<Cookie> | undefine
  *  `resetDatabase` calls it after emptying the tables.
  *
  *  The cookies of `resetLogins`, alice and bob, are kept: the reset re-inserts their people rows
- *  and their `user_sessions` rows at generation 0 (e2e/seed.ts), the generation a cookie minted
+ *  and their `user_sessions` rows at generation 0 (e2e/reset.ts), the generation a cookie minted
  *  after the previous reset names, so those two cookies authenticate again and the next row pays
  *  no sign-in for them. Every other login's cookie is forgotten, since the reset re-creates no
  *  other person, and so is a kept login's cookie minted at a later generation, which a sign-out
@@ -234,15 +241,22 @@ export function forgetSessions(): void {
     }
   }
   reusedSignIns.clear();
+  forgetVerifiedSessions();
 }
 
 /** Headers that make a plain fetch act as `login`: the session cookie (signed by `target` when it
  *  is given), and the dashboard origin the server requires on every cookie-authenticated write
- *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). */
+ *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). Under
+ *  `DISPATCH_E2E_SIGNIN=oidc`, where the servers mount no dev sign-in, the cookies are those of a
+ *  verified sign-in of the person `login` names (e2e/verified-identity.ts), every cookie of it. */
 export async function userHeaders(
   login = "alice",
   target?: DispatchProcess
 ): Promise<Record<string, string>> {
+  if (harnessSignIn === "oidc") {
+    const cookies = await verifiedSessionCookies(verifiedPersonOf(login), target);
+    return { Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
+  }
   const cookie = await sessionCookie(login, target);
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
@@ -371,6 +385,11 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
+/** The entry chunks this process and all live processes currently serve. */
+export function getDashboardBuilds(options: ApiOptions = {}) {
+  return get("/api/v1/dashboard/builds", {}, options);
+}
+
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
   return post("/api/v1/projects", { body: input }, options);
 }
@@ -417,6 +436,11 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
 
 export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
+}
+
+/** The issue's own read at a cut, including its primary document's task count at that cut. */
+export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
 }
 
 /** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
@@ -481,6 +505,12 @@ export function recordCheckResult(
   options: ApiOptions = { as: "agent" }
 ) {
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
+}
+
+/** `POST /api/v1/deploys`: one deploy of `program` from `repo` at `commit`, which the results
+ *  read compares a check of that program's production with. */
+export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v1/deploys", { body: input }, options);
 }
 
 /** `POST /api/v1/results/{id}/retract`: one recorded result marked wrong, with the reason it
@@ -647,6 +677,12 @@ export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions 
     { body: { snoozed_until: snoozedUntil }, params: { id } },
     options
   );
+}
+
+/** `DELETE /api/v1/me/asks/{id}/snooze`: ends the caller's own snooze on an Inbox row, as the
+ *  page's Un-snooze does. */
+export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 /** The Agents page's rows: every live Envoy session merged with its Dispatch activity. */
@@ -1159,6 +1195,15 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
   );
 }
 
+/** A past version's own blocks, with the text their source ranges index. */
+export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { blocks: true } },
+    options
+  );
+}
+
 export function editArtifact(
   id: string,
   input: Body<"/api/v1/artifacts/{id}/edits", "post">,
@@ -1368,12 +1413,12 @@ export function putStep(
 
 /** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
  *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
- *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
- *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
- *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
- *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
- *  a write, such as the architect of a P0 issue filing a child under it with no p0, and for the role
- *  a recorded result stores: the role its recording session holds on the issue. */
+ *  bearer, naming the session `legion-daemon:<PROJECT>`. The shared bearer may name that session
+ *  in the body, and a project of the harness has `proven_sessions` off, so the session it names is
+ *  taken at its word (the route's comment in `issue_role_holders.go`). The server reads the set
+ *  where a role decides a write, such as the architect of a P0 issue filing a child under it with
+ *  no p0, and for the role a recorded result stores: the role its recording session holds on the
+ *  issue. */
 export function putIssueRoleHolders(
   key: string,
   holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
@@ -1457,13 +1502,12 @@ export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
 }
 
 /**
- * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
- * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
- * context before the handler runs, so a write Dispatch is slow to finish is slow server-side
- * rather than held in the browser; a context that ends during the wait answers
- * `503 SLOW_WRITE_CUT_OFF` and the handler never runs. Each call replaces the delay for that
- * method and path, and `delayMs` 0 removes it. Test-only endpoint (mounted when
- * DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: its body takes no `actor`.
+ * Holds every keyed `method` request to the exact `path` on the server after Dispatch claims its
+ * key. The handler runs when `delayMs` expires or the route is disarmed. If the handler's context
+ * ends while it waits, it answers `503 SLOW_WRITE_CUT_OFF` without running the handler.
+ * Each call replaces the route's delay. Setting `delayMs` to 0 disarms the route and releases
+ * every run still waiting on it. This test-only endpoint is mounted when DISPATCH_TEST_HOOKS=1
+ * (see run-server.sh) and is called as a person: its body takes no `actor`.
  */
 export function slowWrites(
   method: "PATCH" | "POST",

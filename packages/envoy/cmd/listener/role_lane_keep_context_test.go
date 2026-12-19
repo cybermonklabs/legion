@@ -40,8 +40,8 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				return stallPass
 			})
 			realKeep := cfg.keepPublish
-			cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, id string) (bus.StoredAck, error) {
-				ack, err := realKeep(ctx, subject, envelope, id)
+			cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, id string, keep bus.Keep) (bus.StoredAck, error) {
+				ack, err := realKeep(ctx, subject, envelope, id, keep)
 				if envelope.EventID == item.EventID {
 					endOnce.Do(func() { close(ended) })
 				}

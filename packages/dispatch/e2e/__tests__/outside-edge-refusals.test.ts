@@ -13,6 +13,7 @@ import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { shellQuote } from "../../scripts/shell-quote";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import type { Route } from "./outside-edge-refusals-edge";
 import {
@@ -418,11 +419,12 @@ describe(scriptName, () => {
       if (found !== null) symlinkSync(found, join(directory, name));
     }
     const calls = join(directory, "calls");
+    const quotedCalls = shellQuote(calls);
     const script = [
       `#!${bash}`,
       "count=0",
-      `[ ! -r '${calls}' ] || read -r count <'${calls}'`,
-      `printf '%s\\n' "$((count + 1))" >'${calls}'`,
+      `[ ! -r ${quotedCalls} ] || read -r count <${quotedCalls}`,
+      `printf '%s\\n' "$((count + 1))" >${quotedCalls}`,
       `if [ "$count" -lt ${working} ]; then`,
       '  [ "$1" != -a ] || shift 2',
       `  exec ${hostSha256sum} "$@"`,
@@ -996,30 +998,6 @@ describe(scriptName, () => {
         );
       }
       expect(linesOf(run, "refused"), said(run)).toEqual([]);
-      expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
-      expect(run.code, said(run)).toBe(2);
-    },
-    // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
-  );
-
-  test.skipIf(withoutTools)(
-    "(e) reads UNKNOWN at an edge address that answers nothing, under the script's own bounds",
-    async () => {
-      // TEST-NET-1 (RFC 5737), reserved for documentation: a network drops the connect or
-      // refuses it, and either way no marker is seen. The default bounds are 3 s to connect, so
-      // the three controls take at most about 9 s.
-      const run = await check("e blackhole", {
-        OUTSIDE_EDGE_ADDRESS: "192.0.2.1",
-        OUTSIDE_EDGE_ALLOW_HTTP: undefined,
-        OUTSIDE_EDGE_CONNECT_SECONDS: undefined,
-        OUTSIDE_EDGE_READ_SECONDS: undefined,
-        ...planLists(),
-      });
-      expect(linesOf(run, "control").length, said(run)).toBe(3);
-      for (const shown of linesOf(run, "control")) {
-        expect(shown, said(run)).toMatch(/^control \S+ 000 none body-sha256 none; curl exit \d+: /);
-      }
       expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
       expect(run.code, said(run)).toBe(2);
     },

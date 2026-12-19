@@ -222,9 +222,9 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	bustest.FillStream(t, harness.client)
 	var keeps atomic.Int32
 	cfg := harness.config
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 		keeps.Add(1)
-		return harness.client.PublishStoredAck(ctx, subject, item, msgID)
+		return harness.client.PublishStoredAckKeptFor(ctx, subject, item, msgID, keep)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
@@ -352,9 +352,9 @@ func TestAKeepASealedStreamRefusesEndsTheMessage(t *testing.T) {
 	realKeep := delivery.keepPublish
 	var keepAttempts atomic.Int32
 	var keepSealed atomic.Bool
-	delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 		keepAttempts.Add(1)
-		ack, err := realKeep(ctx, subject, item, msgID)
+		ack, err := realKeep(ctx, subject, item, msgID, keep)
 		if err != nil && bus.StreamRefusesMessage(err) {
 			keepSealed.Store(true)
 		}

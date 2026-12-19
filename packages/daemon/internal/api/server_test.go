@@ -17,8 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -27,6 +29,8 @@ type fakeSource struct {
 	claims   []supervise.Claim
 	observed State
 	err      error
+	// claimErr is Claim's failure alone, when set: State, Record and ObservedState still answer.
+	claimErr error
 }
 
 func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
@@ -36,6 +40,11 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 	return f.state, f.claims, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
 func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
 	if f.err != nil {
 		return State{}, nil, f.err
@@ -43,16 +52,34 @@ func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervi
 	return f.observed, f.claims, nil
 }
 
+// Claim is the claim of token among the claims the source answers beside its state, and false
+// where none holds token, or claimErr alone where that is set.
+func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	if f.claimErr != nil {
+		return supervise.Claim{}, false, f.claimErr
+	}
+	for _, c := range f.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
+}
+
 func serve(t *testing.T, src StateSource, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveWithTransactions(t, src, &fakeStateTransactions{tx: &fakeTx{}}, method, target)
 }
 
+// serveWithTransactions asks target of a daemon over src and txs, with the operator's bearer, the
+// credential a state read presents (stateReader).
 func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransactions, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps()})
+	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken})
+	request := httptest.NewRequest(method, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(method, target, nil))
+	server.Handler.ServeHTTP(recorder, request)
 	return recorder
 }
 
@@ -183,7 +210,7 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 	oldest := time.Date(2026, 10, 28, 9, 2, 26, 0, time.UTC)
 	committedAtRead := false
 	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(),
+		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: tx},
 		ConsumerLag: func(context.Context) []intake.ConsumerLag {
 			committedAtRead = tx.committed
@@ -196,7 +223,7 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 		},
 	})
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -258,7 +285,7 @@ func TestStateRouteReportsASourceFailure(t *testing.T) {
 func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	var logged bytes.Buffer
 	server := NewServer("127.0.0.1", 8437, Options{
-		State:             fakeSource{err: context.Canceled},
+		State: fakeSource{err: context.Canceled}, OperatorToken: testOperatorToken,
 		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log:               slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -266,7 +293,7 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	cancel()
 	recorder := httptest.NewRecorder()
 
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil).WithContext(ctx))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state").WithContext(ctx))
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
@@ -294,10 +321,10 @@ func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
 	} {
 		t.Run(tc.step, func(t *testing.T) {
 			var logged bytes.Buffer
-			server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: tc.txs,
+			server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: tc.txs, OperatorToken: testOperatorToken,
 				Log: slog.New(slog.NewJSONHandler(&logged, nil))})
 			recorder := httptest.NewRecorder()
-			server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+			server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
 			if recorder.Code != http.StatusInternalServerError {
 				t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
 			}

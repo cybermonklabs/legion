@@ -192,8 +192,9 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if err != nil {
 			t.Fatalf("read the tuples into alice's person node as %s: %v", who.name, err)
 		}
-		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], edgeEnds(edges))
-		return counts["alice"], edgeEnds(edges)
+		ends := edgeEnds(graphEdgesOf(edges))
+		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], ends)
+		return counts["alice"], ends
 	}
 	countBefore := map[string]int{}
 	for _, who := range []interactionCredential{alice, bob, cookie} {
@@ -462,7 +463,7 @@ func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, serve
 	if err != nil {
 		t.Fatalf("record a run for model.Actor{}: %v", err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
 		t.Fatalf("the store holds the node of the run of model.Actor{}: %t (%v), want it written like any run", held, err)
 	} else {
 		t.Logf("the store holds the run of model.Actor{} as %s/%s at %s", node.Kind, node.ID, node.Visibility)

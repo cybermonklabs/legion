@@ -13,8 +13,15 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// DefaultDeadline is the time one tool may take on one side.
+// DefaultDeadline is the time one tool may take on one side, unless Env.Deadlines names the tool.
 const DefaultDeadline = 6 * time.Minute
+
+// GolangciDeadline is the time golangci-lint may take on one side. The base side runs first on a
+// CI runner: it builds golangci-lint, and analyses every package the change's packages import
+// while golangci-lint's own cache is still empty, which on a change to Envoy's larger packages
+// takes longer than DefaultDeadline. .github/ci-notes/ci-job-lint.md#the-quality-report holds the
+// measurement this rests on.
+const GolangciDeadline = 9 * time.Minute
 
 // DefaultCache is the directory the report installs its tools into: QUALITY_CACHE, else
 // $RUNNER_TEMP/quality-cache on a GitHub runner, else legion-quality in the user's cache
@@ -38,6 +45,7 @@ func DefaultCache() string {
 // the head's own tree. ConfigSource copies each base configuration file under temp, and the head
 // commit's copy where the base holds none; Classes reads each side's classes from that side's
 // commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
+// The report's ctx bounds later Git reads by Classes and ConfigSource as well as revision lookup.
 func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, error) {
 	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }
@@ -67,12 +75,13 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 		return Env{}, err
 	}
 	classes := &classMemo{
+		ctx:      ctx,
 		repo:     repo,
 		sources:  map[string]string{"base": baseSHA, "head": headSHA},
 		classify: classify,
 		known:    map[string]map[string]string{"base": {}, "head": {}},
 	}
-	configs := &configStore{repo: repo, base: baseSHA, head: headSHA, dir: filepath.Join(temp, "config"), read: map[string]configAnswer{}}
+	configs := &configStore{ctx: ctx, repo: repo, base: baseSHA, head: headSHA, dir: filepath.Join(temp, "config"), read: map[string]configAnswer{}}
 	return Env{
 		Repo: repo, HeadRoot: repo,
 		Base: baseSHA, Head: headSHA,
@@ -80,12 +89,14 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 		Classes:      classes.classes,
 		ConfigSource: configs.source,
 		Deadline:     DefaultDeadline,
+		Deadlines:    map[string]time.Duration{census.Golangci: GolangciDeadline},
 	}, nil
 }
 
 // classMemo answers each side's classes from one git check-attr per batch of paths it has not
-// seen, and keeps every answer. Env.Classes takes no context, so the batch runs to its end.
+// seen, and keeps every answer. Env.Classes takes no context, so each batch uses the report's ctx.
 type classMemo struct {
+	ctx      context.Context
 	repo     string
 	sources  map[string]string
 	classify classifier
@@ -111,7 +122,7 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 		}
 	}
 	if len(missing) > 0 {
-		got, err := m.classify(context.Background(), m.repo, source, missing)
+		got, err := m.classify(m.ctx, m.repo, source, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -129,6 +140,7 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 // configStore copies each configuration file from the base commit into dir/base once, and the
 // head commit's copy into dir/head where the base holds none.
 type configStore struct {
+	ctx                   context.Context
 	repo, base, head, dir string
 
 	mu   sync.Mutex
@@ -160,7 +172,7 @@ func (s *configStore) copy(name string) configAnswer {
 	for _, side := range []struct {
 		name, rev string
 	}{{"base", s.base}, {"head", s.head}} {
-		blobs, err := gitx.Blobs(context.Background(), s.repo, side.rev, []string{name})
+		blobs, err := gitx.Blobs(s.ctx, s.repo, side.rev, []string{name})
 		if err != nil {
 			return configAnswer{err: err}
 		}

@@ -43,6 +43,10 @@ export interface DismissedWindowHandle {
   /** Focuses a loaded row, scrolling to it first if needed. A range step extends only once its
    *  destination takes focus; a cancelled request never calls `onFocus`. */
   focusRow: (id: string, index: number, align?: "auto" | "center", onFocus?: () => void) => void;
+  /** The loaded destination of the still-owned focus request, if any. */
+  focusTarget: () => string | undefined;
+  /** Retargets a still-owned request without changing its origin or creating a new request. */
+  carryFocus: (id: string, index: number) => void;
   /** The still-loaded row whose focus fell to the page or drawer when the window passed it. */
   windowedOrigin: () => string | undefined;
 }
@@ -51,9 +55,18 @@ type RowFocus =
   | { readonly element: Element; readonly id: string }
   | { readonly fallback: HTMLElement | null; readonly id: string };
 
+interface PendingFocus {
+  readonly id: string;
+  readonly origin: Element | null;
+  readonly originId: string | undefined;
+  readonly onFocus: (() => void) | undefined;
+}
+
 interface DismissedWindowProps {
   /** The list column's or drawer's scroller; undefined when the page scrolls. */
   readonly box: RefObject<HTMLElement | null> | undefined;
+  /** The reading view keeps the list mounted but takes its layout away. */
+  readonly hidden: boolean;
   readonly handle: RefObject<DismissedWindowHandle | null>;
   /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
@@ -73,7 +86,10 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   );
 }
 
-function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
+function useDismissedWindowOptions(
+  { hidden, rowHeight, rows }: DismissedWindowProps,
+  margin: number
+) {
   // TanStack remeasures the loaded list when the callback changes. Keep immutable key snapshots
   // while the ordered IDs match, so old callbacks keep the sequence they captured.
   const keySequence = useRef<readonly string[]>([]);
@@ -91,6 +107,8 @@ function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, ma
     // TanStack's visible range already includes one offscreen row at an edge in a row gap.
     overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,
+    // ResizeObserver reports zero sizes under display:none. Keep the real row measurements.
+    useCachedMeasurements: hidden,
   };
 }
 
@@ -116,6 +134,7 @@ function DismissedBoxWindow(
 function DismissedRows({
   box,
   handle,
+  hidden,
   nextCursor,
   onMargin,
   onNearEnd,
@@ -127,12 +146,7 @@ function DismissedRows({
   readonly virtualizer: Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>;
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
-  const pendingFocus = useRef<{
-    readonly id: string;
-    readonly origin: Element | null;
-    readonly originId: string | undefined;
-    readonly onFocus: (() => void) | undefined;
-  } | null>(null);
+  const pendingFocus = useRef<PendingFocus | null>(null);
   // The selection bar's landing on a row the window has not drawn (`drawRow`), until the commit
   // that draws the row hands it over.
   const pendingLanding = useRef<{
@@ -143,6 +157,16 @@ function DismissedRows({
   const focusedIn = useRef<RowFocus | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
+  // A windowed-out row may lose focus to the body, but a blurred drawn control or a removed
+  // origin no longer owns the request. Every reader uses this same ownership and loaded check.
+  const ownsFocus = ({ id, origin, originId }: PendingFocus): boolean =>
+    rows.some((row) => rowId(row) === id) &&
+    ((origin?.isConnected !== false && document.activeElement === origin) ||
+      (origin?.isConnected === false &&
+        originId !== undefined &&
+        focusLost() &&
+        drawnRow(originId) === null &&
+        rows.some((row) => rowId(row) === originId)));
 
   useImperativeHandle(handle, () => ({
     drawRow: (id, index, land) => {
@@ -178,6 +202,23 @@ function DismissedRows({
       pendingFocus.current = { id, onFocus, origin, originId };
       virtualizer.scrollToIndex(index, { align });
     },
+    focusTarget: () => {
+      const pending = pendingFocus.current;
+      return pending !== null && ownsFocus(pending) ? pending.id : undefined;
+    },
+    carryFocus: (id, index) => {
+      const pending = pendingFocus.current;
+      if (pending === null || !ownsFocus(pending)) return;
+      const row = drawnRow(id);
+      if (row !== null) {
+        // Focusing the already-focused origin need not emit focusin to cancel the old target.
+        pendingFocus.current = null;
+        row.focus({ preventScroll: true });
+        return;
+      }
+      pendingFocus.current = { ...pending, id, onFocus: undefined };
+      virtualizer.scrollToIndex(index, { align: "auto" });
+    },
     windowedOrigin: () => {
       const noted = focusedIn.current;
       if (noted === null || !("fallback" in noted)) return undefined;
@@ -189,6 +230,7 @@ function DismissedRows({
 
   // The header above the list can change height between commits. Measure from the scroll origin.
   useLayoutEffect(() => {
+    if (hidden) return;
     const element = list.current;
     if (element === null) return;
     const top = element.getBoundingClientRect().top;
@@ -216,19 +258,11 @@ function DismissedRows({
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
     if (pending === null) return;
-    const { id, origin, originId } = pending;
-    const stillOwnsFocus =
-      (origin?.isConnected !== false && document.activeElement === origin) ||
-      (origin?.isConnected === false &&
-        originId !== undefined &&
-        focusLost() &&
-        drawnRow(originId) === null &&
-        rows.some((row) => rowId(row) === originId));
-    if (!stillOwnsFocus || !rows.some((row) => rowId(row) === id)) {
+    if (!ownsFocus(pending)) {
       pendingFocus.current = null;
       return;
     }
-    const row = drawnRow(id);
+    const row = drawnRow(pending.id);
     if (row === null) return;
     pendingFocus.current = null;
     row.focus({ preventScroll: true });

@@ -110,7 +110,7 @@ func (r *forwardStartRig) startTo(id, subject string) (<-chan forwardStartAnswer
 	r.calls.Add(1)
 	go func() {
 		defer r.calls.Done()
-		forward, err := r.client.StartRequestStoredWithin(ctx, subject, contracts.Envelope{EventID: id, DedupeKey: id}, id)
+		forward, err := r.client.StartRequestStoredWithin(ctx, subject, contracts.Envelope{EventID: id, DedupeKey: id}, id, Keep{})
 		answer <- forwardStartAnswer{forward, err}
 	}()
 	return answer, cancel

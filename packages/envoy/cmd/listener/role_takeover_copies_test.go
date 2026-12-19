@@ -118,7 +118,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	}
 	t.Cleanup(client.Close)
 	sessionClock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, sessionClock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the
 	// publish route's confirmation record set here are the ones they use. Their bounds hold on a
@@ -490,12 +490,12 @@ func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHe
 	forward := cfg.forwardRole
 	started, released := make(chan struct{}), make(chan struct{})
 	var start, release sync.Once
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if item.EventID == eventID {
 			start.Do(func() { close(started) })
 			<-released
 		}
-		return forward(ctx, subject, item, msgID, timeout, bound)
+		return forward(ctx, subject, item, msgID, timeout, keep, bound)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	releaseForward := func() { release.Do(func() { close(released) }) }
@@ -755,7 +755,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		rig.claim(t, copiesTaker, copiesRole, false)
 		// The claim's pass finds neither the consumer nor a record of its floor, writes its record
 		// so, and leaves the next read of the consumer to the sweep's next pass, which starts from
-		// the hour before the claim: the floor is unknown. That pass takes the role's guard only
+		// maxRoleKeepWindow (three hours) before the claim: the floor is unknown. That pass takes the role's guard only
 		// once the claim's handover has given it back.
 		testwait.Receive(t, fmt.Sprintf("a takeover pass of %s from %s to write its record once the claim landed", copiesRole, copiesHolder), passWrote)
 		rig.awaitHandoverIdle(t, copiesRole)

@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "termsafe_test",
     srcs = ["termsafe_test.go"],
+    deadline = 900,  # keep
     embed = [":termsafe"],
+    tags = ["x86_64"],
 )

@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The session that wrote the thread a comment replies to is sent nothing in the pass that reads
@@ -37,7 +37,7 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
 	const author = "ses_wrote_the_thread_root"
 	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -105,8 +105,8 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 	// is pinned, so the copy is the outbox's and the pass that reads the row next publishes it.
 	// The wait is a wait and not a drop.
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1 and target = $2
-	`, commentID, target); err != nil {
+		update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2
+	`, commentID, target, contracts.NoLiveSession); err != nil {
 		t.Fatalf("fail the resend of the mention of %s: %v", target, err)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `

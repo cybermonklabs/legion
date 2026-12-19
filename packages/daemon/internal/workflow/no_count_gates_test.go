@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // noGateMoves is how many moves back this proof drives: ten times the review round cap it runs
 // under, and six times the every of its hook, so a build that stopped the work at any count the
 // daemon keeps would stop it well before the last move. noGateReviews is how many of them are a
-// review's request for changes, the one kind that opens a review round (recordRound), which is
-// what the cap reads.
+// review's request for changes, the one kind of these moves that opens a review round
+// (recordRound), which is what the cap reads.
 const (
 	noGateMoves   = 30
 	noGateReviews = noGateMoves / 5
@@ -100,8 +101,8 @@ func TestNoCountGatesTheWork(t *testing.T) {
 				move, kind, written, mark)
 		}
 		mark = written
-		if start.role != phase.RoleFor(to) || start.stands != to || start.task == "" {
-			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, phase.RoleFor(to), to)
+		if start.role != recordtest.LineRole(to) || start.stands != to || start.task == "" {
+			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, recordtest.LineRole(to), to)
 		}
 		if !start.claimable {
 			t.Fatalf("move %d, %s, wrote a start no lane may run: %+v. The issue holds its admission slot, so there is nothing left for its start to wait for",
@@ -110,19 +111,20 @@ func TestNoCountGatesTheWork(t *testing.T) {
 	}
 
 	// What the two counts did while the work went on: both were told, and neither stopped
-	// anything. The cap's message went once, at the review round that reached 3, and the hook
-	// fired on every third move back of the thirty.
+	// anything. The cap's message went once, at the review round that reached 3, its notice to the
+	// architect at that round and at each counted round after it, and the hook fired on every third
+	// move back of the thirty.
 	if pass := implementerPass(t, pool); pass != noGateMoves {
 		t.Fatalf("the implementer's row counts %d passes, want the %d moves back this proof drove: every move back raises the pass, whatever kind it is", pass, noGateMoves)
 	}
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != noGateReviews || conflicts != 0 {
-		t.Fatalf("the implementer's row counts %d review rounds of which %d conflict rounds, want the %d reviews of the thirty moves and no conflict round: a review that requested changes is what opens a round (recordRound)", rounds, conflicts, noGateReviews)
+		t.Fatalf("the implementer's row counts %d review rounds of which %d conflict rounds, want the %d reviews of the thirty moves and no conflict round: of these moves a review that requested changes is what opens a round (recordRound)", rounds, conflicts, noGateReviews)
 	}
 	if posted := firingMessages(t, pool); len(posted) != noGateMoves/3 {
 		t.Fatalf("the hook fired %d times over %d moves back, want %d: it fires every 3, and the firings are no gate either", len(posted), noGateMoves, noGateMoves/3)
 	}
 	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || blocked != 1 {
-		t.Fatalf("review_round_cap posted %q and %d pr-blocked notices over %d moves back, want one of each: the cap tells the architect and gates nothing", messages, blocked, noGateMoves)
+	if want := noGateReviews - 2; len(messages) != 1 || blocked != want {
+		t.Fatalf("review_round_cap posted %q and %d pr-blocked notices over %d moves back, want one message and %d notices, one at each counted round from the third: the cap tells the architect and gates nothing", messages, blocked, noGateMoves, want)
 	}
 }

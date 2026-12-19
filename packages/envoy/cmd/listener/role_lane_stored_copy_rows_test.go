@@ -371,16 +371,16 @@ func TestAnAcknowledgedForwardWhoseWithdrawalStallsAtTheStopEndsBeforeTheDrainsW
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Unix(0, now.Load()) }
 	keep := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepHeaders bus.Keep) (bus.StoredAck, error) {
 		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
 			markingOnce.Do(func() { close(marking) })
-			return keepThatNeverAnswers(ctx, subject, item, msgID)
+			return keepThatNeverAnswers(ctx, subject, item, msgID, keepHeaders)
 		}
-		return keep(ctx, subject, item, msgID)
+		return keep(ctx, subject, item, msgID, keepHeaders)
 	}
 	real := startRoleForward(harness.client, clock.Real())
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
-		wait, err := real(ctx, subject, item, msgID, timeout, bound)
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keepHeaders bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+		wait, err := real(ctx, subject, item, msgID, timeout, keepHeaders, bound)
 		if err != nil || forwards.Add(1) > 1 {
 			return wait, err
 		}
@@ -474,9 +474,9 @@ func TestARefusedKeepOfAMessageWhoseEarlierForwardMayBeStoredSendsNoDeliveryFail
 	var forwards, refused atomic.Int32
 	cfg := r.harness.config
 	keep := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepHeaders bus.Keep) (bus.StoredAck, error) {
 		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
-			return keep(ctx, subject, item, msgID)
+			return keep(ctx, subject, item, msgID, keepHeaders)
 		}
 		refused.Add(1)
 		return bus.StoredAck{}, fmt.Errorf("%w: the grant no longer allows %s", bus.ErrPublishDenied, subject)
@@ -519,9 +519,9 @@ func TestARefusedKeepAtTheStopOfAMessageWhoseEarlierForwardMayBeStoredEndsUnderT
 	var stoppedAt atomic.Int64
 	cfg := r.harness.config
 	keep := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepHeaders bus.Keep) (bus.StoredAck, error) {
 		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
-			return keep(ctx, subject, item, msgID)
+			return keep(ctx, subject, item, msgID, keepHeaders)
 		}
 		refused.Add(1)
 		stoppedAt.Store(int64(len(r.harness.logs.String())))

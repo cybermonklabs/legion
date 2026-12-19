@@ -31,6 +31,9 @@
 -- Migrations here are forward-only and this one has no down file. Rolling the image back costs
 -- these rows their wait: the earlier release reads a start with no mark as one claimable at
 -- once, which is what it already does with every start that carries none.
+--
+-- It carries no way back: a rollback needs no statement for it, since the earlier release reads a
+-- start with no mark as one claimable at once.
 update outbox set payload = payload - 'needsSlot'
 where kind = 'supervise' and payload->>'op' = 'start'
   and payload->>'needsSlot' = 'true'

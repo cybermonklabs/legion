@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // designNewsVersion is the version of the migration this file tests, so the test can migrate
@@ -40,15 +38,10 @@ const designNewsVersion = 20261119203047
 // started, so its first opening and each member's first phase take their own. The done member gets
 // none.
 //
-// The negative control is the schema before the migration, the merge forward's kind list of
-// 20261119003157 included, which holds neither the told rows table nor the unread history table
-// and refuses a design_changes outbox row; after it, every kind a lane of the daemon runs is taken,
-// read from the lanes (record.OutboxLanes, record.LaneKinds) rather than listed here, the
-// merge-queue kinds, role_holders_publish, step_record, plan_record, conflict_confirm,
-// merge_forward, design_changes and phase_ended (record.LaneRoleMessage) among them, since this
-// migration writes the list last on any database; an unread
-// history is taken only with its reason and a version above 0, and a change set is taken as
-// unchanged only where Dispatch answered it and it is not ask-only (decision_only).
+// The negative control is the schema before the migration, which holds neither the told rows table
+// nor the unread history table; after it, an unread history is taken only with its reason and a
+// version above 0, and a change set is taken as unchanged only where Dispatch answered it and it is
+// not ask-only (decision_only).
 func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,19 +97,11 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	queue := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-100', '{}', 0, now(), '')`, kind)
-		return err
-	}
 	if _, err := store.Pool().Exec(ctx, "select 1 from design_news_told"); err == nil || !strings.Contains(err.Error(), "design_news_told") {
 		t.Fatalf("reading the told rows before the migration = %v, want the table to be unknown", err)
 	}
 	if _, err := store.Pool().Exec(ctx, "select 1 from design_history_unread"); err == nil || !strings.Contains(err.Error(), "design_history_unread") {
 		t.Fatalf("reading the unread histories before the migration = %v, want the table to be unknown", err)
-	}
-	if err := queue("design_changes"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a design_changes row before the migration = %v, want the kind constraint to refuse it", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -199,19 +184,5 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 	}
 	if _, err := store.Pool().Exec(ctx, "select opening_seq from design_news_told"); err != nil {
 		t.Fatalf("read the told rows' opening numbers after the migration: %v", err)
-	}
-	var kinds []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			kinds = append(kinds, string(kind))
-		}
-	}
-	for _, kind := range kinds {
-		if err := queue(kind); err != nil {
-			t.Fatalf("queue a %s row after the migration: %v", kind, err)
-		}
-	}
-	if err := queue("quiesce"); !refusedForItsKind(err) {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }

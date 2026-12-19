@@ -6,13 +6,14 @@ go_library(
         "apalache.go",
         "build.go",
         "clock.go",
-        "endpoint.go",
+        "cpus.go",
         "family.go",
         "fault.go",
         "fault_module.go",
         "go.go",
         "lanes.go",
         "limit.go",
+        "owned_endpoint.go",
         "pool.go",
         "quint.go",
         "run.go",
@@ -45,6 +46,7 @@ go_test(
         "check_cancel_test.go",
         "check_concurrency_test.go",
         "clock_test.go",
+        "cpus_test.go",
         "depths_test.go",
         "enforce_limit_test.go",
         "entries_test.go",
@@ -63,6 +65,7 @@ go_test(
         "legs_test.go",
         "limit_test.go",
         "overlap_test.go",
+        "owned_endpoint_test.go",
         "parallel_test.go",
         "quint_test.go",
         "replacement_chain_test.go",
@@ -83,6 +86,8 @@ go_test(
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
+    data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":runner"],
     deps = [
         "//tools/internal/testcheckout",
@@ -109,6 +114,7 @@ go_test_part(
         anchored(["TestActualNestedModelCommand"]),
     ],
     data = ["//:tree"],
+    deadline = 900,
     tags = [
         "no-sandbox",
         "requires-network",

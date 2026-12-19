@@ -13,7 +13,7 @@ import (
 // comparison beside it, so it records no mark for these rows and their document's marks are swept
 // once their TTL passes. An ask whose anchor carries no artifact_id at all is not one of them: it
 // names no document to begin with. The boot logs the count so that rows an earlier release stored,
-// which no migration and no census refuses, are still visible to whoever reads the logs.
+// which no migration refuses, are still visible to whoever reads the logs.
 func (s *Store) AsksOutsideAnchorArtifactIndex(ctx context.Context) (int64, error) {
 	var count int64
 	if err := s.Pool.QueryRow(ctx, `

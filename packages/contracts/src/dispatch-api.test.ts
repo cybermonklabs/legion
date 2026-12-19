@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
+import recordedAnswers from "../fixtures/my-answers-v1-head.json";
+import apiDocument from "../schemas/dispatch-openapi.json";
 import type { BlockTypeSchema } from "./block-schema.generated";
 import {
   type Actor,
@@ -20,6 +24,7 @@ import {
   type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
+  CHECK_STATES_UNSETTLED,
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
@@ -47,9 +52,13 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  type IssueClaimEventPayload,
+  IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
   IssuePullRequestClosedEventPayloadSchema,
+  type IssueReleasedEventPayload,
+  IssueReleasedEventPayloadSchema,
   IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
@@ -203,6 +212,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_COMMITTED)).toBe(false);
     expect(retriesUnderKey(409, undefined)).toBe(false);
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
+  });
+
+  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
+  // under that key it is replayed, so neither client asks again into a later settle.
+  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
+    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
+    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+      expect(retriesUnderKey(503, code)).toBe(true);
+    }
+    for (const status of [500, 502, 504]) {
+      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
+    }
   });
 });
 
@@ -387,6 +408,33 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
 });
 
+// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
+// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
+test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
+  const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
+  const claimed = {
+    key: "CORE-3",
+    status: "in_progress",
+    repo: null,
+    resolved_repo: null,
+    claim,
+    reason: "claimed",
+    ancestors: ["CORE-2", "CORE-1"],
+  } satisfies IssueClaimEventPayload;
+  expect(IssueClaimEventPayloadSchema.parse(claimed)).toEqual(claimed);
+  const released = {
+    ...claimed,
+    key: "CORE-1",
+    claim: null,
+    previous_claim: claim,
+    reason: "released",
+    ancestors: [],
+  } satisfies IssueReleasedEventPayload;
+  expect(IssueReleasedEventPayloadSchema.parse(released)).toEqual(released);
+  const { ancestors: _, ...older } = released;
+  expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
+});
+
 // An issue carries its due date, a day or null, on every read and every issue.* event of a
 // Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
 // and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
@@ -499,6 +547,58 @@ test("an issue event parses with a write id and without the member", () => {
     WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
     "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
   ).toBe(false);
+});
+
+test("an issue event keeps a board move cause and rejects malformed causes", () => {
+  const issue = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Keep this card in place",
+    status: "todo",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-4",
+    last_seq: 10,
+    changed: ["rank"],
+  };
+  const cause = { kind: "rank", issue: "BETA-2" };
+  const payload = { ...issue, cause };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const read = {
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    rank: issue.rank,
+    changed: issue.changed,
+  };
+  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
+  for (const malformed of [
+    null,
+    { kind: "other", issue: "BETA-2" },
+    { kind: "rank" },
+    { kind: "rank", issue: 2 },
+    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
+  ]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
+      false
+    );
+  }
 });
 
 test("keeps the thread logins on comment, message and ask event payloads", () => {
@@ -829,6 +929,28 @@ test("models answer changes, ask answer history, and the answers page", () => {
     thread.answers,
     page.rows[0]?.current,
   ]).toEqual([answer.at, ["Hold"], [answer], [], true]);
+});
+
+test("a recorded answers page preserves the v1 contract while adding optional issue context", () => {
+  const answer = recordedAnswers satisfies MyAnswersResponse;
+  // This is the recorded Go-emitted schema; JSON imports widen its keyword literals.
+  const baseSchema = z.fromJSONSchema(baseAnswersSchema as unknown as z.core.JSONSchema.JSONSchema);
+  const schema = z.fromJSONSchema({
+    $ref: "#/$defs/MyAnswersResponse",
+    $defs: JSON.parse(
+      JSON.stringify(apiDocument.components.schemas).replaceAll("#/components/schemas/", "#/$defs/")
+    ),
+  });
+  expect(baseSchema.safeParse(answer).success).toBe(true);
+  expect(schema.parse(answer)).toEqual(answer);
+  expect(answer.rows[0]).toMatchObject({ project: "TEST", root: "TEST-1" });
+  // The old required question cannot be renamed and still pass this check.
+  const renamed = structuredClone(answer);
+  const row = renamed.rows[0];
+  if (row === undefined) throw new Error("the recorded server response has no rows");
+  Reflect.set(row, "prompt", row.question);
+  Reflect.deleteProperty(row, "question");
+  expect(baseSchema.safeParse(renamed).success).toBe(false);
 });
 
 test("models the Inbox's Reply and Agent rows and the read mark's event", () => {

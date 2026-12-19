@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -66,23 +67,26 @@ func devSignInSharedSigningKey(shared string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// logServiceTokens logs the issuer and audience boot verifies service-account tokens under, the
-// issuer through redact.URL: oidc.IssuerRefusal has refused a credential in its userinfo, past its
-// host, or in its query or fragment, and redact.URL prints none of a value that is no plain URL.
+// logServiceTokens logs each issuer boot verifies service-account tokens of, by its name and its URL,
+// and the audience, the URL through redact.URL: oidc.IssuerRefusal has refused a credential in its
+// userinfo, past its host, or in its query or fragment, and redact.URL prints none of a value that
+// is no plain URL.
 func logServiceTokens(boot bootConfig) {
-	slog.Info("dispatch: verifying service-account tokens", "issuer", redact.URL(boot.OIDCIssuer), "audience", boot.OIDCAudience)
+	for _, issuer := range boot.OIDCIssuers {
+		slog.Info("dispatch: verifying service-account tokens", "name", issuer.Name, "issuer", redact.URL(issuer.URL), "audience", boot.OIDCAudience)
+	}
 }
 
-// serviceTokenVerifier is the verifier of the projected service-account tokens boot's
-// DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It reads
-// nothing: the issuer is discovered in the background (oidc.LazyVerifier.Run, which main starts at
-// boot) or by the first token, and until then a JWT-shaped bearer is answered 503.
-func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
-	if boot.OIDCIssuer == "" {
+// serviceTokenVerifier is the verifier of the projected service-account tokens each issuer of
+// boot's DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It
+// reads nothing: each issuer is discovered in the background (oidc.VerifierSet.Run, which main
+// starts at boot) or by its first token, and until then such a token is answered 503.
+func serviceTokenVerifier(boot bootConfig) *oidc.VerifierSet {
+	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
@@ -105,21 +109,22 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // (DISPATCH_SERVED_ORIGINS), so an agent whose Dispatch URL is a served address signs for it,
 // whatever Host its request arrives under. A former address (DISPATCH_FORMER_ORIGINS) is never
 // one, so a proof naming it is refused everywhere. Spent proofs are recorded in Dispatch's own
-// database (store.DPoPProofs), which the maintenance pass sweeps.
+// database (dpopreplay.DPoPProofs), which the maintenance pass sweeps.
 //
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
 // service that asks for it, because its route table classes the GET rows such a token may call
-// (the read class its declaration states, internal/dispatch/api), and every other route answers it
-// 403 READ_ONLY_TOKEN before anything of the route runs. It serves a results token
-// (ciphertoken.Options.ServesResults) for the same reason: the scope results alone, which the
-// broker mints from a result entry for one CI run, reaches the routes whose declaration states
-// ResultsScope and every other route answers it 403 RESULTS_ONLY_TOKEN.
+// (the read class its declaration states, internal/dispatch/api). Other routes answer it
+// 403 READ_ONLY_TOKEN before anything of the route runs, unless marked for caller introspection.
+// It serves a results token (ciphertoken.Options.ServesResults) for the same reason: the scope
+// results alone, which the broker mints from a result entry for one CI run, reaches the routes
+// whose declaration states ResultsScope and the caller-introspection routes; elsewhere it gets
+// 403 RESULTS_ONLY_TOKEN.
 // It serves an approve-only token too
 // (ciphertoken.Options.ServesApproveOnly): the scope approve alone, which the broker mints for a
-// person's approve grant and spends through its proxy, never released. The routes whose
-// declaration states ApproveOnly are the routes such a token may call, and every other route
-// answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
+// person's approve grant and spends through its proxy, never released. It reaches the routes
+// whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
+// routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -132,16 +137,16 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		BrokerURL: boot.AgentSecretsURL,
 		Account:   ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:   proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		// Dispatch's own rule for which address a request came from, the one its access log and
 		// its other buckets read; the check itself has none, so this says whose proxy header is
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
 		// The read class, the results list, the approve list and their gate are Dispatch's own
-		// (internal/dispatch/api), so a read-only token reaches the reads of that class, a results
-		// token the routes its list names and an approve-only token the routes the approve list
-		// names, and no other route.
+		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
+		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
+		// the routes its list names and an approve-only token the routes the approve list names.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,

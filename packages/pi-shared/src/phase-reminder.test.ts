@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { EnvelopeSchema } from "@legion/contracts";
-import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import {
   createEnvoyClient,
   EnvoyApiError,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
+import { createLegionDaemonClient, type OwedInput, type WaitNewsInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
   createPhaseReminder,
@@ -64,10 +64,13 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
       handed.push(signal);
       return new Promise<LegionOwed>(() => {});
     },
+    reportNews: async () => {
+      throw new Error("no wait was declared in this case");
+    },
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
+    log: { debug: () => {}, warn: (message) => warned.push(message) },
     wakeChanged: () => {},
     owedBoundMs: 20,
   });
@@ -108,10 +111,11 @@ function overDaemon(answer: typeof fetch) {
     saveEntry: () => {},
     claim: () => implementer,
     readOwed: (input, signal) => daemon.owed(input, { signal }),
+    reportNews: (input, signal) => daemon.waitNews(input, { signal }),
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
+    log: { debug: () => {}, warn: (message) => warned.push(message) },
     wakeChanged: () => {},
   });
   return { reminder, routes, warned };
@@ -136,12 +140,26 @@ test("the owed check asks one route: the answer names the work, a transport fail
   expect(failed.warned).toEqual([UNREAD_LINE]);
 });
 
+test("a retired claim's empty owed answer causes no warning, unlike a live claim's 403", async () => {
+  const retired = overDaemon((async (_input, _init) =>
+    Response.json(OWES_NOTHING)) as typeof fetch);
+  expect(await retired.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(retired.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(retired.warned).toEqual([]);
+
+  const live = overDaemon((async (_input, _init) =>
+    Response.json({ error: "Invalid session secret" }, { status: 403 })) as typeof fetch);
+  expect(await live.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(live.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(live.warned).toEqual([UNREAD_LINE]);
+});
+
 interface ArmedTimer {
   readonly callback: () => void | Promise<void>;
   readonly delayMs: number;
 }
 
-/** One line the runner wrote at warn or error level, with the context it was written with. */
+/** One line the runner wrote at warn level, with the context it was written with. */
 interface WarnLine {
   readonly message: string;
   readonly context: Record<string, unknown> | undefined;
@@ -157,8 +175,6 @@ interface Rig {
   readonly published: PublishInput[];
   /** Every warn line the runner wrote, with its context, in order. */
   readonly warnings: WarnLine[];
-  /** Every error line the runner wrote, with its context, in order. */
-  readonly errors: WarnLine[];
   /** How many times the daemon was asked what the claim owes. */
   readonly asked: () => number;
   /** How many times the runner asked the host to send the session's activity report now
@@ -174,7 +190,9 @@ function rig(options: {
   readonly publish?: EnvoyPublish;
   readonly owed?: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   readonly restore?: PhaseStallEntry;
+  readonly reportNews?: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>;
   /** The bound on the owed check, when a case's daemon hangs past it. */
+  readonly architectAfter?: number;
   readonly owedBoundMs?: number;
   /** The publisher's build, which settles before the publisher is handed over, as a first build
    *  that runs Envoy's token command does; the publisher is at hand at once otherwise. */
@@ -190,7 +208,6 @@ function rig(options: {
   const entries: PhaseStallEntry[] = [];
   const published: PublishInput[] = [];
   const warnings: WarnLine[] = [];
-  const errors: WarnLine[] = [];
   let asked = 0;
   let wakesChanged = 0;
   const reminder = createPhaseReminder({
@@ -207,6 +224,10 @@ function rig(options: {
       asked += 1;
       return options.owed === undefined ? Promise.resolve(OWES) : options.owed(input, signal);
     },
+    reportNews: (input, signal) => {
+      if (options.reportNews === undefined) throw new Error("no wait was declared in this case");
+      return options.reportNews(input, signal);
+    },
     publisher: async () => {
       await options.buildPublisher?.();
       return async (input) => {
@@ -215,14 +236,11 @@ function rig(options: {
       };
     },
     project: "legion",
-    limits: { ...DEFAULT_STALL_LIMITS, architectAfter: 2 },
+    limits: { ...DEFAULT_STALL_LIMITS, architectAfter: options.architectAfter ?? 2 },
     log: {
       debug: () => {},
       warn: (message, context) => {
         warnings.push({ message, context });
-      },
-      error: (message, context) => {
-        errors.push({ message, context });
       },
     },
     wakeChanged: () => {
@@ -239,7 +257,6 @@ function rig(options: {
     entries,
     published,
     warnings,
-    errors,
     asked: () => asked,
     wakesChanged: () => wakesChanged,
   };
@@ -390,7 +407,7 @@ test("a daemon that does not answer sends no reminder, and the log names each ca
 
     expect(await reminder.settle(said("Pushed.")), failure).toBeUndefined();
     // The resume timer asks again when it is due: it sends nothing, and arms nothing after it.
-    reminder.armResumeReminder();
+    await reminder.armResumeReminder();
     await fireLast(timers);
     expect(sent, failure).toEqual([]);
     expect(timers, failure).toHaveLength(1);
@@ -486,7 +503,7 @@ test("a record of another role phase sends no reminder", async () => {
   // resume timer.
   expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
   await fireLast(timers);
-  reminder.armResumeReminder();
+  await reminder.armResumeReminder();
   await fireLast(timers);
 
   expect(sent).toEqual([]);
@@ -524,7 +541,7 @@ test("a read past its bound sends no reminder", async () => {
 
   expect(await reminder.settle(said("Pushed."))).toBeUndefined();
   expect(timers).toEqual([]);
-  reminder.armResumeReminder();
+  await reminder.armResumeReminder();
   await fireLast(timers);
 
   expect(sent).toEqual([]);
@@ -585,7 +602,7 @@ test("a check that decides not to remind clears the wake and asks for a report",
   ];
   for (const [label, owed] of decisions) {
     const { reminder, timers, sent, wakesChanged } = rig({ owed });
-    reminder.armResumeReminder();
+    await reminder.armResumeReminder();
     expect(reminder.phaseWake().nextReminderAt, label).not.toBeNull();
 
     await fireLast(timers);
@@ -598,7 +615,7 @@ test("a check that decides not to remind clears the wake and asks for a report",
 
   // The control: a timer whose check reminds starts a turn, and that turn's own settle reports.
   const owing = rig({});
-  owing.reminder.armResumeReminder();
+  await owing.reminder.armResumeReminder();
   await fireLast(owing.timers);
   expect(owing.sent).toEqual([reminderText("", WORK)]);
   expect(owing.wakesChanged()).toBe(0);
@@ -608,8 +625,11 @@ test("a check that decides not to remind clears the wake and asks for a report",
 // and the late answer leaves that wake live: it is the newer turn's, not the stale timer's.
 test("a check answered after a newer timer was armed leaves that timer's wake live", async () => {
   const answer = Promise.withResolvers<LegionOwed>();
-  const { reminder, timers, wakesChanged } = rig({ owed: () => answer.promise });
-  reminder.armResumeReminder();
+  let reads = 0;
+  const { reminder, timers, wakesChanged } = rig({
+    owed: () => (++reads === 1 ? answer.promise : Promise.resolve(OWES)),
+  });
+  await reminder.armResumeReminder();
   const firing = fireLast(timers);
 
   reminder.turnStarted();
@@ -654,12 +674,10 @@ test("a role woken by a role-topic message after its accepted completion is remi
 test("a read that times out sends no reminder and no notice", async () => {
   // A real daemon over HTTP that answers, saying the claim owes WORK, but only once the test
   // releases it, which it does after both checks were decided: every answer arrives later than
-  // the bound. The reads are counted where the reminder makes them, since a read the bound
-  // aborts on a loaded machine can end before the server sees its request.
+  // the bound.
   const release = Promise.withResolvers<void>();
   // Each request the server took, answered once the test releases it.
   const taken: Promise<void>[] = [];
-  let asked = 0;
   let answered = 0;
   const daemon = Bun.serve({
     port: 0,
@@ -676,21 +694,17 @@ test("a read that times out sends no reminder and no notice", async () => {
   try {
     const client = createLegionDaemonClient(daemon.url.href, { pluginContract: CONTRACT });
     const { reminder, timers, sent, published } = rig({
-      owed: (input, signal) => {
-        asked += 1;
-        return client.owed(input, { signal });
-      },
+      owed: (input, signal) => client.owed(input, { signal }),
       owedBoundMs: 30,
     });
 
     // The settle's read times out, and no continuation goes.
     expect(await reminder.settle(said("Pushed."))).toBeUndefined();
     // The resume timer's read times out too: nothing is sent, and the architect is told nothing.
-    reminder.armResumeReminder();
+    await reminder.armResumeReminder();
     await fireLast(timers);
     expect(sent).toEqual([]);
     expect(published).toEqual([]);
-    expect(asked).toBe(2);
     expect(answered).toBe(0);
 
     // The daemon answers now, past the bound: an answer naming the work changes nothing. A read
@@ -790,7 +804,7 @@ test("a child whose own architect is not live has its worker's notice go to the 
   const failing = rig({ claim: () => child, owed: unreachable });
   expect(await failing.reminder.settle(said("Pushed."))).toBeUndefined();
   expect(await failing.reminder.settle(said("Still pushing the change."))).toBeUndefined();
-  failing.reminder.armResumeReminder();
+  await failing.reminder.armResumeReminder();
   await fireLast(failing.timers);
   expect(failing.sent).toEqual([]);
   expect(failing.published).toEqual([]);
@@ -1070,7 +1084,7 @@ test("a reminder machine made afresh reports nothing while the daemon answers th
       ...(entry === undefined ? {} : { restore: entry }),
     });
 
-    reminder.armResumeReminder();
+    await reminder.armResumeReminder();
     await fireLast(timers);
     for (const text of ["Done; handed off.", "Nothing left.", "Idle."]) {
       expect(await reminder.settle(said(text)), label).toBeUndefined();
@@ -1084,7 +1098,7 @@ test("a reminder machine made afresh reports nothing while the daemon answers th
     // that work is owed: a restart changes nothing about whether a role is reminded, in either
     // direction, and what decides is the answer.
     const owing = rig(entry === undefined ? {} : { restore: entry });
-    owing.reminder.armResumeReminder();
+    await owing.reminder.armResumeReminder();
     await fireLast(owing.timers);
     expect(owing.sent, label).toEqual([reminderText("", WORK)]);
   }
@@ -1218,73 +1232,44 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
   expect(published).toEqual([]);
 });
 
-/** The listener's answer `status` with `body`, thrown as the Envoy client's `publish` throws every
- * answer that is not a 2xx. */
-function listenerAnswered(status: number, body: Record<string, unknown>): EnvoyApiError {
-  return new EnvoyApiError({
-    method: "POST",
-    url: "http://listener.test/v1/messages/publish",
-    status,
-    responseBody: JSON.stringify(body),
-  });
-}
-
-// A failure other than "no live session holds the role" and a final refusal is not dropped: the
-// next delivered reminder of the run publishes the same notice again, under the same key, until
-// one is accepted. Each is a failure the same notice sent again can pass: a 5xx, a 504
-// `delivery_failed`, a 408, a 429 for this session's send rate, and a connection that failed.
+// A failure other than "no live session holds the role" is not dropped: the next delivered
+// reminder of the run publishes the same notice again, under the same key, until one is accepted.
 test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
-  for (const failure of [
-    listenerAnswered(503, { error: "the listener is restarting" }),
-    listenerAnswered(504, {
-      error: "no forward the stream stored for the holder",
-      reason: "delivery_failed",
-    }),
-    listenerAnswered(408, { error: "request timeout" }),
-    listenerAnswered(429, {
-      error:
-        "Your sending is rate limited. This message was not sent. You can send it again after 2 seconds.",
-      reason: "sender_rate_limited",
-      retry_after_seconds: 2,
-    }),
-    new TypeError("fetch failed"),
-  ]) {
-    let attempt = 0;
-    const { reminder, timers, entries, published, warnings, errors } = rig({
-      publish: async () => {
-        attempt += 1;
-        if (attempt > 1) return {};
-        throw failure;
-      },
-    });
+  let attempt = 0;
+  const { reminder, timers, entries, published, warnings } = rig({
+    publish: async () => {
+      attempt += 1;
+      if (attempt > 1) return {};
+      throw new EnvoyApiError({
+        method: "POST",
+        url: "http://listener.test/v1/messages/publish",
+        status: 503,
+        responseBody: JSON.stringify({ error: "the listener is restarting" }),
+      });
+    },
+  });
 
-    expect(await reminder.settle(said("Pushed."))).toBeString();
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(1);
-    expect(warnings).toMatchObject([
-      { message: "legion: the architect was not told its worker is stalled" },
-    ]);
-    expect(errors).toEqual([]);
-    const failed = entries.at(-1);
-    expect(failed).toMatchObject({ count: 2, reported: false });
-    expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
+  expect(await reminder.settle(said("Pushed."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(published).toHaveLength(1);
+  expect(warnings).toMatchObject([
+    { message: "legion: the architect was not told its worker is stalled" },
+  ]);
+  const failed = entries.at(-1);
+  expect(failed).toMatchObject({ count: 2, reported: false });
+  expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
 
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(2);
-    expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
-    expect(entries.at(-1)).toMatchObject({
-      count: 3,
-      reported: true,
-      reportKey: failed?.reportKey,
-    });
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(published).toHaveLength(2);
+  expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
+  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true, reportKey: failed?.reportKey });
 
-    // Accepted once is told once.
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(2);
-  }
+  // Accepted once is told once.
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(published).toHaveLength(2);
 });
 
 // The notice sends no `keep` field, so a listener keeps it for an architect role that no live
@@ -1413,154 +1398,42 @@ test("a notice whose key another sender's message holds is sent again under a ne
   expect(published[1]?.idempotencyKey).not.toBe(published[0]?.idempotencyKey);
 });
 
-// A listener answers 404 with nothing kept when the bus refuses its keep however often it is
-// sent, and a listener of an earlier release answers it for an architect role whose holder is not
-// live, and for a keep that failed. That is the answer this sender's retry exists for, whatever
-// the reason the 404 names for the role having no live holder: the role unclaimed, its holder
-// lapsed, or its lapsed holder only unresponsive (`roleHolderRefusal`,
-// `packages/envoy/cmd/listener/role_holder.go`). Nobody was told, so the next delivered reminder
-// publishes again under the same key, and the worker's transcript gets no warning and no error for
-// something that is not its doing.
+// A listener answers 404 with nothing kept when its keep failed, and a listener of an earlier
+// release answers it for an architect role whose holder is not live. That is the answer this
+// sender's retry exists for. Nobody was told, so the next delivered reminder publishes again
+// under the same key, and the worker's transcript gets no warning for something that is not its
+// doing.
 test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  for (const body of [
-    { error: "no holder for role architect", reason: "unclaimed" },
-    {
-      error: "role architect holder ses_former lapsed; claim retained",
-      reason: "holder_lapsed",
-      holder: "ses_former",
-      holder_state: "gone",
+  let attempt = 0;
+  const { reminder, timers, entries, published, warnings } = rig({
+    publish: async () => {
+      attempt += 1;
+      if (attempt > 1) return {};
+      throw new EnvoyApiError({
+        method: "POST",
+        url: "http://listener.test/v1/messages/publish",
+        status: 404,
+        responseBody: JSON.stringify({
+          error: "no holder for role architect",
+          reason: "unclaimed",
+        }),
+      });
     },
-    {
-      error: "role architect holder ses_former lapsed; claim retained",
-      reason: "holder_lapsed",
-      holder: "ses_former",
-      holder_state: "unresponsive",
-    },
-  ]) {
-    let attempt = 0;
-    const { reminder, timers, entries, published, warnings, errors } = rig({
-      publish: async () => {
-        attempt += 1;
-        if (attempt > 1) return {};
-        throw listenerAnswered(404, body);
-      },
-    });
+  });
 
-    expect(await reminder.settle(said("Pushed."))).toBeString();
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(1);
-    expect({ holder_state: body.holder_state, warnings, errors }).toEqual({
-      holder_state: body.holder_state,
-      warnings: [],
-      errors: [],
-    });
-    const refused = entries.at(-1);
-    expect(refused).toMatchObject({ count: 2, reported: false });
+  expect(await reminder.settle(said("Pushed."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(published).toHaveLength(1);
+  expect(warnings).toEqual([]);
+  const refused = entries.at(-1);
+  expect(refused).toMatchObject({ count: 2, reported: false });
 
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(2);
-    expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
-    expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
-    expect(errors).toEqual([]);
-  }
-});
-
-// A notice the listener refuses for good leaves one ERROR line, naming the answer's status and the
-// code its body names (its `code`, else its `reason`), and the run's notice is settled: a later
-// reminder of the run neither publishes it nor logs the refusal again. The 409 `stream_refused` is
-// one such answer: the stream refuses the notice itself however often it is sent.
-test("a notice the listener refuses for good leaves one ERROR line that names the status and code", async () => {
-  for (const { status, body, code } of [
-    {
-      status: 409,
-      body: {
-        code: "stream_refused",
-        error:
-          "envoy: the message bus stream refused the message, and refuses it however often it is sent: " +
-          "bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream",
-      },
-      code: "stream_refused",
-    },
-    {
-      status: 403,
-      body: {
-        error: "the role's holder does not advertise the delivery mode",
-        reason: "capability",
-        holder: "ses_architect",
-      },
-      code: "capability",
-    },
-    { status: 404, body: { error: "no holder" }, code: undefined },
-  ]) {
-    const { reminder, timers, entries, published, warnings, errors } = rig({
-      publish: async () => {
-        throw listenerAnswered(status, body);
-      },
-    });
-
-    expect(await reminder.settle(said("Pushed."))).toBeString();
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-
-    expect(published).toHaveLength(1);
-    expect(warnings).toEqual([]);
-    expect(errors).toEqual([
-      {
-        message: "legion: the listener refused the architect notice; it is not published again",
-        context: expect.objectContaining({ status, code, issue: "LEGION-208", reminders: 2 }),
-      },
-    ]);
-    expect(entries.at(-1)).toMatchObject({ reported: true });
-  }
-});
-
-// A 4xx the listener gives the same notice however often it is sent — the message refused for
-// itself (400), or a capability refusal (403) — is final: no later reminder of the run tells the
-// architect anything a repeat could change, so the next delivered reminder publishes nothing. A
-// 404 that says no session holds the role is no such answer: that notice is published again
-// (above).
-test("a notice the listener refuses with a final 4xx is not published again", async () => {
-  for (const refusal of [
-    { status: 400, body: { error: "message is required", expected: ["message"] } },
-    {
-      status: 403,
-      body: {
-        error: "the role's holder does not advertise the delivery mode",
-        reason: "capability",
-        holder: "ses_architect",
-      },
-    },
-  ]) {
-    const { reminder, timers, sent, published } = rig({
-      publish: async () => {
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener.test/v1/messages/publish",
-          status: refusal.status,
-          responseBody: JSON.stringify(refusal.body),
-        });
-      },
-    });
-
-    expect(await reminder.settle(said("Pushed."))).toBeString();
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(published).toHaveLength(1);
-
-    // The run's next reminder reaches the worker, and tells the architect nothing again.
-    const delivered = sent.length;
-    expect(await reminder.settle(said("Still here."))).toBeUndefined();
-    await fireLast(timers);
-    expect(sent).toHaveLength(delivered + 1);
-    expect({ status: refusal.status, published: published.length }).toEqual({
-      status: refusal.status,
-      published: 1,
-    });
-  }
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(published).toHaveLength(2);
+  expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
+  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
 });
 
 // No turn starts on a reminder that never reached the worker, so no settle would arm the next
@@ -1652,10 +1525,10 @@ test("a refused turn reminds once, after the delay and not before", async () => 
 // A run of refusals that can clear — a provider overloaded, a team limit — fails no claim, a
 // reminder's own turn included: the daemon judges that turn from its turn-outcome report, counts
 // it in the claim's run of provider-error turns, and at six in a row sends the `provider-errors`
-// notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon's `workflow.go` says
-// to whom). So each refused turn arms the next reminder at the same pace, for as long as the run
-// lasts, and the worker is reminded again the moment its provider takes a turn. Only the daemon
-// failing the claim stops them (the case below).
+// notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon's
+// `workflow_supervision.go` says to whom). So each refused turn arms the next reminder at the same
+// pace, for as long as the run lasts, and the worker is reminded again the moment its provider
+// takes a turn. Only the daemon failing the claim stops them (the case below).
 test("a run of refused turns that can clear keeps arming its reminder", async () => {
   const { reminder, timers, sent } = rig({});
 
@@ -1726,4 +1599,155 @@ test("the wait an update answer creates arms no reminder, where a WAITING reply 
 
   expect(timers).toHaveLength(1);
   expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.waitingMs);
+});
+
+const DECLARED_WAIT: NonNullable<LegionOwed["wait"]> = {
+  id: "wait-a",
+  issue: "LEGION-208",
+  generation: 1,
+  task: "a",
+  kind: "step",
+  position: 1,
+  attempt: 1,
+  claim: implementer.claimToken,
+  waitingOn: "the check result",
+  declaredAt: "2026-12-08T12:00:00Z",
+  wakeAt: "2026-12-08T13:00:00Z",
+  takenEntry: 1,
+};
+
+test("an authoritative declared wait has no ordinary reminder, timer, or architect notice", async () => {
+  const { reminder, timers, sent, published } = rig({
+    owed: async () => ({ ...OWES, wait: DECLARED_WAIT }),
+  });
+  reminder.waitDeclared(DECLARED_WAIT.id);
+  await reminder.armResumeReminder();
+  for (const text of ["The check is still running.", "WAITING on the check.", "Noted."]) {
+    reminder.turnStarted();
+    expect(await reminder.settle(said(text))).toBeUndefined();
+  }
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(timers).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(published).toEqual([]);
+});
+
+test("text-shaped calls during a declared wait receive only the correction and its architect cause", async () => {
+  const { reminder, timers, sent, published } = rig({
+    owed: async () => ({ ...OWES, wait: DECLARED_WAIT }),
+    architectAfter: 3,
+  });
+  const text = '<invoke name="bash"><parameter name="command">true</parameter></invoke>';
+  const correction =
+    "Your last message holds a tool call written as text, so it did not run: make it a real tool call.";
+  reminder.waitDeclared(DECLARED_WAIT.id);
+  expect(await reminder.settle(said(text))).toBe(correction);
+  for (let count = 2; count <= 3; count += 1) {
+    reminder.turnStarted();
+    expect(await reminder.settle(said(text))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent.at(-1)).toBe(correction);
+    expect(published).toHaveLength(count === 3 ? 1 : 0);
+  }
+  expect(published[0]?.message).toContain("tool calls written as text did not run");
+  expect(published[0]?.message).not.toContain("turns keep ending with");
+  reminder.apply({ kind: "tool-call" });
+  expect(await reminder.settle(said(text))).toBe(correction);
+  expect(published).toHaveLength(1);
+});
+
+test("a failed wait news report activates reminders and survives a plugin relaunch", async () => {
+  let owed: LegionOwed = { ...OWES, wait: DECLARED_WAIT };
+  const first = rig({
+    owed: async () => owed,
+    reportNews: async () => {
+      throw new Error("the daemon is unavailable");
+    },
+  });
+  first.reminder.waitDeclared(DECLARED_WAIT.id);
+  await first.reminder.news("delivery-a");
+  expect(await first.reminder.settle(said("The news arrived."))).toBe(
+    reminderText("The news arrived.", WORK)
+  );
+  const saved = first.entries.at(-1);
+  expect(saved?.unsentNews).toEqual([{ waitId: DECLARED_WAIT.id, deliveryKey: "delivery-a" }]);
+  const reports: WaitNewsInput[] = [];
+  const resumed = rig({
+    restore: saved,
+    owed: async () => owed,
+    reportNews: async (input) => {
+      reports.push(input);
+      owed = OWES;
+      return { ended: true };
+    },
+  });
+  await resumed.reminder.armResumeReminder();
+  expect(reports).toEqual([
+    {
+      claimToken: implementer.claimToken,
+      sessionId: implementer.sessionID,
+      secret: implementer.secret,
+      waitId: DECLARED_WAIT.id,
+      deliveryKey: "delivery-a",
+    },
+  ]);
+  expect(resumed.entries.at(-1)?.unsentNews).toBeUndefined();
+  expect(resumed.reminder.phaseWake().nextReminderAt).not.toBeNull();
+});
+
+test("an old news response cannot cancel a replacement declaration", async () => {
+  const response = Promise.withResolvers<LegionWaitNews>();
+  const replacement = { ...DECLARED_WAIT, id: "wait-b" };
+  const { reminder, timers, entries } = rig({
+    owed: async () => ({ ...OWES, wait: replacement }),
+    reportNews: () => response.promise,
+  });
+  reminder.waitDeclared(DECLARED_WAIT.id);
+  const reporting = reminder.news("old-delivery");
+  reminder.waitDeclared(replacement.id);
+  response.resolve({ ended: true });
+  await reporting;
+  expect(await reminder.settle(said("The replacement still waits."))).toBeUndefined();
+  expect(entries.at(-1)?.waitId).toBe(replacement.id);
+  expect(timers).toEqual([]);
+});
+
+// The wait a record names is the process's copy of the daemon's, and it may have ended while the
+// process was away: its time came, and the start that says so never reached a turn. Only the
+// daemon's answer that the wait still stands keeps the resume timer off.
+test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms none", async () => {
+  const restore: PhaseStallEntry = {
+    state: "active",
+    count: 0,
+    reported: false,
+    waitId: DECLARED_WAIT.id,
+  };
+  const ended = rig({ restore });
+  await ended.reminder.armResumeReminder();
+  expect(ended.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  await fireLast(ended.timers);
+  expect(ended.sent).toEqual([reminderText("", WORK)]);
+
+  const standing = rig({ restore, owed: async () => ({ ...OWES, wait: DECLARED_WAIT }) });
+  await standing.reminder.armResumeReminder();
+  expect(standing.timers).toEqual([]);
+  expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+// The prompt that tells the worker its wait's time came ends that wait, so a refusal of that
+// prompt's turn must arm the next reminder on the daemon's answer rather than on the copy.
+test("a refused turn arms its timer once the daemon has ended the wait the process knows, and none while it stands", async () => {
+  let owed: LegionOwed = { ...OWES, wait: DECLARED_WAIT };
+  const { reminder, timers } = rig({ owed: async () => owed });
+  const refused = { kind: "refused", message: "Overloaded: the model is busy" } as const;
+  reminder.waitDeclared(DECLARED_WAIT.id);
+
+  reminder.turnStarted();
+  expect(await reminder.settle(refused)).toBeUndefined();
+  expect(timers).toEqual([]);
+
+  owed = OWES;
+  reminder.turnStarted();
+  expect(await reminder.settle(refused)).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
 });

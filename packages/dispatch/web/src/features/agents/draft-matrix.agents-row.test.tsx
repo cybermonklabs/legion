@@ -33,6 +33,7 @@
  * | The row first opened                           | no (4) | no (4)  | no (4)  |
  * | The row folded, filtered out or scrolled past  | no (5) | no (5)  | no (5)  |
  * | The session leaves the list, or none is listed | no (6) | no (6)  | no (6)  |
+ * | The reads that group the rows still out (2 s)  | no (14)| no (14) | no (14) |
  * | A list item drawn as a group's heading         | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)             | cell   | cell    | cell    |
  * | The message replied to leaves the list         | cell   | cell    | cell    |
@@ -112,8 +113,8 @@ const ROW_KEY: MutationKey = ["agent-composer", "planner-session"];
 
 /** What the composer says of a stopped send the reader took elsewhere with the composer's own
  *  control, off a reply or off the direct message. */
-const MOVED_REPLY_NOTE = movedNote("as a reply");
-const MOVED_MESSAGE_NOTE = movedNote("as a direct message");
+const MOVED_REPLY_NOTE = movedNote("message", "as a reply");
+const MOVED_MESSAGE_NOTE = movedNote("message", "as a direct message");
 
 /** What Send says while the host has the composer away from where its refused draft lives. */
 const WRITTEN_AS_REPLY =
@@ -140,6 +141,7 @@ const coreIssue: IssueSummary = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,
   priority_from: null,

@@ -27,7 +27,7 @@ const varies = "(varies)"
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
 // code in error, as the operator's client reads it.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed
@@ -151,17 +151,18 @@ type authClass struct {
 // credentialLabels names, for a reader, the credential each adapter accepts. refgen refuses an
 // adapter missing here, so a new one cannot reach the page under its Go name.
 var credentialLabels = map[string]string{
-	"public":           "None",
-	"sessionAuth":      "Session proof",
-	"sessionEndAuth":   "Session proof, a held person's too",
-	"renewAuth":        "Renewal session proof",
-	"launcherAuth":     "Machine credential",
-	"launcherEndAuth":  "Machine credential, a held person's too",
-	"accountAuth":      "Caller ServiceAccount token",
-	"serviceAuth":      "Service login ServiceAccount token",
-	"edgeListenerAuth": "Edge listener identity token",
-	"signInAuth":       "Broker sign-in session",
-	"operatorAuth":     "NATS writer hold operator's platform token",
+	"public":            "None",
+	"sessionAuth":       "Session proof",
+	"sessionEndAuth":    "Session proof, a held person's too",
+	"renewAuth":         "Renewal session proof",
+	"launcherAuth":      "Machine credential",
+	"launcherEndAuth":   "Machine credential, a held person's too",
+	"accountAuth":       "Caller ServiceAccount token",
+	"accountScopedAuth": "Caller ServiceAccount token",
+	"serviceAuth":       "Service login ServiceAccount token",
+	"edgeListenerAuth":  "Edge listener identity token",
+	"signInAuth":        "Broker sign-in session",
+	"operatorAuth":      "NATS writer hold operator's platform token",
 }
 
 // readAuthClasses reads each adapter a route uses: its doc comment, the routeAuth constant it
@@ -638,8 +639,8 @@ func (g *graph) caseSentinels(file *ast.File, stack []ast.Node) []string {
 	return nil
 }
 
-// sentinel reads the message of an error variable: one of this package's, or pkg.Name from one
-// of the broker's own packages.
+// sentinel reads the message of an error variable, or the text of a string constant
+// (source.stringConst): one of this package's, or pkg.Name from one of the broker's own packages.
 func (g *graph) sentinel(file *ast.File, e ast.Expr) (string, bool) {
 	switch x := e.(type) {
 	case *ast.Ident:
@@ -833,8 +834,9 @@ func paramIndex(params []string, e ast.Expr) (int, bool) {
 }
 
 // eval is every string e can be: a literal, true or false, a parameter's candidates, an
-// http.Status constant's code, a concatenation of those, err.Error() (the case clause's sentinel
-// messages, or varies), or an fmt.Sprintf with its verbs shown as "…". Nil means e cannot be read.
+// http.Status constant's code, a string constant of another of the broker's packages (sentinel),
+// a concatenation of those, err.Error() (the case clause's sentinel messages, or varies), or an
+// fmt.Sprintf with its verbs shown as "…". Nil means e cannot be read.
 func (g *graph) eval(e ast.Expr, env map[string][]string, sentinels []string) []string {
 	switch x := e.(type) {
 	case *ast.BasicLit:
@@ -858,6 +860,9 @@ func (g *graph) eval(e ast.Expr, env map[string][]string, sentinels []string) []
 			if code, ok := httpStatus[x.Sel.Name]; ok {
 				return []string{strconv.Itoa(code)}
 			}
+		}
+		if text, ok := g.sentinel(g.src.fileOf(x), x); ok {
+			return []string{text}
 		}
 	case *ast.BinaryExpr:
 		if x.Op != token.ADD {

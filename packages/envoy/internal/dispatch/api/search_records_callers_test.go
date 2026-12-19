@@ -30,8 +30,9 @@ import (
 // in packages/envoy-client/src/dispatch-http.ts), the search quality probe's
 // dispatch-search-quality/1 and the Go and Python defaults. The day read with the filter lists the
 // answerer's, the person's and the seven agent clients' searches and no other, each real_caller
-// true and each with the status, the fallback reason, the time less the query embedding and that
-// embedding's time its record holds; read without it, the day lists every search, the last four
+// true and each with the status, the fallback reason, the time less the wait for its query
+// embedding (its embed_wait step, or its embed_us where it has none) and that embedding's time its
+// record holds; read without it, the day lists every search, the last four
 // clients' real_caller false.
 //
 // The answerer's full search is a question's (goingSearch), asked by alice with Go's client, and
@@ -96,10 +97,11 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
 	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+		viewer: everyProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
 	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
@@ -139,8 +141,12 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		for id, item := range items {
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
+			// The time the search waited for its embedding: its embed_wait step where it embedded
+			// beside its read, its embed_us where it embedded before its statement.
 			lessEmbed := stored.TotalUS
-			if stored.EmbedUS != nil {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
+				lessEmbed -= stored.Steps[wait].US
+			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS
 			}
 			switch {

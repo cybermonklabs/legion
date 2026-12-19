@@ -35,22 +35,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,15 +84,18 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
-// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
-// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
-// broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// binary made for itself (Open's, the server's, stays on the server), and inside it through
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -110,7 +122,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -140,6 +152,10 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
+	// not drain search_items_queue first, as production's, for a test that holds a search to the
+	// reads alone. False, the default, drains it, so a search reads every write the test made.
+	searchItemsWorkerRuns bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -148,21 +164,27 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
-	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
-	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
-	// passes that store too. The zero value holds no pairs.
-	renames refs.Renames
+	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
+	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
+	ciStamps CIStamps
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
+	// noMergeBot leaves Deps.MergeBot nil: the Dispatch that holds no merge bot records, which
+	// both merge-bot reads answer 404 FEATURE_OFF. False keeps the Store NewDeps builds.
+	noMergeBot     bool
+	conflictWorker *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
+	// is the deployment with none, which refreshes no linked account's token and revokes none.
+	githubOAuth *githuboauth.Client
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -188,7 +210,7 @@ type testServerOptions struct {
 	oidc ServiceTokenVerifier
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
-	// is, because the verifier's DPoP replay store is a table of it (store.NewDPoPProofs); nil
+	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
 	// is the deployment with no broker, which is every test but broker_token_test.go's and
 	// project_scope_test.go's, and answers such a presentation 401 UNAUTHORIZED.
 	brokerTokens func(*store.Store) *ciphertoken.Verifier
@@ -218,6 +240,11 @@ type testServerOptions struct {
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
+	// sender's and those of the routes and loops that write through it. Nil is the default logger,
+	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
+	// the others.
+	logger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -250,12 +277,20 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
+	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
+	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
+	pageWaits interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
+	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
+	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -307,6 +342,12 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// referencesBound is the bound an issue's references read runs under
+	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
+	// passes referencesClosureBound.
+	referencesBound time.Duration
+	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
+	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
@@ -315,6 +356,11 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// slotWait is how long an interactive search waits in line for a meaning slot
+	// (server.slotWait); zero keeps production's meaningSlotWait. A case that needs a search to
+	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
+	// busySlotWait, which it holds every slot through.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -358,18 +404,22 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
-	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE): R26's refusal
-	// of a write that sets a Legion issue's status, takes the legion label off an issue, or moves
-	// a Legion issue out from under every labelled issue, from a credential that holds neither
-	// the person scope nor the legion-status scope. False is the deployment that has not turned
-	// it on, which every test but legion_status_scope_test.go's runs as.
-	legionStatusScope bool
+	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
+	issueCreateScope bool
+	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
+	// project repositories read.
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
+	// is the process with no NATS. checkStatesCurrentHeadExpiry is
+	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -379,6 +429,10 @@ type testServerOptions struct {
 	questionBlocksCache *refs.QuestionBlocksCache
 	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
 	questionMapHooks *questionMapReadHooks
+	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
+	// (server.graphExcerptLogs); nil is the default logger. A test that counts a read's events
+	// passes a logger of its own, so it runs beside the others.
+	graphExcerptLogs *slog.Logger
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -388,6 +442,15 @@ type testServerOptions struct {
 // try took under half a second, which a test whose take-over answers on the second try relies on,
 // and the second, 500 ms later, never does, so a window run out costs about a quarter second.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// testReferencesClosureBound is the bound an issue's references read runs under on a test server
+// that sets none. Production's referencesClosureBound measures the machine as much as the read: on
+// a CI database the package's other tests share, a read with nothing wrong in it can pass it and
+// be refused 503 REFERENCES_TIMEOUT. A product bound a test does not mean to race takes a value
+// past any run
+// (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
+// so a read that hangs is ended by the test binary's deadline, not by this bound.
+const testReferencesClosureBound = pastTheRun
 
 // testServerURL is the public origin every test server serves under: what a link a handler
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
@@ -403,13 +466,13 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // seedPeople records emails as people who have signed in: the assignee picker's options.
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	for _, email := range emails {
 		if err := people.Record(context.Background(), email); err != nil {
 			t.Fatalf("seed person %q: %v", email, err)
@@ -462,7 +525,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, t.Cleanup)
+	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func cleanupsOf(t testing.TB) func(func()) {
+	return func(f func()) { testcleanup.Add(t, f) }
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -472,8 +539,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 // cleanups, in the order those run: the wait for the server's background work
 // (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
 // Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
-func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+// options.store, whose owner closes it once stop has returned. It answers the server itself too,
+// for a Fill whose writes wait for its detached work (awaitBackgroundWrites, safeHorizon).
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -481,11 +549,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -497,7 +565,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
-// t.Cleanup for newRegisteredTestServer, which runs them last first.
+// testcleanup.Add on t for newRegisteredTestServer, whose cleanups run last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -568,6 +636,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store:            database,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		CIStamps:         options.ciStamps,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
@@ -576,10 +645,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
-		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
+		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
+		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
@@ -589,50 +660,68 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
 		// (horizontest.WaitInProcess).
-		HorizonStallAfter:      horizontest.StallWarning,
-		HorizonWarnEvery:       horizontest.StallWarning,
-		OIDC:                   options.oidc,
-		BrokerTokens:           brokerTokens,
-		AgentSecretsURL:        options.agentSecretsURL,
-		AgentSecretsTokenFile:  agentSecretsTokenFile,
-		AgentStream:            options.agentStream,
-		AgentPublisher:         agentPublisher,
-		Embedder:               options.embedder,
-		Answerer:               options.answerer,
-		Files:                  options.files,
-		DashboardEntry:         options.dashboardEntry,
-		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
-		BuildCommit:            options.buildCommit,
-		QuestionMapETagKeys:    questionMapKeys,
-		DashboardAssets:        options.dashboardAssets,
-		OutboxPublishes:        options.outboxPublishes,
-		Metrics:                options.metrics,
-		LegionStatusScope:      options.legionStatusScope,
-		SearchHedgeAfter:       options.searchHedgeAfter,
-		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
-		ListenerRosterUncached: options.listenerRosterUncached,
-		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
-		Clock:                  options.clock,
+		HorizonStallAfter:        horizontest.StallWarning,
+		HorizonWarnEvery:         horizontest.StallWarning,
+		OIDC:                     options.oidc,
+		BrokerTokens:             brokerTokens,
+		AgentSecretsURL:          options.agentSecretsURL,
+		AgentSecretsTokenFile:    agentSecretsTokenFile,
+		AgentStream:              options.agentStream,
+		AgentPublisher:           agentPublisher,
+		Embedder:                 options.embedder,
+		Answerer:                 options.answerer,
+		Files:                    options.files,
+		DashboardEntry:           options.dashboardEntry,
+		RewriteDefine:            options.rewriteDefine,
+		TestModels:               options.testModels,
+		BuildCommit:              options.buildCommit,
+		QuestionMapETagKeys:      questionMapKeys,
+		DashboardAssets:          options.dashboardAssets,
+		OutboxPublishes:          options.outboxPublishes,
+		Metrics:                  options.metrics,
+		IssueCreateScope:         options.issueCreateScope,
+		ProjectRepositoryReaders: options.projectRepositoryReaders,
+		SearchHedgeAfter:         options.searchHedgeAfter,
+		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ListenerRosterUncached:   options.listenerRosterUncached,
+		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
+		Clock:                    options.clock,
+		Logger:                   options.logger,
+		CIRecords:                options.ciRecords,
+
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
+	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
+	if options.noMergeBot {
+		deps.MergeBot = nil
+	}
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
+	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
@@ -642,6 +731,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		served.questionBlocksCache = options.questionBlocksCache
 	}
 	served.questionMapHooks = options.questionMapHooks
+	served.graphExcerptLogs = options.graphExcerptLogs
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
@@ -850,16 +940,18 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	digests := make([]string, len(tables))
+	for index, table := range tables {
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t)`,
+			pgx.Identifier{table}.Sanitize())
+	}
+	var values []string
+	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("fingerprint the tables: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
-		}
-		fingerprint[table] = digest
+	for index, table := range tables {
+		fingerprint[table] = values[index]
 	}
 	return fingerprint
 }
@@ -894,7 +986,7 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	}
 	idle := make(chan struct{})
 	go func() {
-		srv.detached.wait()
+		srv.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
@@ -1132,7 +1224,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1143,7 +1235,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1183,6 +1275,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
@@ -1479,12 +1575,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 // dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
 // reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
 // route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
+// issue. The description is the tool's generated copy (toolspec.DispatchTools), the text the
 // catalogue serves, so a change of the code in either the description or the route fails here.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
 	var description string
-	for _, tool := range contracts.DispatchTools {
+	for _, tool := range toolspec.DispatchTools {
 		for _, argument := range tool.Arguments {
 			if tool.Name == "dispatch_issue" && argument.Name == "external" {
 				description = argument.Description
@@ -2463,7 +2559,7 @@ type cookieRequest func(method, target string, body any) *httptest.ResponseRecor
 // newCookieServer is a server whose people sign in with a session cookie, beside the shared agent
 // bearer: the handler, the store's session table, which a test revokes, alice@d.example's cookie,
 // and a request sent with it.
-func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest) {
+func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest) {
 	t.Helper()
 	handler, sessions, cookie, request, _ := newCookieServerOn(t, storetest.Open(t), 0)
 	return handler, sessions, cookie, request
@@ -2471,15 +2567,15 @@ func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.C
 
 // newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
 // (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2490,7 +2586,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2550,7 +2646,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 		t.Fatalf("revoked cookie issue read: status=%d body=%s", response.Code, response.Body.String())
 	}
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	for _, path := range []string{"/ws/doc/" + issue.PrimaryArtifactID, "/ws/live"} {
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + path
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
@@ -2581,7 +2677,7 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
 	// The same token answers GET /api/v1/whoami as the shared agent, so the socket's refusal is
@@ -2709,7 +2805,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 //
 // It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
 // registered on database (registerQuietServer), in this order: whether its boot mark is still
-// being taken; whether it counts detached work or a read worker running (backgroundWork); whether
+// being taken; whether it counts detached work or a read worker running (duty.Work); whether
 // its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
 // project's statistics runs (termStats) and whether its document service has work
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
@@ -2835,15 +2931,16 @@ func quietProjects(t testing.TB, database *store.Store) []string {
 	return projects
 }
 
-// workRunning reports whether work counts work running now, without waiting for it; a nil counter,
-// a server's read workers where nothing counts them, counts none.
-func workRunning(work *backgroundWork) bool {
+// workRunning reports whether work counts work running now, without waiting for it: its
+// WaitContext on a context that has already ended answers nil only when no work runs. A nil
+// counter, a server's read workers where nothing counts them, counts none.
+func workRunning(work *duty.Work) bool {
 	if work == nil {
 		return false
 	}
-	work.mu.Lock()
-	defer work.mu.Unlock()
-	return work.running > 0
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return work.WaitContext(ended) != nil
 }
 
 // idle reports whether the sender holds no send: none queued, parked or in flight (held, from
@@ -2876,7 +2973,7 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(t.Cleanup, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents)
 }
 
 // registerQuietServerUntil records served, and documents, the document service it serves, as
@@ -2885,7 +2982,7 @@ func registerQuietServer(t testing.TB, database *store.Store, served *server, do
 // wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
 // this one, and the wait reads whichever the field holds when it reads.
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
-	served.readWorkers = &backgroundWork{}
+	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &quietServer{served: served, documents: documents}
 	quietServers.Lock()

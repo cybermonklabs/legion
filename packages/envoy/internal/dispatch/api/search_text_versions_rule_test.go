@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -58,7 +59,7 @@ var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fil
 // spec has; and the markdown of each (spec, from 1). halved is the version that holds the halved
 // spec instead (textversionstest.HalvedSpec), and differing the version whose stored document
 // vector is written apart from the one its trigger makes, as an older trigger wrote 7.1 % of
-// production's (textversionstest.ProductionShape.Differing): the trigger's vector less its first
+// production's (textversionstest.WriteDifferingSpecVector): the trigger's vector less its first
 // lexeme. Each is 0 where the issue holds none.
 type r3Issue struct {
 	title, retitle    string
@@ -302,6 +303,15 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
 // a document edit takes, and a differing stored document vector, which the same transaction writes
 // over the one the trigger made (textversionstest.WriteDifferingSpecVector).
+//
+// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
+// after this function's first row would read that row as the latest version, at
+// doc_update_version 0, below every update the create stored, render the document as the create
+// left it and insert that as the next version, the number this function writes next, whose insert
+// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
+// create's version current and writes no version; its transaction deletes the spec's
+// doc_settlements_pending row. No other write of the fixture marks a spec owed.
 func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	t.Helper()
 	issue := r3Issues[n]
@@ -309,6 +319,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
+	awaitDocumentSettled(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -646,7 +657,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	var queries []r3Query
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader}
+		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
 		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
@@ -657,14 +668,14 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', $1)), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				"select numnode(websearch_to_tsquery('english', "+searchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				text, parameters.queryReading().words).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}
 			parameters.stopWordsOnly = !lexemes
 			query.sent = nodes > 0
 		}
-		query.ranksFirst, query.arguments = parameters.ranksFirstAtACut(), searchQueryArguments(parameters)
+		query.ranksFirst, query.arguments = parameters.ranksFirstAtACut(), searchQueryArguments(t.Context(), parameters)
 		queries = append(queries, query)
 	}
 	return queries
@@ -949,7 +960,7 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Sto
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = asOfReachMargin
 	return database
 }

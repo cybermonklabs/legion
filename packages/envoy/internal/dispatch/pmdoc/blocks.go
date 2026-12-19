@@ -125,8 +125,24 @@ func (d ValidDocument) DeleteBlock(blockID string) (*Node, error) {
 }
 
 // ErrKeptBlocksDoNotFit is a delete whose kept blocks (DeleteBlockKeeping) cannot stand where the
-// block it deletes stood.
+// block it deletes stood (KeptBlocksDoNotFitError).
 var ErrKeptBlocksDoNotFit = errors.New("the blocks kept from the deleted block cannot stand where it stood")
+
+// KeptBlocksDoNotFitError is a delete's ErrKeptBlocksDoNotFit, beside why the kept blocks cannot
+// stand where the deleted block stood: the content rule they break there, or the schema's refusal
+// of the tree they leave (ErrSchema). StandsInside reports whether one of them stands only inside
+// the block that held it, after that block's own content (AdmitsAfterContent): a reading of a
+// decision or an ask, which stands nowhere outside such a block.
+type KeptBlocksDoNotFitError struct {
+	StandsInside bool
+	err          error
+}
+
+func (e *KeptBlocksDoNotFitError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrKeptBlocksDoNotFit, e.err)
+}
+
+func (e *KeptBlocksDoNotFitError) Unwrap() []error { return []error{ErrKeptBlocksDoNotFit, e.err} }
 
 // DeleteBlockKeeping is DeleteBlock, except that the blocks inside the deleted block that held
 // does not name stay where it stood. held is the ids the delete removes: the block's and those of
@@ -135,7 +151,7 @@ var ErrKeptBlocksDoNotFit = errors.New("the blocks kept from the deleted block c
 // wrote into a typed block - which a delete of the block holding it now does not name
 // (keptBlocks). A nil held keeps nothing, as DeleteBlock does. The tree it returns is a new one,
 // which it validates: kept blocks that cannot stand where the block stood are
-// ErrKeptBlocksDoNotFit, beside the rule they break.
+// ErrKeptBlocksDoNotFit, beside the rule they break (KeptBlocksDoNotFitError).
 func (d ValidDocument) DeleteBlockKeeping(blockID string, held map[string]struct{}) (*Node, error) {
 	return d.deleteBlock("DeleteBlockKeeping", blockID, held)
 }
@@ -150,7 +166,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
 	out := cloneNode(d.doc)
-	kept := keptBlocks(nodeAtPath(out, path), held)
+	kept, standsInside := keptBlocks(nodeAtPath(out, path), held)
 	if len(kept) == 0 {
 		removeAtPath(out, path)
 	} else {
@@ -161,7 +177,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		// are: a paragraph an insert wrote into a decision's last reading, kept by a delete of that
 		// reading, would stand after the decision's other reading.
 		if rule, broken := IntroducedContentBreak(parent, func() []*Node { return children }); broken != "" {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, keptBreak(parent, index, kept, rule, broken))
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: keptBreak(parent, index, kept, rule, broken)}
 		}
 		parent.Children = children
 	}
@@ -170,7 +186,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	}
 	if err := out.Validate(); err != nil {
 		if len(kept) > 0 {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, err)
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: err}
 		}
 		return nil, err
 	}
@@ -186,17 +202,17 @@ func keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, bro
 }
 
 // keptBlocks is what stands in node's place when node, a block held names, is deleted: every
-// block inside it that held does not name, whole and in document order. A list holding such
-// blocks stays a list, and a list item whose kept blocks open with a paragraph stays an item, each
-// under a new id and holding those blocks alone, so kept items stay items; a list item whose kept
-// blocks are lists alone gives way to their items, as DeleteTextblock hoists a nested list; any
-// other block gives way to the blocks it holds. A block carrying no id is node's own, and a nil
-// held keeps nothing.
-func keptBlocks(node *Node, held map[string]struct{}) []*Node {
+// block inside it that held does not name, whole and in document order, and whether one of them
+// stands only inside the block holding it, after that block's own content (AdmitsAfterContent).
+// A list holding such blocks stays a list, and a list item whose kept blocks open with a
+// paragraph stays an item, each under a new id and holding those blocks alone, so kept items stay
+// items; a list item whose kept blocks are lists alone gives way to their items, as
+// DeleteTextblock hoists a nested list; any other block gives way to the blocks it holds. A block
+// carrying no id is node's own, and a nil held keeps nothing.
+func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInside bool) {
 	if held == nil {
-		return nil
+		return nil, false
 	}
-	var kept []*Node
 	for _, child := range node.Children {
 		if isInlineNodeType(child.Type) {
 			continue
@@ -204,26 +220,29 @@ func keptBlocks(node *Node, held map[string]struct{}) []*Node {
 		if id, ok := storedBlockID(child); ok {
 			if _, own := held[id]; !own {
 				kept = append(kept, child)
+				standsInside = standsInside || AdmitsAfterContent(node.Type, child.Type)
 				continue
 			}
 		}
-		kept = append(kept, keptBlocks(child, held)...)
+		inner, inside := keptBlocks(child, held)
+		kept = append(kept, inner...)
+		standsInside = standsInside || inside
 	}
 	switch {
 	case len(kept) == 0:
-		return nil
+		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
 		shell.SetID(mintBlockID())
-		return []*Node{shell}
+		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
 		for _, list := range kept {
 			items = append(items, list.Children...)
 		}
-		return items
+		return items, standsInside
 	}
-	return kept
+	return kept, standsInside
 }
 
 // TableIndexError describes a row or column index that cannot be applied to a
@@ -392,47 +411,59 @@ func marksInNodes(nodes []*Node) []MarkRef {
 	return marks
 }
 
-// PadTables is doc with each table in its document-level blocks first to last given a full width
-// of cells in every row, as the browser editor's table plugin pads a table at a reader's own edit
-// of it (an edit, a paste, an undo or a redo), not at a load or at another writer's change
-// (prosemirror-tables' fixTables, packages/proof-editor/src/table-editing.ts): a Splice, like
-// ProseMirror's own replace, can leave a row short,
-// which would be written narrower than the table and read back so. The rows that need cells get
-// empty ones of their row's kind, a header row header cells; the last such row takes them at its
-// start when it is the table's first row, or follows the first such row, and every other row takes
-// them at its end, as fixTables places them. A new cell takes its column's alignment from the
-// widest row, none where that row's cell has none (a cell read from the live document carries no
-// null attribute), where fixTables gives it left: the renderer writes one alignment per column, so
-// the column reads back as it was.
-// The cells it adds spend budget, the caller write's, which refuses (ErrTablePadding) before they
-// are allocated once they pass its limit.
-func PadTables(doc *Node, first, last int, budget *WriteBudget) (*Node, error) {
+// PadTables returns a copy of doc with every table in document-level blocks first through last
+// padded to its widest row. cut records the rows the splice that made doc cut and shortened, as it
+// built them (SpliceCut): the remainders of its boundary rows that hold fewer cells than the rows
+// they were cut from, and the empty header row standing for a header row it removed. Only those
+// rows use prosemirror-tables' bite placement: among those rows that need padding, the last is
+// padded at its start if it is the header or immediately follows the first. All other short rows
+// are padded at their end, including rows already short in the live document, newly inserted
+// rows, and rows moved by removal of a block. This matches the browser editor's repair after an
+// edit, paste, undo or redo (packages/proof-editor/src/table-editing.ts).
+//
+// New cells use their row's cell kind and the default cell attributes, with the alignment of the
+// widest row's cell in their column (emptyTableCell): a held, null or malformed alignment is
+// copied as it is, and a cell without one gives a null alignment, which the renderer writes as
+// `---`, no alignment, so rendering the table keeps each column's alignment. The shared write
+// budget refuses excessive padding before any empty cells are allocated. Blocks outside first
+// through last are not walked or cloned.
+func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
-		block := cloneNode(out.Children[index])
-		var paddingErr error
-		Walk(block, func(node *Node) bool {
-			if node.Type != "table" {
-				return true
-			}
-			if err := padTable(node, budget); err != nil {
-				paddingErr = err
-			}
-			return false
-		})
-		if paddingErr != nil {
-			return nil, paddingErr
+		block := cloneNode(doc.Children[index])
+		if err := padTables(doc.Children[index], block, cut, budget); err != nil {
+			return nil, err
 		}
 		out.Children[index] = block
 	}
 	return out, nil
 }
 
-func padTable(table *Node, budget *WriteBudget) error {
-	widths := make([]int, len(table.Children))
+// padTables pads out, the copy cloneNode made of node, where node is a table, and else each table
+// inside it, in document order (padTable), and stops at the first refusal. It walks node beside
+// out, since cut records rows of node, not their copies. It does not look inside a table, which
+// holds none: each cell of a valid table holds exactly one paragraph (validateNode).
+func padTables(node, out *Node, cut CutRows, budget *WriteBudget) error {
+	if node.Type == "table" {
+		return padTable(node, out, cut, budget)
+	}
+	for index, child := range node.Children {
+		if err := padTables(child, out.Children[index], cut, budget); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// padTable pads out, a copy of table, in place (PadTables). Of the rows of table that cut holds
+// and whose copies need cells, the copy of the last takes them at its start when it is the
+// table's first row or follows the first of them, as fixTables places a row it cut; every other
+// row takes its cells at its end.
+func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
+	widths := make([]int, len(out.Children))
 	width := 0
 	var widest *Node
-	for index, row := range table.Children {
+	for index, row := range out.Children {
 		widths[index] = len(row.Children)
 		if widest == nil || widths[index] > width {
 			widest = row
@@ -447,16 +478,16 @@ func padTable(table *Node, budget *WriteBudget) error {
 	if err := budget.add(padding); err != nil {
 		return err
 	}
-	firstShort, lastShort := -1, -1
-	for index := range table.Children {
-		if widths[index] < width {
-			if firstShort < 0 {
-				firstShort = index
+	firstCut, lastCut := -1, -1
+	for index, row := range table.Children {
+		if widths[index] < width && cut.holds(row) {
+			if firstCut < 0 {
+				firstCut = index
 			}
-			lastShort = index
+			lastCut = index
 		}
 	}
-	for index, row := range table.Children {
+	for index, row := range out.Children {
 		if widths[index] == width {
 			continue
 		}
@@ -464,7 +495,7 @@ func padTable(table *Node, budget *WriteBudget) error {
 		if row.Type == "table_header_row" {
 			kind = "table_header"
 		}
-		atStart := (index == 0 || firstShort == index-1) && lastShort == index
+		atStart := (index == 0 || firstCut == index-1) && lastCut == index
 		column := len(row.Children)
 		if atStart {
 			column = 0
@@ -757,12 +788,12 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		}
 		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
-	boundary, holderPath, err := d.boundary("MoveBlock", target, after, false)
+	boundary, err := d.boundary("MoveBlock", target, after, false)
 	if err != nil {
 		return nil, err
 	}
 	out := cloneNode(doc)
-	holder := nodeAtPath(out, holderPath)
+	holder := nodeAtPath(out, boundary.path)
 	// The anchor is the child of holder whose range holds target, which the boundary stands before
 	// or after. It is found again by identity once the block is out, since that removal can shift
 	// it: the block may have stood before it in holder, or in a list or quote the removal empties.
@@ -776,8 +807,8 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, nil
 	}
 	var top *Node
-	if len(holderPath) > 0 {
-		top = out.Children[holderPath[0]]
+	if len(boundary.path) > 0 {
+		top = out.Children[boundary.path[0]]
 	}
 	// left is the document-level block the block leaves where a list item holds it there: once the
 	// block is out, that item, or the list that gives the item up, can be written tight.
@@ -904,7 +935,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	if err := refuseUncreatable(fragment.Children, func() *Node { return d.doc }); err != nil {
+	if err := refuseUncreatableFragment(fragment.Children, func() *Node { return d.doc }); err != nil {
 		return nil, nil, err
 	}
 	out = cloneNode(d.doc)

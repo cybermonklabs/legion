@@ -517,8 +517,9 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
 
-// The own reply and Dismiss take the same root lock before writing the person's marks.
-// Force each to wait for the other at the root in turn; both requests must commit.
+// The own reply and Dismiss take the same root lock before writing the person's marks: the reply
+// its read marks, the Dismiss its dismissal. Force each to wait for the other at the root in turn;
+// both requests must commit, and the person's own reply leaves the Dismiss's mark where it stands.
 func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
 	t.Parallel()
 	notAnswered := func(t *testing.T, dismiss, reply <-chan *httptest.ResponseRecorder) func() {
@@ -554,8 +555,8 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		response = testwait.Receive(t, "the own reply to answer", reply)
 		requireOwnWriteStatus(t, response, http.StatusCreated)
 		written := decodeBody[model.Message](t, response)
-		if mark := agentThreadDismissal(t, seed.database, "alice", seed.agent); mark == nil || !mark.Equal(written.CreatedAt) {
-			t.Errorf("after the own reply committed last, the mark is %v, want the reply's time %s", mark, written.CreatedAt)
+		if mark := agentThreadDismissal(t, seed.database, "alice", seed.agent); mark == nil || !mark.Before(written.CreatedAt) {
+			t.Errorf("after the own reply committed last, the mark is %v, want the Dismiss's, earlier than the reply's time %s", mark, written.CreatedAt)
 		}
 	})
 	t.Run("the reply holds the root first", func(t *testing.T) {

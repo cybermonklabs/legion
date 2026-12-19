@@ -39,7 +39,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	var acks []bus.StoredAck
 	for range 2 {
 		started := time.Now()
-		forward, err := client.StartRequestStoredTo(context.Background(), subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo: %v", err)
 		}
@@ -66,7 +66,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(context.Background(), uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond)
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), 300*time.Millisecond, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
@@ -88,7 +88,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Cleanup(client.Close)
 	subject := contracts.LegacyAgentSubject("ses_unnamed_forward")
 
-	forward, err := client.StartRequestStoredTo(context.Background(), subject, contracts.Envelope{
+	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{
 		EventID:        "evt_unnamed",
 		Source:         "agent",
 		SourceEventID:  "src_unnamed",
@@ -96,7 +96,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 		DedupeKey:      "publish.unnamed",
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "a forward with no Nats-Msg-Id",
-	}, "", 2*time.Second)
+	}, "", 2*time.Second, bus.Keep{})
 	if forward != nil {
 		t.Fatalf("an unnamed forward returned a pending forward; want none, since nothing was sent")
 	}
@@ -174,7 +174,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		TraceID:        "trace_stalled",
 	}
 	// Control: the same subject and envelope are stored while the server runs.
-	forward, err := client.StartRequestStoredTo(context.Background(), subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second)
+	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 2*time.Second, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 
 	const window = 500 * time.Millisecond
 	started := time.Now()
-	_, err = client.StartRequestStoredTo(context.Background(), subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+	_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 	elapsed := time.Since(started)
 	if err == nil {
 		t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")
@@ -236,10 +236,11 @@ func TestAForwardsWaitEndsAtItsContextsCancel(t *testing.T) {
 	}
 	item := contracts.Envelope{EventID: "evt_cut_wait", Topic: "notifications.role.cut-wait", DedupeKey: "publish.cut-wait"}
 	const window = 30 * time.Second
-	ctx, cancel := context.WithCancel(context.Background())
-	forward, err := client.StartRequestStoredTo(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+	ctx, cancel := context.WithTimeout(context.Background(), window)
+	defer cancel()
+	forward, err := client.StartRequestStoredWithin(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{})
 	if err != nil {
-		t.Fatalf("StartRequestStoredTo: %v", err)
+		t.Fatalf("StartRequestStoredWithin: %v", err)
 	}
 	cancel()
 	started := time.Now()
@@ -253,7 +254,7 @@ func TestAForwardsWaitEndsAtItsContextsCancel(t *testing.T) {
 	}
 
 	control := contracts.Envelope{EventID: "evt_uncut_wait", Topic: "notifications.role.cut-wait", DedupeKey: "publish.uncut-wait"}
-	forward, err = client.StartRequestStoredTo(context.Background(), subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond)
+	forward, err = client.StartRequestStoredTo(subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo, control: %v", err)
 	}
@@ -291,11 +292,11 @@ func TestAForwardsPublishEndsAtItsContextsCancel(t *testing.T) {
 	const window = 30 * time.Second
 	proxy.FreezeServerReplies()
 	t.Cleanup(proxy.Restore)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
 	published := make(chan error, 1)
 	go func() {
-		_, err := client.StartRequestStoredTo(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		_, err := client.StartRequestStoredWithin(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{})
 		published <- err
 	}()
 	if _, err := arrived.NextMsgWithContext(testwait.Context(t)); err != nil {
@@ -313,9 +314,9 @@ func TestAForwardsPublishEndsAtItsContextsCancel(t *testing.T) {
 	}
 
 	proxy.Restore()
-	done, cancelDone := context.WithCancel(context.Background())
+	done, cancelDone := context.WithTimeout(context.Background(), window)
 	cancelDone()
-	if _, err := client.StartRequestStoredTo(done, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window); !errors.Is(err, bus.ErrNotSent) {
+	if _, err := client.StartRequestStoredWithin(done, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{}); !errors.Is(err, bus.ErrNotSent) {
 		t.Fatalf("a forward whose context was cancelled before the call = %v, want ErrNotSent", err)
 	}
 }

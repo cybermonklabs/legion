@@ -24,6 +24,7 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
+import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -91,6 +92,8 @@ interface Harness {
   readonly boot: () => void
   /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
+  /** The session's Dispatch state directory, where `update-answered` lives. */
+  readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
 }
@@ -119,6 +122,7 @@ async function harness(
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
+  const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
   const record = async (): Promise<unknown> => {
     const raw = await readFile(file, "utf8").catch(() => undefined)
@@ -159,7 +163,9 @@ async function harness(
     firstTurnStarted: () => {
       turnsStarted += 1
     },
+    sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => daemon.owed(question, { signal }),
+    reportNews: (input, signal) => daemon.waitNews(input, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
     reportActivity: async (input, signal) => {
@@ -196,6 +202,7 @@ async function harness(
     },
     boot: booted.resolve,
     turnsStarted: () => turnsStarted,
+    stateDirectory,
     lines,
     close: async () => {
       // As the server's own `stop` does: no armed timer outlives the case that armed it.
@@ -296,6 +303,28 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
     })
   } finally {
     await close()
+  }
+})
+
+test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+  for (const [status, body, wantWarning] of [
+    [200, { owes: false, work: "" }, false],
+    [403, { error: "Invalid session secret" }, true],
+  ] as const) {
+    const { endpoint, lines, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: () => Response.json(body, { status }),
+    })
+    try {
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+      const warned = lines.some((line) =>
+        line.includes("the daemon did not say what this claim owes"),
+      )
+      expect(warned).toBe(wantWarning)
+    } finally {
+      await close()
+    }
   }
 })
 
@@ -483,6 +512,30 @@ test("a relaunch whose record holds the background work of the launch before it 
   }
 })
 
+test("a restored declared wait reports the launch's background work at boot without a reminder wake", async () => {
+  const waitId = "wait-restored"
+  const { reports, inbox, boot, close } = await harness({
+    record: recorded("active", 0, { ...backgroundReading(true, false), waitId }),
+    claim: implementer,
+    owed: () => Response.json({ owes: true, work: WORK, wait: { id: waitId } }),
+  })
+  try {
+    boot()
+    await waitFor(async () => {
+      expect(inbox).toEqual([])
+      return reports.length === 1
+    }, "the restored wait's boot activity report with no reminder")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(inbox).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("a timer that clears the wake after a Stop repeats the background work that Stop saw", async () => {
   const { endpoint, record, reports, close } = await harness({
     record: recorded("active", 0),
@@ -596,6 +649,24 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
       Date.parse(String(reports[1]?.activity.phase.nextReminderAt)),
       "the second settle's reminder is armed on a timer, and the report says when",
     ).not.toBeNaN()
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop report for a retired claim writes no warning", async () => {
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(reports).toHaveLength(1)
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
   } finally {
     await close()
   }
@@ -840,8 +911,9 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
   }
 })
 
-// The daemon failing this role's claim is its word that this session is finished, and the daemon
-// answers that the failed claim owes nothing.
+// The daemon failing this role's claim is its word that this session is finished. The daemon
+// answers that the failed claim owes nothing, so the owed check drops the reminder: nothing is
+// written into a session nobody can act on, and the reminding ends.
 // It is what ends the reminding here, since this host sees a refused turn only as the
 // `StopFailure` of the turn it refused: the timer that turn arms asks the daemon, and reminds
 // nothing.
@@ -975,6 +1047,40 @@ test("every prompt submitted says a turn of this session has started, before the
   await worker.close()
 })
 
+// `UserPromptSubmit` also removes the `ready_for_update` marker the `legion` tool left for the
+// turn-end stale-ask check (`../src/update-answered-marker`), before the claim gate, so a pane
+// with no claim yet and an architect's pane clear it too: the new turn is a run the check may
+// continue again, and a refused call moves nothing.
+test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
+  for (const [label, claim] of [
+    ["with no claim yet", undefined],
+    ["for an architect", { ...implementer, role: "architect" as const }],
+    ["for a phase worker", implementer],
+  ] as const) {
+    const run = await harness(claim === undefined ? {} : { claim })
+    try {
+      markUpdateAnswered(run.stateDirectory)
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: marked before`).toBe(true)
+      // An unknown event is refused before anything runs, marker removal included.
+      expect(await run.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
+        error: PHASE_HOOK_REFUSAL,
+      })
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
+        true,
+      )
+      expect(
+        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
+      ).toEqual({})
+      expect(
+        updateAnsweredMarked(run.stateDirectory),
+        `${label}: cleared on UserPromptSubmit`,
+      ).toBe(false)
+    } finally {
+      await run.close()
+    }
+  }
+})
+
 // Every prompt but this endpoint's own reminder is an inbound message — the daemon's task, an
 // Envoy delivery this server wrote, a person's message — and moves the rhythm's count and
 // nothing else.
@@ -1096,9 +1202,9 @@ test("the architect is told at the threshold, asked again when the listener kept
       // The listener's "nothing was kept for that role". The notice is the shared one
       // (`createPhaseReminder`, packages/pi-shared/src/phase-reminder.ts), which sends no `keep`
       // field, so a listener keeps it for an architect role no live session holds and answers
-      // 202. It answers this 404 when the bus refuses its keep however often it is sent, and a
-      // listener of an earlier release answers it for a holder that is not live. Either way the
-      // architect was not told, and the next delivered reminder publishes again under the same key.
+      // 202. It answers this 404 when its keep failed, and a listener of an earlier release
+      // answers it for a holder that is not live. Either way the architect was not told, and the
+      // next delivered reminder publishes again under the same key.
       throw new EnvoyApiError({
         method: "POST",
         url: "http://listener.test/v1/messages/publish",

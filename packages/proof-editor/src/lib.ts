@@ -56,7 +56,7 @@ import {
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
 } from "@milkdown/preset-commonmark";
-import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
+import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
 import { ParserState } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
@@ -65,7 +65,6 @@ import {
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -91,7 +90,6 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -99,6 +97,8 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { authoredTrackerPlugin } from "./authored-tracker";
+import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
@@ -108,11 +108,14 @@ import {
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
+import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -127,9 +130,11 @@ import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
   editorChangeDecorationsPlugin,
@@ -152,11 +157,18 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { linkBoxPlugin } from "./link-box";
+import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { nestingRoomPlugin } from "./nesting-room";
+import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
+import { outlinerControlsPlugin } from "./outliner-controls";
+import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
@@ -164,6 +176,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -183,19 +196,29 @@ import {
   referencePickerPlugin,
 } from "./reference-picker";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
-  createEditorUndoManager,
-  type EditorUndoManager,
+  connectWithLocalUndo,
+  connectWithSharedUndo,
+  releaseSharedUndo,
   sharedUndoBatchPlugin,
-  sharedUndoBeforeInput,
-  sharedUndoKeyDown,
+  startSharedUndo,
+  withLocalUndoKeys,
+  withSharedUndoKeys,
 } from "./shared-undo";
-import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import {
+  liveTableCellSchemas,
+  noneInHeaderCells,
+  withNullAlignmentsAsNone,
+} from "./table-cell-alignment";
+import { proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeTextInputPlugin } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -242,6 +265,7 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export type { LinkPreviewDrawer } from "./link-previews";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -261,6 +285,7 @@ export type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export type { ScrollerLabels } from "./scroller-names";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -310,8 +335,8 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
-  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
-   *  changes through Yjs after the live binding connects. */
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes only this reader's
+   *  changes through Yjs from the first editable batch, including while more batches load. */
   undo?: "shared" | "local";
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
@@ -348,6 +373,9 @@ export interface CreateProofEditorOptions {
   drawMermaid?: MermaidDrawer;
   /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
   highlightCode?: CodeHighlighter;
+  /** The host's drawing under a paragraph that holds one link and nothing else, such as the lines
+   *  a GitHub line link names. Without one, such a paragraph draws its link alone. */
+  drawLinkPreview?: LinkPreviewDrawer;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -393,6 +421,9 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
+   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+  scrollerLabels?: ScrollerLabels;
 }
 
 /**
@@ -408,15 +439,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   view: EditorView;
   /** Serialize the current document to markdown via the configured serializer. */
   getMarkdown(): string;
-  /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
-   *  it, so it throws for content the editor may not create yet; one that takes no edits only
-   *  shows it. */
-  setMarkdown(markdown: string): void;
+  /** Replace the current document with parsed markdown, as a load that no Undo takes back
+   *  (./document-load.ts), or as an undo step where the person chose the text (`undoable`). An
+   *  editor with `'edit'` access writes it, so it throws for content the editor may not create
+   *  yet; one that takes no edits only shows it. */
+  setMarkdown(markdown: string, options?: DocumentLoadOptions): void;
   /** Replace the current document with `tree`, a document another reader of the same text has
    *  already built - Dispatch's Go reader of a stored text (`pmdoc.ReadForDisplay`) - as JSON,
-   *  so no parser of this editor's runs. Tolerant of the attributes those readers write, where
-   *  `Schema.nodeFromJSON` is not (./document-json.ts); throws for a node or mark type this
-   *  editor has no schema for, which the host draws in place of the document. */
+   *  so no parser of this editor's runs, as a load that no Undo takes back (./document-load.ts).
+   *  Tolerant of the attributes those readers write, where `Schema.nodeFromJSON` is not
+   *  (./document-json.ts); throws for a node or mark type this editor has no schema for, which
+   *  the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
   /** Top offset of each mark's first span relative to the library root. */
   markOffsets(): Map<string, number>;
@@ -460,11 +493,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
    *  bar. */
   defineSelection(): boolean;
-  /** Scrolls a mark's anchor into view and pulses it. Works for both the
-   *  unified marks system and dispatchAsk marks: both render `data-id`. */
-  focusMark(markId: string): void;
-  /** Scrolls a block into view by its stable `blockId` and pulses it. */
-  focusBlock(blockId: string): void;
+  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
+   *  nothing, where the editor draws no such mark (yet). Works for both the
+   *  unified marks system and dispatchAsk marks: both render `data-id`.
+   *  It opens every fold that hides the mark first, unless `reveal` is false: then it opens
+   *  none, and a mark a fold hides is scrolled to at that fold. A host's refocus of a target an
+   *  earlier focus found passes `reveal: false`, so a fold the reader made since stays made. */
+  focusMark(markId: string, options?: { reveal?: boolean }): boolean;
+  /** Scrolls a block into view by its stable `blockId` and pulses it, opening the folds that
+   *  hide it unless `reveal` is false, and answers whether it found the block, as `focusMark`
+   *  does. */
+  focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
   setActiveBlocks(blockIds: readonly string[]): void;
@@ -599,8 +638,10 @@ function cssEscapeAttrValue(value: string): string {
  * rebuilds its own closed-over parser from the schema and remark processor the broken one used,
  * keeps the fresh one for the next call, and rethrows the original error, so the one refused
  * parse still fails exactly as it did before and only the shared state is what recovers. Every
- * document it returns is read through `withoutLeafMarks` first, so no inline leaf of a paste or
- * an editor parse carries a mark (./editor/schema/leaf-marks.ts).
+ * document it returns is read through `withoutRefusedMarks`, so it holds no mark Go's reader
+ * refuses: one its textblock does not allow, or one whose attribute nests past the reader's bound
+ * (./editor/schema/refused-marks.ts); and then through `withoutLeafMarks`, so no inline leaf of a
+ * paste or an editor parse carries a mark (./editor/schema/leaf-marks.ts).
  */
 function installSelfHealingParser(ctx: Ctx): void {
   const schema = ctx.get(schemaCtx);
@@ -614,7 +655,7 @@ function installSelfHealingParser(ctx: Ctx): void {
       parse = ParserState.create(schema, remark);
       throw error;
     }
-    return withoutLeafMarks(parsed);
+    return withoutLeafMarks(withoutRefusedMarks(parsed));
   });
 }
 
@@ -769,7 +810,7 @@ const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.ha
 
 /** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
  *  (./table-editing.ts). */
-const gfmPreset = gfm
+const gfmPreset = outlinerGfm
   .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
   .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 
@@ -785,7 +826,6 @@ async function theConstruction(
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
   const sharedUndo = opts.undo === "shared";
-  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -812,13 +852,14 @@ async function theConstruction(
     // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
     // serializer, holds them, and `stringify` runs none of their transforms. A soft break reads
     // as the commonmark preset's `remarkLineBreak` read it, a hard break drawn as a space, which a
-    // text/plain paste makes a visible one (./clipboard-paste.ts).
+    // text/plain paste makes a visible one (./clipboard-paste.ts). Each of its parses is a write,
+    // so its typed-block step takes only a value a write may set (`written`).
     .use(
       milkdownRemarkPlugins({
         rawHtml: "refuse",
         softBreaks: "inline",
         typedBlocks: opts.blockSchema
-          ? { mode: "live", blockSchema: opts.blockSchema }
+          ? { mode: "live", blockSchema: opts.blockSchema, written: true }
           : { mode: "none" },
       })
     )
@@ -838,6 +879,12 @@ async function theConstruction(
     )
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`
+    // column read from Markdown holds "none" (./table-cell-alignment.ts).
+    .use(liveTableCellSchemas)
+    // A header cell over a body cell a change makes or replaces stores "none" too, so an editor of
+    // an earlier release reads the column as this one does (./table-cell-alignment.ts).
+    .use(noneInHeaderCells)
     .use(history)
     .use(listener)
     .use(collab)
@@ -878,14 +925,24 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    // A task's comment alone in its first paragraph draws as nothing, and as a caret-wide mark
+    // while a selection covers it in an editable view
+    .use(taskFormCommentPlugin)
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(copySelectionPlugin)
+    .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
-    // Firefox puts text typed over a code block's last line before its newline
+    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
+    // or the whole document, and start a composition over the whole document at a caret
+    .use(wholeTextInputPlugin)
+    // Text typed over the line after a block's last line break, or over all of a task's words,
+    // goes in through ProseMirror: Firefox and Chromium edit those selections wrongly
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)
@@ -893,6 +950,8 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     // Enter acts at the caret the browser shows, also where it is handled before the keydown read
     .use(caretBeforeEnterPlugin)
+    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
+    .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -900,11 +959,19 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(outlinerFoldsPlugin)
+    .use(outlinerActionsPlugin(opts.blockSchema))
+    .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
+    // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
+    .use(cellLineWidthsPlugin)
+    // Each list item, quote and typed block's room for the widest text it holds (./nesting-room.ts)
+    .use(nestingRoomPlugin)
     .use(insertMenuPlugin)
+    .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
@@ -912,11 +979,14 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
           // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
           ...hardBreakHandlers,
+          // An autolink's address is written without escapes (./autolink-address.ts).
+          ...autolinkHandlers,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).
@@ -935,23 +1005,18 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
-  // take their keys first.
-  view.setProps({
-    ...brokenAskInputGuards,
-    handleKeyDown(view, event) {
-      if (menuKeyDown(view, event)) return true;
-      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
-      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
-    },
-    handleDOMEvents: {
-      ...brokenAskInputGuards.handleDOMEvents,
-      beforeinput(view, event) {
-        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
-        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+  // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
+  // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
+  // (./shared-undo.ts).
+  view.setProps(
+    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
+      ...brokenAskInputGuards,
+      handleKeyDown(view, event) {
+        if (menuKeyDown(view, event)) return true;
+        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
       },
-    },
-  });
+    })
+  );
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -1015,7 +1080,7 @@ async function theConstruction(
       const serializer = editor.ctx.get(serializerCtx);
       return serializer(view.state.doc);
     },
-    setMarkdown(markdown: string): void {
+    setMarkdown(markdown: string, options?: DocumentLoadOptions): void {
       if (view.isDestroyed) return;
       // Markdown import, through a processor of its own over the parse list
       // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
@@ -1037,40 +1102,34 @@ async function theConstruction(
             : { mode: "none" },
         }) as never
       );
-      // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
-      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
-      const parsed = withoutLeafMarks(importParser(markdown));
+      // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
+      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
+      // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
+      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
-      const { state } = view;
-      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-      // (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, parsed.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
-      );
+      loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
-      // editor's own schema (./document-json.ts). It is an import all the same, so the rule
-      // every import seam applies holds here too: no inline leaf of the document carries a mark
-      // (./editor/schema/leaf-marks.ts).
-      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
-      const { state } = view;
-      // A load too, which repairs no table (./table-editing.ts).
-      view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, document.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
+      // editor's own schema (./document-json.ts). It is an import all the same, so the rules
+      // every import seam applies hold here too: no inline leaf of the document carries a mark
+      // (./editor/schema/leaf-marks.ts), and it holds no mark Go's reader refuses
+      // (./editor/schema/refused-marks.ts), which a tree may name as freely as it names any mark.
+      // A table cell whose alignment the tree leaves `null` holds the "none" a Markdown load
+      // stores for it (./table-cell-alignment.ts).
+      const document = withNullAlignmentsAsNone(
+        withoutLeafMarks(withoutRefusedMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree)))
       );
+      loadDocument(editor.ctx, view, document.content);
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
       }
       return offsets;
     },
@@ -1112,10 +1171,14 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return defineSelection(view);
     },
-    focusMark(markId: string): void {
+    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
-      if (elements.length === 0) return;
+      if (elements.length === 0) return false;
+      // `reveal: false`, a host's refocus of a mark it has found, opens no fold: a mark a fold
+      // still hides is scrolled to at the fold's outermost hidden block (`foldAnchor`), whose box
+      // measures no hidden text.
+      if (reveal) revealFoldsAt(view, elements[0]);
       // The editor's own focus scroll, which does move the box carrying the document: it is the
       // Proof editor placing its own selection inside its own DOM, and a host that keeps a
       // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1123,16 +1186,20 @@ async function theConstruction(
       // has run, records the box it moved as the page's own (`focusInEditor` in
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
-      elements[0].scrollIntoView(FOCUS_SCROLL);
+      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "mark", markId);
+      return true;
     },
-    focusBlock(blockId: string): void {
+    focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
-      if (element === null) return;
-      // The editor's own focus scroll again, for a block.
-      element.scrollIntoView(FOCUS_SCROLL);
+      if (element === null) return false;
+      // `reveal: false` opens no fold, as for a mark.
+      if (reveal) revealFoldsAt(view, element);
+      // The editor's own focus scroll again, for a block, at its fold where one still hides it.
+      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "block", blockId);
+      return true;
     },
     setActiveMarks(markIds: readonly string[]): void {
       setActiveHighlights(view, "mark", markIds);
@@ -1201,7 +1268,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
-      undoManager?.release();
+      if (sharedUndo) releaseSharedUndo(view);
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1228,6 +1295,7 @@ async function theConstruction(
     // document - through the window onto the blocks already built until the last batch, through
     // the binding after it - so a test or a measurement can tell from the root when the editor's
     // first block is usable.
+    const fragment = opts.ydoc.getXmlFragment("prosemirror");
     try {
       await buildTheDocumentInBatches({
         adopt: (mapping) => {
@@ -1243,25 +1311,13 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
-          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
-          if (sharedUndo) {
-            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment("prosemirror"));
-            collabService.mergeOptions({ yUndoOpts: { undoManager } });
-          }
-          collabService.connect();
-          if (beforeConnect) {
-            // Write edits to Yjs before plugin views dispatch their own non-history updates.
-            const collabPlugins = view.state.plugins.filter(
-              (plugin) => !beforeConnect.includes(plugin)
-            );
-            const plugins = [...collabPlugins, ...beforeConnect];
-            editor.ctx.set(prosePluginsCtx, plugins);
-            view.updateState(view.state.reconfigure({ plugins }));
-          }
+          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
+          else connectWithLocalUndo(collabService, fragment);
         },
         betweenBatches: opts.betweenBatches,
-        fragment: opts.ydoc.getXmlFragment("prosemirror"),
+        fragment,
         live: () => {
+          if (sharedUndo) startSharedUndo(view, fragment);
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);

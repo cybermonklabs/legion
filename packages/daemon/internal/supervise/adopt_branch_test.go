@@ -13,6 +13,7 @@ import (
 // of no branch adopts the issue's own working copy, as every task did before tasks had branches
 // of their own.
 func TestTheAdoptionIsOfTheDeliverysBranch(t *testing.T) {
+	t.Parallel()
 	const branch = "legion/LEGION-208.b"
 	h := adoptingHarness(t)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement task b", Phase: phase.Implementing, Branch: branch})
@@ -38,6 +39,7 @@ func TestTheAdoptionIsOfTheDeliverysBranch(t *testing.T) {
 // A fresh session after an abandoned one is told to read the branch its task works on: the
 // delivery's branch, else the issue's own.
 func TestTheAbandonedSessionsSentenceNamesTheDeliverysBranch(t *testing.T) {
+	t.Parallel()
 	c := Claim{Token: testToken, Issue: "LEGION-208", Role: "implementer", Abandoned: AbandonedSession{Session: "ses-1", Why: "too large"}}
 	for _, tc := range []struct {
 		d    *Delivery

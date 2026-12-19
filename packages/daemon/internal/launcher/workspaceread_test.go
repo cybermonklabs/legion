@@ -111,6 +111,7 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
@@ -204,7 +205,8 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 // answers the read, and it answers on the connection the daemon asked through: a clean workspace
 // reads as no work, and a change in the working copy reads as work, the changed working-copy commit
 // counted. The read runs as the pod runs it, in its own namespace (useContainedWorkspaceRead), so
-// this case needs a role's namespaces (requireRoleNamespaces), which CI's daemon-go job has.
+// this case needs a role's namespaces (requireRoleNamespaces), which the leg that runs
+// launcher_test has.
 //
 // The repository's and the workspace's configuration are a role's to write, and the launcher holds
 // every role's launcher token, so the read runs no program that any configuration names, whichever
@@ -378,8 +380,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 // configuration jj loads between them, so a program that configuration names runs wherever the
 // read's jj runs. Here that program is the jj itself, a stand-in first on PATH, which runs exactly
 // where the read's jj runs, with its environment: it tries to read a role's launcher token, which
-// the launcher holds and no role may read, to write under the volume's reviews directory, where
-// the reviewer's own clone is, to unmount the cover over the roles directory, and to read the token
+// the launcher holds and no role may read, to write under the volume's reviews directory, where an
+// earlier build kept the reviewer's own clone, to unmount the cover over the roles directory, and to read the token
 // again, and writes what it managed. The read in its own namespace reaches none of it: the roles
 // directory and the reviews directory are covered, so what it writes there never reaches the
 // volume, and the stand-in, in the role's own user namespace nested in the read's, can unmount no
@@ -571,6 +573,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 // remote has (its control: the launcher's read without the recording of each task's working copy,
 // which reads the edit as no work).
 func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)

@@ -33,14 +33,18 @@ import (
 // the review's author, matched without case, is no write access either. An account GitHub does not
 // know on the repository (404) has none, and nor does one the installation may not read (a 403 that
 // is not a rate limit), which is logged at error naming the installation, since it holds for every
-// author. A rate limit is returned with the wait GitHub names, so intake waits it out before the
-// review is read again; any other failure is returned too, so intake retries the review rather than
-// applying it with a permission nobody read. The review App's own login, and a review on a pull
-// request the daemon does not record, are answered without a GitHub call.
+// author. A rate limit is returned with the wait GitHub names, read at the runtime's clock, so
+// intake waits it out before the review is read again; any other failure is returned too, so
+// intake retries the review rather than applying it with a permission nobody read. The review
+// App's own login, and a review on a pull request the daemon does not record, are answered without
+// a GitHub call.
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
-	reset := strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10)
+	// start is the runtime's clock in every subtest, read once to the second, so the reset epoch
+	// names a whole 90 s after it.
+	start := time.Now().Truncate(time.Second)
+	reset := strconv.FormatInt(start.Add(90*time.Second).Unix(), 10)
 	for _, tc := range []struct {
 		name       string
 		login      string
@@ -57,6 +61,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		wantWait  time.Duration
 		wantLog   string
 		wantCalls int
+		// exact checks wantWait with no tolerance: the wait is read from the reset at start.
+		exact bool
 	}{
 		{name: "an admin", login: "an-admin", permission: "admin", want: true, wantCalls: 1},
 		{name: "a writer", login: "a-writer", permission: "write", want: true, wantCalls: 1},
@@ -71,7 +77,7 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "a 401 for the review App's token, retried with a fresh one", login: "a-writer", status: http.StatusUnauthorized,
 			wantErr: "401", wantWait: tokenRefusedWait, wantCalls: 1},
 		{name: "a 403 out of rate limit", login: "a-writer", status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset},
-			wantErr: "403", wantWait: 90 * time.Second, wantCalls: 1},
+			wantErr: "403", wantWait: 90 * time.Second, exact: true, wantCalls: 1},
 		{name: "a 403 with retry-after", login: "a-writer", status: http.StatusForbidden, header: map[string]string{"Retry-After": "120"},
 			wantErr: "403", wantWait: 120 * time.Second, wantCalls: 1},
 		{name: "a 403 for a secondary rate limit named only by its message", login: "a-writer", status: http.StatusForbidden,
@@ -109,6 +115,7 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 			defer server.Close()
 			var logs bytes.Buffer
 			w := reviewPermissionRuntime(pool, server.URL, slog.New(slog.NewTextHandler(&logs, nil)))
+			w.now = func() time.Time { return start }
 			number := tc.number
 			if number == 0 {
 				number = 42
@@ -127,6 +134,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 				t.Fatalf("%s's permission = %v; want no wait named", tc.login, err)
 			case tc.wantWait != 0 && !errors.As(err, &later):
 				t.Fatalf("%s's permission = %v; want the %s wait GitHub named", tc.login, err, tc.wantWait)
+			case tc.exact && later.After != tc.wantWait:
+				t.Fatalf("%s's permission names a %s wait, want exactly %s", tc.login, later.After, tc.wantWait)
 			case tc.wantWait != 0 && (later.After > tc.wantWait || later.After < tc.wantWait-5*time.Second):
 				t.Fatalf("%s's permission names a %s wait, want %s", tc.login, later.After, tc.wantWait)
 			}
@@ -141,6 +150,40 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 			}
 			if strings.HasPrefix(tc.wantLog, "level=ERROR") && !strings.Contains(logs.String(), "installation_owner=acme") {
 				t.Errorf("logs = %s, want the line to name the installation's owner", logs.String())
+			}
+		})
+	}
+}
+
+// Under github_apps.one_app_for_both_roles a review decides a round only from a person's account:
+// beside write access, GitHub's answer must give the author the type User, since an account of any
+// other type is an App whose tokens agents can hold, and the one App's own reviews are no person's
+// (the review App's row above). With two Apps the type is not read.
+func TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides(t *testing.T) {
+	t.Parallel()
+	pool := reviewPermissionPool(t)
+	for _, tc := range []struct {
+		name, login, kind string
+		oneApp, want      bool
+	}{
+		{name: "a person, one App", login: "a-writer", kind: "User", oneApp: true, want: true},
+		{name: "another App's bot, one App", login: "other-app[bot]", kind: "Bot", oneApp: true},
+		{name: "an answer that names no type, one App", login: "a-writer", oneApp: true},
+		{name: "another App's bot, two Apps", login: "other-app[bot]", kind: "Bot", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got, want := r.URL.Path, "/repos/acme/widgets/collaborators/"+tc.login+"/permission"; got != want {
+					t.Errorf("GitHub was asked %s, want %s", got, want)
+				}
+				fmt.Fprintf(w, `{"permission":"write","user":{"login":%q,"type":%q}}`, tc.login, tc.kind)
+			}))
+			defer server.Close()
+			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
+			w.oneApp = tc.oneApp
+			got, err := w.reviewerCanWrite(context.Background(), intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: tc.login})
+			if err != nil || got != tc.want {
+				t.Errorf("%s (type %q) can write = %v, %v; want %v", tc.login, tc.kind, got, err, tc.want)
 			}
 		})
 	}
@@ -208,8 +251,8 @@ type forgettingTokens struct {
 	forgot string
 }
 
-func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.outboxTokens.Token(ctx, role, owner)
+func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := t.outboxTokens.Token(ctx, role, owner, []string{"legion"})
 	lease.Minted = t.minted
 	return lease, err
 }
@@ -460,12 +503,12 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 // appauth refuses one (appauth.ErrNotInstalled), counted.
 type notInstalledTokens struct{ calls int }
 
-func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
 
-func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
@@ -474,7 +517,7 @@ func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, 
 // a lease, so a test can tell a retried mint from one the hold should have skipped.
 type transientOnceTokens struct{ calls int }
 
-func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	t.calls++
 	if t.calls == 1 {
 		return appauth.Lease{}, &appauth.TransientError{Err: errors.New("mint refused: GitHub's rate limit")}
@@ -482,8 +525,8 @@ func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (a
 	return appauth.Lease{Token: "token", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
-	lease, err := t.Token(ctx, role, "")
+func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+	lease, err := t.Token(ctx, role, "", []string{"legion"})
 	lease.Token += "-read"
 	return lease, err
 }
@@ -589,7 +632,7 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // round, and the review App's own, whose body is read fresh for the footer. With no pair
 // configured the mint is made for the owner the review names and refused, which is the failure
 // the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is naked and redelivered.
+// is returned as an error, which intake negatively acknowledges and delivers again.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)

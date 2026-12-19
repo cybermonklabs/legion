@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EnvoyApiError } from "@legion/envoy-client/transport";
+import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
@@ -350,110 +350,63 @@ test("control: a claim the listener refuses with any other status still stops th
   ]);
 });
 
-/** A captured publish-route refusal, written by the same `writeBusUnavailable` that answers a
- * claim whose write the stream refused. The boot reads its code, not its words. */
-function claimAnsweredStreamRefused(): EnvoyApiError {
-  const { response } = JSON.parse(
-    readFileSync(
-      path.resolve(
-        import.meta.dir,
-        "../../daemon/internal/notify/testdata/publish/409-stream-refused.json"
-      ),
-      "utf8"
-    )
-  ) as { response: { status: number; body: string } };
-  return new EnvoyApiError({
-    method: "POST",
-    url: "http://listener.test/v1/roles/set",
-    status: response.status,
-    responseBody: response.body,
-  });
-}
-
-test("a claim whose write the message bus stream refused (409) is claimed again on the 503's growing wait, and the session is not stopped", async () => {
-  let refused = 0;
-  const { host, steps, lines, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        if (refused < 2) {
-          refused++;
-          throw claimAnsweredStreamRefused();
-        }
-      },
+test("a worker stops when a conditional claim answers 500 for an unreadable role", async () => {
+  jest.useFakeTimers();
+  const started = performance.now();
+  const paths: string[] = [];
+  const abort = new AbortController();
+  const retryState = { conditioned: false, legacy: false };
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async (input) => {
+      paths.push(new URL(input.toString()).pathname);
+      if (paths.length === 1) throw new Error("connection reset");
+      return Response.json(
+        {
+          error: `envoy: the claim record of role ${claimToken} is unreadable: malformed role claim`,
+        },
+        { status: 500 }
+      );
     },
   });
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps).not.toContain("stop");
-  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(3);
-  expect(lines.map((line) => line.replace(/: .*$/, ""))).toEqual([
-    `claim of Envoy role ${claimToken} was answered 409 at attempt 1; claiming it again in 1 ms`,
-    `claim of Envoy role ${claimToken} was answered 409 at attempt 2; claiming it again in 2 ms`,
-  ]);
-  for (const line of lines) expect(line).toContain("invalid operation on sealed stream");
-});
-
-test("control: a claim the listener answers 409 with any other error still stops the session at once, with no retry", async () => {
   const { host, steps, lines, firstTurn } = claimHost({
     overrides: {
+      signal: abort.signal,
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener.test/v1/roles/set",
-          status: 409,
-          responseBody: JSON.stringify({ error: "envoy: the role claim conflicts" }),
+        await client.setRole({
+          sessionID: "ses_claim",
+          role,
+          retryUnansweredConditionally: true,
+          retryState,
         });
       },
     },
   });
   const booted = await bootLegionClaim(host);
-
   firstTurn()?.();
+  // Give the fetch and response promise jobs time to settle before advancing the retry clock.
+  for (let i = 0; i < 100 && !steps.includes("stop"); i++) {
+    for (let j = 0; j < 12; j++) await Promise.resolve();
+    jest.advanceTimersByTime(500);
+  }
+  const stopped = steps.includes("stop");
+  abort.abort();
   await booted.claimed;
-
-  expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
-  expect(lines).toHaveLength(1);
-});
-
-test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
-  // The boot reads the code, never the words, so a body with the words alone is any other 409.
-  let claims = 0;
-  const { host, steps, lines, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        // A wrong retry policy must reach the assertions, not wait forever on more refusals.
-        claims++;
-        if (claims > 1) return;
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener.test/v1/roles/set",
-          status: 409,
-          responseBody: JSON.stringify({
-            error:
-              "envoy: the message bus stream refused the message, and refuses it however often it is sent: nats: invalid operation on sealed stream",
-          }),
-        });
-      },
-    },
-  });
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
-  expect(lines).toHaveLength(1);
-  expect(claims).toBe(1);
-});
+  if (!stopped) {
+    expect(steps.filter((step) => step === `claimRole ${claimToken}`).length).toBeGreaterThan(1);
+  }
+  expect(stopped).toBe(true);
+  expect(performance.now() - started).toBeLessThanOrEqual(35_000);
+  expect(paths[0]).toBe("/v1/roles/set");
+  expect(paths.length).toBeGreaterThanOrEqual(2);
+  expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
+  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(1);
+  expect(steps.filter((step) => step === "stop")).toHaveLength(1);
+  expect(lines.some((line) => line.includes("malformed role claim"))).toBe(true);
+  expect(lines.some((line) => line.includes("was answered 503"))).toBe(false);
+}, 45_000);
 
 test("a host that stops while a 503 claim waits to be made again claims no more and stops nothing", async () => {
   const stopping = new AbortController();

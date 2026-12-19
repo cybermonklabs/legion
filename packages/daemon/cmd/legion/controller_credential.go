@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -121,9 +122,10 @@ func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOw
 func controllerGHDir(stateDir string) string { return filepath.Join(stateDir, "gh") }
 
 // controllerReach is the owners the controller's addressing names (daemon.RepositoriesSentence,
-// which says of each that the role's GitHub App is installed on it and that its token reaches
-// every repository of it): the owners of installed, the accounts the daemon read the review App
-// installed on, that bundle also holds a directory for, in installed's order, which is sorted.
+// which says of each that the role's GitHub App is installed on it and that its token reaches the
+// repositories of its work there): the owners of installed, the accounts the daemon read the
+// review App installed on, that bundle also holds a directory for, which is an owner of a
+// repository of the project, in installed's order, which is sorted.
 //
 // Both are consulted because each proves one half of that sentence and neither proves both.
 // The bundle's directories prove the token and not the installation: a bundle also holds a
@@ -132,7 +134,7 @@ func controllerGHDir(stateDir string) string { return filepath.Join(stateDir, "g
 // installed on at all. An alias is never named, because it is not in installed. The
 // installations prove the installation and not the token: an owner can be in installed while
 // GitHub refused its reading lease, so the bundle holds no directory for it (appauth's
-// mintBundle), and "its token reaches every repository of those owners" would be false of that
+// mintBundle), and "its token reaches the repositories of your work there" would be false of that
 // owner. The installed owners the bundle also holds a directory for are the only set the whole
 // sentence is true of.
 func controllerReach(installed []string, bundle ghconfig.Bundle) []string {
@@ -175,17 +177,17 @@ func controllerStartGitHubCredential(ctx context.Context, daemonURL, secret, sta
 		case "GITHUB_TOKEN_SOURCE_UNAVAILABLE":
 			line = "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody"
 		case "GITHUB_OWNER_UNCONFIGURED":
-			line = "[legion] the review App is installed on no account, so the controller has no GitHub owner; the controller's gh acts as nobody"
+			line = "[legion] the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner; the controller's gh acts as nobody"
 		default:
 			return noop, "", nil, err
 		}
-		if err := ghconfig.EmptyBundle(ghDir); err != nil {
+		if err := ghconfig.EmptyBundle(ghDir, paneuser.Modes{}); err != nil {
 			return noop, "", nil, fmt.Errorf("empty %s: %w", ghDir, err)
 		}
 		fmt.Fprintln(stderr, line)
 		return noop, "", nil, nil
 	}
-	if _, err := ghconfig.WriteBundle(ghDir, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(ghDir, bundle, paneuser.Modes{}); err != nil {
 		return noop, "", nil, fmt.Errorf("write the controller's gh files: %w", err)
 	}
 	written := bundle.Dirs[bundle.Default]
@@ -205,9 +207,13 @@ func controllerStartGitHubCredential(ctx context.Context, daemonURL, secret, sta
 // nothing to stderr or stdout once Oh My Pi owns the terminal: it appends one slog text line per
 // change, per failed fetch or write, and per stop the daemon's refusal causes to logPath, opened
 // append-only 0600 before Oh My Pi starts, and never logs a token or the hosts text; Oh My Pi's
-// exit ends the loop silently, with no line for it. A failed fetch or write, and an answer whose
-// default is not defaultOwner, keep the last files and try again at the next tick; a superseded
-// capability (controllerCredentialSuperseded) ends the loop, since the files then last until their
+// exit ends the loop silently, with no line for it. A failed fetch or write keeps the last files
+// and tries again at the next tick. An answer that holds no directory for defaultOwner — its last
+// live issue closed, so the daemon answers the owners the project's live repositories are still of
+// (appauth.ControllerCredential) — is written all the same, and defaultOwner's directory goes, as
+// every directory the bundle no longer holds does (ghconfig.WriteBundle). A superseded capability
+// (controllerCredentialSuperseded) ends the loop, since the
+// files then last until their
 // tokens' expiry. Its lifetime is Oh My Pi's, not the command's signal context: a Ctrl-C in the
 // terminal reaches both processes, and Oh My Pi, which handles it as its own, keeps running, so a
 // loop bound to the signal would leave the controller on tokens no one refreshes. It answers a
@@ -255,18 +261,16 @@ func refreshControllerGitHubCredential(ctx context.Context, daemonURL, secret, d
 		log.Warn("controller: github credential refresh failed", "error", err.Error())
 		return true
 	}
-	if bundle.Default != defaultOwner {
-		log.Warn("controller: github credential refresh failed", "error",
-			fmt.Sprintf("the credential's default owner %s is not the controller's %s", bundle.Default, defaultOwner))
-		return true
+	if _, held := bundle.Dirs[defaultOwner]; !held {
+		log.Info("controller: the default owner has no live repository left; refreshing the other owners", "default", defaultOwner, "owners", bundle.DirNames())
 	}
-	changed, err := ghconfig.WriteBundle(dir, bundle)
+	changed, err := ghconfig.WriteBundle(dir, bundle, paneuser.Modes{})
 	if err != nil {
 		log.Warn("controller: github credential refresh failed", "error", err.Error())
 		return true
 	}
 	if len(changed) > 0 {
-		written := bundle.Dirs[defaultOwner]
+		written := bundle.Dirs[bundle.Default]
 		log.Info("controller: github credential refreshed", "app", written.App, "expiresAt", written.ExpiresAt, "owners", changed)
 	}
 	return true

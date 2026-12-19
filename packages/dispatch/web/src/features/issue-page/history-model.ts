@@ -15,6 +15,7 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
+import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -295,7 +296,8 @@ export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
  *  message, and is a line where it is a turn of a thread the history holds, since no node draws
  *  it (`ofOutlineRow`). An ask's are left out for a question alone: an approval request is no row
  *  of the outline - the identity block draws its step (`ApprovalSteps.tsx`) - so its asking,
- *  hand-back and answer are the history's, as are the followers added to it and removed. */
+ *  hand-back and answer are the history's, as are the followers added to it and removed. A
+ *  check's results and its state at a head are its row's. */
 const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
@@ -306,6 +308,7 @@ const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.handed_back": true,
   "ask.opened": true,
   "ask.resolved": true,
+  "check.state_changed": true,
   "child.added": true,
   "child.status": true,
   "comment.anchor_refreshed": true,
@@ -639,14 +642,15 @@ function threadEntry(
 /**
  * The line of `event`, as today's Activity tab writes it (`activityDescription`), with what that
  * line names by a token in the page's words, as an address is no name: a delivery's target by
- * the agent it went to, never its address or `session:<id>`; the status a reopened issue went
- * into by its word; and a block it names by a UUID by a part holding the page's word for the
- * node's kind as a stand-in, with that block and the part's place (`withBlock`), which
- * `history-entries.tsx`'s `BlockLine` replaces with the node's one line (`BlockName`), never by
- * that id. A stored text the line quotes, an approval request's question or the reason it
- * was resolved with, is a part of its own, which the renderer draws (`SentenceParts`). Every
- * other text a line of the history holds is a name, a key or the server's own words, none of
- * which is markdown.
+ * the agent it went to, never its address or `session:<id>`, save an attempt kept for a role's
+ * next session, which no agent holds yet, whose line names that role by its address
+ * (`deliveredTo`); the status a reopened issue went into by its word; and a block it names by a
+ * UUID by a part holding the page's word for the node's kind as a stand-in, with that block and
+ * the part's place (`withBlock`), which `history-entries.tsx`'s `BlockLine` replaces with the
+ * node's one line (`BlockName`), never by that id. A stored text the line quotes, an approval
+ * request's question or the reason it was resolved with, is a part of its own, which the renderer
+ * draws (`SentenceParts`). Every other text a line of the history holds is a name, a key or the
+ * server's own words, none of which is markdown.
  */
 function historyLine(
   event: DispatchEvent,
@@ -660,7 +664,12 @@ function historyLine(
         description: withPart(
           line,
           event.payload.target,
-          recipient(event.payload.session_id, undefined, event.payload.target)
+          deliveredTo(
+            event.payload.state,
+            event.payload.session_id,
+            undefined,
+            event.payload.target
+          )
         ),
       };
     // Only a queued message's line names where it went.
@@ -671,7 +680,12 @@ function historyLine(
             ? withPart(
                 line,
                 event.payload.target ?? `session:${event.payload.session_id}`,
-                recipient(event.payload.session_id, event.payload.title, event.payload.target)
+                deliveredTo(
+                  event.payload.state,
+                  event.payload.session_id,
+                  event.payload.title,
+                  event.payload.target
+                )
               )
             : line,
       };
@@ -764,6 +778,21 @@ function withBlock(
   return named.at < 0
     ? { description: named.line }
     : { block: { block, part: named.at + 1 }, description: named.line };
+}
+
+/** Who a delivery's line names: the role, by its address, where the attempt is queued and was
+ *  kept for that role's next session (`keptForRole`), as the focused row's deliveries
+ *  (`FocusedNodeFacts.tsx`) and the Conversation tab's mention line name it, since no session
+ *  holds it yet; else the agent it went to (`recipient`). */
+function deliveredTo(
+  state: string,
+  sessionId: string | null,
+  title: string | undefined,
+  target: string | undefined
+): AgentPart {
+  return state === "queued" && target !== undefined && keptForRole(target, sessionId)
+    ? target
+    : recipient(sessionId, title, target);
 }
 
 /** Who a delivery went to, as the page names an agent (`AgentName`): the session the attempt

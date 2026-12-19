@@ -313,7 +313,7 @@ func waitForLockWaiter(t *testing.T, process *dispatchProcess, holder pgx.Tx, wh
 // holdFixLease takes the lease parent-status-fix (api's parentStatusFixLease) in a pass of the
 // test's own, as a process that runs the fix holds it. The pass holds it until the returned end
 // runs, or the test ends, and end answers whether the pass ran. A try of the lease that ends
-// before its pass runs fails the test, and so does a pass that does not start within a minute.
+// before its pass runs fails the test; entry waits through testwait's shared bound.
 func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -333,13 +333,12 @@ func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 		return passed
 	}
 	t.Cleanup(func() { end() })
-	bound := testwait.Bounded(t, time.Minute, time.Second)
 	select {
 	case <-entered:
 	case <-finished:
 		t.Fatalf("the lease parent-status-fix answered %t before the test's pass under it ran", passed)
-	case <-time.After(bound):
-		t.Fatalf("the test's pass under the lease parent-status-fix did not start within %v", bound)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the test's pass under the lease parent-status-fix did not start before the test binary's deadline")
 	}
 	return end
 }

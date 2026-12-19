@@ -45,7 +45,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri})
+			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -59,7 +59,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			if _, err := subscriber.Subscribe(tc.topic, func(msg *nats.Msg) { received <- msg }); err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
-			if err := subscriber.Flush(); err != nil {
+			if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the subscription: %v", err)
 			}
 			envelope := contracts.Envelope{
@@ -89,7 +89,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				if publishErr == nil {
 					t.Fatalf("publish under %s succeeded, want it refused", ended.name)
 				}
-				if err := client.Conn.Flush(); err != nil {
+				if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the publisher's connection: %v", err)
 				}
 				if err := subscriber.FlushWithContext(testwait.Context(t)); err != nil {
@@ -142,7 +142,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 // confirms.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -199,9 +199,9 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, neither ErrNotSent nor ErrWindowEndedBeforePublish", lateErr)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
-	live := forgedWait(t)
+	live := rowWait(t)
 	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil {
 		t.Fatalf("publishConfirmed with a deadline ahead: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // answer is not ErrWindowEndedBeforePublish.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t)
+	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
 	var published atomic.Int64
@@ -238,8 +238,9 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		// The shared wait's bound (testnats.Context, since publishConfirmed reads a context with no
+		// deadline as a spent window), not a span of the row's own.
+		ctx := testnats.Context(t)
 		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}

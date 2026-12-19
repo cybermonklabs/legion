@@ -37,9 +37,9 @@
 # under proof. That is why
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on a label's merge commit, for which no image is built, or the
-# nightly's main, whose image release.yaml builds only for a push whose paths call it, so the
-# nightly cannot rely on its tag existing yet. The cluster is lib/kind-sandbox.sh's, the run's own, and every kubectl call
+# branch's head, and never on the nightly's main, whose image release.yaml builds only for a push
+# whose paths call it, so the nightly cannot rely on its tag existing yet. The cluster is
+# lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
 # printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server
@@ -244,8 +244,10 @@ begin keep-refs-packed
 # (internal/launcher/gitpack.go). Each pack that lowers the count writes a line of its own.
 jj_refs=$clone/.git/refs/jj
 # jj_loose prints the loose refs under the clone's refs/jj as the launcher counts them (gitpack.go's
-# looseRefsUnder): every regular file whose name does not end in .lock.
-jj_loose() { in_pod find "$jj_refs" -type f ! -name '*.lock'; }
+# looseRefsUnder): every regular file whose name neither begins with a dot nor ends in .lock. git
+# reads no ref of a dot name, so refs/jj/keep/.keep, which the launcher writes before each pack to
+# keep that directory from emptying, is not one.
+jj_loose() { in_pod find "$jj_refs" -type f ! -name '.*' ! -name '*.lock'; }
 # packed_lines prints the lines of the roles container's log that say a pack lowered the count of
 # the clone's refs/jj. They are the launcher's own lines, so no role prefix precedes them.
 packed_lines() {

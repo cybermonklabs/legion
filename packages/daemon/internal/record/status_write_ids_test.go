@@ -33,7 +33,7 @@ func (r statusWriteRig) record(key, project string) {
 	r.t.Helper()
 	issue := issueFixture(key)
 	issue.Tree, issue.Project, issue.Parent = key, project, nil
-	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, r.records.PutIssue(context.Background(), tx, issue)) })
+	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, writeIssue(context.Background(), tx, r.records, issue)) })
 }
 
 // queue queues the next change's todo of issue as a status row due at the rig's now, and answers

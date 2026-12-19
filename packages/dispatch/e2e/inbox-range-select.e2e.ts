@@ -3,12 +3,21 @@
  *  page */
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  dismissInbox,
+  patchIssue,
+} from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
-import { listTrigger, openDisplayMenu, openFilterPanel, pickFromList } from "./filters";
+import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
+import { pressDone } from "./inbox-filter";
 import {
+  DONE,
   inboxList,
   inboxPane,
   paneScroller,
@@ -24,8 +33,8 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
+import { showLoadedRow } from "./inbox-window";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -74,20 +83,13 @@ async function dismissedPage(
   return { loaded, page };
 }
 
-/** Scroll near a loaded row by its logical position, then let its drawn box finish the move. */
-async function showLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
-  const index = loaded.indexOf(id);
-  expect(index).toBeGreaterThanOrEqual(0);
+/** Picks a loaded target even when scrolling it into view leaves the old selection undrawn. */
+async function pickLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
+  await showLoadedRow(page, loaded, id);
+  await expect(inboxPane(page)).toBeVisible();
+  await row(page, id).locator("time").first().click();
+  await expect(row(page, id)).toHaveAttribute("data-inbox-selected", "true");
   await page.mouse.move(0, 0);
-  await inboxList(page).evaluate(
-    (list, { count, index }) => {
-      const offset = (list.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) list.scrollTop = offset;
-      else window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top + offset);
-    },
-    { count: loaded.length, index }
-  );
-  await row(page, id).scrollIntoViewIfNeeded();
 }
 
 /** Every row the list draws. */
@@ -380,22 +382,13 @@ function pressesOf(posted: readonly Request[]): { restore: boolean; threads: str
   });
 }
 
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openDisplayMenu(page);
-  const trigger = page.getByRole("button", { exact: true, name: "View" });
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
-}
-
-/** Marks the last three loaded Dismissed rows, in reverse pointer order, and hands back their
+/** Marks the last three loaded Done rows, in reverse pointer order, and hands back their
  *  logical order and the preceding row. The window need not draw every loaded row. */
 async function markListEnd(
   page: Page,
   loaded: string[]
 ): Promise<{ drawn: string[]; landing: string; range: string[] }> {
-  await expect(page).toHaveURL(/show=dismissed/);
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   const drawn = loaded;
   expect(drawn.length, "the list loads at least five rows").toBeGreaterThanOrEqual(5);
   await showLoadedRow(page, loaded, loaded.at(-1) ?? "");
@@ -407,17 +400,17 @@ async function markListEnd(
   expect(await markedIds(page)).toEqual(range);
   await expect(
     bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-    "the Dismissed view's bar offers Move to Inbox"
+    "Done's bar offers Move to Inbox"
   ).toHaveCount(1);
   await expect(
     bar(page).getByRole("button", { name: "Dismiss selected threads" }),
-    "the Dismissed view's bar offers no Dismiss"
+    "Done's bar offers no Dismiss"
   ).toHaveCount(0);
   return { drawn, landing: drawn.at(-4) ?? "", range };
 }
 
 // SLOW(>=2s): a Dismiss, three snoozes and a Move to Inbox over ten seeded rows, then 300
-// dismissed threads seeded and the Dismissed view scrolled to its 150th row.
+// dismissed threads seeded and Done scrolled to its 150th row.
 test("a shift-click selects the drawn rows between two checkboxes", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -488,10 +481,10 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect(dismisses).toHaveLength(1);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
 
-    // In the Dismissed view a range runs over the rows it has loaded, and one press of Move to
-    // Inbox names exactly those, which leave the view and stand in the Inbox again.
-    await chooseShow(page, "Dismissed");
-    await expect(page).toHaveURL(/show=dismissed/);
+    // In Done a range runs over the rows it has loaded, and one press of Move to Inbox names
+    // exactly those, which leave the view and stand in the Inbox again.
+    await pressDone(page, "done");
+    await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     await expect(rows(page)).toHaveCount(run.length);
     const loaded = await drawnIds(inboxList(page));
     const back = loaded.slice(0, 3);
@@ -505,17 +498,20 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect([...restored].sort()).toEqual([...back].sort());
     expect(dismisses).toHaveLength(2);
     await expect(rows(page)).toHaveCount(loaded.length - back.length);
-    await chooseShow(page, "Inbox");
+    await pressDone(page, "inbox");
     for (const id of back) await expect(row(page, id)).toBeVisible();
 
     // The range covers loaded rows even after its anchor has left the drawn window.
     // Of 300 dismissed threads, the first page loads 200 and the range takes its first 150.
+    // The old ?show=dismissed address opens Done and is written back as ?show=done.
     const drill = await createIssue({ project: "CORE", title: "Dismissed drill" });
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
     await page.goto("/?show=dismissed");
+    await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
     expect(loadedIds).toHaveLength(200);
+    await expect(rows(page).first()).toHaveAttribute("aria-setsize", String(loadedIds.length));
     const span = loadedIds.slice(0, 150);
     const spanFirst = span[0] ?? "";
     const spanLast = span.at(-1) ?? "";
@@ -914,7 +910,7 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await alice.close();
   }
 });
-
+// SLOW(>=2s): six seeded reply threads, two runs marked and moved by key, and one Clear between.
 // The shift key with the movement keys extends the run as the hand moves, the way every list
 // does: a run carried back onto its anchor is the
 // anchor alone, as the reader marked it, and a key whose hand cannot move, at the list's top,
@@ -1125,7 +1121,7 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, a range of four
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, a range of four
 // marked, the list scrolled and one Move to Inbox pressed.
 test("a range action whose rows stood above the view hands the focus to the row after them and shows it whole", async ({
   browser,
@@ -1154,7 +1150,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
     expect(await markedIds(page)).toEqual(range);
     await expect(
       bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-      "the Dismissed view's bar offers Move to Inbox"
+      "Done's bar offers Move to Inbox"
     ).toHaveCount(1);
 
     // The list is scrolled until the four stand wholly above the view and the row after them
@@ -1243,7 +1239,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled and one Move to Inbox pressed.
 test("a range action on the list's last rows hands the focus to the row before them and shows it whole", async ({
   browser,
@@ -1395,7 +1391,7 @@ test("the return to the row marked last takes the least scroll to its checkbox",
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled to leave the row before them wholly below the view, and one Move
 // to Inbox pressed.
 test("a range action whose next row stands wholly out of sight lands on that row and shows it whole", async ({
@@ -1666,7 +1662,7 @@ test("a range action with an unmarked row between its last rows hands the focus 
   }
 });
 
-// SLOW(>=2s): three dismissed threads seeded and the Dismissed view loaded, all three marked, one
+// SLOW(>=2s): three dismissed threads seeded and Done loaded, all three marked, one
 // Move to Inbox pressed and the shortcut help opened.
 test("a range action that leaves no row hands the focus to the list's empty message", async ({
   browser,
@@ -1679,7 +1675,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await inboxPage(alice, "/?show=dismissed");
+    const page = await inboxPage(alice, DONE);
     await expect(rows(page)).toHaveCount(count);
     // The count above waited for every row, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
@@ -1698,7 +1694,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
     // No row is left: the view's empty message, drawn by the commit that took the last rows away,
     // holds the focus, and the Inbox's keys still work from there.
     expect(await empty.allTextContents(), "the view draws its one empty message").toEqual([
-      "Nothing dismissed",
+      "Nothing here yet. The threads you dismiss and the asks you answer come here.",
     ]);
     expect(
       await holdsFocus(empty),
@@ -1962,47 +1958,275 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
   }
 });
 
-// SLOW(>=2s): a loaded Dismissed range crosses the drawn boundary, contracts, then restores.
-test("Shift+J draws its next row before extending the range, and Shift+K contracts it", async ({
+// SLOW(>=2s): 120 dismissed threads, measured window boundaries, and two focus/scroll landings.
+test("beside the reading column, j from the focused selected row that the Dismissed window draws last selects and focuses the next loaded row and shows it whole at the bottom edge of the list", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Window range" });
-  await seedDismissedThreads({ count: 120, issueKey: issue.key, prefix: "Window" });
-  const alice = await asUser(browser, "alice");
-  try {
-    const { page, loaded } = await dismissedPage(alice, 120, 1000);
-    await mark(page, loaded[0] ?? "").click();
-    await page.mouse.move(0, 0);
-    await expectCount(page, 1);
-    await frameAndTask(page);
-    const boundary = (await drawnIds(inboxList(page))).at(-1) ?? "";
-    const at = loaded.indexOf(boundary);
-    expect(at).toBeGreaterThan(0);
-    const destination = loaded[at + 1] ?? "";
-    expect(destination).not.toBe("");
-    await expect(row(page, destination)).toHaveCount(0);
-    await row(page, boundary).evaluate((node) => node.focus({ preventScroll: true }));
-    await page.keyboard.press("Shift+J");
-    await expect(row(page, destination)).toBeFocused();
-    await expectCount(page, at + 2);
-    const visible = await drawnIds(inboxList(page));
-    const extended = loaded.slice(0, at + 2);
-    expect(await markedIds(page)).toEqual(visible.filter((id) => extended.includes(id)));
+  const bulk = await createIssue({ project: "CORE", title: "Window focus" });
+  await seedDismissedThreads({ count: 79, issueKey: bulk.key, prefix: "Window" });
+  const quote = "the mirror keeps the last lease";
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `On a cold start, ${quote}.`,
+    title: "Anchored window focus",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote },
+    body: "Which lease survives?",
+  });
+  const blockId = root.anchor?.block_id;
+  expect(blockId).toBeTruthy();
+  await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
+  expect(
+    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key })).dismissed
+  ).toBe(1);
+  // Newer ordinary threads put the anchored row inside the loaded list, not at either end.
+  await Promise.all(
+    Array.from({ length: 40 }, (_, at) =>
+      seedCommentThread(bulk.key, `Recent window ${at + 1}`, "The lease is kept.")
+    )
+  );
+  expect(
+    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: bulk.key })).dismissed
+  ).toBe(40);
 
-    await page.keyboard.press("Shift+K");
+  const reader = await asUser(browser, "alice");
+  try {
+    const { loaded, page } = await dismissedPage(reader, 120);
+    const anchoredId = replyRowId(root.id);
+    const anchoredAt = loaded.indexOf(anchoredId);
+    expect(anchoredAt).toBeGreaterThan(25);
+    expect(anchoredAt).toBeLessThan(loaded.length - 1);
+    const list = inboxList(page);
+    // Measure the rows around both boundaries before restoring the first screen.
+    await showLoadedRow(page, loaded, loaded[anchoredAt + 12] ?? "");
+    await list.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await frameAndTask(page);
+    const boundary = (await drawnIds(list)).at(-1) ?? "";
+    const at = loaded.indexOf(boundary);
+    const next = loaded[at + 1] ?? "";
+    expect(at).toBeGreaterThan(0);
+    expect(next).not.toBe("");
+    const initial = await scrollPositions(page);
+    await selectRow(page, boundary);
+    await page.mouse.move(0, 0);
+    await list.evaluate((node, top) => {
+      node.scrollTop = top;
+    }, initial.list);
+    await frameAndTask(page);
+    await row(page, boundary).evaluate((node) => node.focus({ preventScroll: true }));
+    expect((await drawnIds(list)).at(-1)).toBe(boundary);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", boundary);
     await expect(row(page, boundary)).toBeFocused();
-    await expectCount(page, at + 1);
-    await expect(mark(page, destination)).not.toBeChecked();
-    const restored = await namedByPress(page, () =>
-      bar(page).getByRole("button", { name: "Move to Inbox selected threads" }).click()
+    await expect(row(page, next)).toHaveCount(0);
+    const before = await scrollPositions(page);
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next);
+    await expect(row(page, next)).toBeFocused();
+    await frameAndTask(page);
+    const shown = await sightOf(page, next, "row");
+    expect(wholeInSight(shown), sightWords(shown)).toBe(true);
+    expect(Math.abs(shown.bottom - shown.seenBottom), sightWords(shown)).toBeLessThanOrEqual(
+      EDGE_SLACK_PX
     );
-    expect([...restored].sort()).toEqual(loaded.slice(0, at + 1).sort());
+    const after = await scrollPositions(page);
+    expect(after.window).toBe(before.window);
+    expect(after.list).toBeGreaterThan(before.list);
+
+    // Repeat from the document column; the next plain thread replaces its actual scroller.
+    await pickLoadedRow(page, loaded, anchoredId);
+    const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
+    await expect(anchorView).toBeVisible();
+    // One read is safe here: the column was just shown, elementHandle waits for its
+    // scroller to attach, and the row keeps it only to check the next thread replaces it.
+    const oldScroller = await paneScroller(page).elementHandle();
+    if (oldScroller === null) throw new Error("the document column has no scroller");
+    await paneScroller(page).focus();
+    const measured = await rows(page).evaluateAll((nodes) => {
+      const last = nodes.at(-1);
+      const previous = nodes.at(-2);
+      if (last === undefined || previous === undefined) throw new Error("expected measured rows");
+      return {
+        last: last.getAttribute("data-inbox-row") ?? "",
+        stride: last.getBoundingClientRect().top - previous.getBoundingClientRect().top,
+      };
+    });
+    const pastAnchor = loaded.indexOf(measured.last) - anchoredAt;
+    expect(pastAnchor).toBeGreaterThan(0);
+    await list.evaluate((node, by) => {
+      node.scrollTop -= by;
+    }, pastAnchor * measured.stride);
+    await frameAndTask(page);
+    expect((await drawnIds(list)).at(-1)).toBe(anchoredId);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", anchoredId);
+    await expect(paneScroller(page)).toBeFocused();
+    const plainId = loaded[anchoredAt + 1] ?? "";
+    await expect(row(page, plainId)).toHaveCount(0);
+    const columnBefore = await scrollPositions(page);
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", plainId);
+    await expect(row(page, plainId)).toBeFocused();
+    expect(await oldScroller.evaluate((node) => node.isConnected)).toBe(false);
+    await expect(anchorView).toHaveCount(0);
+    await frameAndTask(page);
+    const columnShown = await sightOf(page, plainId, "row");
+    expect(wholeInSight(columnShown), sightWords(columnShown)).toBe(true);
+    expect(
+      Math.abs(columnShown.bottom - columnShown.seenBottom),
+      sightWords(columnShown)
+    ).toBeLessThanOrEqual(EDGE_SLACK_PX);
+    const columnAfter = await scrollPositions(page);
+    expect(columnAfter.window).toBe(columnBefore.window);
+    expect(columnAfter.list).toBeGreaterThan(columnBefore.list);
   } finally {
-    await alice.close();
+    await reader.close();
   }
 });
+
+// SLOW(>=2s): a real document thread and 60 dismissed rows, then a same-task Escape and step.
+test("Escape then a step before the Dismissed window draws keeps the latest row focus across a pane swap", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const bulk = await createIssue({ project: "CORE", title: "Parked window focus" });
+  await seedDismissedThreads({ count: 60, issueKey: bulk.key, prefix: "Parked" });
+  const quote = "one window before the lease ends";
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Replay ${quote}.`,
+    title: "Document window focus",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote },
+    body: "Which replay window?",
+  });
+  const blockId = root.anchor?.block_id;
+  expect(blockId).toBeTruthy();
+  await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
+  expect(
+    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key })).dismissed
+  ).toBe(1);
+
+  const reader = await asUser(browser, "alice");
+  try {
+    const { loaded, page } = await dismissedPage(reader, 61);
+    const anchoredId = replyRowId(root.id);
+    const at = loaded.indexOf(anchoredId);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const next = loaded[at + 1] ?? loaded[at - 1] ?? "";
+    const key = at + 1 < loaded.length ? "j" : "k";
+    expect(next).not.toBe("");
+    expect(next).not.toBe(anchoredId);
+    await pickLoadedRow(page, loaded, anchoredId);
+    const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
+    await expect(anchorView).toBeVisible();
+    await paneScroller(page).focus();
+    // One read is safe here: the column was just shown, elementHandle waits for its
+    // scroller to attach, and the row keeps it only to check the next thread replaces it.
+    const oldScroller = await paneScroller(page).elementHandle();
+    if (oldScroller === null) throw new Error("the anchored column has no scroller");
+    await showLoadedRow(page, loaded, loaded[Math.floor(loaded.length / 2)] ?? "");
+    await expect(row(page, anchoredId)).toHaveCount(0);
+    await expect(row(page, next)).toHaveCount(0);
+    await expect(paneScroller(page)).toBeFocused();
+    const before = await scrollPositions(page);
+    const pending = await page.evaluate(
+      ({ anchoredId, key, next }) => {
+        for (const press of ["Escape", key]) {
+          document.activeElement?.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: press })
+          );
+        }
+        const list = document.querySelector('[data-testid="inbox-list"]');
+        return {
+          atOwnStop: document.activeElement === list,
+          originUndrawn: list?.querySelector(`[data-inbox-row="${anchoredId}"]`) === null,
+          targetUndrawn: list?.querySelector(`[data-inbox-row="${next}"]`) === null,
+        };
+      },
+      { anchoredId, key, next }
+    );
+    expect(pending).toEqual({ atOwnStop: true, originUndrawn: true, targetUndrawn: true });
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next);
+    await expect(row(page, next)).toBeFocused();
+    expect(
+      await oldScroller.evaluate((node) => node.isConnected),
+      "the anchored-to-plain setup must disconnect the old scroller"
+    ).toBe(false);
+    await expect(anchorView).toHaveCount(0);
+    await frameAndTask(page);
+    const shown = await sightOf(page, next, "row");
+    expect(wholeInSight(shown), sightWords(shown)).toBe(true);
+    expect(Math.abs(shown.top - shown.seenTop), sightWords(shown)).toBeLessThanOrEqual(
+      EDGE_SLACK_PX
+    );
+    const after = await scrollPositions(page);
+    expect(after.window).toBe(before.window);
+    expect(after.list).toBeLessThan(before.list);
+  } finally {
+    await reader.close();
+  }
+});
+
+for (const width of [1000, READING_PANE_WIDTH]) {
+  // SLOW(>=2s): a loaded Dismissed range crosses the drawn boundary, contracts, then restores.
+  test(`${width === 1000 ? "" : "beside the reading column, "}Shift+J draws its next row before extending the range, and Shift+K contracts it`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Window range" });
+    await seedDismissedThreads({ count: 120, issueKey: issue.key, prefix: "Window" });
+    const alice = await asUser(browser, "alice");
+    try {
+      const { page, loaded } = await dismissedPage(alice, 120, width);
+      await mark(page, loaded[0] ?? "").click();
+      await page.mouse.move(0, 0);
+      await expectCount(page, 1);
+      await frameAndTask(page);
+      const boundary = (await drawnIds(inboxList(page))).at(-1) ?? "";
+      const at = loaded.indexOf(boundary);
+      expect(at).toBeGreaterThan(0);
+      const destination = loaded[at + 1] ?? "";
+      expect(destination).not.toBe("");
+      await expect(row(page, destination)).toHaveCount(0);
+      if (width === READING_PANE_WIDTH) {
+        const before = await scrollPositions(page);
+        await selectRow(page, boundary);
+        await page.mouse.move(0, 0);
+        await inboxList(page).evaluate((node, top) => {
+          node.scrollTop = top;
+        }, before.list);
+        await frameAndTask(page);
+        expect((await drawnIds(inboxList(page))).at(-1)).toBe(boundary);
+        await expect(row(page, destination)).toHaveCount(0);
+      }
+      await row(page, boundary).evaluate((node) => node.focus({ preventScroll: true }));
+      await page.keyboard.press("Shift+J");
+      await expect(row(page, destination)).toBeFocused();
+      await expectCount(page, at + 2);
+      const visible = await drawnIds(inboxList(page));
+      const extended = loaded.slice(0, at + 2);
+      expect(await markedIds(page)).toEqual(visible.filter((id) => extended.includes(id)));
+
+      await page.keyboard.press("Shift+K");
+      await expect(row(page, boundary)).toBeFocused();
+      await expectCount(page, at + 1);
+      await expect(mark(page, destination)).not.toBeChecked();
+      const restored = await namedByPress(page, () =>
+        bar(page).getByRole("button", { name: "Move to Inbox selected threads" }).click()
+      );
+      expect([...restored].sort()).toEqual(loaded.slice(0, at + 1).sort());
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // SLOW(>=2s): a Move to Inbox names a row outside the window, without a reading column to draw it.
 test("a range action draws and focuses its named destination outside the Dismissed window", async ({

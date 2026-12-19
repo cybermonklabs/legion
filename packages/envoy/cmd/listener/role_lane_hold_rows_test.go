@@ -33,7 +33,7 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 	release := make(chan struct{})
 	var forwards atomic.Int32
 	cfg := harness.config
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			<-release
 		}
@@ -96,10 +96,10 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 // client's stream, except that the first forward's acknowledgement is lost: the stream stores that
 // forward, then after runs, and the forward reports the error a forward whose acknowledgement never
 // came reports, which leaves the stream's copy unknown (roleForwardEnded holds it).
-func forwardLosingTheFirstAcknowledgement(client *bus.Client, forwards *atomic.Int32, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+func forwardLosingTheFirstAcknowledgement(client *bus.Client, forwards *atomic.Int32, after func()) roleForwardStart {
 	real := startRoleForward(client, clock.Real())
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
-		wait, err := real(ctx, subject, item, msgID, timeout, bound)
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+		wait, err := real(ctx, subject, item, msgID, timeout, keep, bound)
 		if err != nil {
 			return nil, err
 		}

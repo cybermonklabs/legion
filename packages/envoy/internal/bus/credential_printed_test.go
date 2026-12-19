@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -203,6 +202,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			urls       []string
 			env        map[string]string
 			unreadable bool
+			wraps      error
 			names      []string
 		}{
 			{name: "a service token file beside a seed", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, NkeySeedEnvVar: seed},
@@ -236,13 +236,13 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			{name: "an opaque token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: opaque}, names: fileUnread(ServiceTokenFileEnvVar)},
 			{name: "the service token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: token}, names: fileUnread(ServiceTokenFileEnvVar)},
 			{name: "a token holding a comma and nats://, split, on a run that has not opted into remote NATS", urls: splitURLs("nats"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
 			{name: "a token holding a comma and tls://, split, on a run that has not opted into remote NATS", urls: splitURLs("tls"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
 			{name: "a token holding a comma and ws://, split, on a run that has not opted into remote NATS", urls: splitURLs("ws"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
 			{name: "a token holding a comma and wss://, split, on a run that has not opted into remote NATS", urls: splitURLs("wss"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
 			{name: "an empty seed file", env: map[string]string{nkeySeedFileVariable: emptySeed},
 				names: []string{nkeySeedFileVariable, emptySeed, "is empty"}},
 			{name: "the service token where the seed goes", env: map[string]string{NkeySeedEnvVar: token},
@@ -258,33 +258,34 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			{name: "a seed file holding an account's seed", env: map[string]string{nkeySeedFileVariable: accountFile},
 				names: []string{nkeySeedFileVariable, accountFile, "not a user's"}},
 			{name: "a server URL naming the token as its user that does not parse", urls: []string{"nats://" + token + "%zz@127.0.0.1:1"},
-				env: remote, names: unparsed},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a /", urls: []string{"nats://legion:" + slashedPassword + "@127.0.0.1:1"},
-				env: remote, names: unparsed},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a ?", urls: []string{"nats://legion:" + queryPassword + "@127.0.0.1:1"},
-				env: remote, names: unparsed},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a #", urls: []string{"nats://legion:" + fragmentPassword + "@127.0.0.1:1"},
-				env: remote, names: unparsed},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a space", urls: []string{"nats://legion:" + spacedPassword + "@127.0.0.1:1"},
-				env: remote, names: unparsed},
+				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a comma, split as every caller splits its list", urls: strings.Split(withPassword(commaPassword), ","),
-				env: remote, names: []string{"NATS server URL 1 of 2 cannot be read", "does not parse as a URL"}},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 2 cannot be read", "does not parse as a URL"}},
 			{name: "a server URL whose password holds a comma after digits, split", urls: strings.Split(withPassword(digitsPassword), ","),
-				env: remote, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
 			{name: "a server URL naming a token that holds a comma as its user, split", urls: strings.Split("nats://"+commaToken+"@127.0.0.1:1", ","),
-				env: remote, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
 			{name: "a server URL naming a token that holds a comma and a scheme as its user, split", urls: strings.Split("nats://"+schemedToken+"@127.0.0.1:1", ","),
-				env: remote, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 2 of 2 cannot be read", "names none of the schemes nats, tls, ws and wss", "(%2C)"}},
 			{name: "a server URL naming a token that holds a / as its user", urls: []string{"nats://" + slashedToken + "@127.0.0.1:1"},
-				env: remote, names: []string{"NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
+				env: remote, wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
 			{name: "a server URL that does not parse with the token in its query", urls: []string{"nats://127.0.0.1:1/%zz?token=" + token},
-				names: unparsed},
+				wraps: ErrUnreadableNATSURL, names: unparsed},
 			// A listener that takes the connection, so nats.go reaches its websocket handshake, as it
 			// does against a server, where the handshake's parse error quotes the URL it rebuilt.
 			{name: "a websocket URL with the token in its query whose path stops parsing once decoded", urls: []string{"ws://" + takingListener(t) + "/%25zz?token=" + token},
-				names: []string{"NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
+				wraps: ErrUnreadableNATSURL, names: []string{"NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
 			{name: "a ws list's later URL with no scheme, the token in its query, whose path stops parsing once decoded",
 				urls:  []string{"ws://127.0.0.1:1", takingListener(t) + "/%25zz?token=" + token},
+				wraps: ErrUnreadableNATSURL,
 				names: []string{"NATS server URL 2 of 2 cannot be read", "does not parse once decoded", "%2525"}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -304,6 +305,9 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				requirePrintsNoCredential(t, "the error", printed, credentials)
 				for _, name := range row.names {
 					require.Contains(t, printed, name, "the error does not name what it is about")
+				}
+				if row.wraps != nil {
+					require.ErrorIs(t, err, row.wraps)
 				}
 				if strings.Contains(printed, "could not be read") {
 					require.NotContains(t, printed, dir, "a file that could not be read is named by its variable, never its path")
@@ -365,19 +369,20 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			}
 			return false
 		}
+		// requireLogged waits for lines under the shared wait alone (testwait.Until): nats.go hands each
+		// callback to its async dispatcher, which a loaded machine delays with nothing wrong. Its
+		// failure prints the lines still missing and the log so far.
 		requireLogged := func(what string, lines ...[2]string) {
 			t.Helper()
-			missing := func() (absent [][2]string) {
+			testwait.Until(t, what+": its lines logged, so the check below sees them", func() (string, bool) {
+				var absent [][2]string
 				for _, line := range lines {
 					if !logged(line[0], line[1]) {
 						absent = append(absent, line)
 					}
 				}
-				return absent
-			}
-			if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return len(missing()) == 0 }) {
-				t.Fatalf("%s: no %q line logged within 30s, so the check below sees nothing of it:\n%s", what, missing(), logs)
-			}
+				return fmt.Sprintf("%q not logged; the log so far:\n%s", absent, logs), len(absent) == 0
+			})
 		}
 		withUser := func(t *testing.T, raw, user string) string {
 			t.Helper()
@@ -418,7 +423,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// The token in the URL admitted: its connect, a slow consumer's asynchronous error with the
 		// subscription's subject, the disconnect while the server is stopped, and the reconnect once
 		// it starts again. testnats holds the stopped server's port and refuses each connection
-		// there after accepting it, which nats.go reports to no callback.
+		// there after accepting it, which nats.go since v1.56.0 reports to ReconnectErrCB as a
+		// failed reconnect attempt (doReconnect, nats-io/nats.go#2229).
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
 		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
@@ -430,7 +436,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		for range 5 {
 			require.NoError(t, admittedInURL.Publish("printed.slow", []byte("{}")))
 		}
-		require.NoError(t, admittedInURL.Flush())
+		require.NoError(t, admittedInURL.FlushWithContext(testnats.Context(t)))
 		requireLogged("the slow consumer", [2]string{"printed-url-token-admitted", "envoy nats async error"})
 		admitting.Stop(t)
 		requireLogged("the stopped server's disconnect", [2]string{"printed-url-token-admitted", "envoy nats disconnected"})

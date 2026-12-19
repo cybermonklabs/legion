@@ -61,9 +61,9 @@ export const STORED_DELIVERY = storedDelivery(
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`, R7 of
-// dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
-// refuse an HTTP caller of a listener whose own user holds one, the Legion wake subject, and the
+// The listener's publish route refuses these topics by name (`publishHandler`): the agent topics,
+// Dispatch's and GitHub's lanes, which no NATS grant can refuse an HTTP caller of a listener whose
+// own user holds one, every Legion wake subject, and the
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
@@ -74,7 +74,8 @@ export const PUBLISHED_DELIVERY =
   "topic, since envoy_send sends to one session; a topic under notifications.dispatch., since " +
   "only Dispatch publishes on Dispatch's lane; a topic under notifications.github., since only " +
   "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
-  "notifications.legion.wake, since only the listener reports a Legion pod wake; and a topic " +
+  "notifications.legion.wake and each project's notifications.legion.<project>.wake, since only " +
+  "the listener reports a Legion pod wake; and a topic " +
   "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
   `since those lanes are the listener's own. ${storedDelivery(
     "Every other topic the stream captures is stored",
@@ -97,11 +98,14 @@ const TOPIC_GUIDE =
   "acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. " +
   "Default PR subscription: " +
   "github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: " +
-  "opened/synchronize/closed; closed carries merged, merge_commit_sha, merged_by, head_sha), " +
+  "opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; " +
+  "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
+  "and auto_merge_disabled carry GitHub's reason too), " +
   "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
   "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
-  "{name, id, conclusion} with conclusion GitHub's own word for that run where one is recorded (for example " +
-  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit), and statuses, each commit status as " +
+  "{name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example " +
+  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the " +
+  "GitHub App that posted it where one is recorded, and statuses, each commit status as " +
   "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
   "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
   'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
@@ -228,7 +232,7 @@ export interface ToolArgumentsByOperation {
   };
   readonly slackPost: {
     readonly channel: string;
-    readonly thread_ts: string;
+    readonly thread_ts?: string;
     readonly text: string;
   };
 }
@@ -290,7 +294,7 @@ export const envoyToolSpecs = [
   },
   {
     name: "envoy_publish",
-    description: `Publish an Envoy message to a notifications. topic. ${PUBLISHED_DELIVERY} A role or built-in topic is delivered as its guide says. A role message has three possible answers. First, a live session holds the role, and the stream stores the forward for that holder's consumer. Its 200 says the stream stored it. It does not say that the holder read it. It names the holder and the state the listener resolved the holder in. Second, no live session holds the role: nobody claims it, or its holder is unresponsive or gone. The listener then keeps the message for one hour. This is a success. The result says that the listener kept the message, and its kept_until is the time that hour ends. For a holder that is not live, the result also names that holder and its state. The next session to hold the role live before kept_until gets the message. That can be the same holder when it answers again. If no session takes the message by kept_until, Envoy drops it. If the publish named your session as its source, Envoy then sends your session a message that names the dropped message, unless it dropped it more than an hour late. Third, the listener keeps nothing and errs. If the holder refuses the message, if the forward is not stored within four seconds, or if no live session holds the role and the publish names no session of yours as its source (so nothing could tell you that a kept copy expired), reach the agent some other way. If the stream refuses the message itself (it is too large, or the stream is sealed), sending it again unchanged fails again. If the message bus did not answer or its stream is full, send the message again. A team topic (such as notifications.team.deploy-squad.all) is stored like every other, so a session subscribed to it that was away still receives it when it returns, and one that subscribes after you publish does not. A notifications. topic no stream subject captures is refused by name: nothing would store it. ${NOT_SENT_GUIDE} ${PUBLISH_COUNTS} ${SESSION_STATE_GUIDE} ${DELIVERY_CONTRACT}`,
+    description: `Publish an Envoy message to a notifications. topic. ${PUBLISHED_DELIVERY} A role or built-in topic is delivered as its guide says. A role message has three possible answers. First, a live session holds the role, and the stream stores the forward for that holder's consumer. Its 200 says the stream stored it. It does not say that the holder read it. It names the holder and the state the listener resolved the holder in. Second, no live session holds the role: nobody claims it, or its holder is unresponsive or gone. The listener then keeps the message for one hour. This is a success. The result says that the listener kept the message, and its kept_until is the time that hour ends. For a holder that is not live, the result also names that holder and its state. The next session to hold the role live before kept_until gets the message. That can be the same holder when it answers again. If no session takes the message by kept_until, Envoy drops it. If the publish named your session as its source, Envoy then sends your session a message that names the dropped message, unless it dropped it more than an hour late. Third, the listener keeps nothing and errs, which tells you to reach the agent some other way: the holder refuses the message, the forward is not stored within four seconds, or no live session holds the role and the publish names no session of yours as its source, so nothing could tell you that a kept copy expired. A team topic (such as notifications.team.deploy-squad.all) is stored like every other, so a session subscribed to it that was away still receives it when it returns, and one that subscribes after you publish does not. A notifications. topic no stream subject captures is refused by name: nothing would store it. ${NOT_SENT_GUIDE} ${PUBLISH_COUNTS} ${SESSION_STATE_GUIDE} ${DELIVERY_CONTRACT}`,
     arguments: (schema) => ({ topic: schema.string(), ...messageArguments(schema) }),
     operation: EnvoyToolOperation.publish,
   },
@@ -330,15 +334,18 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Reply in a Slack thread as the Legion Slack app, with the bot token the secrets broker grants this session (LEGION_SLACK_BOT_TOKEN); the session never holds it. channel is the Slack channel id (a mention's channel_id); thread_ts is the thread's root ts: the mention's thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (not_in_channel: the app is not in that channel) or the broker's state (waiting for approval, denied). Sent once and never retried: after 'Slack did not answer' the reply may already be in the thread, so do not post it again.",
+      "Post as the Legion Slack app. With thread_ts, the call replies in that thread. Without thread_ts, it posts a new message in the channel. The secrets broker grants this session the bot token (LEGION_SLACK_BOT_TOKEN). The session never holds the token. channel is the Slack channel id (a mention's channel_id). thread_ts is the thread's root ts. For a mention, use its thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (such as not_in_channel when the app is not in that channel). Broker refusals carry the broker's state (waiting for approval, denied). Sent once and never retried. After 'Slack did not answer', the message may already be posted, so do not post it again.",
     arguments: (schema) => ({
       channel: schema.string({ min: 1 }).describe("Slack channel id, such as C0123ABCD."),
       thread_ts: schema
         .string({ min: 1 })
-        .describe("The thread's root ts, which keeps the reply in the mention's thread."),
+        .optional()
+        .describe(
+          "The thread's root ts to reply in that thread. Leave it out to post a new message in the channel."
+        ),
       text: schema
         .string({ min: 1, max: SLACK_POST_TEXT_MAX })
-        .describe(`The reply, in Slack mrkdwn, at most ${SLACK_POST_TEXT_MAX} characters.`),
+        .describe(`The message, in Slack mrkdwn, at most ${SLACK_POST_TEXT_MAX} characters.`),
     }),
     operation: EnvoyToolOperation.slackPost,
   },

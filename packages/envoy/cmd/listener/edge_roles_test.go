@@ -525,7 +525,7 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 		send.refused(fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, contracts.LegacyAgentSubject(holder.id)))
 		body := strings.TrimSpace(recorder.Body.String())
 		t.Logf("the refused forward to %s: status %d %s", holder.id, recorder.Code, body)
-		if recorder.Code != http.StatusForbidden || !strings.Contains(body, publishDeniedPrefix) {
+		if recorder.Code != http.StatusForbidden || !strings.Contains(body, listenerwire.PublishDeniedPrefix) {
 			t.Errorf("the refused forward to %s: status %d %s, want the 403 of a denied publish", holder.id, recorder.Code, body)
 		}
 		if names := strings.Contains(body, holder.id); names != (holder.id == shown) {
@@ -679,7 +679,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil)
+		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{})
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })

@@ -58,7 +58,7 @@ func buildAgentSecrets(t *testing.T) string {
 // for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
 // holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
 // back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the 107 bytes a unix socket path holds (docs/testing.md).
+// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
@@ -572,15 +572,15 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 	return stdout, stderr, exitCode
 }
 
-// hostIsolation is the environment a binary runAgentSecrets runs gets over the test process's own,
-// before the test's extraEnv: a home, a config, a state and a runtime directory of its own, and
-// no sign-in store, machine identity or helper socket, as the harness of startCall gives them. So
-// a developer's own sign-in (`agent-secrets login`), settings file, machine cache or helper on the
-// machine running the tests is no source a test's command takes; a test that wants one names it
-// in extraEnv.
+// hostIsolation overrides the parent environment for child commands before a test's extraEnv.
+// It gives each child its own home, config, state and runtime directories and clears the
+// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
+// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
+// modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
-	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK="}
+	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
 	}
@@ -2015,18 +2015,23 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	const held = "the helper still holds the launcher credential an earlier login issued"
 	const prefix = "agent-secrets machine login-status: "
 	const unknown = prefix + "the helper does not know when the launcher credential expires (it, or its broker, is older than this client)\n"
-	expiresAt := time.Now().Add(50 * time.Hour).UTC().Format(time.RFC3339)
+	// The command words the time left until expires from its own clock, which a loaded machine can
+	// read minutes after the test's. Truncate makes expires the instant the command parses back from
+	// expiresAt, which RFC3339 holds in whole seconds.
+	expires := time.Now().Add(50 * time.Hour).UTC().Truncate(time.Second)
+	expiresAt := expires.Format(time.RFC3339)
+	const left = "(in LEFT)"
 	for _, tc := range []struct {
 		name   string
 		resp   helper.Response
 		want   string
 		exit   int
 		remedy bool
-		stderr string // the whole of stderr, when the case pins it
+		stderr string // the whole of stderr, when the case pins it, with left where the time left goes (expiryLines)
 	}{
 		{name: "issued", resp: helper.Response{LoginState: "issued"}, want: "issued\n", stderr: unknown},
 		{name: "issued with its expiry", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt}, want: "issued\n",
-			stderr: prefix + "the machine login renews itself; without a refresh it lapses at " + expiresAt + " (in 2d1h59m)\n"},
+			stderr: prefix + "the machine login renews itself; without a refresh it lapses at " + expiresAt + " " + left + "\n"},
 		{name: "pending", resp: helper.Response{LoginState: "pending"}, want: "pending\n", exit: 1},
 		{name: "denied", resp: helper.Response{LoginState: "denied"}, want: "denied\n", exit: 1, remedy: true},
 		{name: "expired", resp: helper.Response{LoginState: "expired"}, want: "expired\n", exit: 1, remedy: true},
@@ -2039,11 +2044,11 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 			stderr: prefix + "the launcher credential reached its expiry; the helper's trade loop is trading this machine's identity for a new credential\n"},
 		{name: "a live credential, the trade loop stopped", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt, MachineIdentity: true, IdentityStopped: true},
 			want: "issued\n",
-			stderr: prefix + "nothing renews the launcher credential, which lapses at " + expiresAt + " (in 2d1h59m), and no session enrols under this machine's credential after that; " +
+			stderr: prefix + "nothing renews the launcher credential, which lapses at " + expiresAt + " " + left + ", and no session enrols under this machine's credential after that; " +
 				"the helper stopped trading this machine's identity, and its log gives the reason; restart agent-secrets-helper once that is fixed\n"},
 		{name: "a live credential, the trade loop running", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt, MachineIdentity: true},
 			want:   "issued\n",
-			stderr: prefix + "the helper's trade loop renews the launcher credential; without a trade it lapses at " + expiresAt + " (in 2d1h59m)\n"},
+			stderr: prefix + "the helper's trade loop renews the launcher credential; without a trade it lapses at " + expiresAt + " " + left + "\n"},
 		{name: "dropped, the trade loop stopped", resp: helper.Response{LoginState: "expired", LoginRefused: true, CredentialDropped: "the launcher credential reached its expiry", MachineIdentity: true, IdentityStopped: true},
 			want: "expired\n", exit: 1,
 			stderr: prefix + "the launcher credential reached its expiry; the helper stopped trading this machine's identity, and its log gives the reason; restart agent-secrets-helper once that is fixed\n"},
@@ -2056,22 +2061,38 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.resp.OK, tc.resp.Code = true, "KQ7M-X4PZ"
 			sock, reqs := fakeHelper(t, tc.resp)
+			before := time.Now()
 			stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
 				[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login-status")
+			after := time.Now()
 			if exit != tc.exit || stdout != tc.want {
 				t.Fatalf("exit = %d stdout = %q, want exit %d stdout %q (stderr=%q)", exit, stdout, tc.exit, tc.want, stderr)
 			}
 			if got := strings.Contains(stderr, "run: agent-secrets machine login"); got != tc.remedy {
 				t.Fatalf("stderr = %q, want the login remedy: %v", stderr, tc.remedy)
 			}
-			if tc.stderr != "" && stderr != tc.stderr {
-				t.Fatalf("stderr = %q, want %q", stderr, tc.stderr)
+			if want := expiryLines(tc.stderr, left, expires, before, after); tc.stderr != "" && !slices.Contains(want, stderr) {
+				t.Fatalf("stderr = %q, want one of %q", stderr, want)
 			}
 			if req := <-reqs; req.Op != "login-status" || len(reqs) != 0 {
 				t.Fatalf("helper calls: first %q, %d more; want one login-status", req.Op, len(reqs))
 			}
 		})
 	}
+}
+
+// expiryLines is want with left replaced by the time to expires as login-status words it
+// (roughDuration), once for each minute a clock read between before and after gives, or want alone
+// when it holds no left.
+func expiryLines(want, left string, expires, before, after time.Time) []string {
+	if !strings.Contains(want, left) {
+		return []string{want}
+	}
+	var lines []string
+	for d := expires.Sub(after).Truncate(time.Minute); d <= expires.Sub(before); d += time.Minute {
+		lines = append(lines, strings.Replace(want, left, "(in "+roughDuration(d)+")", 1))
+	}
+	return lines
 }
 
 // TestCredentialExpiryLine: login-status's expiry line rounds to the minute with days, names a

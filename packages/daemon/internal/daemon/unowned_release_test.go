@@ -82,17 +82,14 @@ func (r *idleRig) releaseMark(t *testing.T) (kind, role string) {
 // and the task a claim still holds are read back.
 func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := r.st.Claims(context.Background())
+	c, found, err := r.st.ReadClaim(context.Background(), token)
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // awaitedWake leaves the issue what an earlier release of its pod left behind: the backstop that
@@ -856,7 +853,7 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = rig.token, "legion", rig.issue.Tree, rig.issue.Key, claim.RoleImplementer
-		spec.Generation, spec.BootToken = 2, "boot-"+string(rig.token)+"-g2"
+		spec.Generation, spec.BootToken, spec.PhaseCommits = 2, "boot-"+string(rig.token)+"-g2", builtinCommits(claim.RoleImplementer)
 		from = writes.count()
 		stopController := writes.api.runSuspensionOnly(t)
 		if _, err := rt.Spawn(ctx, spec); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {

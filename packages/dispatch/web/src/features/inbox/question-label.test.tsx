@@ -7,6 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  answerAskAnswers,
+  answerAskDeclines,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -137,9 +142,8 @@ const neverAnswered = <T,>(): Promise<T> => Promise.withResolvers<T>().promise;
 test("an answer's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
-  const { client, view } = draw(
-    <AskCard answerAsk={neverAnswered} ask={ask} initialThread={thread(ask)} />
-  );
+  answerAskAnswers().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
     await user.click(card.getByLabelText("Your answer"));
@@ -155,17 +159,15 @@ test("an answer's label reads the question's plain-text projection", async () =>
 test("a question back's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
-  const { client, view } = draw(
-    <AskCard createReply={neverAnswered} ask={ask} initialThread={thread(ask)} />
-  );
+  answerIssueComments().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which build?");
-    // Ask back is the card's menu's; the split button's action then sends the question back.
+    // The menu's Ask back sends the question back in one press.
     await user.click(card.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(card.getByRole("button", { name: "Ask back" }));
     expect(await labelOut(client)).toBe(`Question back on “${PROJECTED}”`);
   } finally {
     view.unmount();
@@ -179,7 +181,8 @@ test("a reply's label reads the question's plain-text projection", async () => {
     answer: { at: "2026-10-08T01:00:00Z", selected: null, text: "Ship it.", user: "alice" },
     state: "answered",
   });
-  const { client, view } = draw(<AskReplyComposer ask={ask} createReply={neverAnswered} />);
+  answerIssueComments().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskReplyComposer ask={ask} />);
   const form = within(view.container);
   try {
     await user.click(form.getByRole("textbox", { name: "Reply" }));
@@ -195,9 +198,8 @@ test("a reply's label reads the question's plain-text projection", async () => {
 test("a decline's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const { client, view } = draw(
-    <AskCard ask={ask} declineAsk={neverAnswered} initialThread={thread(ask)} />
-  );
+  answerAskDeclines().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
     // Decline to answer is the card's menu's, which opens its dialog.

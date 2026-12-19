@@ -46,8 +46,8 @@ func ambiguousWithdrawalReachesReturningHolderOnce(t *testing.T) {
 	cfg := rig.cfg()
 	realKeep := cfg.keepPublish
 	var lost atomic.Bool
-	keep := func(ctx context.Context, subject string, item contracts.Envelope, id string) (bus.StoredAck, error) {
-		ack, err := realKeep(ctx, subject, item, id)
+	keep := func(ctx context.Context, subject string, item contracts.Envelope, id string, keepHeaders bus.Keep) (bus.StoredAck, error) {
+		ack, err := realKeep(ctx, subject, item, id, keepHeaders)
 		if err == nil && subject == bus.KeptRoleSubject(role) && isWithdrawnFrame(item.DedupeKey, id, role) && lost.CompareAndSwap(false, true) {
 			return bus.StoredAck{}, fmt.Errorf("%w: the stored withdrawal's answer was lost", bus.ErrUnacknowledged)
 		}

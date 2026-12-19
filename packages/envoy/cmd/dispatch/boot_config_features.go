@@ -30,6 +30,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}
@@ -38,6 +41,23 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
+	}
+	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
+	case "", "off":
+		boot.MergeBotRetryRecord = "off"
+	case "on":
+		boot.MergeBotRetryRecord = "on"
+	default:
+		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
@@ -66,17 +86,14 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
 	}
-	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
-	case "", "off":
-	case "on":
-		boot.ParentStatusRule = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
+	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
+		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if err := checkSignInSettings(boot, identityMode); err != nil {
@@ -138,12 +155,20 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
-	// the environment and returns errors and nothing else.
-	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
-		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
+	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
+	// verifier is built here, since this function reads the environment and returns errors and
+	// nothing else.
+	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
+		return bootConfig{}, err
+	}
+	if boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers); err != nil {
+		return bootConfig{}, err
+	}
+	boot.OIDCAudience = audience
+	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
+		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err
 	}
 
@@ -159,13 +184,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse these writes taking them.
-	switch value := env.get("DISPATCH_LEGION_STATUS_SCOPE"); value {
-	case "", "off":
-	case "on":
-		boot.LegionStatusScope = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
+	// leave a deployment that meant to refuse issue creation taking it.
+	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+		return bootConfig{}, err
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
@@ -211,6 +232,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	return boot, nil
+}
+
+func strictOnOffSetting(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

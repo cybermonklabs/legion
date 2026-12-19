@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
@@ -227,7 +229,8 @@ const exchangeDelimiterText = "Ünïcödé “q” \"quoted\" & <b> \\ ::::dispa
 
 // exchangeHeldValues is the values the schema fixture holds attribute, of the typed block named
 // block, in: every choice of an enum, both bools, an empty and a marked-up string, an empty list and
-// a full one, and for an actor, a timestamp or an ask, values of that kind's form.
+// a full one, the least, a middle and the most whole minutes for a minutes attribute, and for an
+// actor, a timestamp or an ask, values of that kind's form.
 func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []any {
 	t.Helper()
 	switch attribute.Kind {
@@ -252,8 +255,12 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 			return []any{[]string{}, []string{"dispatch://CORE-1/artifact/plan-md#b-t1"}}
 		}
 		return []any{[]string{}, []string{"dispatch://CORE-1/spec#b-r1", "dispatch://CORE-1/artifact/plan-md#b-t1"}}
+	case BlockAttributeMinutes:
+		return []any{float64(1), float64(90), float64(contracts.MinutesAttributeMax)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
+	case BlockAttributeIssue:
+		return []any{"dispatch://ACME-2"}
 	}
 	t.Fatalf("attribute %q of %s is of kind %q, which the schema fixture holds no value of", attribute.Name, block, attribute.Kind)
 	return nil
@@ -629,6 +636,10 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 		t.Parallel()
 		exchanged := map[string]bool{}
 		for _, named := range trees {
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, renderExchangeForTest(t, named.tree))
+				continue
+			}
 			_, read := roundTripExchange(t, named.name, named.tree)
 			Walk(read.Doc, func(node *Node) bool {
 				exchanged[node.Type] = true
@@ -964,6 +975,40 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 				t.Errorf("%s: a refused exchange returns a tree", row.name)
 			}
 		}
+
+		// Two trees of a textblock that starts with an html atom write one exchange, which the
+		// reader cannot read back as either tree without misreading the other, and refuses as a
+		// block of HTML: A, the atom `<div>`, a hard break and the text `WORDS`, and B, one atom
+		// holding the two lines A writes; C, the comment `<!-- -->` alone, and D, the same comment
+		// split across the atom `<!--` and the text ` -->`.
+		atom := func(value string) *Node {
+			return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+		}
+		words := func(value string) *Node { return &Node{Type: "text", Text: value} }
+		hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+		paragraph := func(children ...*Node) *Node {
+			return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: children}}}
+		}
+		for _, pair := range []struct {
+			name          string
+			first, second *Node
+		}{
+			{"A and B", paragraph(atom("<div>"), hardBreak, words("WORDS")), paragraph(atom("<div>\\\nWORDS"))},
+			{"C and D", paragraph(atom("<!-- -->")), paragraph(atom("<!--"), words(" -->"))},
+		} {
+			exchange := renderExchangeForTest(t, pair.first)
+			if other := renderExchangeForTest(t, pair.second); other != exchange {
+				t.Errorf("%s write two exchanges, so the pair shares no body: %s", pair.name, firstDifferentLine(exchange, other))
+				continue
+			}
+			read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+			if !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof") {
+				t.Errorf("%s: ParseExchange of the exchange both write = %v, want the refusal of block HTML", pair.name, err)
+			}
+			if read.Doc != nil || read.Revisions != nil {
+				t.Errorf("%s: the exchange both write reads back as a tree, which one of the two is not", pair.name)
+			}
+		}
 	})
 
 	t.Run("render refusals", func(t *testing.T) {
@@ -1285,7 +1330,9 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 // RenderExchange leaves the tree it writes as it was, so the tree's canonical rendering after an
 // exchange is the one before it; the exchange read back renders to that canonical Markdown and
 // those block offsets; and neither reader reads the other's form. That the canonical rendering's
-// bytes are those of a build without the exchange is held by the rendering's own pinned tests.
+// bytes are those of a build without the exchange is held by the rendering's own pinned tests. The
+// exchange of a file holding a textblock that starts with an html atom opening a block of HTML
+// (holdsTextblockLedByHTML) is held to its refusal rather than read back.
 func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 	t.Parallel()
 	for _, named := range engineTrees(t) {
@@ -1307,16 +1354,20 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 			if again != markdown || !reflect.DeepEqual(againOffsets, offsets) {
 				t.Errorf("the canonical rendering after an exchange differs from the one before it")
 			}
-			read := parseExchangeForTest(t, exchange)
-			readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if readMarkdown != markdown {
-				t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
-			}
-			if !reflect.DeepEqual(readOffsets, offsets) {
-				t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, exchange)
+			} else {
+				read := parseExchangeForTest(t, exchange)
+				readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if readMarkdown != markdown {
+					t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
+				}
+				if !reflect.DeepEqual(readOffsets, offsets) {
+					t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
+				}
 			}
 			// Neither reader reads the other's form: the default parser refuses an exchange, whose
 			// delimiter lines are no typed block's, and the exchange's reader refuses canonical
@@ -1328,6 +1379,54 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 				t.Errorf("ParseExchange of canonical Markdown = %v, want ErrExchangeFormat", err)
 			}
 		})
+	}
+}
+
+// holdsTextblockLedByHTML reports whether tree, a corpus file's, holds a textblock whose first
+// child is an html atom that opens a block of HTML (ruledTextblockLead), whose exchange this build
+// refuses for a defect of the exchange's written form. The exchange writes a textblock's inline
+// content as the canonical rendering writes a paragraph, so the atom stands at the start of the
+// textblock's body, where the block reader takes it as a block of HTML and refuses it
+// (ErrBlockHTML). The reader cannot read such a body back instead: a textblock holding more nodes
+// writes the same body, as the pairs of TestExchangeRenderParseRenderIsByteStable's refusals show,
+// and only a change of the written form can tell the two apart. So each such file is held to
+// the refusal (requireBlockHTMLRefusal) and every other file to its round trip; deleting the exchange
+// removes this rule.
+func holdsTextblockLedByHTML(tree *Node) bool {
+	held := false
+	Walk(tree, func(node *Node) bool {
+		held = exchangeBodyOf(node.Type) == exchangeInlineBody && len(node.Children) > 0 && ruledTextblockLead(node.Children[0])
+		return !held
+	})
+	return held
+}
+
+// ruledTextblockLead reports whether first, a textblock's first child, makes the textblock one
+// holdsTextblockLedByHTML names: an html atom whose value, alone at the start of a line, the block
+// reader refuses as a block of HTML. An atom that opens no such block, such as a complete tag a
+// tab stands in, which a lone line holds as a paragraph's inline HTML to both readers, reads back
+// from its body as at main.
+func ruledTextblockLead(first *Node) bool {
+	if first.Type != "html" {
+		return false
+	}
+	_, err := Parse(attrsOf[HTMLAttrs](first.Attrs.Core).Value.Value() + "\n")
+	return errors.Is(err, ErrBlockHTML)
+}
+
+// requireBlockHTMLRefusal fails t unless ParseExchange refuses exchange, the exchange of the
+// corpus file name, which holdsTextblockLedByHTML names, with the refusal of block HTML and
+// returns nothing it read.
+func requireBlockHTMLRefusal(t *testing.T, name, exchange string) {
+	t.Helper()
+	read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+	switch {
+	case err == nil:
+		t.Errorf("%s: the exchange reads it back: the rule no longer holds, remove it (holdsTextblockLedByHTML)", name)
+	case !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof"):
+		t.Errorf("%s: ParseExchange = %v, want the refusal of a textblock that starts with an html atom opening a block of HTML, %q", name, err, "block HTML is not accepted by Proof")
+	case read.Doc != nil || read.Revisions != nil:
+		t.Errorf("%s: a refused exchange returns a tree or revisions", name)
 	}
 }
 
@@ -1697,6 +1796,171 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 				row("table_row", "body", cells...),
 			}}
 			roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
+		})
+	}
+}
+
+// A character reference can put a carriage return in text. An exchange keeps that character
+// and the literal delimiters beside it.
+func TestExchangeKeepsCarriageReturnText(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"after a hard break":      "a\\\n&#13;b\n",
+		"beside a delimiter pair": "a&#13; \\*!\\*\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Children[0].Attrs.BlockID = Some("p")
+			roundTripExchange(t, name, doc)
+		})
+	}
+}
+
+// A character reference can put a carriage return in a link or image title, in an image alt and
+// in a destination, where a backslash can stand right before it. Each of those places has a writer
+// of its own (titleSuffix, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
+// forms (its fast path, its written form and its fallback), each with a case of its own. Each case
+// is one writer's: the document's rendering reads back through ParseForWrite, which reads a raw
+// carriage return as a line feed (LineFeeds), and through an exchange with the carriage return in
+// its place. The fallback reads the written form's alt back as well, so that case also holds the
+// rendering to its bytes (rendered).
+func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
+	t.Parallel()
+	linked := func(href string, title Attr[string]) *Node {
+		return &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: title}}}}}
+	}
+	for _, test := range []struct {
+		name   string
+		inline *Node
+		// place is the value of an inline node of inline's type that the carriage return stands in.
+		place func(inline *Node) string
+		// rendered, where it is set, is the rendering the document must have: a round trip alone
+		// cannot tell two forms of a writer apart where both read back as the value.
+		rendered string
+	}{
+		{
+			name:   "a link title (titleSuffix)",
+			inline: linked("u", Some("a\rb")),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
+		},
+		{
+			name:   "an image alt (imageAlt)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "an image alt with a bracket (imageAlt's written form)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a].\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+			// The written form escapes the bracket alone, where the fallback, `a\]\.&#13;b`, escapes
+			// the full stop too.
+			rendered: "![a\\].&#13;b](u)\n",
+		},
+		{
+			name:   "an image alt with a backslash before the carriage return (imageAlt's fallback)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\\\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "a link destination after a backslash (escapeDestination)",
+			inline: linked("a\\\rb", Null[string]()),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).href },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := test.place(test.inline)
+			// placed is the place in read, a document read back, and false where read does not hold
+			// one paragraph of one inline node of the case's type.
+			placed := func(read *Node) (string, bool) {
+				if len(read.Children) != 1 || len(read.Children[0].Children) != 1 || read.Children[0].Children[0].Type != test.inline.Type {
+					return "", false
+				}
+				return test.place(read.Children[0].Children[0]), true
+			}
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{test.inline}}}}
+			markdown := mustRender(t, doc)
+			if test.rendered != "" && markdown != test.rendered {
+				t.Errorf("Render() = %q, want %q", markdown, test.rendered)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got, ok := placed(written); !ok || got != want {
+				t.Errorf("ParseForWrite(%q) reads back %q (as one %s: %v), want %q", markdown, got, test.inline.Type, ok, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got, ok := placed(read.Doc); !ok || got != want {
+				t.Errorf("the exchange %q reads back %q (as one %s: %v), want %q", exchange, got, test.inline.Type, ok, want)
+			}
+		})
+	}
+}
+
+// A footnote label holding a backslash right before white space, which the label writes as a
+// reference, reads back as written wherever the label is written (escapeFootnoteLabel): in the
+// reference, in a definition opening on its marker's line, in one opening on the line after it,
+// as the only block a spread list item writes does (definitionOpensOnALaterLine), and in an
+// exchange, in the reference's body and in the stand-in definition that body is read beside
+// (writeStandInDefinition). Each case writes a reference and its definition and reads both labels
+// back through ParseForWrite and through an exchange.
+func TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel(t *testing.T) {
+	t.Parallel()
+	paragraph := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	alone := func(definition *Node) *Node { return definition }
+	// inItem holds definition in a spread list item that writes nothing else: the item opens with
+	// the empty paragraph its schema asks for, which writes nothing.
+	inItem := func(definition *Node) *Node {
+		item := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{BlockID: Some("i"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(true)}},
+			Children: []*Node{paragraph("i-p"), definition},
+		}
+		return &Node{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l"), Core: BulletListAttrs{Spread: Some(true)}}, Children: []*Node{item}}
+	}
+	for _, test := range []struct {
+		name, label string
+		// place is the block the definition is written in.
+		place func(definition *Node) *Node
+		// laterLine is whether the rendering opens the definition on the line after its marker.
+		laterLine bool
+	}{
+		{"a backslash before a space (escapeFootnoteLabel)", "a\\ b", alone, false},
+		{"a backslash before a carriage return (escapeFootnoteLabel)", "a\\\rb", alone, false},
+		{"a backslash before a space, defined on a later line (escapeFootnoteLabel)", "a\\ b", inItem, true},
+		{"a backslash before a carriage return, defined on a later line (escapeFootnoteLabel)", "a\\\rb", inItem, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			label := FootnoteAttrs{Label: Some(test.label)}
+			reference := &Node{Type: "footnote_reference", Attrs: Attrs{Core: label}}
+			definition := &Node{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: label}, Children: []*Node{
+				paragraph("d-p", &Node{Type: "text", Text: "d"}),
+			}}
+			doc := &Node{Type: "doc", Children: []*Node{paragraph("p", &Node{Type: "text", Text: "x"}, reference), test.place(definition)}}
+			want := []string{test.label, test.label}
+			markdown := mustRender(t, doc)
+			if later := strings.Contains(markdown, "]:\n"); later != test.laterLine {
+				t.Fatalf("Render() = %q opens the definition on the line after its marker: %v, want %v", markdown, later, test.laterLine)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got := footnoteLabelsInDocument(written); !slices.Equal(got, want) {
+				t.Errorf("ParseForWrite(%q) reads back the labels %q, want %q", markdown, got, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got := footnoteLabelsInDocument(read.Doc); !slices.Equal(got, want) {
+				t.Errorf("the exchange %q reads back the labels %q, want %q", exchange, got, want)
+			}
 		})
 	}
 }

@@ -3,12 +3,14 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -85,7 +87,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]
-		row := record.EntryOfRow(held.row)
+		row := read.architects[root.Key]
 		now := a.now()
 		took, err := a.architectTookNothing(ctx, tx, root, row, run, floor, now)
 		if err != nil {
@@ -220,19 +222,7 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
 // dispatch://INFRA-3759).
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
-	if err != nil || paused {
-		return nil, err
-	}
-	issues, slots, facts, err := a.reread(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
-	if err != nil {
-		return nil, err
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.readArchitectStalls(ctx, tx, "")
 	if err != nil || len(stalls) == 0 {
 		return nil, err
 	}
@@ -241,6 +231,54 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 		arms[stall.root.Key] = append(arms[stall.root.Key], stall.arm)
 	}
 	return arms, nil
+}
+
+// ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
+// issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
+// (internal/daemon's source.Record). Its reading is cut to that root's own architect
+// (readSlotHolders' architectOf): its architect entry and the run of its architect's
+// token alone, so the record reads no claim of another slot holder. A root's arms come from its
+// own architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
+	stalls, err := a.readArchitectStalls(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	var arms []record.ArchitectStallArm
+	for _, stall := range stalls {
+		if stall.root.Key == key {
+			arms = append(arms, stall.arm)
+		}
+	}
+	return arms, nil
+}
+
+// readArchitectStalls is the stall reading of ArchitectStallArms and ArchitectStallArmsOf: the
+// pause and its floor first (readStallFloor), and none while the project is paused, then the
+// project's records (reread), the slot holders (readSlotHolders) and the arms (architectStalls),
+// with no mark read. root, where it is not "", cuts the reading to that one root's architect, and
+// answers none, reading no holder, where the records hold no root of that key; "" reads every
+// root.
+func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root string) ([]architectStall, error) {
+	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err != nil || paused {
+		return nil, err
+	}
+	issues, slots, facts, err := a.reread(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if root != "" {
+		at := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == root })
+		if at < 0 || !claim.IsTreeRoot(root, issues[at].Tree) {
+			return nil, nil
+		}
+	}
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, root)
+	if err != nil {
+		return nil, err
+	}
+	return a.architectStalls(ctx, tx, read, facts, floor, nil)
 }
 
 // wakeStalledArchitects wakes the project's controller once for each of stalls no mark has told
@@ -289,7 +327,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 			Role: claim.RoleArchitect, Reason: reason}, stall.at); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: the controller was told a root's architect has stalled",
 				"issue", stall.root.Key, "arm", string(stall.arm), "phase", stall.root.Phase,
 				"generation", stall.root.TreeRun(), "reason", reason)
@@ -320,9 +358,12 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 // that read such a task — the task of the entry the claim was given, say, with the row above it —
 // would tell the controller that the daemon writes no second start in the very pass that writes
 // it. A task of no entry, an operator's own or a wake's, is no entry's task either, so this arm
-// reads nothing of it, while the sweep holds the start back behind it until a turn takes it. A
-// task of the row's own entry is one the claim was given that entry with (supervise's queue), so
-// the sweep writes nothing for it (workflow.OwedEntry) and the wake is the one thing left. The
+// reads nothing of it, while the sweep holds the start back behind it until a turn takes it, and
+// neither is a task of a role other than the claim's own (supervise.Delivery.Role), whose entry is
+// numbered among that role's entries and is no entry of the architect's row however alike the two
+// numbers read. A task of the row's own entry is one the claim was given that entry with
+// (supervise's queue), so the sweep writes nothing for it (workflow.OwedEntry) and the wake is the
+// one thing left. The
 // claim's handshake of that entry (supervise.Claim.Handshake) holds the two times the state shows
 // beside the two numbers (api.Issue.EntryQueuedAt), and its queued time is the first queueing
 // this arm counts from.
@@ -342,7 +383,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	task := held.Pending
-	if task.Entry == 0 || task.Entry != row.Entry || task.Generation != root.TreeRun() || !task.ConfirmedAt.IsZero() ||
+	if task.Entry == 0 || task.Role != "" || task.Entry != row.Entry || task.Generation != root.TreeRun() || !task.ConfirmedAt.IsZero() ||
 		task.QueuedAt.IsZero() {
 		return "", nil
 	}
@@ -398,8 +439,8 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // A task a let-go took back from a turn (supervise.Delivery.Interrupted) is one a turn of the
 // architect did confirm. Every relaunch takes the claim's task back so (supervise's
 // Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint, the
-// stall backstop and a held suspension's deadline. The take-back copies the task under a new id,
-// keeps its QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
+// stall backstop and a held suspension's deadline. The take-back keeps the task's id and its
+// QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
 // send it again, whose ready counts it again. The mark is never cleared, so a task a later refusal
 // takes back again is still counted from that ready, which is then the later moment anyway. In
 // suspended, failed and retired such a task counts nothing: a suspended claim has no process, and
@@ -480,8 +521,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // architect's entry and not the root's generation. So when the start the answer queues runs
 // against the claim and leaves it failed or retired (workflow.RelaunchFailing), the arm holds
 // again and wakes nobody, as R7's once per root and generation says. The state still lists it
-// (ArchitectStallArms reads no mark), which is what the controller's guidance has it read on its
-// ticks once the wait is gone (skills/legion-controller/references/wakes.md).
+// (ArchitectStallArms reads no mark).
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
 // it failed or retired, or no start of its run queued inside the bound waits to relaunch it. A

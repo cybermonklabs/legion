@@ -15,9 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // versionReadStatements are the statements a text read of a document takes its version from, the
@@ -103,11 +106,13 @@ type documentTextAnswer struct {
 }
 
 // oneVersionReadFixture is a server on the traced test store, with the document service's test
-// hooks on for the write held between its commit and its publish.
+// hooks on for the write held between its commit and its publish, and one event broker for the
+// service and the API, which publishes each settlement a case waits for.
 type oneVersionReadFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
+	events    *events.Broker
 	hook      *splitReadHook
 }
 
@@ -115,32 +120,57 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	t.Helper()
 	hook := &splitReadHook{}
 	database := storetest.TracedStore(t, storetest.Open(t), hook)
+	broker := events.NewBroker()
 	// No settlement runs unasked, so no room loads behind a case that reads the stored document and
 	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
-		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documents, ServerURL: testServerURL,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "READ", "name": "Read project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return &oneVersionReadFixture{handler: mux, database: database, documents: documents, hook: hook}
+	return &oneVersionReadFixture{handler: mux, database: database, documents: documents, events: broker, hook: hook}
+}
+
+// settleAfter makes write, settles the document at once and waits until version number of it is
+// published (awaitSettledVersion), on a subscription taken before write.
+func (f *oneVersionReadFixture) settleAfter(t *testing.T, artifactID string, number int, write func()) {
+	t.Helper()
+	published, unsubscribe := f.events.Subscribe()
+	defer unsubscribe()
+	write()
+	f.documents.SettleNow(artifactID)
+	awaitSettledVersion(t, published, artifactID, number)
+}
+
+// awaitAskBlockOpened waits until published carries the ask.opened of the ask indexed from the
+// block blockID of artifactID. Its one bound is the test binary's deadline (testwait.Receive).
+func awaitAskBlockOpened(t *testing.T, published <-chan model.Event, artifactID, blockID string) {
+	t.Helper()
+	for {
+		event := testwait.Receive(t, fmt.Sprintf("settlement to open the ask of block %q of %s", blockID, artifactID), published)
+		if event.Type == "" {
+			t.Fatalf("the broker's subscription closed before the ask of block %q of %s opened", blockID, artifactID)
+		}
+		opened, isAsk := event.Payload.(model.AskEventPayload)
+		if event.Type == "ask.opened" && isAsk && opened.BlockID != nil && *opened.BlockID == blockID &&
+			opened.BlockArtifact != nil && opened.BlockArtifact.ID == artifactID {
+			return
+		}
+	}
 }
 
 // textReadDocument is a document a case reads: its issue, and the ask its ask block opened.
@@ -164,8 +194,12 @@ const readAsk = ":::ask{#transport urgency=\"high\" multiple=\"false\"}\nWhich t
 func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) textReadDocument {
 	t.Helper()
 	text := "old line\n"
+	var published <-chan model.Event
 	if spec.ask {
 		text += "\n" + readAsk
+		var unsubscribe func()
+		published, unsubscribe = f.events.Subscribe()
+		defer unsubscribe()
 	}
 	created := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "READ", "title": "One version read", "spec": text, "force": true,
@@ -179,8 +213,10 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	}](t, created)
 	document := textReadDocument{issueKey: issue.Key, artifactID: issue.PrimaryArtifactID}
 	if spec.ask {
-		// The created spec's ask block becomes an ask once its document settles.
+		// The created spec's ask block becomes an ask once its document settles, which publishes
+		// the ask's opening; the inbox read then holds the ask as it was opened.
 		f.documents.SettleNow(document.artifactID)
+		awaitAskBlockOpened(t, published, document.artifactID, "transport")
 		awaitIndexedAskBlock(t, f.handler, document.artifactID, "transport", "Which transport?")
 		document.askID = blockAskID(t, f.handler, document.issueKey, "transport")
 	}
@@ -194,7 +230,7 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	}
 	if spec.inItsRoom {
 		peer := connectBrowserPeer(t, f.documents, document.artifactID)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		if !slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
 			t.Fatal("the browser is connected and this process holds no room of the document")
 		}
@@ -229,12 +265,13 @@ func (f *oneVersionReadFixture) edit(artifactID string) *httptest.ResponseRecord
 func (f *oneVersionReadFixture) editBetweenTheReads(t *testing.T, artifactID string) func() {
 	next := f.newestVersion(t, artifactID) + 1
 	return func() {
-		edited := f.edit(artifactID)
-		t.Logf("write between the reads: edit status=%d", edited.Code)
-		if edited.Code != http.StatusOK {
-			t.Fatalf("bob's edit between the reads: status=%d body=%s", edited.Code, edited.Body.String())
-		}
-		settledVersion(t, f.handler, f.documents, artifactID, next)
+		f.settleAfter(t, artifactID, next, func() {
+			edited := f.edit(artifactID)
+			t.Logf("write between the reads: edit status=%d", edited.Code)
+			if edited.Code != http.StatusOK {
+				t.Fatalf("bob's edit between the reads: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+		})
 		t.Logf("write between the reads: version %d settled", next)
 	}
 }
@@ -245,14 +282,15 @@ func (f *oneVersionReadFixture) editBetweenTheReads(t *testing.T, artifactID str
 func (f *oneVersionReadFixture) answerBetweenTheReads(t *testing.T, document textReadDocument) func() {
 	next := f.newestVersion(t, document.artifactID) + 1
 	return func() {
-		answered := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
-			"selected": []string{"REST"}, "expected_edited_at": nil,
-		}, "bob")
-		t.Logf("write between the reads: answer status=%d", answered.Code)
-		if answered.Code != http.StatusOK {
-			t.Fatalf("bob's answer between the reads: status=%d body=%s", answered.Code, answered.Body.String())
-		}
-		settledVersion(t, f.handler, f.documents, document.artifactID, next)
+		f.settleAfter(t, document.artifactID, next, func() {
+			answered := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
+				"selected": []string{"REST"}, "expected_edited_at": nil,
+			}, "bob")
+			t.Logf("write between the reads: answer status=%d", answered.Code)
+			if answered.Code != http.StatusOK {
+				t.Fatalf("bob's answer between the reads: status=%d body=%s", answered.Code, answered.Body.String())
+			}
+		})
 		t.Logf("write between the reads: version %d settled", next)
 	}
 }
@@ -499,12 +537,13 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 					t.Run("an_ask_answered_before_the_read", func(t *testing.T) {
 						document := f.document(t, readDocumentSpec{inItsRoom: place.inItsRoom, ask: true})
 						answered := f.newestVersion(t, document.artifactID) + 1
-						if response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
-							"selected": []string{"REST"},
-						}, "bob"); response.Code != http.StatusOK {
-							t.Fatalf("bob's answer: status=%d body=%s", response.Code, response.Body.String())
-						}
-						settledVersion(t, f.handler, f.documents, document.artifactID, answered)
+						f.settleAfter(t, document.artifactID, answered, func() {
+							if response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
+								"selected": []string{"REST"},
+							}, "bob"); response.Code != http.StatusOK {
+								t.Fatalf("bob's answer: status=%d body=%s", response.Code, response.Body.String())
+							}
+						})
 						kept := read
 						kept.asks = false
 						plain := f.read(t, kept, document.artifactID)
@@ -554,7 +593,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 			t.Run("room/edits_no_version_holds", func(t *testing.T) {
 				document := f.document(t, readDocumentSpec{})
 				peer := connectBrowserPeer(t, f.documents, document.artifactID)
-				t.Cleanup(peer.close)
+				testcleanup.Add(t, peer.close)
 				peer.appendParagraph(t, "typed line\n")
 				peer.barrier(t)
 				answer := f.read(t, read, document.artifactID)
@@ -569,7 +608,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("arm the pause after the commit: %v", err)
 				}
-				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
+				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
 				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)

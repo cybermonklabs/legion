@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // Answer is the membership answer for one project and one person (K3), which the secrets broker is
@@ -22,7 +23,7 @@ import (
 // the project is public, so visible says whether it is, as the broker reads it
 // (projectaccess.Client.States). An unknown project is ErrProjectNotFound; a project the person
 // cannot see still answers, with visible false.
-func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAnswer, error) {
+func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
 	err := q.QueryRow(ctx, `
@@ -31,7 +32,7 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 		)
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
-			else coalesce(`+store.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
+			else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
 			p.slack_channels, p.slack_channels_changed_at
 		from projects p, person
 		where p.key = $1
@@ -50,7 +51,7 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 // database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
 // are left for the later slice that holds a person's credentials. Its error names the read that
 // failed and never the person, as MemberKind's does.
-func PersonAnswer(ctx context.Context, q Querier, person string) (model.PersonAnswer, error) {
+func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	login := model.CanonicalLogin(person)
 	var kind string
 	var asOf time.Time

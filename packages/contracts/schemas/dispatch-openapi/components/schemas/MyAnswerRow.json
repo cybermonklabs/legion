@@ -25,11 +25,17 @@
         "string"
       ]
     },
+    "event_id": {
+      "type": "integer"
+    },
     "kind": {
       "type": "string"
     },
     "owner": {
       "$ref": "#/components/schemas/OpenAskOwner"
+    },
+    "project": {
+      "type": "string"
     },
     "question": {
       "type": "string"
@@ -52,6 +58,15 @@
     },
     "reply": {
       "$ref": "#/components/schemas/MyAnswerReply"
+    },
+    "root": {
+      "type": "string"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAnswerToken"
+    },
+    "waiting_on_person": {
+      "type": "string"
     }
   },
   "required": [

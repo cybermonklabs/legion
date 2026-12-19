@@ -9,13 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // CursorFill is one boot fill of a projection that its triggers keep from then on: a pass in
 // keyset order over issues that runs one statement over each batch of issue keys, recorded in a
 // singleton progress row whose migration_xid the pass first waits past. The fills of
 // priority_members (PriorityMembersFill), of the issue fields priority_members stores
-// (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill) are its instances; each SQL
+// (PriorityMembersFieldsFill), of the rank and creation time it stores (PriorityMembersOrderFill)
+// and of issue_resolved (IssueResolvedFill) are its instances; each SQL
 // text, log line and error text of the pass is built here from the instance's fields, and api's
 // boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
 // (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.
@@ -174,7 +176,7 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 // finds no issue left runs the fill's last statement, where it has one, in the transaction that
 // records the fill done.
 func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin %s %s fill batch: %w", f.article, f.name, err)

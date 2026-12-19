@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -412,7 +413,7 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	}
 	if !fenced.nextAt.Equal(due) {
 		t.Fatalf("the fenced row is due at %s, want the catch-up's own moment %s rather than its backoff at %s",
-			fenced.nextAt, due, now.Add(record.RetryBackoff(0)))
+			fenced.nextAt, due, now.Add(fault.Backoff(0)))
 	}
 
 	// Nothing more runs until that moment: the row waited once, not on a climbing backoff.
@@ -539,7 +540,9 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	want := map[string]any{
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
-		"queue": "other", "turnsWaited": float64(3),
+		// The line names the moment of its let-out, and no join: the outbox builds the turn from
+		// the notice, which records none.
+		"queue": "other", "turnsWaited": float64(3), "letOutAt": now.UTC().Format(time.RFC3339Nano),
 		// Two places waited ahead of it at its join, behind the pending turn, and nothing passed
 		// it or left: its join was given the moment it was let out, and it ran then.
 		"dueAtJoin": wakeOrigin.Add(held).Format(time.RFC3339Nano), "passedBy": float64(0), "leftAhead": float64(0),
@@ -609,7 +612,7 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 			want := map[string]any{
 				"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 				"kind": "catch-up", "waited": false, "paced": true,
-				"queue": "other", "turnsWaited": float64(0),
+				"queue": "other", "turnsWaited": float64(0), "letOutAt": clock.Now().UTC().Format(time.RFC3339Nano),
 				"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
 			}
 			got := lines[0]
@@ -825,7 +828,7 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	reserved := now.Add(3 * testWakeInterval)
 	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, reserved)
 	// Two attempts fail, so the row waits three seconds past its moment on a backoff of its own
-	// (record.RetryBackoff of no attempt, then of one) rather than one second, and a ready
+	// (fault.Backoff of no attempt, then of one) rather than one second, and a ready
 	// between the two moments is a ready the row is waiting through.
 	for _, at := range []time.Time{reserved, reserved.Add(time.Second)} {
 		now = at

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   queryTmux,
@@ -13,7 +14,7 @@ import {
   tmuxPaneInput,
   tmuxPaneTitle,
 } from "../src/session-title"
-import { waitFor } from "./channel-session-harness"
+import { shellQuote, waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 restoreEnvironment(["PATH", "FOREGROUND_PANE_ROW", "FOREGROUND_SENT"])
@@ -350,13 +351,16 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
 // at module scope: a call per row would print the warning per row.
 const withoutTmux = skipWithout("tmux")
 
-/** Where the two rows' tmux sockets go. A socket path has 107 bytes to fit in (Linux's `sun_path`
- *  holds 108 with its terminating zero), and tmux refuses a longer one (`Filename too long`):
- *  `<directory>/title-tmux-XXXXXX/tmux.sock` passes it under a `TMPDIR` over 79 bytes. So the
- *  directories go under `/tmp`, whatever `TMPDIR` is, as mod-link.test.ts's socket homes do. */
-const SOCKET_ROOT = "/tmp"
-const titleTmuxDirectory = temporaryDirectories("title-tmux", { root: SOCKET_ROOT })
-const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: SOCKET_ROOT })
+// The real tmux server's socket goes in a directory made under TMPDIR when its path fits there and
+// under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a socket
+// path holds on Linux (`socketPathRefusal`), and tmux refuses it ("File name too long"). mkdtemp
+// adds six characters.
+const tmuxPrefix = "title-tmux-"
+const tmuxParent = socketRoot("session-title.test.ts's tmux server", (parent) =>
+  socketPathRefusal(join(parent, `${tmuxPrefix}XXXXXX`, "tmux.sock")),
+)
+const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent })
+const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
 /** The directory of the stand-in tmux that ignores SIGTERM, which serves no socket. */
 const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
@@ -435,9 +439,13 @@ test.skipIf(withoutTmux)(
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   const directory = standInTmuxDirectory()
   const marker = join(directory, "ran")
-  writeFileSync(join(directory, "tmux"), `#!/bin/sh\ntrap "" TERM\ntouch ${marker}\nsleep 5\n`, {
-    mode: 0o755,
-  })
+  writeFileSync(
+    join(directory, "tmux"),
+    // The marker first, as the ps stub below writes its own: the call kills this tmux at its
+    // bound, and a step before the marker can leave a run that happened unrecorded.
+    `#!/bin/sh\ntouch ${shellQuote(marker)}\ntrap "" TERM\nsleep 5\n`,
+    { mode: 0o755 },
+  )
   // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
   // `tmux` up. The child times its own call and prints the milliseconds beside the answer, because
   // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine
@@ -884,14 +892,17 @@ test.each([
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep 0.75
+  sleep 3
   printf '800 800\\n'
   exit 0
 fi
-trap "" TERM
-sleep 5 &
-printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
+# The marker first: the lookup kills this ps at its bound, so a step before the marker can leave
+# the run unrecorded on a loaded runner, and the assertion that the ps ran would read a file
+# nothing wrote.
 printf started > "$FOREGROUND_STARTED"
+trap "" TERM
+sleep 10 &
+printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
 wait
 `,
       { mode: 0o755 },
@@ -914,7 +925,16 @@ wait
     )
     try {
       if (ending === "abort") {
-        await waitFor(async () => existsSync(marker), "the uncooperative ps to start")
+        // After the trap and the fork, which the stand-in records last: an abort sent earlier
+        // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
+        // leader rows that comes after the fixture's start and the 3 s ids answer, so the wait
+        // has 15 s, not waitFor's 5.
+        await waitFor(
+          async () => existsSync(descendant),
+          "the uncooperative ps to start its descendant",
+          undefined,
+          15_000,
+        )
         child.stdin.write("abort")
       }
       child.stdin.end()
@@ -928,9 +948,12 @@ wait
       const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(900)
-      // Giving each ps its own second would take at least 1.75 s in the leader case.
-      expect(result.elapsed).toBeLessThan(1_600)
+      // The fixture's bound is 6 s in the timeout rows and 20 s in the abort rows
+      // (fixtures/foreground-timeout.ts).
+      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(5_400)
+      // Timeout rows: giving each ps its own 6 s would take at least 9 s in the leader case.
+      // Abort rows: an abort that misses the ps leaves the call to the stand-in's 10 s child.
+      expect(result.elapsed).toBeLessThan(8_500)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {
@@ -1057,11 +1080,13 @@ test.each([
 
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
+  const bounds: number[] = []
   const pane = foregroundPane(
     {
       platform: "darwin",
       parentPid: () => 900,
-      ps: async (args) => {
+      ps: async (args, _signal, timeoutMs) => {
+        bounds.push(timeoutMs)
         if (args[1] === "900" && args[3] === "pgid=,tpgid=") {
           order.push("ids")
           return "  800\t800  \r\n"
@@ -1091,6 +1116,9 @@ test("ps uses the actual leader's exact spelling and commits only after the fina
     }),
   ).toBe(true)
   expect(order).toEqual(["ids", "leader", "ready", "ids", "leader", "current", "beforeWrite"])
+  // The bound production gives the first ps: the fixture rows set a wider one of their own.
+  expect(bounds[0]).toBeGreaterThan(0)
+  expect(bounds[0]).toBeLessThanOrEqual(1_000)
 })
 
 test("a beforeWrite exception sends no key and readiness is not retried", async () => {

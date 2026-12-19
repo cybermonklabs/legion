@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -38,12 +39,22 @@ func (s *observingSource) State(context.Context, pgx.Tx) (State, []supervise.Cla
 	return State{}, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s *observingSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s *observingSource) ObservedState(_ context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 	s.tx, _ = tx.(*fakeTx)
 	if s.tx != nil {
 		s.bounded = s.tx.bounded
 	}
 	return s.observed, nil, s.err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (*observingSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // observedFixture is the part of a state an observed read answers, with one issue of each shape the
@@ -151,9 +162,9 @@ func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
 		var logged strings.Builder
 		src := &observingSource{observed: observedFixture()}
 		server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-			Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+			OperatorToken: testOperatorToken, Log: slog.New(slog.NewJSONHandler(&logged, nil))})
 		recorder := httptest.NewRecorder()
-		server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state"+query, nil))
+		server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"+query))
 		return recorder, src, warnRecords(t, logged.String())
 	}
 
@@ -224,9 +235,10 @@ func TestTheObservedViewReportsASourceFailure(t *testing.T) {
 	var logged strings.Builder
 	src := &observingSource{observed: observedFixture(), err: errors.New("dial db.internal: refused")}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
-	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, OperatorToken: testOperatorToken,
+		Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state?view=observed", nil))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state?view=observed"))
 
 	if body := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusInternalServerError || body != `{"error":"state unavailable"}` {
 		t.Fatalf("a failed observed read = %d %s, want 500 state unavailable", recorder.Code, body)

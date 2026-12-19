@@ -57,18 +57,27 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
-  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, from the token's JWT `exp`).
-  Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
-  It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
-  The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
-  Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
-  Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
+  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, the token's own expiry).
+  Each such secret signs in as its own Kubernetes ServiceAccount: each release asks the cluster's TokenRequest API for a one-hour token, with audience `api://AzureADTokenExchange`, of the ServiceAccount named after the stored secret in the namespace `cipher-azure`, and the broker makes that ServiceAccount at the secret's first release.
+  A profile of the secret signs in as the stored secret's ServiceAccount, whatever its own name, so an Entra identity whose federated credential names the subject `system:serviceaccount:cipher-azure:<secret name>` trusts that one secret alone.
+  The secret's name must be a ServiceAccount name (lowercase letters, digits, `-` and `.`, as `azure.example.probe`), else the release is refused; its tier is its owner's choice, so an agent-tier secret releases on its owner's automatic grant, as other types do.
+  Set `BROKER_AZURE_ISSUER` to the issuer of the cluster's tokens, an absolute `https` URL; unset, these releases are refused, and a token whose `iss` is not that value is refused.
+  The broker reaches the cluster's API as its pod does (`KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, the pod's mounted ServiceAccount token and CA, read again at each release), and its only calls there get and create a ServiceAccount in `cipher-azure` and create a token of one: its Role there needs `get` and `create` on `serviceaccounts` and `create` on `serviceaccounts/token`.
+  `BROKER_AZURE_LOGIN_SECRET` names one stored secret that releases the broker pod's own projected token instead, and makes no Kubernetes call; a profile of that secret releases it under its own name too, and a profile of another secret never does.
+  That secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant; retagged to agent tier, it releases no Azure token.
+  Each of its releases reads the projected token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
   Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.
-  Exactly one Entra identity may trust that ServiceAccount subject, since a released token can sign in to every identity that trusts it.
+  Exactly one Entra identity may trust that projected token's ServiceAccount subject, since a released token can sign in to every identity that trusts it.
+  A broker of the local stack points the TokenRequest path at a stand-in cluster with `BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS`, `BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE` and `BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE`, which name its address, pod token and CA in place of the cluster's own; a production start refuses each of them, naming it.
 
 - `google-service-account`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com"}`;
   releases a bare Google access token for that account, minted by impersonating it with the broker's own credential, good for one hour.
@@ -107,6 +116,38 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `docs` — architecture, constraints, external repo touchpoints
 
+## Signed GitHub authority events
+
+With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/github` before it normalizes a delivery.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+
+The listener also publishes these repository-less events:
+
+| Event and action | Subject |
+| --- | --- |
+| `installation.deleted` and `installation.suspend` | `notifications.github.unknown.unknown.installation` |
+| `installation_repositories.removed` | `notifications.github.unknown.unknown.installation_repositories` |
+| `github_app_authorization.revoked` | `notifications.github.unknown.unknown.github_app_authorization` |
+
+Installation payloads carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
+The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
+A suspension with no listed repositories changes no repository authority.
+Authorization payloads carry the sender's numeric `github_user_id`.
+Each envelope keeps the existing GitHub delivery id and deduplication key.
+Unknown delivery fields remain readable, and unsupported actions publish nothing.
+
+Dispatch applies these events through its existing JetStream intake.
+The transaction records delivery deduplication and ends authority before acknowledgement.
+A failed transaction is retried, not acknowledged.
+The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
+No new table or migration is required.
+The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
+The browser event is `github_repository.invalidated`.
+
+
 ## Development
 
 Run the Go commands from `packages/envoy`:
@@ -130,14 +171,14 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
 `go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any
-skip.
+prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
-(`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
-the repository root show how CI runs each.
+(`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
+how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
@@ -173,12 +214,34 @@ entry. With the variable unset, each call generates its own.
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
+whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
+A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
+Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
+
+For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
+They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
+Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+`forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
+`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
+Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+
+A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
+It responds immediately if fewer than five seconds remain.
+Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
+The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
+A request with no deadline, or one already past, waits for every pair as before.
+A worker built before `deadline` was added ignores it.
+The Go client sends its context's deadline and retains completed requests' answers.
+Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
+The worker kills a git command when its context ends.
+After cancellation or the command's own exit, it waits at most 10 seconds for output pipes held by a descendant, such as a lazy blob fetch.
+If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
@@ -211,7 +274,8 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
+`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
@@ -242,9 +306,12 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **Behind Google's load balancer**: the edge is reached through Google's global external Application Load Balancer, so every request comes from one of its proxies, in `35.191.0.0/16` or `130.211.0.0/22`, or `2600:2d00:1:1::/64` over IPv6 (Google's "GFE proxy ranges").
   That holds for container-native backends (zonal NEGs), which the edge's route uses: behind instance-group backends kube-proxy rewrites the source to a node's address, and every request would be keyed on the node.
-  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, and keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`); an IPv6 caller is keyed by its `/64`.
-  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: edge request without the address Google's load balancer forwards`.
-  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`edgeCallerAddress`, `cmd/listener/edge_forwarded.go`).
+  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`), and names it as the caller record's `peer`; an IPv6 caller is keyed by its `/64`.
+  This holds for every listener, the edge or not, from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, such as an internal Application Load Balancer's proxy-only subnet (`deploy/README.md`).
+  A listener serves a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES` on a verified broker token alone, since every machine that reaches the proxy reaches the listener through it: one with no credential, the shared `ENVOY_API_TOKEN` bearer, an identity token, or a broker token that does not verify gets `401`, is counted in `envoy_listener_proxy_refusals_total{path}` and is logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class of what it `presented` (`none`, `bearer`, `dpop` or `other`, never a byte of the header) and the `reason` (`no_broker_token`, or the broker token's own class, such as `not_active`) (`recordProxyRefusal`). A check the listener could not finish (a broker that did not answer, a rate limit) keeps its own `503` or `429` and is not counted. A peer outside the ranges is served as before.
+  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: request from a forwarding proxy without the address it forwards`; its caller record names the connection.
+  Every entry left of the second-to-last is the client's own text and chooses nothing.
+  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
   The `400` body is the listener's plain error (`listenerwire.APIError`), since no project rule refused the request.
   That trust rests on the deployment, not on the code: only Google's Application Load Balancer may front the edge port. Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
   Keying an IPv6 caller by its `/64` hands one host that holds a `/48` 65,536 buckets (read from the code, not measured); a `/56` or `/48` key, or one ceiling shared by every bucket, would bound that.
@@ -252,11 +319,14 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 - **Health**: every listener serves `GET /readyz`, which answers whether /v1 can serve; the edge's load balancer health check reads it, and the deployment's health-check policy for the edge names the path.
   It answers `503 {"status":"starting"}` until the /v1 gate opens, `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer after that, the same check that turns `/healthz` `503` (`busAnswers`), and `200 {"status":"serving"}` otherwise, again as soon as the bus answers. It takes no credential and reads no store (`readyzHandler`).
   So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
-  `/healthz` is unchanged for its other callers: it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, so a balancer that read it would send requests to a pod that answers them `503`.
+  `/healthz` is unchanged for its other callers: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`); otherwise, in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
+  So a balancer that read it would send requests to a starting pod whose `/v1` answers them `503`.
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
-  On the edge alone, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
+  The proof's create waits at most the listener's route budget, 3.5 s (`spentProofCreateBound`): a create the bucket does not answer by then is that `503`, `Retry-After: 1`, `this access token could not be checked; try again in a minute`, logged as `listener: broker token rejected` with the reason `check_failed`, and the client sends the request again with a fresh proof.
+  The bucket handle alone would wait 10 s, past the 5 s the client gives each attempt; with the bound the listener answers inside that attempt wherever the broker's introspection, which runs first under a 5 s bound of its own, answered in the 1.5 s the attempt has left.
+  On the edge, and on any listener for a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
   The balancer's retry is then served, and a proof presented again after a request it served is still refused as a replay.
   A `503` says the listener cannot tell whether it acted, and the body-less routes are idempotent, so the retry has the outcome the client's own retry with a fresh proof would have.
   A proof signs the method, the path and the token, and not the query, the body or any other header.
@@ -267,13 +337,13 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   - a spent-proof store that did not answer while its write of the proof landed;
   - a release whose delete did not reach the bucket in its second (`proofReleaseBudget`), which a bus that did not answer the route makes likely, logged as `listener: a 503 could not give its request's DPoP proof back`;
   - a `502` or `504` the balancer wrote itself after the proof was recorded: a connection that ended before an answer (a killed pod, a handler that panicked, a shutdown that ended with the request in flight), or a request past the backend timeout;
-  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `streamMessageReads.Create`) and the retry reads as a replay, failing closed.
+  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `createFromLeader`) and the retry reads as a replay, failing closed.
 
-  The retry's create reads the delete marker from the stream's leader, since the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), so `ENVOY_NATS_REPLICAS` changes none of this.
+  The retry's create reads the delete marker from the stream's leader, never from a copy of the bucket that has not applied the release, so `ENVOY_NATS_REPLICAS` changes none of this: the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), and a listener with `ENVOY_TRUSTED_PROXY_RANGES` set reads its spent-proof bucket that way (`spentProofHandle`, `bus.KeyValue.ReadingFromLeader`).
 
   The relay socket's client reads an upgrade refused `401` as a refused token and opens the socket again after a second with a fresh token and a fresh proof.
   A plain `/v1` call gets the generic `401` body every refused credential gets, which names nothing, and the client sends no request again on a `401`; the listener logs it as `listener: broker token rejected` with the reason `proof_invalid`, the class a replay is logged under.
-  Every other listener gives no proof back, since no such balancer stands in front of it.
+  A request from a peer that reaches the listener directly gets no proof back, since no such balancer stands in front of it.
 
 - **Topics**: a registration follows only the session's own agent subject, the topics of the token's projects, and the GitHub topics of one repository each that the repository answer of those projects names.
   The `403` of a refused registration lists each refused topic, with the reason `repository_not_in_project` when each is a GitHub topic and `topic_not_in_project` otherwise, and nothing of the registration is stored (`edgeTopicHold`).
@@ -359,6 +429,21 @@ every other name keeps its bare role name as its key.
 `POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
 A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
 
+`POST /v1/roles/set-if-holder` claims a role only when it is unheld, held by `session_id`,
+or held by the caller's `previous_session_id`.
+It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
+It cannot be combined with `if_claim_revision`.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+The listener does not authenticate the caller-named predecessor against the worker's registration.
+The worker keeps that predecessor fixed across retries. The condition prevents an accidental
+takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
+`POST /v1/roles/set` refuses `if_holder_session_id`; the separate route lets a client identify an older listener that cannot enforce the condition.
+The starting gate and a claim refused for contention or an unrecorded takeover answer 503 with
+`code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
+the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
+whether the claim landed.
+An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
+
 ## The relay socket
 
 `GET /v1/sessions/{session}/relay` is a WebSocket that only the edge listener serves (`cmd/listener/relay_socket.go`).
@@ -372,7 +457,7 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
 - **Frames**: text frames of JSON. The listener sends a frame of more than 4 KiB as one text message in fragments of 4 KiB (`relaySocketWriteFragment`), which a WebSocket client joins again.
   `{"op":"sub","sid":<int>,"subject":<s>}` subscribes the session's own relay subject (`bus.DeliverSubject`) on the sockets' own NATS connection; any other subject gets `{"op":"err","sid":<int>,"code":"subject_not_granted"}`, and a second `sub` gets `subscription_limit`, since a socket has one subject to subscribe.
   `{"op":"unsub","sid":<int>}` ends a subscription.
-  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), else `publish_not_granted`.
+  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), a refusal's class the relay parses (`refused:<class>`, one of `busy`, `switch`, `shutdown`, `claim_release`, `startup_deferral` or `other`, sent before a `nak`) or a refusal summary the relay parses (`refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`, at most 128 bytes), else `publish_not_granted`.
   The server's `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}` is one relay frame; `headers` is always present, each name to every one of its values in order.
   A frame the socket cannot read gets `{"op":"err","code":"bad_frame"}` and a close `1008`; a frame over 1 MiB closes the socket `1009`, and a binary frame `1003 text_frames_only`.
 
@@ -388,7 +473,9 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
   It closes `1013 nats_unavailable` when its subscription is lost, and `1013 slow_consumer` when its client reads its frames slower than they come: past 32 frames or 16 MiB that the socket holds for it, past 64 MiB that one person's sockets on the replica hold together (`relaySocketCallerPendingBytes`, a quarter of the replica's budget), or past 256 MiB that all of the replica's sockets hold together, whoever opened them (`relaySocketReplicaPendingBytes`, a quarter of the listener container's default 1Gi).
   Each socket holds its frames in a queue of its own, which one writer drains in order, so the replica's count of what its sockets' queues hold is exact, a frame blocked on a client that reads nothing included; a frame still in the NATS client's own buffer ahead of a queue is not in the count.
   The listener's stop closes every socket `1012 listener_stopping`.
-  A close takes at most one second (`relaySocketCloseGrace`), also for a client that reads nothing: a close or a ping waits for the 4 KiB fragment being written, not for the whole data frame, so it can reach a client that reads slowly in the middle of a frame; a close frame the socket cannot write within the second, as for a client that reads too little of that fragment, is not sent, and the connection is dropped; and a write that fails drops the connection at once.
+  When `relaySocket.end` starts a close with a non-zero code, it first unsubscribes, drops queued frames and logs.
+  For these closes, the close-frame write and the client's answer share up to one second (`relaySocketCloseGrace`), even when the client reads nothing.
+  A close or a ping waits for the 4 KiB fragment being written, not for the whole data frame, so it can reach a client that reads slowly in the middle of a frame; a close frame the socket cannot write within the second, as for a client that reads too little of that fragment, is not sent, and the connection is dropped; and a write that fails drops the connection at once.
   A frame unanswered at a close, or held by a socket that closed `slow_consumer`, is sent again by the owning relay, so a reopen loses nothing.
   So is a frame the NATS client drops past its own pending limits ahead of the queue (the socket's 32 frames and 16 MiB): the socket stays open, and the frame comes again after the owning relay's ack wait.
 
@@ -422,7 +509,76 @@ Evidence remains in `packages/envoy/out/e2e/` after the run:
 The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
-CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs the driver as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
+
+## The listener's session consumers
+
+Each registered session gets a JetStream consumer of its own on `ENVOY_NOTIFICATIONS`, and the
+listener binds a durable of its own. How they are named, and the record behind the fresh names,
+are in [`consumernames/README.md`](consumernames/README.md).
+
+- **Names.** In the fixed mode a session's consumer is `s-<session id>` and the listener's durable
+  is `listener-<machine id>`. In the fresh mode each creation gets a name never made before:
+  `session~<random>`, carrying the metadata `envoy.logical` and `envoy.session_id`, and
+  `listener-<machine id>~<random>`, carrying `envoy.logical`, where `<random>` is 22 characters
+  drawn from `crypto/rand`. Their records live in the KV bucket
+  `envoy_session_consumers`. The start's bind, the monitor's rebuild, the probe, the bound wait and
+  `/healthz` all read the durable through its record. The sweep lists only `session~` names that
+  carry `envoy.session_id`.
+- **The mode setting.** `ENVOY_CONSUMER_NAMES` is `fixed` (also when unset) or `fresh`, read once
+  at the start and exactly: any other value, a padded one among them, refuses the start. The start
+  logs `session consumer naming mode` with `consumer_names` and `streams_operator_made` (the raw
+  `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
+- **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
+  as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
+  renders the role only under its input `hostUser: true`.
+- **The fixed mode's marker gate.** The session consumers' connection and the main client, on
+  which the durable is created and bound, each make no consumer call and no durable create,
+  correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
+  very connection says the cutover did not convert the bucket. A missing bucket counts as no
+  marker, and so does a read the connection's grant refuses (the listener beside Dispatch holds no
+  such read).
+  - Every disconnect shuts the gate, and each reconnect reads the marker again.
+  - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
+  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
+    `503 consumer_error` naming the marker.
+  - At the start, a marker the listener cannot read makes the start wait rather than run fixed
+    names unread.
+  - A read the listener's user may not make is no marker, so the gate opens: the listener beside
+    Dispatch holds no read of the bucket in this build. So the session family's convert, which
+    replaces that listener's `listener-<machine id>` too, runs only once that listener's grant
+    reads the bucket; until then a fixed listener there would create the converted name again.
+- **The fresh mode** refuses every session-consumer call until the bucket's sentinel says the
+  cutover is done. A registration over lost or unproven selection state is answered
+  `503 consumer_error`. A key holding no record of its own is answered naming the key and the
+  bucket, for that session alone. An open operation's candidate that is not as the listener creates
+  it is answered naming the consumer. A registration whose NATS user may not read the bucket is
+  answered `503 no_grant`. The listener's grant (`natsgrant.KVRecordStore("envoy_session_consumers")`)
+  holds the bucket's leader read and key writes, the two calls the store makes, and no create or
+  update of its stream.
+- **`/healthz`:**
+  - The healthy answer carries `consumer_names` (`fixed` or `fresh`). When the durable's read
+    fails, it is `UNKNOWN`, with `consumer_names_unknown` naming the failed read and the
+    configured mode.
+  - In the fresh mode, while the start has not bound its durable over a selection state that
+    refuses every call, the answer is `503` `not_ready`, with `bucket` and `reason`: `missing` (no
+    bucket), or, with `key` `envoy.bucket` too, `cutover not done` (with the sentinel's `cutover`,
+    none or `rolled_back`), `absent`, `another family` or `malformed`. The start logs a sentinel's
+    state once per change.
+  - Once serving, a missing bucket, sentinel or cutover marker, or a session's lost key, is
+    `200 degraded` naming `session consumer selection bucket envoy_session_consumers`, with every
+    field of the healthy answer kept. A refusal clears once a call is admitted.
+  - In the fixed mode, a marker read that keeps failing after a reconnect stalls the reconnect
+    hooks after the KV watches are rebuilt. Past a minute the answer is `200 degraded` naming the
+    `cutover marker read`, with `bucket` and `key`, rather than the `KV watch rebuild`.
+- **The counter.** `envoy_session_consumer_names_total{op,outcome}` on `/metrics` counts each
+  selection step in the fresh mode. `op` is one of `select`, `create`, `replace`, `delete`,
+  `recover`, `missing_current`, `last_floor` or `cleanup`. `outcome` is one of `ok`, `adopted`,
+  `retired`, `refused`, `conflict`, `limit` or `error`.
+- **Local runs.** `ENVOY_CONSUMER_NAMES=fresh packages/envoy/scripts/e2e-local.sh` makes the
+  selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
+  the same answers as the default run.
 
 ## Contract source of truth
 

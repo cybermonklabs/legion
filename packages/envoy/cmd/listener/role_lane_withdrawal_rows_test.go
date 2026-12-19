@@ -179,7 +179,7 @@ func withdrawalReadCrossesTheHoldBound(t *testing.T) {
 		t.Fatalf("store the frame the lane will meet: %+v, %v", ack, err)
 	}
 	moveRole(t, harness, role, "ses_withdrawal_crosses_bound_other")
-	if withdrawn, err := withdrawLateForward(testwait.Context(t), r.cfg, role, holder, forward.forwarded(), ack.Sequence); err != nil || !withdrawn {
+	if withdrawn, err := withdrawLateForward(testwait.Context(t), r.cfg, role, holder, forward.forwarded(), ack.Sequence, bus.Keep{}); err != nil || !withdrawn {
 		t.Fatalf("withdraw the stored frame before the role returns: withdrawn %t, error %v", withdrawn, err)
 	}
 	moveRole(t, harness, role, holder)
@@ -477,14 +477,14 @@ func activeHandlerKeepIsNotUntaken(t *testing.T) {
 	var keepOnce, resumeOnce sync.Once
 	letKeep := func() { resumeOnce.Do(func() { close(resume) }) }
 	publish := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 		if subject == bus.KeptRoleSubject(role) {
 			keepOnce.Do(func() {
 				close(keeping)
 				<-resume
 			})
 		}
-		return publish(ctx, subject, item, msgID)
+		return publish(ctx, subject, item, msgID, keep)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	first := newEnvelope("agent", contracts.RoleTopicPrefix+role, "the keep running when the drain ends")

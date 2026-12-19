@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Later task steps receive every earlier deployment role's verdict and summary,
+  including after a resume or a retry. Forward starts and held acceptance tasks
+  include each report once; a return keeps the failed step's report.
+time: 2026-12-13T03:40:00Z
+custom:
+  Issue: INFRA-4333

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -71,7 +70,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}
 	rig.t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarnessOn(rig.t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	harness := newListenerDeliveryHarnessAt(rig.t, client, rig.harness.sessionClock.Now, nil)
 	cfg := harness.config
 	cfg.now = rig.clock.Now
 	cfg.machineID = machine
@@ -84,8 +83,8 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
-	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
-		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)}
+	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
+		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
 }
 
 // routesOf is the /v1 routes of another listener over the server listenerURL names, as machine
@@ -276,17 +275,18 @@ type sendCost struct {
 }
 
 // watchSendCost starts counting, as a session's connection, the stored-message reads of holder's
-// agent subject and of role's kept lane, which name the subject in their request
-// (bus.Client.NextStoredMessage), and the publishes on that lane, until the row ends.
+// agent subject and the kept lane or kept prefix, which name the subject in their request
+// (bus.Client.NextStoredMessage), and the publishes on the default kept lane, until the row ends.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
 	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
+	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
 		switch {
-		case strings.Contains(string(msg.Data), quotedLane):
+		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
 		case strings.Contains(string(msg.Data), agent):
 			cost.frameReads.Add(1)

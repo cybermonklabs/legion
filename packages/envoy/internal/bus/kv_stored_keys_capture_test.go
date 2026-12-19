@@ -5,9 +5,10 @@
 //
 //	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
 //
-// The lint job holds every JSON file of the repository to Biome's layout
-// (.github/scripts/check-biome-tree.sh), and the server sends an answer on one line, so the two
-// files are laid out before they are checked in, from the repository's root after `bun install`:
+// The test target //.github/scripts:check_biome_tree (.github/scripts/check-biome-tree.sh) holds
+// every JSON file of the repository to Biome's layout, and the server sends an answer on one line,
+// so the two files are laid out before they are checked in, from the repository's root after
+// `bun install`:
 //
 //	bunx biome format --write packages/envoy/internal/bus/testdata/stream-info-leader.json packages/envoy/internal/bus/testdata/stream-info-member.json
 //
@@ -142,51 +143,23 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	}
 }
 
-// capturedReading is what answerTo read last: the answer, or the send's error, and why it was not
-// taken.
-type capturedReading struct {
-	Answer string
-	Why    string
-}
-
-// answerTo sends request to subject on conn at every ask of a wait (testwait.Until) and returns the
-// first answer, with its page, that accept takes (accept answers nil). An answer that does not
-// decode as a page with its state (decodeSubjectsPage), or that accept refuses, is passed over, and
-// the wait's failure prints the last one and why. The answers come to one subscription of their
-// own, read without waiting at each ask, so a request the server leaves unanswered holds nothing
-// up.
+// answerTo sends request to subject on conn at every ask of a wait and returns the first answer,
+// with its page, that accept takes (accept answers nil), through awaitAnswer. An answer that does
+// not decode as a page with its state (decodeSubjectsPage), or that accept refuses, is passed over,
+// and the wait's failure prints the last one and why.
 func answerTo(t *testing.T, conn *nats.Conn, subject string, request []byte, what string, accept func(subjectsPage) error) ([]byte, subjectsPage) {
 	t.Helper()
-	answers := make(chan *nats.Msg, 1024)
-	sub, err := conn.ChanSubscribe(nats.NewInbox(), answers)
-	if err != nil {
-		t.Fatalf("subscribe to the answers: %v", err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
-	var data []byte
 	var page subjectsPage
-	last := capturedReading{Why: "no answer has come"}
-	testwait.Until(t, what, func() (capturedReading, bool) {
-		if err := conn.PublishRequest(subject, sub.Subject, request); err != nil {
-			last = capturedReading{Why: fmt.Sprintf("send: %v", err)}
-			return last, false
+	data := awaitAnswer(t, conn, subject, request, what, func(answer []byte) error {
+		decoded, err := decodeSubjectsPage(answer)
+		if err != nil {
+			return err
 		}
-		for {
-			select {
-			case answer := <-answers:
-				decoded, err := decodeSubjectsPage(answer.Data)
-				if err == nil {
-					err = accept(decoded)
-				}
-				if err == nil {
-					data, page = answer.Data, decoded
-					return capturedReading{Answer: string(answer.Data)}, true
-				}
-				last = capturedReading{Answer: string(answer.Data), Why: err.Error()}
-			default:
-				return last, false
-			}
+		if err := accept(decoded); err != nil {
+			return err
 		}
+		page = decoded
+		return nil
 	})
 	return data, page
 }

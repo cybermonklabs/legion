@@ -21,8 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -45,7 +48,11 @@ type slotsStateSource struct {
 }
 
 func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -59,10 +66,25 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	return state, claims, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion state` reads the whole
 // state.
 func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
+}
+
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return supervise.Claim{}, false, err
+	}
+	return s.store.ClaimOfProjectTx(ctx, tx, project, token)
 }
 
 // slotsLinePattern is the slots line as the spec writes it, with a group for every number
@@ -138,7 +160,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	slotIndex := 0
 	seed := func(what string, fn func(tx pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
 		}
 	}
@@ -147,11 +169,11 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// running records issue as a root whose tree runs, its lifecycle open under the workflow,
-	// with its design gate approved where gateOpen says so, holding a slot taken three hours ago
-	// where slotted says so.
+	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt),
+	// its lifecycle open under the workflow, with its design gate approved where gateOpen says so,
+	// holding a slot taken three hours ago where slotted says so.
 	running := func(tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -242,14 +264,15 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 				return err
 			}
 		}
-		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
+		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
+		return err
 	})
 	seed("Dispatch's decision", func(tx pgx.Tx) error {
 		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
-			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"}, Returned: []string{"ACME-7", "ACME-6"},
+			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"},
 			Holders: []record.RankHolder{
 				{Issue: "ACME-1"},
 				{Issue: "ACME-2", BelowFirst: true},
@@ -291,16 +314,19 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("the tick notice decoded to %T", decoded)
 	}
 
-	// The state, through the real route, as `legion state` and `legion state --json` read it.
+	// The state, through the real route, as `legion state` and `legion state --json` read it, with
+	// the operator's bearer, which every state read presents (contract entry 20261130025255).
+	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
 		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
-		Project: projectToken, DispatchProject: slotsProject, OperatorToken: "operator-bearer-for-slots-tests", Log: quiet,
+		Project: projectToken, DispatchProject: slotsProject, OperatorToken: operatorToken, Log: quiet,
 	}).Handler)
 	t.Cleanup(server.Close)
 	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+	tokenFile := writePrivate(t, t.TempDir(), "operator-token", operatorToken+"\n")
 	stateOutput := func(args ...string) string {
 		t.Helper()
-		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port)...)
+		code, out, errb := legionRun(t, append(append([]string{"state"}, args...), "--port", port, "--operator-token-file", tokenFile)...)
 		if code != 0 || errb != "" {
 			t.Fatalf("legion state %v = %d, stderr %q", args, code, errb)
 		}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The retro task of an issue whose pull request merged into another issue's branch sends its findings to the tree's root architect.
+  The retro task of every other open issue, beside its merge or after its pull request merged, sends an unmet requirement to `report_defect`.
+  The recorded agent of an open parallel retro can report defects while its issue is in merging,
+  held from merging, or verifying, including when another role's worker does the retro.
+  A completed retro, a stale run or a different agent grants no such permission.
+  Closed issues still refuse `DEFECT_ISSUE_CLOSED`.
+time: 2026-11-28T20:15:41Z
+custom:
+    Issue: pr6110

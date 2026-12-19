@@ -8,10 +8,13 @@ import type {
 } from "@legion/proof-editor";
 
 import type { BlockSchema } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
+import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
+import { editorAttributes } from "./editor-attributes";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -27,6 +30,16 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to reach a loader the page offers no
+     *  control for, or to read a bound editor's whole model and selection (`e2e/editor.ts`,
+     *  `editorDocument`). The page never sets it. */
+    __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
+  }
+}
+
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
@@ -61,16 +74,12 @@ export type EditorOptions = CreateProofEditorOptions & {
 };
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
 
-export const editorAttributes = {
-  "aria-label": "Document editor",
-  "aria-multiline": "true",
-  role: "textbox",
-} as const;
-
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
 // Every editor's mermaid blocks (the live document, a read-only one, a past version) draw through
-// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread.
+// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread, and every
+// editor draws a GitHub line link alone in its paragraph with its lines under it
+// (`gitHubSnippetPreviews`), as a rendered body does.
 //
 // Dispatch's own node views travel with it (`ask-block.ts`): they are written against the
 // `DOMSerializer` and the views and plugins the editor's library exports, so a page that imported
@@ -87,6 +96,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
+    scrollerLabels: SCROLLER_LABELS,
     ...options,
     beforeBuild: (view) => {
       installTypedBlocks(
@@ -102,12 +112,15 @@ export const createEditor: CreateEditor = async (root, options) => {
     },
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
+    drawLinkPreview: gitHubSnippetPreviews,
   });
+  // Binding shows the editor from its first batch, before the full build resolves.
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    construction.view.dom.setAttribute(name, value);
+  }
   options.onConstructed?.(construction);
   const handle = await construction.bind();
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    handle.view.dom.setAttribute(name, value);
-  }
+  window.__dispatchEditorHandles?.set(construction.view.dom, handle);
   return handle;
 };
 

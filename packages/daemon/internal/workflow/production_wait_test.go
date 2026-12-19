@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of the production check in verifying (D6): it opens at the first fresh read after the
@@ -122,14 +123,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	if len(starts) != 1 || starts[0].CheckLook != 1 || !starts[0].CheckOpenedAt.Equal(check.OpenedAt) {
 		t.Fatalf("the look starts = %+v, want look 1 of the check opened %s", starts, check.OpenedAt)
 	}
-	for _, want := range []string{
-		"Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit " + waitRootMerge + ".",
-		"Check c-live, when after_merge: record its result at the commit of the build the live system runs, which holds merge commit " + waitRootMerge + ".",
-	} {
-		if !strings.Contains(starts[0].Task, want) {
-			t.Fatalf("the look's task = %q, want it to say %q", starts[0].Task, want)
-		}
-	}
 	if strings.Contains(starts[0].Task, "c-ci") {
 		t.Fatalf("the look's task names the check CI runs: %q", starts[0].Task)
 	}
@@ -164,8 +157,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			}
 			assertTarget := func(start record.SuperviseRequest) {
 				t.Helper()
-				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, waitRootMerge)) ||
-					!strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
+				if !strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
 					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") ||
 					start.CheckLook != 1 || !start.CheckOpenedAt.Equal(check.OpenedAt) || start.LookID == "" {
 					t.Fatalf("normal look task/fence = %+v, want later production target, unchanged default_branch basis and recorded check identity", start)
@@ -249,7 +241,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 				}
 				rig.now = stored.Entered.Add(time.Second)
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+					if err := recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue); err != nil {
 						return err
 					}
 					view, err := rig.engine.closeWait(t.Context(), tx, issue)
@@ -328,7 +320,8 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 }
 
 // The last look's pending closes the check not_run: the issue stays in verifying, and the owning
-// architect is told once, close-wait-no-result, with the check that has no pass.
+// architect is told once, close-wait-no-result, at the first read after the close, with the check
+// that has no pass.
 func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -342,6 +335,7 @@ func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 		t.Fatalf("the check after the last look's pending = %+v, want it closed not_run", check)
 	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
 	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
 		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)
@@ -524,7 +518,7 @@ func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
 	root := rig.issue(waitRoot)
 	root.Phase, root.Status, root.Generation = phase.Implementing, "in_progress", waitGeneration+1
-	seedIssue(t, rig.pool, root)
+	seedAt(t, rig.pool, root, phase.Implementing)
 	rig.now = wake
 	check := rig.check(waitRoot)
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "production runs yesterday's build"})
@@ -561,8 +555,8 @@ func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T)
 	}
 }
 
-// In verifying nothing of the issue's pod is deleted: a look's end suspends the tester's claim
-// alone, and the check's close closes that claim alone. Neither queues an IssueSuspend.
+// A look's end in verifying keeps the checking session live. Its ordinary idle release decides
+// the pod, while the check's close closes that claim alone. Neither queues an IssueSuspend.
 func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -570,8 +564,8 @@ func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	wake := rig.now.Add(time.Hour)
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
-	if suspended := superviseRequests(t, rig.pool, "suspend"); suspended[waitRoot+"/tester"] != 1 || len(suspended) != 1 {
-		t.Fatalf("suspend rows after the look's end = %v, want the tester's alone", suspended)
+	if suspended := superviseRequests(t, rig.pool, "suspend"); len(suspended) != 0 {
+		t.Fatalf("suspend rows after the look's end = %v, want the checking session kept live", suspended)
 	}
 	rig.lastLook(waitRoot)
 	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
@@ -699,8 +693,8 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))

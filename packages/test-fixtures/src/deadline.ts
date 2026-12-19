@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
-// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. This
-// module is no export of the package: a test of another package reaches it only through those two
-// and `./fake-clock`.
+// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. The
+// package exports this module as `./deadline` (`package.json`).
 
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
@@ -17,6 +16,9 @@ export interface Runner {
 export interface Deadline {
   /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
   readonly at: number;
+  /** The milliseconds from the wait's start to `at`: with no mark, exactly the guard less the
+   *  margin, since the wait's own start is then the mark. */
+  readonly left: number;
   readonly source: string;
 }
 
@@ -139,6 +141,25 @@ export function useRowGuard(ms: number): void {
 }
 
 /**
+ * Counts a guard of `ms` for the row's waits from this call, as `useRowGuard` would from the row's
+ * mark: for a row whose subject starts only after a setup it does not test, such as a cold role
+ * pane's start. The setup runs under the guard the row set first; the subject's waits then end by
+ * this call plus `ms`, less the margin, so the subject's bound holds whatever the setup took. The
+ * row passes `test`/`it` both guards' sum as its third argument, which Bun's per-test kill reads.
+ * Without the row-deadline preload each wait counts from its own start anyway, so this sets the
+ * guard alone. It is forgotten at the next mark, as `useRowGuard`'s is.
+ */
+export function restartRowGuard(ms: number): void {
+  if (!Number.isInteger(ms) || ms <= 0) {
+    throw new Error(
+      `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
+    );
+  }
+  if (newestMark !== undefined) newestMark = performance.now();
+  useRowGuard(ms);
+}
+
+/**
  * A real-time alarm: `passed` turns true, and `reached` resolves, once its delay has gone by in
  * real time. Bun's fake clock (`jest.useFakeTimers()`) holds every clock a row could read,
  * `performance.now()`, `Date.now()`, `process.hrtime` and `Bun.nanoseconds()` alike, and every
@@ -236,15 +257,23 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (runner.inBunTest) {
     const guard = rowGuardMs ?? runner.guardMs;
     if (guard === 0) {
-      return { at: Number.POSITIVE_INFINITY, source: "with no deadline (bun test --timeout 0)" };
+      return {
+        at: Number.POSITIVE_INFINITY,
+        left: Number.POSITIVE_INFINITY,
+        source: "with no deadline (bun test --timeout 0)",
+      };
     }
     const margin = Math.max(1_000, guard / 20);
     const counted =
       newestMark === undefined
         ? ", counted from the wait's own start because no row-deadline preload took a mark"
         : "";
+    const at = (newestMark ?? start) + guard - margin;
     return {
-      at: (newestMark ?? start) + guard - margin,
+      at,
+      // With no mark the wait counts from its own start, so its time left is exactly the guard
+      // less the margin: `at - start` would land a rounding step either side of it.
+      left: newestMark === undefined ? guard - margin : at - start,
       source:
         `${margin} ms before the row's guard of ${guard} ms ` +
         `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
@@ -262,8 +291,10 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (Number.isNaN(deadline.getTime())) {
     throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
   }
+  const at = deadline.getTime() - performance.timeOrigin;
   return {
-    at: deadline.getTime() - performance.timeOrigin,
+    at,
+    left: at - start,
     source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
   };
 }

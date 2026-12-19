@@ -104,7 +104,7 @@ func committedLines() []committedLine {
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,
-					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}}, []intake.Handler{admission.engine, admission}
+					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
 		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's
@@ -152,7 +152,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 			admission := handlers[len(handlers)-1].(*Admission)
 
 			rolledBack := cutBeforeCommit(t, pool, func(faulted *pgxpool.Pool) error {
-				_, err := intake.ApplyFact(context.Background(), faulted, source, "committed-line", fact, handlers...)
+				_, err := intake.ApplyFact(context.Background(), countedFixturePool(faulted), source, "committed-line", fact, handlers...)
 				return err
 			})
 			if rolledBack == nil {

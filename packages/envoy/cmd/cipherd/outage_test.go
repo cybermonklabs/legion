@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,9 +32,9 @@ import (
 // `agent-secrets renew` was refused ENROLLMENT_NOT_LIVE and exited 76, and the pod was refused
 // every secret until it was relaunched. It runs the REAL broker binary twice on one database and
 // the REAL agent-secrets binary, with one local OIDC issuer standing in for the cluster's token
-// issuer the whole time, on the test-only 50 ms time unit (BROKER_TEST_SECOND and
-// AGENT_SECRETS_RENEW_TEST_SECOND): a sweep of one unit (BROKER_SWEEP_SECONDS=1, 50 ms), a lease
-// of 30 units (BROKER_LEASE_SECONDS=30, 1.5 s), and no drain. Both brokers are reached at one
+// issuer the whole time, on the test-only 200 ms time unit (BROKER_TEST_SECOND and
+// AGENT_SECRETS_RENEW_TEST_SECOND): a sweep of one unit (BROKER_SWEEP_SECONDS=1, 200 ms), a lease
+// of 30 units (BROKER_LEASE_SECONDS=30, 6 s), and no drain. Both brokers are reached at one
 // address a TCP forwarder the test owns holds across the restart, as a Service's is:
 // BROKER_PUBLIC_URL and AGENT_SECRETS_URL both name it, so a proof's htu is as good after the
 // restart as before, and while no broker runs the forwarder refuses every connection at once. The
@@ -62,7 +61,7 @@ import (
 // A renewal is read from the database's record of each update of a lease (recordLeaseWrites),
 // never from a lease moving: the serving clock's give-back moves every live lease too, and not
 // only after an outage. A broker that serves while its beats fail for more than NotServingSweeps
-// sweeps (three units, 150 ms at this row's sweep) gives that gap back at its next beat
+// sweeps (three units, 600 ms at this row's sweep) gives that gap back at its next beat
 // (enroll.ServingClock.Beat), and a row that read such a move as a renewal read the renewer as
 // renewing moments after the renewal before it.
 func TestABrokerOutageLongerThanALease(t *testing.T) {
@@ -86,7 +85,13 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	// pod that renews holds at least two thirds of it; at three times the renewer's longest retry
 	// wait (3 * model.BackoffMax = 30 units), that is twice the wait, which the survivor holds
 	// again once the second broker gives the outage back.
-	unit := 50 * time.Millisecond
+	//
+	// Each margin the processes must meet in real time is a number of units: a renewal reaches the
+	// broker within 20 units of when it is due (a third of a lease after the one before it), or
+	// that broker ends the lease while it serves, and the cadence band below leaves 2.5 units for
+	// two renewals' round trips. A loaded runner can leave a process unscheduled for seconds, so the
+	// unit is 200 ms: 4 s for a renewal and 500 ms of band.
+	unit := 200 * time.Millisecond
 	model := leasetime.Production().Scale(unit)
 	sweep := unit
 	lease := 3 * model.BackoffMax
@@ -137,7 +142,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	first := serve()
 	broker := podBroker{t: t, base: front.url, issuer: issuer, key: podKey, audience: podAudience}
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 	// leaseOf answers an enrollment's lease_expires_at and the database's now(), so every
 	// comparison of the two is on Postgres's clock, the one the broker's liveness reads.
@@ -206,12 +211,26 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		if err := command.Start(); err != nil {
 			t.Fatalf("start the survivor's fetch %s: %v", when, err)
 		}
-		// A fetch the wait below gives up on is killed as the row ends; one that has exited
-		// is no process to kill, and the kill's error says only that.
-		defer func() { _ = command.Process.Kill() }()
 		ran := make(chan error, 1)
 		go func() { ran <- command.Wait() }()
+		waited := false
+		// Join the one Wait owner even when Receive fails the test. Only read the captured
+		// builders after that owner has finished the output copiers.
+		defer func() {
+			if waited {
+				return
+			}
+			_ = command.Process.Kill()
+			timer := time.NewTimer(testwait.CleanupShare)
+			defer timer.Stop()
+			select {
+			case <-ran:
+			case <-timer.C:
+				t.Errorf("the survivor's fetch %s did not exit after cleanup killed it", when)
+			}
+		}()
 		err := testwait.Receive(t, "the survivor's fetch "+when+" to finish", ran)
+		waited = true
 		took := time.Since(started)
 		if err != nil || stdout.String() != secretValue {
 			t.Fatalf("the survivor's fetch %s = %v, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
@@ -256,10 +275,9 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	assertNotServingAfter("before the outage")
 
 	// Enrolled last before the stop, so that its lease too runs out in the outage, and the time
-	// given back to it, nearly a whole lease (about 1.5 s at the 50 ms unit), is checked first
-	// after the second broker listens — before the survivor's CLI fetch and renewer wait, whose
-	// process-spawn and backoff wall time could otherwise eat through a 1.5 s unrenewed lease on a
-	// loaded machine.
+	// given back to it, nearly a whole lease, is checked first after the second broker listens —
+	// before the survivor's CLI fetch and renewer wait, whose process-spawn and backoff wall time
+	// could otherwise eat through that unrenewed lease on a loaded machine.
 	t.Log("--- the mismatch pod: enrolled, and served its secret once")
 	mismatch := broker.enroll(launcher, "mismatch-pod", podAccount, "")
 	reply := broker.ask(mismatch, secretName)
@@ -427,6 +445,7 @@ type leaseWrite struct{ expires, at time.Time }
 // one other.
 func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	for _, statement := range []string{
 		`create table outage_test_lease_writes (enrollment_id uuid not null, lease_expires_at timestamptz not null,
 			xact xid8 not null default pg_current_xact_id(), written_at timestamptz not null default clock_timestamp())`,
@@ -440,7 +459,7 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 		`create trigger outage_test_beat after insert or update on broker_serving
 			for each row execute function outage_test_beat()`,
 	} {
-		if _, err := db.Exec(context.Background(), statement); err != nil {
+		if _, err := db.Exec(ctx, statement); err != nil {
 			t.Fatalf("record the writes of the enrollments' leases: %v", err)
 		}
 	}
@@ -451,7 +470,9 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 // the serving clock's give-backs.
 func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	t.Helper()
-	rows, err := db.Query(context.Background(), `select lease_expires_at, written_at from outage_test_lease_writes w
+	ctx, cancel := callContext(t)
+	defer cancel()
+	rows, err := db.Query(ctx, `select lease_expires_at, written_at from outage_test_lease_writes w
 		where enrollment_id = $1 and not exists (select from outage_test_beats b where b.xact = w.xact)
 		order by written_at`, enrollmentID)
 	if err != nil {
@@ -481,8 +502,10 @@ type servingBeat struct {
 // with the lease it wrote for enrollmentID, and false while no such beat has committed.
 func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.Time) (servingBeat, bool) {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var beat servingBeat
-	err := db.QueryRow(context.Background(), `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
+	err := db.QueryRow(ctx, `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
 		left join outage_test_lease_writes w on w.xact = b.xact and w.enrollment_id = $1
 		where b.last_serving_at > $2 order by b.last_serving_at, b.xact limit 1`, enrollmentID, since).
 		Scan(&beat.process, &beat.at, &beat.expires)
@@ -502,7 +525,6 @@ func buildAgentSecrets(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "agent-secrets",
 		Dir:  filepath.Join("..", "cipher"),
-		Env:  append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 
@@ -514,7 +536,6 @@ func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 		Name:  "agent-secrets-test-time-unit",
 		Dir:   filepath.Join("..", "cipher"),
 		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 
@@ -578,12 +599,12 @@ func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodDelete, base+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodDelete, base+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Proof", signed)
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatalf("DELETE %s: %v", path, err)
 	}

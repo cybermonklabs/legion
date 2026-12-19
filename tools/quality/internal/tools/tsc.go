@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -29,7 +29,7 @@ var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 // reason. packages/dispatch/tsconfig.json is no entry: it is a solution, which the report reads as
 // one and checks nothing of (tscConfig).
 var tscExcluded = map[string]string{
-	"docs/site/tsconfig.json":                                                   "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
+	"docs/site/tsconfig.json":                                                   "it includes .astro/types.d.ts, which `astro sync` writes and git does not track, so the program does not compile from the tree alone",
 	"packages/dispatch/tsconfig.base.json":                                      "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
 	"tools/moves/internal/transform/testdata/specifiers/tsconfig.json":          "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
 	"tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json": "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
@@ -37,9 +37,11 @@ var tscExcluded = map[string]string{
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
 // while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones.
+// the other three flags' findings into fixed ones. --noErrorTruncation keeps a printed type's
+// length from depending on the root of the tree that tsc checks. A side is checked again at a
+// twin root to distinguish compiler paths from source values (tscIdentity).
 var tscFlags = []string{
-	"--noEmit", "--pretty", "false", "--incremental", "false",
+	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
@@ -54,11 +56,11 @@ var tscCompositeFlags = func() []string {
 // tscParallel is how many tsc processes run at once.
 const tscParallel = 4
 
-// tscCleanTimeout bounds Run's last clean, which runs under a context the side's deadline does not
-// end, so that a side the deadline cut short still deletes what its build and checks wrote, and
-// which therefore needs a bound of its own. `tsc -b --clean` deletes files and compiles nothing,
-// which takes seconds, so one minute is ample.
-const tscCleanTimeout = time.Minute
+// tscCleanTimeout bounds both roots' final cleans and removal of the twin, which share it. Cleanup
+// runs under a context the side's deadline does not end, so a side cut short still attempts to
+// delete its outputs. `tsc -b --clean` deletes files and compiles nothing, which takes seconds, so
+// run.CleanupAfterContext's minute is ample.
+const tscCleanTimeout = run.CleanupAfterContext
 
 var (
 	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
@@ -72,24 +74,39 @@ var (
 
 // tsc is the TypeScript compiler of the head's node_modules, run over each program the change
 // reaches with the flags of tscFlags, or tscCompositeFlags for a composite program, after one
-// build of the programs the composite ones reference (tscSteps).
-type tsc struct{}
+// build of the programs the composite ones reference (tscSteps). It keeps the configurations its
+// last Plan read (tscDiscovery), so that Run does not start `tsc --showConfig` again for each
+// program of a root Plan already read.
+type tsc struct {
+	discovery [2]tscDiscovery
+}
+
+// tscDiscovery is the configuration of each program of one root, as Plan read it there with one
+// compiler. Plan clears both discoveries before it reads anything, and keeps its own only when it
+// returns a plan, so a Plan that fails leaves none for a Run to read. Run saves none.
+type tscDiscovery struct {
+	root, compiler string
+	configs        map[string]tscConfig
+}
 
 // NewTsc returns the adapter of tsc.
-func NewTsc() run.Tool { return tsc{} }
+func NewTsc() run.Tool { return &tsc{} }
 
-func (tsc) Name() string       { return census.Tsc }
-func (tsc) Triggers() []string { return tscTriggers }
-func (tsc) Configs() []string  { return nil }
+func (*tsc) Name() string       { return census.Tsc }
+func (*tsc) Triggers() []string { return tscTriggers }
+func (*tsc) Configs() []string  { return nil }
 
 // Plan reads the pin, the version the head's root bun.lock resolves for typescript, then picks
 // the programs: with whole, every program of either side (Run reads which are solutions, and
 // checks none of those); else, on each side, the programs whose file list (tsc --listFilesOnly)
 // holds a changed file of that side, and each program that references one of them, directly or
 // not (tscReferrers). Each program's configuration (tsc --showConfig) is read before any list, so
-// that a solution, which holds no file, is not listed. The plan is the union. A changed file that
-// no program's list holds is one tsc never reads: the plan names it in Unread, for a PARTIAL row.
-func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+// that a solution, which holds no file, is not listed, and is kept for Run (tscDiscovery). The
+// plan is the union. A changed file that no program's list holds is one tsc never reads: the plan
+// names it in Unread, for a PARTIAL row.
+func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+	t.discovery = [2]tscDiscovery{}
+	var discovery [2]tscDiscovery
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
 		return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("the head's root bun.lock, which pins tsc: %v", err)}
@@ -99,7 +116,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		return run.Plan{}, err
 	}
 	var units, unread []string
-	for _, side := range []struct {
+	for i, side := range []struct {
 		name  string
 		root  string
 		files []string
@@ -134,6 +151,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		if err != nil {
 			return run.Plan{}, err
 		}
+		discovery[i] = tscDiscovery{root: side.root, compiler: compiler, configs: configs}
 		lists, err := tscListFiles(ctx, compiler, side.root, tscChecked(programs, configs))
 		if err != nil {
 			return run.Plan{}, err
@@ -146,24 +164,28 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		units = tscUnion(units, tscReferrers(configs, tscSelect(lists, real, side.files)))
 	}
 	slices.Sort(unread)
+	t.discovery = discovery
 	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
-// head's tsc, as tscSteps orders it: a clean of the programs' outputs, one build of what the
-// composite programs reference, each program's check, then the clean of what the build and the
-// checks wrote. The first clean deletes the outputs an earlier build left in the root, as a
-// developer's own checkout may hold them, so the build reads no output an earlier run left:
-// `tsc -b` reads a program as up to date from its root files, its configuration and its
-// references alone, so after a change to a file the program reads through a linked package it
-// would keep the program's stale declarations, and the checks would read those. The build runs
-// only where the first clean returned no error, and the checks only where both returned none. The
-// last clean runs whatever the steps before it returned, under a context the side's deadline does
-// not end (tscCleanTimeout), so a side tsc could not read, or one its deadline ended, leaves none
-// of their output behind either. The first error of the first clean, the build and the checks is
-// Run's; the last clean's is Run's only where they returned none. A side that holds none of the
-// plan's programs, such as an empty base, reads nothing and installs nothing.
-func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+// head's tsc, as tscSteps orders it from the programs' configurations (tsc.configs): a clean of
+// the programs' outputs, one build of what the composite programs reference, each program's
+// check, then the clean of what the build and the checks wrote. The first clean deletes the
+// outputs an earlier build left in the root, as a developer's own checkout may hold them, so the
+// build reads no output an earlier run left: `tsc -b` reads a program as up to date from its root
+// files, its configuration and its references alone, so after a change to a file the program
+// reads through a linked package it would keep the program's stale declarations, and the checks
+// would read those. The build runs only where the first clean returned no error, and the checks
+// only where both returned none. The last clean runs whatever the steps before it returned, under
+// a context the side's deadline does not end (tscCleanTimeout), so a side tsc could not read, or
+// one its deadline ended, leaves none of their output behind either. The first error of the first
+// clean, the build and the checks is Run's; the last clean's is Run's only where they returned
+// none. The same steps run sequentially in a filesystem twin, under the same side deadline and
+// process limit, before same-input diagnostics are paired (tscRelocation.pair). Both final cleans
+// share tscCleanTimeout. A side that holds none of the plan's programs, such as an empty base,
+// reads nothing and installs nothing.
+func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (result run.Result, err error) {
 	var programs []string
 	for _, p := range plan.Units {
 		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
@@ -184,41 +206,99 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
-	configs, err := tscConfigs(ctx, compiler, side.Root, programs)
+	version = strings.TrimPrefix(version, "Version ")
+	configs, err := t.configs(ctx, compiler, side.Root, programs)
 	if err != nil {
 		return run.Result{}, err
 	}
 	steps := tscStepsFor(programs, configs)
-	found := make([][]tscDiagnostic, len(steps.Check))
-	err = tscBuild(ctx, compiler, side.Root, true, steps.Clean)
-	if err == nil {
-		err = tscBuild(ctx, compiler, side.Root, false, steps.Build)
+	if len(steps.Check) == 0 {
+		return run.Result{Version: version}, nil
 	}
-	if err == nil {
-		err = tscEach(steps.Check, func(i int, check tscCheck) error {
-			out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
-			if err != nil {
-				return err
-			}
-			diagnostics, err := tscParse(out)
-			if err != nil {
-				// tscParse fails only with *run.Unreadable; the reason names the program.
-				return &run.Unreadable{Reason: check.Program + ": " + err.Error()}
-			}
-			found[i] = diagnostics
-			return nil
+	// Snapshot the prepared tree, not its commit: Run also accepts fixture directories, and the
+	// original may read dirty, untracked or generated files. No install runs in the twin.
+	twin, snapshotErr := tscSnapshot(ctx, side.Root)
+	roots := []string{side.Root}
+	if twin != "" {
+		roots = append(roots, twin)
+	}
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
+		defer cancel()
+		cleanErr := tscEach(roots, func(_ int, root string) error {
+			return tscBuild(cleanCtx, compiler, root, true, steps.Clean)
 		})
+		if twin != "" {
+			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
+			if removeErr == nil && out.Exit != 0 {
+				removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
+			}
+			if cleanErr == nil {
+				cleanErr = removeErr
+			}
+		}
+		if err == nil && cleanErr != nil {
+			result, err = run.Result{}, cleanErr
+		}
+	}()
+	// A snapshot the side's context ended holds cp's error and tails; the original could only
+	// fail to start under that context.
+	if snapshotErr != nil && ctx.Err() != nil {
+		return run.Result{}, snapshotErr
 	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
-	cleanErr := tscBuild(cleanCtx, compiler, side.Root, true, steps.Clean)
-	cancel()
-	if err == nil {
-		err = cleanErr
-	}
+	// Run the original even if the snapshot failed. Its own failure remains authoritative.
+	original, err := tscRunAt(ctx, compiler, side.Root, steps)
 	if err != nil {
 		return run.Result{}, err
 	}
-	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(steps.Check), Findings: tscUnique(found)}, nil
+	if snapshotErr != nil {
+		return run.Result{}, snapshotErr
+	}
+	counterfactual, err := tscRunAt(ctx, compiler, twin, steps)
+	if err != nil {
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, err)}
+	}
+	identity, err := tscIdentity(ctx, compiler, side.Root, twin)
+	if err != nil {
+		return run.Result{}, err
+	}
+	paired, err := identity.pair(steps.Check, original, counterfactual)
+	if err != nil {
+		return run.Result{}, err
+	}
+	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired)}, nil
+}
+
+// configs returns the configuration of each program in root: the one the last Plan read there
+// with compiler (tscDiscovery), else one `tsc --showConfig` reads now. Plan reads the
+// configurations of only the programs a side tracks, and only on a side with a changed file, so
+// a Run of a whole-tree plan, or of a program only the other side tracks, reads some here.
+func (t *tsc) configs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
+	var planned map[string]tscConfig
+	for _, d := range t.discovery {
+		if d.root == root && d.compiler == compiler {
+			planned = d.configs
+			break
+		}
+	}
+	configs := make(map[string]tscConfig, len(programs))
+	var missing []string
+	for _, p := range programs {
+		if c, ok := planned[p]; ok {
+			configs[p] = c
+		} else {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return configs, nil
+	}
+	read, err := tscConfigs(ctx, compiler, root, missing)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(configs, read)
+	return configs, nil
 }
 
 // tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.
@@ -227,9 +307,8 @@ type tscDiagnostic struct {
 	Column int
 }
 
-// tscUnique is the findings of every program, each diagnostic once: two programs whose file lists
-// hold one file both print its errors, and the same file, line, column, code and message is one
-// error, not two.
+// tscUnique deduplicates only after each diagnostic has been paired with its same-side twin.
+// Programs whose file lists overlap can print the same file, line, column, code and message.
 func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	seen := map[string]bool{}
 	var findings []diag.Finding

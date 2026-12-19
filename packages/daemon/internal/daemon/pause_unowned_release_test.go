@@ -283,7 +283,7 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		pause, ended := pausedOwedLackedPod(t, rig, checker)
 		s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: rig.sup}
 
-		holds, err := s.podPauseHolds(ctx, nil, time.Now().UTC())
+		holds, err := s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
 		if err != nil || len(holds[rig.issue.Key]) != 1 {
 			t.Fatalf("podPauseHolds = %+v, %v; want the one standing hold", holds[rig.issue.Key], err)
 		}
@@ -301,7 +301,7 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(claim.RoleImplementer)); err != nil {
 			t.Fatalf("owe implementer a launch: %v", err)
 		}
-		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC())
+		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
 		if err != nil || len(holds[rig.issue.Key]) != 1 {
 			t.Fatalf("podPauseHolds with implementer owed = %+v, %v", holds[rig.issue.Key], err)
 		}

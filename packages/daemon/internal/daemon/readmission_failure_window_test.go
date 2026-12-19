@@ -188,6 +188,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
 		r.t.Fatalf("%s stands %s (hold %+v), want held from admitted for its stopped task", key, got.Phase, got.Hold)
 	}
@@ -203,6 +204,7 @@ func (r *todoMoveRig) failed(machine *supervise.Machine) {
 		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
 		r.t.Fatalf("the failure of %s: %v", c.Token, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // shown applies Dispatch's event of the daemon's own write of key's status, as the outbox's write
@@ -215,6 +217,7 @@ func (r *todoMoveRig) shown(key, status string) {
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s shown %s: %v", key, status, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // wantHeldFrom fails unless key stands held from from at generation.
@@ -378,6 +381,10 @@ func TestAReadmissionResetsTheRootsFirstPhaseWorker(t *testing.T) {
 // (workflow.Engine.ReenterChild): that is the child's re-admission. Its first phase starts its own
 // architect and its first step's worker, and each launches at once, its hour of the old
 // generation's failed launches started over.
+//
+// The child closed with no merge in its record, so its todo would wait for its merge read (D17 of
+// the done-by-checks plan) and stand closed: a person's confirmation that its work never merged is
+// what lets that todo take today's re-entry, the re-admission this test is about.
 func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -390,6 +397,7 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
 	_, planner := r.failedWithinTheHour(child, claim.RolePlanner)
 
+	confirmOutboxNeverMerged(t, r.pool, child)
 	r.moved(child, root.Key, "todo")
 	if reentered := readIssue(t, r.pool, child); reentered.Generation != 2 || reentered.Phase != phase.Admitted {
 		t.Fatalf("the child moved back to todo stands %s at generation %d, want admitted at generation 2", reentered.Phase, reentered.Generation)
@@ -547,6 +555,10 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 // root's re-admission R from the return of the tree's members, the launches of each refused within
 // the hour. The outbox then attempts C's start again, as it attempts a row whose launch was refused,
 // and that start resets nothing: the claim waits out the hour of the failures since R.
+//
+// The child closed with no merge in its record, so a person's confirmation that its work never
+// merged (D17 of the done-by-checks plan) is what lets its todo take today's re-entry, C, where
+// the todo would otherwise wait for its merge read.
 func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -559,6 +571,7 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
 	refused := errors.New("the cluster refused the Sandbox again")
 
+	confirmOutboxNeverMerged(t, r.pool, child)
 	r.moved(child, root.Key, "todo")
 	r.startFirstPhase(child)
 	childs := r.startRow(child, claim.RoleArchitect)

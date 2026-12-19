@@ -53,12 +53,12 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	var forwards atomic.Int32
 	cfg := r.harness.config
 	cfg.now = clock.now
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			close(started)
 			<-release
 		}
-		return real(ctx, subject, item, msgID, timeout, bound)
+		return real(ctx, subject, item, msgID, timeout, keep, bound)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	t.Cleanup(let)

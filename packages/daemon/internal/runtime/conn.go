@@ -144,8 +144,11 @@ type Conn interface {
 	// that passes before the prompt frame is written among them, such as a protocol
 	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
 	// The turn it may start is observed on the stream. The delivery id is the daemon's: an agent
-	// that receives the same id twice answers it without starting a second turn.
-	Prompt(ctx context.Context, deliveryID, message string) error
+	// that receives the same id twice answers it without starting a second turn. It answers the
+	// request id the prompt frame was built with, "" where it built none: every prompt of a task
+	// carries the task's one delivery id, so the request id is what tells one send's answers from
+	// another's (a late refusal names it).
+	Prompt(ctx context.Context, deliveryID, message string) (request string, err error)
 	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one
 	// that never arrived.
@@ -180,9 +183,12 @@ type Conn interface {
 	// working copy, as every jj command that reads it does: jj records an operation and, where
 	// files changed, a new working-copy commit and the git ref jj keeps for it (refs/jj/keep). It
 	// changes no file of the working copy, moves no bookmark and pushes nothing. A shim that
-	// cannot read it refuses with its reason, and a shim built before the read is refused by Oh
-	// My Pi as an unknown command; both are refusals that carry their words (RefusalReason), and
-	// neither is an answer of no work. A shim built before the merged heads ignores them.
+	// cannot read it refuses with its reason, which is a refusal that carries its words
+	// (RefusalReason) and is a read that could not be made. A shim built before the read sends it
+	// on to Oh My Pi, which refuses it as a command it does not know: that refusal is
+	// ErrShimCannotReadWorkspace and carries Oh My Pi's words, and each later call on the same
+	// connection answers it again at once and sends nothing. Neither is an answer of no work. A
+	// shim built before the merged heads ignores them.
 	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
 	// AgentSecretsEnrollment hands the agent's shim the secrets broker's enrollment id for its
 	// process, which the shim keeps beside the key it generated.

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -157,6 +157,10 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
+	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
+	// pass reads and writes it.
+	keptDeliveriesPrunedAt time.Time
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
@@ -245,8 +249,8 @@ func (o *Outbox) Run(ctx context.Context) {
 	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
-	// rather than left to deadlock the pool (store.ErrNestedAcquire).
-	publishing := store.WithTransactionTracking(ctx)
+	// rather than left to deadlock the pool (poolguard.ErrNestedAcquire).
+	publishing := poolguard.WithTransactionTracking(ctx)
 	for {
 		hold := o.standby(publishing)
 		if hold == nil {
@@ -798,7 +802,7 @@ type lanes struct {
 	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
 	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
 	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (store.ErrNestedAcquire) - and never
+	// share one mark of its one-connection-per-caller rule (poolguard.ErrNestedAcquire) - and never
 	// across a send.
 	statements    sync.Mutex
 	afterGateWait func()

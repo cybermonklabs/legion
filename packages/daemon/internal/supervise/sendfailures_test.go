@@ -67,6 +67,7 @@ func adoptingHarness(t *testing.T) *harness {
 // claim that waits is told whether the prompt was lost on the way or the GitHub App would mint
 // no identity for it, which are looked for in different places.
 func TestDeliveryBudgets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// fail arranges the one failure the send meets.
@@ -311,6 +312,7 @@ func TestDeliveryBudgets(t *testing.T) {
 // send that reaches a turn clears all three, so what an operator reads on a pending task is the
 // run of failures standing in the way of the send it is still waiting for.
 func TestDeliveryRecordsItsFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// fail arranges the failure, and succeed takes it away so the next send lands.

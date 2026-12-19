@@ -18,6 +18,7 @@ package supervise
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -191,6 +193,18 @@ const (
 	SessionLossNotResumedByID SessionLoss = "not-resumed-by-id"
 	// SessionLossClaudeNoFile: a Claude Code claim records a session with no transcript file.
 	SessionLossClaudeNoFile SessionLoss = "claude-no-file"
+	// SessionLossProfileChanged: a Claude Code claim records a transcript whose own profile
+	// (SessionRun.Profile) differs from this launch's (runtime.SpawnSpec.RoleProfile).
+	// A resumed Claude Code session keeps the system prompt of its earlier launch whatever
+	// `--append-system-prompt-file` names, so a resume would run the other profile's roles.
+	// Nothing of the session was deleted.
+	SessionLossProfileChanged SessionLoss = "profile-changed"
+	// SessionLossResumeDirectoryUnknown: the runtime refused the Oh My Pi resume, having started
+	// nothing, because the pod it would keep cannot show that its Oh My Pi takes --resume-in-cwd
+	// (runtime.ErrResumeDirectoryUnknown): a pod an earlier release made on another image. Without
+	// the flag the session could run in the directory it was saved in. Nothing of the session was
+	// deleted, and its store still holds it.
+	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
 )
 
 // Claim is one role claim as the supervisor holds and persists it.
@@ -207,6 +221,16 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// CompletedPhase records a phase assignment that this registered session completed.
+	CompletedPhase PhaseCompletion
+	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
+	WorkRevision WorkRevision
+	// WorkRevisionOp is the last work operation committed with WorkRevision.
+	WorkRevisionOp string
+	// WorkAdvance is a transient request to commit pending work operations, not a stored field.
+	WorkAdvance WorkAdvance
+	// CompletionWrite is a transient proposal used only by a delivery's retirement.
+	CompletionWrite PhaseCompletion
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -239,10 +263,10 @@ type Claim struct {
 	// before this one is gone whatever happens next. A claim that has abandoned none records a
 	// session of "".
 	Abandoned AbandonedSession
-	// SessionRun is what the record says of the recorded session since it last finished a turn:
-	// how many of its launches ended in one of the three ways counted (SessionRun's doc), how the
-	// last of them ended, and whether the session has finished a turn at all (dispatch://INFRA-2045
-	// R1).
+	// SessionRun keeps the recorded transcript's own role profile and what the record says of
+	// its launches since it last finished a turn: how many ended in one of the three ways counted
+	// (SessionRun's doc), how the last ended, and whether the session has finished a turn at all
+	// (dispatch://INFRA-2045 R1).
 	// It is persisted, so a daemon restart reads the count the daemon before it kept, and it goes
 	// with the session it is of (forgetStored).
 	SessionRun SessionRun
@@ -263,33 +287,42 @@ type Claim struct {
 	// next turn an Envoy notice starts with no delivery behind it. Zero is a claim that has
 	// retired no confirmed task of a run.
 	ServingGeneration uint64
-	// GivenEntry is the phase entry of the last task this claim was queued: the daemon's own
-	// record of what this role was given, beside ServedEntry, which is what its worker took. It
-	// is what lets the difference between a role's work and the work its claim holds be read
-	// off the record rather than off the outbox row that carried the task: a claim whose number
-	// is below the entry its role's phases row names (record.PhaseRow.Entry) is owed that
-	// entry's own task, and one level with it is already holding it. Zero is a claim that has
-	// been queued no task carrying an entry, which every claim of a daemon upgraded in place is
-	// until its role's next start. Three decisions write it: queue, in the transaction that
-	// writes the delivery carrying the entry; retirePending, which puts it back to ServedEntry
-	// when it retires that entry's task unconfirmed, so the entry is owed again; and EntryGiven,
-	// for the start whose task the outbox holds back because the claim holds that entry's task
-	// already.
+	// GivenEntry is the phase entry of the last task of the claim's own role (Role) this claim was
+	// queued: the daemon's own record of what this role was given, beside ServedEntry, which is
+	// what its worker took. It is what lets the difference between a role's work and the work its
+	// claim holds be read off the record rather than off the outbox row that carried the task: a
+	// claim whose number is below the entry its role's phases row names (record.PhaseRow.Entry) is
+	// owed that entry's own task, and one level with it is already holding it. Zero is a claim that
+	// has been queued no task carrying an entry, which every claim of a daemon upgraded in place is
+	// until its role's next start. Three decisions write it: queue, in the transaction that writes
+	// the delivery carrying the entry; retirePending, which puts it back to ServedEntry when it
+	// retires that entry's task unconfirmed, so the entry is owed again; and EntryGiven, for the
+	// start whose task the outbox holds back because the claim holds that entry's task already.
+	// Each of them writes the entry of a task of another role in RoleEntries instead, never here.
 	GivenEntry int64
-	// ServedEntry is the phase entry of the last confirmed delivery this claim retired, the
-	// entry side of ServingGeneration: what ServingEntry answers with once no delivery backs the
-	// worker's turn. Zero is a claim that has retired no confirmed task of an entry, which every
-	// claim of a daemon upgraded in place is until its role's next start.
+	// ServedEntry is the phase entry of the last confirmed delivery of the claim's own role this
+	// claim retired, the entry side of ServingGeneration: what ServingEntry answers for the claim's
+	// own role once no task of that role backs the worker's turn. Zero is a claim that has retired
+	// no confirmed task of an entry, which every claim of a daemon upgraded in place is until its
+	// role's next start.
 	ServedEntry int64
+	// RoleEntries is GivenEntry and ServedEntry of each role other than Role whose step's task this
+	// claim was queued (RoleEntries' own doc says when a claim works two roles), written by the
+	// same three decisions under that role and read through GivenEntryOf and ServingEntry: entries
+	// are numbered per role, so the entry a claim was given or served of one role never decides a
+	// request, a run, a completion or a view of another. A claim that works its own role alone
+	// records none, and answers every reading as it did before a claim could work two. The store
+	// keeps it in claims.role_entries.
+	RoleEntries RoleEntries
 	// Handshake is the handshake between the daemon and this claim's worker over the last phase
-	// entry the claim was queued a task of: that entry, the issue generation the task was of, when
-	// a task of that entry was first queued to the claim and when a turn of its worker first
-	// confirmed one (EntryHandshake). It outlasts the task it was read from, which the end of the
-	// confirming turn retires, so it is what the state reads an issue's two times from
-	// (api.Issue.EntryQueuedAt and EntryConfirmedAt), and for a tree's own root it is its
-	// architect's in every phase the root stands in. The zero value names no entry, which every
-	// claim of a daemon upgraded in place is until its role's next start: the two times read as
-	// absent there. Four decisions write it, each beside GivenEntry or the delivery it records:
+	// entry of the claim's own role the claim was queued a task of: that entry, the issue
+	// generation the task was of, when a task of that entry was first queued to the claim and when
+	// a turn of its worker first confirmed one (EntryHandshake). It outlasts the task it was read
+	// from, which the end of the confirming turn retires, so it is what the state reads an issue's
+	// two times from (api.Issue.EntryQueuedAt and EntryConfirmedAt), and for a tree's own root it
+	// is its architect's in every phase the root stands in. The zero value names no entry, which
+	// every claim of a daemon upgraded in place is until its role's next start: the two times read
+	// as absent there. Four decisions write it, each beside GivenEntry or the delivery it records:
 	// queue and EntryGiven, where the claim is given an entry's work; confirmCarrying, where a
 	// turn confirms a task of that entry; and the take-back of that confirmation where it was never
 	// shown to be the worker's — a refusal or a busy answer (takeBackPending, refused), or a
@@ -298,6 +331,7 @@ type Claim struct {
 	// the handshake's own. A queue of another entry replaces it, and nothing else clears it: a
 	// retirement, a turn's end, a hold and a let-go's take-back of a confirmation a turn of the
 	// task did take, its prompt's result come or no send or prompt of it outstanding, each leave it.
+	// A task of a role other than the claim's own (Delivery.Role) moves none of it.
 	Handshake EntryHandshake
 	// ServingCheckLook is the last confirmed look this claim retired. Phase tasks and
 	// tasks without a look leave it alone; a later look replaces it. The request's
@@ -313,7 +347,7 @@ type Claim struct {
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
 	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
-	// back with its row (internal/store's claims.start_phase and claims.start_generation), so the
+	// back with its row (internal/store's claims.start_phase, start_generation and start_plan_task), so the
 	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
 	// a rebuild after a refused claim write among them. The rule of its value is stated here alone:
 	//   - Every revive sets it, written with the claim's admission: a workflow start's spawn, rule
@@ -362,8 +396,12 @@ type Claim struct {
 	// revoked and cleared wherever the process is let go (letGo), so a record for another
 	// incarnation is never acted on.
 	Enrollment *Enrollment
-	State      ClaimState
-	Budgets    Budgets
+	// PodSessionRegistered is the incarnation whose pod-session registration the broker last
+	// took. It survives enrollment clearing and process replacement: a different incarnation
+	// must bind its own key before it can trade, even when the previous process enrolled.
+	PodSessionRegistered string
+	State                ClaimState
+	Budgets              Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
 	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
@@ -625,16 +663,52 @@ type Claim struct {
 	// it with the process it is about, and the claim written there records no process for a
 	// later report to be about.
 	DeathCharged bool
+	// ProcessEnded is the record of the end of the process the claim records (EndedProcess): when
+	// a report of the runtime first found that process gone, and the generation of the launch it
+	// was. It is what tells the slots reading that an open turn of the claim is no turn on its way
+	// (record.HolderClaimFacts): a turn counts only while its own process lives. The first report
+	// judge finds gone sets it, and no later one moves it. The report's decision writes it with
+	// its judgement; judge also writes it over an existing park and after any error that leaves
+	// the same process recorded. A recovery read never records it (ReadProcess). A refused row
+	// leaves no new durable snapshot. A running verdict clears it (recordProcessVerdict), and so
+	// does letGo. It is read only beside its own recorded process, bound by generation and
+	// incarnation (NormalizeClaim). It reads nothing of EndedWork, which is what the next process
+	// is told, nor of DeathCharged, which is a charge.
+	// The store holds it (claims.process_ended_at, process_ended_generation and the three turn
+	// columns beside them).
+	ProcessEnded EndedProcess
+	// StartOwedSince is when the launch the claim is owed was raised: the moment the wake gate took
+	// it (reserveWake), where the claim was owed no launch before, whether it ran at once, waited
+	// in the pacing over a live or a dead process, or was held by a gate. A second launch raised
+	// over it, every retry of it and every state of the start it makes keep it, until the agent's
+	// ready ends that start (ready): a relaunch raised at T0 and paced until T1 is on its way since
+	// T0. It goes where that launch ends with no start: the claim stops (NormalizeClaim), the launch
+	// is spent (spendStart), or a rebuild loses its wake with no start under way and no recorded
+	// process end to relaunch (build). A first process end keeps an earlier raise only while a
+	// launch waits on the machine or a start is under way (markProcessEnded). A park over a process
+	// writes it (waitOnMachine), so a process that dies under that park is on its way again since T0.
+	// The slots reading reads it of a claim still starting and of one whose process ended
+	// (record.HolderClaimFacts): a live process keeps its own turn or idleness.
+	// The store holds it (claims.start_owed_since).
+	StartOwedSince time.Time
+	// StartOwedGeneration binds StartOwedSince to the claim's current launch, advanced with each
+	// try (writeTry). An earlier writer that moves the generation without these columns cannot
+	// leave a queue time that dates another launch.
+	StartOwedGeneration uint64
+	// PodReplacement keeps a shutdown's turn-end/result frames from retiring the task before
+	// actual displacement takes it back. It survives the replacement's notice record.
+	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
-	// package's reaches it there: the daemon stores the mark in the transaction of the listener's
-	// report, or before it runs a start row whose wake carried a message, and then tells this
-	// machine the mark the store holds (MessageMarked), so the copy here is the store's. The mark
-	// stands only while it is later than LastTurnStart (Claim.MessageMarked): the role's next
-	// turn, which is the turn that reads the message, clears it. A paced wake of a claim whose
-	// mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
-	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
-	// its role to nothing (dispatch://INFRA-5682 R1).
+	// package's reaches it there but the clear of a retirement: the daemon stores the mark in the
+	// transaction of the listener's report, or before it runs a start row whose wake carried a
+	// message, and then tells this machine (MessageMarked), which reads the mark the store holds
+	// then (markMessage), so the copy here is the store's, or the event's mark where that read
+	// fails. The mark stands only while it is later than LastTurnStart (Claim.MessageMarked): the
+	// role's next turn, which is the turn that reads the message, clears it. A paced wake of a claim
+	// whose mark stands waits in the pacing's first queue (WakeQueue), because Envoy keeps a role's
+	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke its
+	// role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
 	// SignOffMarkRow and SignOffMarkAt are the sign-off mark: the outbox start row of the merger's
 	// start that the move into merging owes after the owner's sign-off, and that row's own creation
@@ -715,19 +789,36 @@ type Claim struct {
 	// forget clears it with the session (forgetStored). No other code writes it. The store keeps it
 	// in claims.agent_resume_generation.
 	AgentResumeGeneration uint64
-	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
-	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
-	// clone the reviewer's process works in stands, since the launch makes or moves that clone and
-	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
-	// the store with the write that records the process the launch started (launchNow), so a
-	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
-	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row whose columns hold
+	// ReviewLaunchHead is the head a review role's launch gave it (runtime.SpawnSpec.ReviewHead, ""
+	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
+	// commit the review role's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
+	// process runs. spawnSpec sets both for the reviewer and every role of type review the
+	// deployment or the claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
+	// the store with the write that records the process the launch started (launchNow), so a daemon
+	// that restarts and re-adopts a live review role knows which head its process reads
+	// (reviewHeadHolds). A generation other than the
+	// claim's own — 0 on a row whose columns hold
 	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
 	// nothing of the process the claim records, whose next task waits for a launch at the record's
 	// head. Every other role leaves both empty. The store keeps them in the nullable
 	// claims.review_launch_head and claims.review_launch_generation.
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64
+	// LaunchProfile is the role profile (runtime.SpawnSpec.RoleProfile: `legacy` or `rebuilt`) of
+	// the claim's last launch that started a process, which Generation need not name: a try that
+	// starts nothing — refused, failed, or held for the store or a pod — leaves it as it was, and
+	// the machine keeps the profile it built that try on to itself (Machine.launchProfiles). The
+	// try that starts a process takes its spec's profile here (launchTries). That launch's
+	// claim_launches row is added once, with this profile, by whichever lands first: its
+	// actual-start fact (Deps.LaunchStarted), its final frame, or the write that records the
+	// process (store's upsertClaim); nothing changes it after. A claim read from the store carries
+	// the row of its latest launch, the highest generation that holds one — a try that started no
+	// process has none — and "" where that row names none (a row an earlier release added) or the
+	// claim has no row. So it names the profile a process of the claim actually ran, whatever the
+	// setting is when it is read: what the daemon answers of the claim (internal/api's ClaimView
+	// and OperatorClaim). A Claude Code relaunch compares its transcript's own SessionRun.Profile,
+	// not this value, which an early launch row can change without recording a new session.
+	LaunchProfile string
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
 	// identity and its kind in one string. PodRoundPrefix and the pod's uid is the drift round of
 	// the pod the claim runs on, which every claim of that pod shares, and PluginRoundPrefix and
@@ -786,8 +877,14 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
-	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
+	// its report (unpromptedTurnEnded), in the one run, unless a clean report of a later turn is
+	// already in the window (cleanTurnAfter): for a report, one that arrived before it; for a
+	// result the Claude Code bridge numbered (StreamPromptResult.TurnSequence), one numbered after
+	// its turn (providerErrored). A clean report ends the run when it is the newest report the
+	// window holds and is new to the window and of the generation the claim runs now
+	// (turnOutcome). A result of a prompt whose turn ran, with no error object, ends it unless the
+	// window's newest report is a refused report numbered after its turn (promptResulted,
+	// refusedTurnAfter). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
 	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
@@ -853,10 +950,12 @@ func (h EntryHandshake) queued(entry int64, generation uint64, at time.Time) Ent
 
 // confirmed is h once a turn confirmed the task d: the first confirmation of a task of h's entry
 // and run is recorded at d.ConfirmedAt. Every other confirmation leaves h as it stands: a later
-// one of the same entry, which a task a death took back and sent again makes, and one of a task of
-// another entry or of no entry, a wake's or an operator's, which is no part of this handshake.
+// one of the same entry, which a task a death took back and sent again makes, one of a task of
+// another entry or of no entry, a wake's or an operator's, which is no part of this handshake, and
+// one of a task of a role other than the claim's own (Delivery.Role), whose entry is numbered
+// apart from h's however alike the two numbers read.
 func (h EntryHandshake) confirmed(d Delivery) EntryHandshake {
-	if d.Entry == 0 || d.Entry != h.Entry || d.Generation != h.Generation ||
+	if d.Entry == 0 || d.Role != "" || d.Entry != h.Entry || d.Generation != h.Generation ||
 		d.ConfirmedAt.IsZero() || !h.ConfirmedAt.IsZero() {
 		return h
 	}
@@ -870,12 +969,12 @@ func (h EntryHandshake) confirmed(d Delivery) EntryHandshake {
 // confirmationInDoubt), so nothing says the worker took it. Where that confirmation is the one h
 // recorded — d is of h's entry and run, and its ConfirmedAt is h's — h is unconfirmed again, the
 // task's next real confirmation is recorded in its place, and the answer is true. Any other
-// take-back leaves h as it stands and answers false: one of a task of another entry or of no
-// entry, and one of a later confirmation of h's entry, after the first one stood. The bool is
-// what its callers read to know whether the claim's write must carry the handshake, rather than
-// comparing two handshakes that hold times.
+// take-back leaves h as it stands and answers false: one of a task of another entry, of no entry
+// or of a role other than the claim's own (Delivery.Role), and one of a later confirmation of h's
+// entry, after the first one stood. The bool is what its callers read to know whether the claim's
+// write must carry the handshake, rather than comparing two handshakes that hold times.
 func (h EntryHandshake) unconfirmed(d Delivery) (EntryHandshake, bool) {
-	if d.Entry == 0 || d.Entry != h.Entry || d.Generation != h.Generation ||
+	if d.Entry == 0 || d.Role != "" || d.Entry != h.Entry || d.Generation != h.Generation ||
 		d.ConfirmedAt.IsZero() || !d.ConfirmedAt.Equal(h.ConfirmedAt) {
 		return h, false
 	}
@@ -1007,12 +1106,55 @@ func (c Claim) LeftPodRound(round string) bool {
 // agent whose session id holds a NUL is the claim's own agent before a restart and after one.
 func (c Claim) HoldsSession(session string) bool { return c.Session == storetext.Text(session) }
 
-// OpenTurn is the start of the turn the claim's times show open, and whether they show one: its
-// last turn began after its last turn ended (Claim.LastTurnStart, Claim.LastTurnEnd). A start and
-// an end at the same moment read as closed. This is the one reading of the two times; the
-// machine's own turnOpen adds the working state to it.
+// OpenTurnOf is the start of the turn two turn times show open, and whether they show one: the
+// last turn began after the last turn ended (lastTurnStart, lastTurnEnd). A start and an end at
+// the same moment read as closed. This is the one reading of the two times; Claim.OpenTurn reads a
+// claim's own two through it, and the machine's own turnOpen adds the working state to it.
+func OpenTurnOf(lastTurnStart, lastTurnEnd time.Time) (start time.Time, open bool) {
+	return lastTurnStart, lastTurnStart.After(lastTurnEnd)
+}
+
+// OpenTurn is the start of the turn the claim's times show open, and whether they show one: it
+// reads the claim's two times (Claim.LastTurnStart, Claim.LastTurnEnd) through OpenTurnOf.
 func (c Claim) OpenTurn() (start time.Time, open bool) {
-	return c.LastTurnStart, c.LastTurnStart.After(c.LastTurnEnd)
+	return OpenTurnOf(c.LastTurnStart, c.LastTurnEnd)
+}
+
+// EndedProcess is a claim's record of the end of the process it records (Claim.ProcessEnded): At,
+// when a report first found that process gone, and Generation, the launch the process was. The
+// three turn times are the undo of the turn a decision on that end closed (closeEndedTurn): the
+// start of that turn (TurnStart), the end the decision dated it at (TurnClosedAt) and the end the
+// claim's last turn had before (TurnEndBefore). TurnClosedAt is zero where no decision closed a
+// turn. A verdict that then finds the process running puts that end back, and only over that one
+// turn as the decision left it (outlivedEnd): a turn begun since, or ended since, is its own.
+type EndedProcess struct {
+	At            time.Time
+	Generation    uint64
+	Incarnation   string
+	TurnStart     time.Time
+	TurnClosedAt  time.Time
+	TurnEndBefore time.Time
+}
+
+// ProcessEndedAt is when a report first found gone the process the claim records, and the zero
+// time where the claim records no process, or its record of an end is of another launch's
+// (Claim.ProcessEnded). It is the one reading of the record, which the slots reading takes
+// (record.HolderClaimsOf) and the store's read of a holder's claims takes in SQL
+// (record.Store.HolderClaims).
+func (c Claim) ProcessEndedAt() time.Time {
+	if c.Locator == nil || c.ProcessEnded.Generation != c.Generation || c.ProcessEnded.Incarnation != c.Locator.Incarnation {
+		return time.Time{}
+	}
+	return c.ProcessEnded.At
+}
+
+// OwedStartSince is the raise time of the start still owed at this launch, and zero for a stopped
+// claim or a queue record an earlier writer left beside another launch (Claim.StartOwedGeneration).
+func (c Claim) OwedStartSince() time.Time {
+	if IsGone(c.State) || c.StartOwedGeneration != c.Generation {
+		return time.Time{}
+	}
+	return c.StartOwedSince
 }
 
 // MessageMarked is whether the claim's message mark stands (Claim.MessageMarkAt): a wake for a
@@ -1104,6 +1246,15 @@ func (c Claim) Released() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
 }
 
+// ExitSuspended is whether the claim is one its agent's own exit suspended (SuspendedByExit): a
+// tree root's architect, the one role an exit suspends rather than retires, which a delivery, a
+// role message or a task resumes by rule. The outbox's wake for a delivery (internal/daemon's
+// claimWakeOf) and the workflow's wake on a listener's report (listenerWake) each read it here
+// rather than spelling the pair out again.
+func (c Claim) ExitSuspended() bool {
+	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
+}
+
 // RuleHolds is whether a suspension that holds blocks a daemon rule: the claim is suspended by the
 // operator or the controller, or such a suspension is held for its agent's turn. Holder says which
 // of the two.
@@ -1180,11 +1331,22 @@ type ClaimView struct {
 	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
 	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
 	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
-	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
-	// who may adopt that working copy counts a send in flight as a turn (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue that each read the other
-	// as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
+	// behind is already rewriting a working copy the issue's roles may share. So a reader
+	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
+	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
+	// the other as idle would otherwise adopt it at the same moment.
 	SendInFlight bool
+	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
+	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
+	// send is in flight, and for a send of a prompt that names no copy, which the agent takes
+	// where it works (AgentCopy).
+	SendCopy string
+	// AgentCopy is the working copy the claim's agent works in, by its branch, as far as its
+	// machine knows (Machine.agentCopy): the copy of the last phase task whose prompt the agent
+	// took. A turn of the agent's, and a job such a turn started, go on in that copy after the
+	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
+	// any working copy of the claim's issue (MayWorkIn). It is memory only.
+	AgentCopy string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1234,7 +1396,7 @@ type Store interface {
 	// writes nothing else of the row: it is the write of a prompt's clean result (promptResulted).
 	// On a confirmed delivery that holds a copy (Delivery.Carried) the same transaction makes that
 	// credit final. It is fenced on the delivery's id, as RetireDelivery is, so it never writes back
-	// a delivery the store has already retired or writes over one a rotation of the id left on the
+	// a delivery the store has already retired or writes over another delivery a write left on the
 	// row: it is refused ErrNoSuchDelivery where the row holds no delivery at all, and
 	// ErrOtherDelivery where it holds one under another id.
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
@@ -1244,6 +1406,8 @@ type Store interface {
 	// write would erase every step recorded since that machine read its claim. It answers
 	// whether the store holds the claim at all.
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
+	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
+	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	// HoldSessions records every one of holds as token's claim's within project when no claim of
 	// the project has recorded it, and answers, in holds' order, the claim that holds each: token
 	// itself when it recorded the name before or none had, another claim when that one recorded it
@@ -1259,11 +1423,11 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// ReadClaim is the claim of token as the store holds it, with its pending delivery, as Claims
-	// reads each claim at a daemon start, and false with no error where the store holds no row of
-	// token. It is the read a refused claim write is followed by (settleRefusal): the machine
-	// builds itself again over what it answers, as a daemon start builds a machine over the claim
-	// it reads.
+	// ReadClaim is the claim of token as the store holds it, with its pending delivery, read as a
+	// daemon start reads each claim of its project, and false with no error where the store holds
+	// no row of token. It is the read a refused claim write is followed by (settleRefusal): the
+	// machine builds itself again over what it answers, as a daemon start builds a machine over the
+	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
 
@@ -1287,6 +1451,16 @@ type Clock interface {
 	At(at time.Time, f func()) Cancel
 	// Sleep waits d, or returns ctx's error once ctx ends first.
 	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// KindClock is a Clock that is also told the kind of each timer a machine arms on it (arm,
+// armAt), for a test's clock: two kinds can be armed for one wait or one moment, so a clock that
+// fires one kind must be told it. A machine whose Clock is not one arms through AfterFunc and At.
+type KindClock interface {
+	// AfterFuncKind is AfterFunc for a timer of kind.
+	AfterFuncKind(kind TimerKind, d time.Duration, f func()) Cancel
+	// AtKind is At for a timer of kind.
+	AtKind(kind TimerKind, at time.Time, f func()) Cancel
 }
 
 // Cancel stops a scheduled callback.
@@ -1331,12 +1505,17 @@ type Timeouts struct {
 	// connection's own patience: every other event for the claim queues behind the decision in
 	// flight, and a machine whose lock is held through an outage decides nothing at all. Through
 	// the daemon's store (Deps.BoundWrite) it counts from the moment the pool hands the write a
-	// connection, and a dial the write waits for runs under it too (store.BoundAfterAcquire); the
+	// connection, and a dial the write waits for runs under it too (pg.BoundAfterAcquire); the
 	// wait in the pool's queue before that is defaultClaimAcquire's. No setting names it, because
 	// it answers a question about the write rather than about a deployment, and only tests set it.
 	// Zero takes defaultClaimWrite.
 	ClaimWrite time.Duration
 }
+
+// PendingTaskHold is the hold source a claim's machine names its pending task by when it asks
+// Deps.DeliveryWaits whether that task waits, and when it ends that hold (Deps.DeliveryHoldEnds).
+// A machine holds at most one pending task, so one source serves it, whatever id the task carries.
+const PendingTaskHold = "the claim's pending task"
 
 // Deps is what a machine is built from.
 type Deps struct {
@@ -1401,57 +1580,113 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
+	// ControllerOnlyExchange is the daemon's `controller_only_exchange` in effect: only the
+	// project controller's pod carries the exchange identity, so only the controller's claim
+	// registers its processes and pins a hello's key (Machine.registers). Every claim still
+	// releases its names (releaseSessions), since a registration an earlier daemon made without
+	// the setting may stand.
+	ControllerOnlyExchange bool
 	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
 	// owner of the repository the issue works. A phase task hands it to the agent's working copy
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
-	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
-	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
-	// so the adoption a phase task makes of its working copy is not a private act: one run while
-	// another role is in a turn moves that role's worker onto a commit of this role's
-	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
-	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
-	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
-	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
-	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
-	// an issue pod at or above the contract floor, so a task for a reviewer whose process runs in
-	// a pod below the floor waits for the pod that replaces it (internal/daemon's reviewerPods,
-	// whose wait names the pod and its update round). The task stays pending and charged nothing,
-	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
-	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
-	DeliveryWaits func(c Claim) error
-	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
-	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
-	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
-	// reviewer's task, and a message the daemon holds for it (ReviewHeadHolds), goes only to a
-	// process launched at the head this answers, and a process launched at another is replaced
-	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
-	// nil asks nothing and holds nothing back.
-	ReviewHead func(ctx context.Context, issue string) (string, error)
-	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
-	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
+	// Registered is told of every registration the claim persisted, a first one (register) and the
+	// recorded session registering again (reregister), with the claim as written: the daemon's record
+	// of the conversations its agents have had (agent_conversations), which no close, suspension or
+	// retirement takes back. It is called while the machine decides, so its context ends at the
+	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once.
+	// nil tells no one.
+	Registered func(ctx context.Context, c Claim)
+	// RoleCommits says whether a claim's role commits to its issue's shared working copy in its
+	// phase, by the definition the issue's plan in force gives the role, else the deployment's or
+	// Legion's (plan.RoleCommits, internal/daemon's roleCommits): a phase task of one that does
+	// adopts the working copy (adopts), and one that does not is a review role
+	// (reviewsRecordedHead). The machine asks it at most once for each launch and each phase entry
+	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads
+	// Legion's built-in roles alone.
+	RoleCommits plan.RoleCommits
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
+	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
+	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
+	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
+	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
+	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
+	// copies that turn or send is in), read without waiting on any decision in flight
+	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
+	// turn is in another task's working copy holds nothing, and one whose working copy its machine
+	// does not know holds every copy of its issue. nil holds no delivery back.
+	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
+	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
+	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
+	// its recorded review commits, so a task for one whose process runs in a pod that lacks it
+	// waits for the pod that replaces it (internal/daemon's reviewRolePods, whose wait names the pod
+	// and the capability). reviews is the caller's answer to whether c's role is a review role on
+	// its issue (plan.ReviewWorker over the claim's roleCommits), so the wait reads no role's
+	// definition. source names the held thing, so the daemon holds one record for each: a machine
+	// names its pending task by PendingTaskHold, the one source it has, since it holds at most one
+	// pending task, whatever id that task carries; the outbox names each row by its own
+	// id (deliverHeld). The task stays pending and charged nothing, and the next decision asks
+	// again (sendPending). nil holds no delivery back.
+	DeliveryWaits func(c Claim, reviews bool, source string) error
+	// DeliveryHoldEnds ends the hold DeliveryWaits recorded for source, where the machine retires
+	// its pending task (retirePendingWithCompletion, with PendingTaskHold): nothing of that task
+	// waits on the pod now, so the daemon's record of what waits, and the moment it began, keeps
+	// the claim's other holds alone (internal/daemon's reviewRolePods.release). nil records nothing
+	// to end.
+	DeliveryHoldEnds func(c Claim, source string)
+	// ReviewHead is the head of the pull request a review claim reviews as the daemon's record holds
+	// it now, "" where it records none (internal/daemon's workflowRuntime.reviewHead): that of the
+	// task of the step the claim's agent runs as role, or the issue's pull request when the agent
+	// runs no step. A running step of another role reads no head. A review role's launch is given
+	// the head its spec names (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing
+	// changes that while its process runs, so a review role's task,
+	// and a message the daemon holds for it (ReviewHeadHolds), goes only to a process launched at
+	// the head this answers, and a process launched at another is replaced first, on its session
+	// (reviewHeadHolds, ReviewHeadMoved), as is one that ran a turn while this answered another head
+	// (reviewTurnEnded). It is asked only of a review role (reviewsRecordedHead): the reviewer,
+	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
+	// holds nothing back.
+	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
+	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
+	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
+	// the one launch with no recorded pull request that waits for one (firstMessageWaits). It is
+	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
+	// every such launch is refused, as before first messages started a role.
+	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
+	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
+	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
+	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
+	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
-	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
+	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
+	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
+	// to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
-	// PhaseHolds says whether d, a delivery queued for c, is still the work of c's issue: the
-	// workflow enqueues a task for the phase, run and entry its issue was in, and the outbox refuses
-	// to start a role for a phase or an entry the issue has left (daemon/outbox.go), so a delivery
-	// queued before the phase, the run or the entry moved on is that same staleness one step later
-	// and is dropped rather than sent. The same answer judges a start's work before the claim is
-	// brought back for it (StartWork), as a delivery of that phase and run. It is asked only about a
-	// delivery or a start that names a phase; a task an operator delivered by hand names none and is
-	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
-	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
-	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
+	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
+	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
+	// record.Store.StepStands), and, where d carries an entry, no later entry of that step has
+	// superseded it. The workflow enqueues a task for the step a run of the claim works, at its
+	// entry, and the outbox refuses to start a role for a step that no longer stands or an entry the
+	// step has left (daemon/outbox.go), so a delivery queued before that run ended, its task was
+	// held or stopped, the issue moved to another run or the entry moved on is that same staleness
+	// one step later and is dropped rather than sent. The same answer judges a start's work before
+	// the claim is brought back for it (StartWork), as a delivery of that phase and run. It is asked
+	// only about a delivery or a start that names a phase; a task an operator delivered by hand
+	// names none and is never put to it, which the machine decides rather than this answer. d's
+	// generation is 0 for a task of no run, which the answer reads at the issue's run, and its entry
+	// 0 for a task of no entry. nil holds every delivery.
+	StepStands func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// WaitHolds suppresses a repeated task during a declared wait, or ends the wait for new work.
+	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.
+	WaitTaskCurrent func(ctx context.Context, c Claim, id string) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
 	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
@@ -1581,7 +1816,9 @@ type Deps struct {
 	// launches into — this package cannot read the configuration a role is launched from — so it
 	// states the fact here, as it states its plugin contract and whether it can relaunch at all.
 	// nil is a daemon whose every launch installs a plugin, which is what every caller that
-	// states nothing means.
+	// states nothing means. Under Kubernetes the daemon's answer reads the plan of the claim's
+	// issue from its store for a role that is none of Legion's, bounded by ctx, the context of the
+	// call that asks, so StaleRefusesCalls asks it only of a claim its cheap terms find stale.
 	//
 	// A claim it answers true for, at any contract, is never relaunched by the stale-plugin lane
 	// and never charged for its stale registration (staleRegistration): the relaunch would keep
@@ -1590,12 +1827,32 @@ type Deps struct {
 	// what carries it: its role is asked the steps of UpdateTask like any other, on its own Envoy
 	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
 	// (internal/daemon's refreshStalePlugins).
-	NoPluginInstall func(c Claim) bool
+	//
+	// An error is a read that failed, and the answer beside it says nothing of the claim: a reader
+	// logs the error once and decides nothing on it — it refuses nothing, relaunches nothing,
+	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
+	// (staleRegistration, staleRefusesClaim, internal/api's staleClaim).
+	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
+	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
+	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
+	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
+	// claim's own Claude Code directory and no other claim's. The daemon reads them from the
+	// runtime that launched the claim and the backend its role runs on
+	// (runtime.PaneDataDirsNamer, internal/daemon's paneDataDirs). A registration whose session
+	// file stands under none of them, and one that names no session file at all, is refused
+	// (checkSessionNames): the file a claim records is the path its own agent registered, and
+	// under such a user that agent is that user, so a file anywhere else is one the agent named
+	// and did not write.
+	//
+	// It answers no directory, and nil asks nothing, where the deployment runs its agents as
+	// the daemon's own user or in pods of their own: nothing of a registration is refused here
+	// then, and a claim may record a session file wherever its harness wrote one.
+	PaneDataDirs func(c Claim) []string
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
-	// agent took the work the daemon gave it. The workflow decides what a root still owes its
-	// architect from that (admission's ReconcileAwaiting), so without it a root whose wait was
-	// held by an untaken task would wait for the next tick. Nil tells no one. It is called inside
-	// the machine's decision, so it returns at once.
+	// agent took the work the daemon gave it. Admission owes a pass on that, and the owed pass
+	// decides what a root still owes its architect (admission's ReconcileAwaiting) within one
+	// rest, so without it a root whose wait was held by an untaken task would wait for the next
+	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
 	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
 	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon
@@ -1632,6 +1889,12 @@ type Deps struct {
 	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
+	// LaunchStarted reports the actual process start, before the write that records its locator.
+	// It receives that process's generation and profile, never a candidate that started nothing.
+	// The daemon records the immutable launch fact and splits step runs in its own transaction.
+	// It runs synchronously before registration or ready, and answers whether the launch row is
+	// durable. Once either it or the locator write succeeds, old private profiles can be dropped.
+	LaunchStarted func(c Claim) bool
 	// SessionLost is told of each claim whose recorded session the launch forgot, once, by the
 	// launch's next claim write, whatever the fresh agent's spawn answered (startFresh,
 	// afterRecord.lost), so a spawn that fails leaves the issue and its architect told all the
@@ -1689,7 +1952,7 @@ type Deps struct {
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
-	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
+	// ClaimWriteRefused is told of each claim write the policy refuses (fault.ClaimWrite,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
 	// RefusedWriteLine: the store, the server or the driver judged the row memory holds, which is
 	// a defect of the daemon or of its schema that a person has to read. Nil tells no one. It is
@@ -1723,7 +1986,7 @@ type Deps struct {
 	// internal/daemon's projectPause.stopped is the implementation, and it owns what the
 	// transaction writes beside the claim and in what order.
 	//
-	// Its error is read by the rule a plain write's is (SortClaimWriteFailure), and the store's
+	// Its error is read by the same policy as a plain write's (fault.ClaimWrite), and the store's
 	// own refusals of the stop's records carry the refusal type it reads (RowRefusedError,
 	// RulePauseStop). A failure the rule owes leaves the stop owed on the machine
 	// (owedClaimWrite.stops), and every later claim write comes back here with that same stop
@@ -1762,14 +2025,14 @@ type Deps struct {
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
 	// through the store. The daemon gives each such goroutine a hold mark of its own for its
-	// connection pool (store.ForConcurrentWorker, which this package cannot import: the store
-	// imports it). nil applies the decision on the machine's context unchanged.
+	// connection pool, and the class its connections count in (pg.Worker). nil applies the
+	// decision on the machine's context unchanged.
 	Worker func(context.Context) context.Context
 	// BoundWrite is ctx for one claim or delivery write, or claim read, of a decision (bounded):
 	// the wait for a connection of the store ends acquire after it begins, and the call itself
 	// ends write after it holds one, so a write queued behind the pool's other callers is not cut
 	// by a bound that is about the write (Timeouts.ClaimWrite). The daemon sets its store's
-	// (store.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
+	// (pg.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
 	// whole call by write alone.
 	BoundWrite func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
@@ -1814,7 +2077,7 @@ func (d Deps) check() error {
 // of any outage worth the name. A database that stops answering holds the machine's lock for up to
 // about twice this per bounded call that holds a connection, and for at most defaultClaimAcquire,
 // this and the commit's settle together (37 s) for one that queues first, the bounds
-// store.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
+// pg.BoundAfterAcquire states. A call this bound cuts after the database was handed it (its
 // BEGIN answered) is made once more at once (write, claimWriteTries, cutByBound), and the second
 // try may first wait in the pool's queue: pgxpool frees the slot of the first try's connection
 // only once its destructor has closed it, which it gives up to 15 s on a server that answers
@@ -1824,7 +2087,7 @@ func (d Deps) check() error {
 // the BEGIN (5.0 s before this retry), and at most two tries of 37 s. A dial, a queue wait or a
 // BEGIN the bound cut is owed at once.
 // The write a second cut leaves is not lost: a bare context deadline is a write the server never
-// answered, which the rule owes (SortClaimWriteFailure), so the claim write is marked and made
+// answered, which the policy owes (fault.ClaimWrite), so the claim write is marked and made
 // again at the claim's next decision (claimWriteFailed, repair).
 //
 // It counts the write and not the wait in the pool's queue (Deps.BoundWrite). Counted from before
@@ -1940,10 +2203,10 @@ var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 // under another id than the one the write names. Because pending_task_deliveries is keyed on the
 // claim, a delete that removes no row says one of two things, and they call for opposite answers:
 // the row holds nothing, which is the retirement this daemon already made (ErrNoSuchDelivery), or
-// it holds another delivery, which is a write that rotated the id — an interruption, a take-back —
-// whose answer the claim-write bound cut off and which committed all the same, so the store
-// holds B where memory holds A. The mark meets it in the same case, and writes nothing over B:
-// the retirement of A that follows is what reads the refusal (markDeliveryRan, retirePending).
+// it holds another delivery, put there by a write whose answer the claim-write bound cut off and
+// which committed all the same, so the store holds B where memory holds A. The mark meets it in
+// the same case, and writes nothing over B: the retirement of A that follows is what reads the
+// refusal (markDeliveryRan, retirePending).
 //
 // The two are told apart because reading the second as a retirement already made would drop A
 // from memory and leave B stored: a delivery no machine holds, unconfirmed and never retired,
@@ -1963,12 +2226,22 @@ type Machine struct {
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
 
+	// keptPlace is the position a controller's or operator's suspension or stop kept for this
+	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
+	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
+	// next let-out or ready agent also ends it (wakeLetOut, spendKeptPlace, ready). IsZero reports
+	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
+	keptPlace wakepace.KeptPlace
+
 	timers map[TimerKind]armed
 	seq    uint64
 	// send is the prompt in flight, from the moment its goroutine starts to the moment its
 	// outcome is handled; helloDuringSend is a shim hello that arrived meanwhile — the trigger for
 	// a re-send, should that send fail.
-	send            *sending
+	send *sending
+	// lastSend keeps an attempt's identity after its outcome or a rebuild clears send, so an
+	// older attempt under the same delivery ID cannot decide the newer attempt's task.
+	lastSend        *sending
 	helloDuringSend bool
 	// heldSend is the delivery id of the send that was in flight when a compaction took the claim
 	// (compactStart): the pinned Oh My Pi parks a prompt that reaches it while a handoff runs, and
@@ -1977,7 +2250,7 @@ type Machine struct {
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
-	// it the store did not take (saved), a row a rotation the daemon never heard of left under
+	// it the store did not take (saved), a row another write the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
 	// memory alone (letGo): settle writes it, with the claim, before the next decision.
 	unsaved bool
@@ -2005,10 +2278,10 @@ type Machine struct {
 	// the rule neither logs nor tells again. The decision ends by reading the claim's row and
 	// building the machine again over it (settleRefusal), which clears it.
 	refusal *claimRefusal
-	// rereadOwed is the store call of a refused claim write whose read of the claim's row then
-	// failed or found no row (settleRefusal), "" for none and once a read lands: the line of each
-	// read tried again names that call, as the first one's does. While it stands the machine
-	// decides nothing: memory is what the refused decision left, given back of what it held
+	// rereadOwed names a failed read after a refused claim write (settleRefusal), "" for none and
+	// once the read lands. The line of each
+	// retry names it. While it stands the machine decides nothing: memory is the state left by
+	// the decision, given back of what it held
 	// (giveBackHeld), and no reader reads it — Claim answers the view published before that
 	// decision, and unlock publishes nothing. Its one timer (TimerReread) tries the read at each
 	// probe interval; a request, and every other locked section, answers a wait until that try
@@ -2042,6 +2315,20 @@ type Machine struct {
 	// (takesBackConfirmed). A send always goes through the connection registered last, so it only
 	// rises, and a relaunch leaves it: the new process's connections are registered later still.
 	sentThrough uint64
+	// markedThrough is the registration sequence of the connection whose acknowledgement set the
+	// pending task's read mark (markRead), 0 while no acknowledgement this machine read set it.
+	// Every prompt of the task carries its one id (Delivery), so the mark's MarkedBy cannot tell
+	// which send set it, and a refusal that arrived on an older connection answers a prompt sent
+	// before the one whose acknowledgement holds the mark now: a later acknowledgement took the
+	// mark over, so that refusal leaves it (fence). It is memory only, as sentThrough is.
+	markedThrough uint64
+	// prompts is the request ids of the pending task's sends whose outcome this machine has read,
+	// and the one whose acknowledgement it took last (sentPrompts). Every prompt of the task carries
+	// its one delivery id, so a late refusal is matched to its send by the request it names: one
+	// naming another send than the acknowledged one leaves that send's mark and wait alone
+	// (answersAnotherSend). The acknowledged request is stored with the mark (Delivery.MarkedBy), so
+	// a build from the store restores it (restoredPrompts); the other requests read are memory only.
+	prompts sentPrompts
 	// openCalls is every tool call of this claim whose start was read and whose end was not,
 	// keyed by the call id the two frames pair by (openCall, holdOpenCall). It is what an end
 	// frame is written with, since the end repeats neither the arguments nor the intent. It is
@@ -2091,6 +2378,13 @@ type Machine struct {
 	// it, and the reason the claim stores with the abandoned session (Claim.Abandoned) still tells
 	// the fresh agent at its first task.
 	lostCause SessionLoss
+	// launchProfiles keeps the private specs' generation/profile pairs for this machine's life.
+	// The independent final-totals pump may read an older generation after several relaunches.
+	// Each snapshot is immutable after its atomic publication, so that reader never takes mu,
+	// which the runtime call holds. A frame proves that its generation actually ran; only then
+	// may its keeper use this private candidate. Public answers use Claim.LaunchProfile instead.
+	// Rebuilding after a refused write keeps these facts; a new daemon knows none of them.
+	launchProfiles atomic.Pointer[launchProfileAt]
 	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
 	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
 	// heads apart again meanwhile raises none of its own; the decision of the relaunch's event
@@ -2098,11 +2392,16 @@ type Machine struct {
 	// the record's head the last relaunch was raised for, at the generation it was raised over,
 	// so a launch since that still gave another head raises none again (reviewHeadHolds), and
 	// reviewRefused the head that refusal was last logged for. All three are memory only: a
-	// machine a restart rebuilt raises again at most once. Where the reviewer's clone stands is
-	// the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
+	// machine a restart rebuilt raises again at most once. The head the reviewer's process reads
+	// is the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
+	// committing is the claim's role's answer to Deps.RoleCommits for the launch and the pending
+	// task's phase entry it was given for or read for (roleCommits): memory only, so a machine a
+	// restart rebuilt reads it again. A rebuild after a refused write keeps it: its generation and
+	// entry fence it to the launch and the entry it answers.
+	committing rolePhase
 	// refusedEarlierRelease is the generation at which the fence refused the registration of a
 	// process an earlier release started, for a claim that records a session and no file
 	// (markRollEdge), and 0 where no such refusal is outstanding. Such a process is a fresh agent
@@ -2116,45 +2415,47 @@ type Machine struct {
 	// refusal and the end after it, in one daemon run, and a restart in that window costs the
 	// claim the one launch failure that end is then charged.
 	refusedEarlierRelease uint64
-	// outstanding is every prompt of the pending task whose result Oh My Pi has not yet reported
-	// (shimwire.PromptResult), by delivery id: one it acknowledged, or one held, whose frame the
-	// daemon wrote and whose reply did not come, which proves the frame was written and not that Oh
-	// My Pi received it (awaitedPrompt). The pinned Oh My Pi answers each prompt with exactly one
-	// prompt_result, owned by the first run after the prompt's admission (rpc-prompt-results.ts),
-	// and refuses a prompt that arrives while another is admitted, with the busy answer whose code
-	// the stream mints OutcomeAgentBusy for, rather than queue it; the Claude Code bridge takes one
-	// prompt at a time too (internal/claudebridge's busyWords and promptRun). So the session's next
-	// turn after an acknowledgement is that prompt's, however long its pre-turn work runs past the
-	// wait for it (noTurn): a turn that starts while an id is recorded here is taken for the task's
-	// (turnStarted), tentatively where only held entries are recorded (awaitedPrompt), and a
-	// result naming one is the task's whichever id the task has moved on to since (fence,
-	// promptResulted). While one is recorded, a turn that ends is not known to be the task's — with
-	// background work on, a role's own background result wakes it and starts turns the daemon
-	// never prompted — so the delivery's life ends at its result rather than at any agent_end
-	// (turnEnded, resultPending).
+	// outstanding is the prompt of the pending task whose result Oh My Pi has not yet reported
+	// (shimwire.PromptResult), nil while there is none: one it acknowledged, or one held, whose
+	// frame the daemon wrote and whose reply did not come, which proves the frame was written and
+	// not that Oh My Pi received it (awaitedPrompt). Every prompt of the task carries the task's one
+	// id (Delivery), and the shim lets one of them reach Oh My Pi until Oh My Pi answers it
+	// (shimwire's Dedupe), so there is at most one. The pinned Oh My Pi answers each prompt with
+	// exactly one prompt_result, owned by the first run after the prompt's admission
+	// (rpc-prompt-results.ts), and refuses a prompt that arrives while another is admitted, with the
+	// busy answer whose code the stream mints OutcomeAgentBusy for, rather than queue it; the Claude
+	// Code bridge takes one prompt at a time too (internal/claudebridge's busyWords and promptRun).
+	// So the session's next turn after an acknowledgement is that prompt's, however long its
+	// pre-turn work runs past the wait for it (noTurn): a turn that starts while one is recorded
+	// here is taken for the task's (turnStarted), tentatively where it is held (awaitedPrompt), and
+	// a result naming it is the task's (fence, promptResulted). While one is recorded, a turn that
+	// ends is not known to be the task's — with background work on, a role's own background result
+	// wakes it and starts turns the daemon never prompted — so the delivery's life ends at its
+	// result rather than at any agent_end (turnEnded, resultPending).
 	//
-	// Each entry is in one of two states, and the two prove different things (awaitedPrompt):
-	// acknowledged, which acked and ackedInTurn add (takeAck), and held, which keepHeldPrompt adds
-	// for a send the compaction held whose prompt frame was written and whose answer did not come
-	// (runtime.ErrPromptUnanswered). An entry is added with the news of the approved design its
-	// prompt carried, which a confirmation of that prompt's turn credits (turnAnswers, turnNews). A
-	// result or a refusal naming one removes it, and the result of a prompt that ran a turn ends the
-	// wait for them all (promptResulted). noTurn decides which prompts stay after a timeout.
-	// askTurnOver clears the entries when the agent is not in a prompt. Compaction does not
-	// clear them, since Oh My Pi's handoff aborts no turn (compactStart). letGo, retirePending
-	// — and with it queue, when a newer task takes the
-	// pending one's place — and interrupted empty it too, since what it waits on goes with the
-	// process or the task. Each of those empties it through forgetOutstanding.
+	// It is in one of two states, and the two prove different things (awaitedPrompt):
+	// acknowledged, which acked and ackedInTurn record (takeAck), and held, which keepHeldPrompt
+	// records for a send the compaction held whose prompt frame was written and whose answer did not
+	// come (runtime.ErrPromptUnanswered). It records no news: a confirmation of its turn credits the
+	// one rule's news (creditNews, turnNews), the news every prompt of the id written to the claim's
+	// process carried, or none where two of them differed. A result or a refusal naming it ends it,
+	// and so does the result of a prompt that ran a turn
+	// (promptResulted). noTurn decides whether a held one stays after a timeout. askTurnOver clears
+	// it when the agent is not in a prompt. Compaction does not clear it, since Oh My Pi's handoff
+	// aborts no turn (compactStart). letGo, retirePending — and with it queue, when a newer task
+	// takes the pending one's place — and interrupted clear it too, since what it waits on goes with
+	// the process or the task. Each of those clears it through forgetOutstanding.
 	//
 	// It is memory only: a daemon restarted inside a late turn's wait restores the claim with no
 	// prompt outstanding and asks the agent where it is instead (askFirst), so that window keeps
-	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
-	// and credits the delivery's own copy (Delivery.Carried). What a restart, or the read after a
+	// the behaviour it had before: a turn that starts is taken for the task by askFirst, and
+	// credits the one rule's news where the delivery's copy says an acknowledged prompt carried
+	// news (acknowledgedNews, Delivery.Carried), none otherwise. What a restart, or the read after a
 	// refused claim write, reads instead of an entry here is the stored row: a confirmation it holds
 	// with no result recorded (Delivery.Ran), and one that question makes on the agent's word,
 	// waits for the task's own result with no entry here (Machine.restoredDoubt), and a turn's end
 	// retires neither before that result or the bound.
-	outstanding awaitedPrompts
+	outstanding *awaitedPrompt
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
 	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
@@ -2165,23 +2466,32 @@ type Machine struct {
 	// (takeBackPending), and so does the wait's end that sends a held prompt again under its id
 	// (noTurn), so it names no task after its wait. It is memory only, as the wait is.
 	answeredBusy string
-	// resulted is the delivery id of the last prompt whose result promptResulted took, a turn
-	// that ran or one that ended in a provider error. A result of a prompt whose task still holds
-	// that id prevents sendPending from sending it again under the same id after the take-back's
-	// write failed: the shim would answer from its old record, without a second turn. The result
-	// also marks that prompt's sending record answered, so fenceOutcome drops a later
-	// acknowledgement before acked and takeAck see it. It is memory only.
-	resulted string
+	// waitedOut is the acknowledged prompt of the pending task whose wait for its turn ran out and
+	// charged it (noTurn), until Oh My Pi answers it: its answer with no turn, a result that ran
+	// none or a refusal, is charged nothing more (waitedOutAnswer, waitedOutOf), and a result that
+	// ran a turn ends it too (promptResulted). It names the process the prompt went to, so a
+	// prompt of the same task sent to a later process is charged as its own. It is memory only,
+	// as the wait is.
+	waitedOut waitedOut
+	// shimCopy is what this machine knows of the news of the approved design the shim's record of
+	// the pending delivery's id carries (shimCopy, creditNews): an acknowledgement of a prompt of
+	// that id credits it, where every prompt of the id written to the claim's process carried the
+	// same news. startSend records each prompt it writes, and no answer of Oh My Pi changes it. Every
+	// write of the delivery records it as it stands for the next prompt (Delivery.ShimRecord,
+	// shimRecord), and a build from the store reads that back (restoredShimCopy).
+	shimCopy shimCopy
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
-	// ran with no provider error — the task that result completed, under whichever id the task held
-	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
-	// turn moved the task to a new id while it stayed outstanding (takeBackPending); ranTask names
-	// the task. It ends confirmationInDoubt where that task's successful result leaves a different
-	// send unanswered, so the result did not already make sendUnanswered false, and where the doubt
-	// is one no send or prompt of this machine's own can settle (restoredDoubtStands). It is memory
-	// only: the stored row records the result too (Delivery.Ran), and a build from the store reads
-	// that alone.
+	// ran with no provider error: the task that result completed. It ends confirmationInDoubt
+	// where that task's successful result leaves a send unanswered, so the result did not already
+	// make sendUnanswered false, and where the doubt is one no send or prompt of this machine's own
+	// can settle (restoredDoubtStands). It is memory only: the stored row records the result too
+	// (Delivery.Ran), and a build from the store reads that alone.
 	ranTask string
+	// completedTask is the pending delivery whose own result reported status completed. It is
+	// memory-only until the delivery is retired with the claim's CompletedPhase record.
+	completedTask string
+	// workAdvance retains uncommitted invalidations through claim writes and rereads.
+	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2195,9 +2505,9 @@ type Machine struct {
 	// (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its delivery
 	// with the pending id and reads ranTask, which ends it at the task's successful result
 	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it
-	// (clearRestoredDoubt); a take-back that keeps the confirmation for a prompt still outstanding
-	// moves it to the new id with the confirmation (takeBackPending). It is memory only, and each
-	// build from the store reads it again off the row.
+	// (clearRestoredDoubt), and a take-back that keeps the confirmation for a prompt still
+	// outstanding keeps it (takeBackPending). It is memory only, and each build from the store
+	// reads it again off the row.
 	restoredDoubt restoredDoubt
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
@@ -2244,6 +2554,14 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
+	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
+	// StaleAddress over a process whose moved address leaves it working, its role profile alone
+	// (runtime.Observation.AfterTurn), which reached the claim in a turn (judge). Its end runs the
+	// repoint it holds (afterTurn), so the relaunch never cuts that turn off; nil for none. It is
+	// memory only, as staleRelaunch is: the runtime reports the same process stale at its next
+	// observation, so a restart that forgets it finds the claim again, and letGo drops it with the
+	// process it was made for.
+	turnRepoint *runtime.Observation
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
 	// busy response or the pre-adoption streaming check. It arms the sweep's question
@@ -2267,14 +2585,15 @@ type Machine struct {
 	// than guessing one, which is the safe answer — the empty value says "this turn names
 	// no delivery" for both a turn that is no task's and a turn this daemon never saw begin, and
 	// both are lines a reader can trust.
+	// An answer that takes back the confirmation the turn's start took clears it while the turn
+	// runs (disownTurn), so that turn's end names no delivery either.
 	turnsDelivery string
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
 	// back from that process (interrupted), and "" while no decision has taken one back from it.
-	// interrupted sets it to the id it gives the task. The two decisions that record the end of a
-	// process they found gone before they take its task back (died, displaced) set it first to the
-	// id the confirmed task still holds, since the take-back follows in either whatever the claim's
-	// state (recordGoneEnd), and the take-back then moves it to the new id. The take-back clears
-	// the task's confirmation, and it takes back a task whose turn ended while its prompt's result
+	// interrupted sets it to the task's id. The two decisions that record the end of a process they
+	// found gone before they take its task back (died, displaced) set it first, since the take-back
+	// follows in either whatever the claim's state (recordGoneEnd). The take-back clears the task's
+	// confirmation, and it takes back a task whose turn ended while its prompt's result
 	// was still to come as it takes back one whose turn runs, so this, rather than the confirmation
 	// or the claim's state, is what tells the let-go that follows — in the same decision, or at the
 	// turn of a wake the replacement parked — that the task's turn was cut off (recordEnd,
@@ -2284,6 +2603,17 @@ type Machine struct {
 	// a later end of that process could record. It is memory only: a daemon restarted inside such
 	// a park records the end without it, from what the claim still holds.
 	cutTurnOf string
+	// replaced is the id of the pending task a take-back from a turn its process could no longer
+	// finish took back (interrupted), until a prompt of the task goes out again (startSend). That
+	// take-back replaces the prompt the agent was running and ends the wait for its result, and the
+	// task keeps its one id (Delivery), so a result or a replayed start naming the id while this
+	// names it is the replaced prompt's, and stale (fence): even where a read later finds the
+	// process running over the death, the task goes again to that process behind the sentence of a
+	// task sent again, with no provider-error note or retry for the replaced prompt
+	// (Delivery.message, EndedWork.SentAgain). The shim answers that send from its record where it
+	// still holds the prompt, so a turn that ran the prompt to its result settles the task then. It
+	// is memory only, a fence of this daemon's run.
+	replaced string
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
 	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
@@ -2387,6 +2717,17 @@ type Machine struct {
 	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
+	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
+	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
+	// decided with the claim left queued (an admission the store failed without refusing it, or a
+	// refusal of the tree's lifecycle) leaves nothing to launch the claim before the next boot:
+	// the supervisor drops a failed decision's event (internal/daemon's decisionFailed). A release
+	// the boot settles without relaunching leaves it set, which no reader sees, since it is read
+	// only for a queued claim and only a release queues a claim again. It is published with the
+	// claim (publishedView), and SignOffLaunchOwed reads it. It is memory only: a restart restores
+	// the claim launch_uncertain.
+	bootRelaunchOwed bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// a suspension cancelled one, read once by that suspension's own row (stoppedAStart). startMu
 	// is their own lock, held only to set, clear or call them, so a suspension can reach them
@@ -2504,6 +2845,18 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	adoptionTurnHold       adoptionTurnHold
+	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
+	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
+	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent
+	// took the prompt and works there. The start of a send of a phase task in another copy clears
+	// it (startSend): until that acknowledgement the agent may work in either, and an
+	// acknowledgement whose prompt's result came first is fenced out unread (fenceOutcome). An
+	// acknowledged prompt the agent then refused clears it too (clearReadMark), and a let-go
+	// clears it with the process (letGo). The build reads it off an acknowledged pending task
+	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
+	// send was still in flight. It is memory only.
+	agentCopy string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2537,6 +2890,9 @@ type Machine struct {
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
+	// registrationEvents counts Taken callbacks before they post their event. The keeper cannot
+	// take mu: a decision may hold it while waiting for the keeper's write to finish.
+	registrationEvents atomic.Int64
 	// view is the claim View reports: published under mu as every locked section that can change
 	// the claim ends (unlock) and at every write of the claim (persist), and read without mu, so a
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
@@ -2564,12 +2920,26 @@ type Machine struct {
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
 	// other decision's launch can close it.
 	launchWritten chan struct{}
+	// answering is the early answer of the decision HandleAnswering runs (answerEarly), nil for
+	// every other decision. Like launchWritten, it is set and read under mu by that one decision
+	// alone.
+	answering *answering
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
-// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
-// the pending delivery's own while the id is the pending one's (startSend says why), so the send
-// keeps no copy of it.
+// answering is how a decision HandleAnswering runs hands its request's answer out before it ends:
+// answer takes the answer, and written closes once the caller has written that answer out, which
+// the decision waits for, bounded, before it acts on the process the answer is about
+// (answerEarly).
+type answering struct {
+	answer  chan error
+	written chan struct{}
+}
+
+// sending is the send in flight (startSend): its delivery id and generation, whether an answer
+// has made its outcome moot (resulted), and the working copy it adopts and asks for a turn in,
+// "" for a prompt that names none (copy, Delivery.phaseCopy, ClaimView.SendCopy). What its prompt
+// carries of news of the approved design is the pending delivery's own while the id is the
+// pending one's (startSend says why), so the send keeps no copy of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -2578,53 +2948,46 @@ type Machine struct {
 // decided first is this prompt's result or its refusal after the acknowledgement (promptResulted,
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
-// task it was sent for (fenceOutcome).
+// task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
+// (startSend).
 type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
+	copy       string
 }
 
-// awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
-// My Pi has not yet reported (Machine.outstanding): its delivery id, the news of the approved
-// design it carried as the entry's first writer recorded it (awaitResult, keepHeldPrompt), and
-// which of the two states it is in.
+// awaitedPrompt is the prompt of the pending task whose frame the daemon wrote and whose result Oh
+// My Pi has not yet reported (Machine.outstanding): its delivery id and which of the two states it
+// is in. It holds no news: what a turn of it is credited with is the one rule's (creditNews).
 //
-// An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
+// An acknowledged prompt (held false) is one Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
 // (turnAnswers), its confirmation stands until the prompt's result, and a let-go leaves it
 // confirmed (sendUnproven).
 //
-// A held entry (held true) is a prompt whose frame the daemon wrote while a compaction held the
+// A held prompt (held true) is one whose frame the daemon wrote while a compaction held the
 // send, and whose reply did not come within the send's deadline (keepHeldPrompt,
 // runtime.ErrPromptUnanswered). It proves the frame was written, not that Oh My Pi received it.
 // Where Oh My Pi did receive it, the pinned build parks a prompt that reaches it while a handoff
 // runs, and admits and acknowledges it only once the handoff ends. A turn that starts confirms the
-// task as it would for an acknowledged entry, but only tentatively, since it is no proof that Oh
-// My Pi admitted the prompt: a confirmation that rests on held entries alone is unproven, because
+// task as it would for an acknowledged prompt, but only tentatively, since it is no proof that Oh
+// My Pi admitted the prompt: a confirmation that rests on a held prompt is unproven, because
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
 // noTurn decides whether the held prompt stays when its turn does not arrive.
 type awaitedPrompt struct {
 	id   string
-	news []byte
 	held bool
 }
 
-// awaitedPrompts is every prompt the pending task waits on a result for, oldest first
-// (Machine.outstanding).
-type awaitedPrompts []awaitedPrompt
-
-// ids is the delivery id of each prompt, oldest first.
-func (p awaitedPrompts) ids() []string {
-	ids := make([]string, len(p))
-	for i, prompt := range p {
-		ids[i] = prompt.id
+// LogValue logs the prompt by its id, "" for none: what it carried of news is the delivery's to
+// show.
+func (p *awaitedPrompt) LogValue() slog.Value {
+	if p == nil {
+		return slog.StringValue("")
 	}
-	return ids
+	return slog.StringValue(p.id)
 }
-
-// LogValue logs the prompts by their ids: what each carried of news is the delivery's to show.
-func (p awaitedPrompts) LogValue() slog.Value { return slog.AnyValue(p.ids()) }
 
 // restoredDoubt is a confirmation in doubt that no send or prompt of the machine's own can settle
 // (Machine.restoredDoubt): the delivery it confirms, "" for none; the event that left it in doubt,
@@ -2690,6 +3053,11 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
 //
+// A queued start survives a restart only while the start is under way or the claim records the
+// process end whose relaunch a report or the boot's replay raises again (Claim.StartOwedSince).
+// A replacement parked over a process with no recorded end loses its wake here and is no longer
+// owed. Its queue time goes too, so a later launch is dated by its own raise.
+//
 // A delivery the row holds confirmed with no successful result recorded (Delivery.Ran), in a claim
 // ready, idle or working, is in doubt (Machine.restoredDoubt): the send, the prompts outstanding
 // and the result taken (ranTask) that said whether the confirmation rests on the task's prompt were
@@ -2710,14 +3078,22 @@ func (m *Machine) build(c Claim, event string) {
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
-	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
+	m.markedThrough = 0
+	m.prompts = restoredPrompts(c.Pending)
+	m.shimCopy = restoredShimCopy(c)
+	m.completedTask = ""
+	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
-	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
-	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
+	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
+	m.turnsDelivery, m.cutTurnOf, m.replaced, m.carried = "", "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
+	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.restoredDoubt = restoredDoubt{}
@@ -2726,6 +3102,11 @@ func (m *Machine) build(c Claim, event string) {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
 		}
+	}
+	// Only delivery acknowledges adoption of this task's working copy.
+	m.agentCopy = ""
+	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
+		m.agentCopy, _ = p.phaseCopy(c.Issue)
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -2797,7 +3178,7 @@ func (m *Machine) build(c Claim, event string) {
 //
 // Handle gives ev through the store's rule first; the comment that opens handle's body says why.
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
-	return m.handle(ctx, ev, nil, nil)
+	return m.handle(ctx, ev, nil, nil, nil)
 }
 
 // TurnOutcomeAnswer is what one turn-outcome report's decision left, read under that decision's
@@ -2827,7 +3208,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 		}
 		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
 		m.turnOutcomeFailed = false
-	}, nil)
+	}, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
 	}
@@ -2851,13 +3232,63 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 // every start (stopStart).
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, written) }()
+	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
 	return written, answer
+}
+
+// HandleAnswering is Handle on a goroutine of its own for a request whose decision can settle its
+// answer before it ends: a stale registration is refused before its relaunch stops the process
+// that registered (staleRegistration). answered receives that answer, once, where the decision
+// settles one early, and nothing where it settles none. The caller calls written once it has
+// written that answer out, and the decision waits for that call, for earlyAnswerWait or for ctx's
+// end, whichever comes first, before it stops the process, so the agent in it is sent the refusal
+// before it is stopped rather than stopped while its request waits. done receives what Handle
+// answers once the decision ends. Both channels are buffered, so a caller that answered at
+// answered and never reads done holds nothing up; written may be called more than once, and need
+// not be called for a decision that settled no answer early. The decision runs on ctx, the
+// caller's, as HandleStart's does.
+func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
+	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
+	answer := make(chan error, 1)
+	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
+	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
+}
+
+// earlyAnswerWait bounds how long a decision that answered early waits for its caller to write
+// that answer out (awaitWritten): the write is one small HTTP answer, and the wait holds the
+// claim's lock, so a caller that never reports its write costs the claim this much and no more.
+const earlyAnswerWait = 5 * time.Second
+
+// answerEarly hands err, the answer the request this decision handles is settled to, to the
+// HandleAnswering caller waiting for it, once, and waits for that caller to have written it out.
+// For every other decision it does nothing: the caller reads the answer where Handle returns.
+func (m *Machine) answerEarly(ctx context.Context, err error) {
+	a := m.answering
+	if a == nil {
+		return
+	}
+	m.answering = nil
+	a.answer <- err
+	m.awaitWritten(ctx, a)
+}
+
+// awaitWritten waits until the HandleAnswering caller has written out the answer a carries, until
+// earlyAnswerWait passes on the machine's clock, or until ctx ends.
+func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
+	bound := make(chan struct{})
+	timer := m.deps.Clock.AfterFunc(earlyAnswerWait, func() { close(bound) })
+	defer timer.Stop()
+	select {
+	case <-a.written:
+	case <-bound:
+	case <-ctx.Done():
+	}
 }
 
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
 // still held, whatever the decision returned. launched is the channel a HandleStart caller waits
-// on for the launch written, nil for every other caller.
+// on for the launch written, nil for every other caller; answered is the early answer of a
+// HandleAnswering caller, nil for every other caller.
 //
 // A decision in which the store refused a claim write (Machine.refusal) ends by reading the claim's
 // row and building the machine again over it (settleRefusal), before anything else of its end
@@ -2866,7 +3297,7 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 // settle, and no wake parked again, whose place it gives up instead — and it returns the refusal,
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
 // is decided at all (awaitRead).
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
 	// An event is a far side's or an agent's words — a session id, a task, an update round's id
 	// and reasons, a worker's head — and the claim keeps each text as the store keeps it, so the
 	// claim in memory, the store and a restart agree. So the event is given through the store's
@@ -2892,6 +3323,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.launchWritten = launched
 	defer func() { m.launchWritten = nil }()
+	m.answering = answered
+	defer func() { m.answering = nil }()
 	// A refresh post carries a credit of the gate, and this decision is the last place that credit
 	// can come back if the machine does not take it: a state whose row ignores the post, a settle
 	// or fence that returns first, or a post for another claim (RefreshGate, the rule of return).
@@ -2912,6 +3345,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// returns, still under the lock, and the next send that finds the heads apart raises one again.
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
+	}
+	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) is decided by this
+	// decision, whatever the table makes of it and whichever step returns first, so it is no longer
+	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
+	// still owed (SignOffLaunchOwed).
+	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		defer func() { m.bootRelaunchOwed = false }()
 	}
 	// Registered after every other defer of the decision, so it runs first of them.
 	defer func() {
@@ -2967,7 +3407,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.deps.Registrar != nil {
+		if m.registers() {
 			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
 		}
 	}
@@ -3040,12 +3480,14 @@ var errOutsideRow = errors.New("outside the states its row names")
 // launch's own write leaves the claim stored queued at that generation, which ReleasedLaunch tells
 // apart.
 //
-// A release whose write the rule owes (SortClaimWriteFailure) stands, as every decision whose
+// A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
 // rule refuses is undone, the claim left launch_uncertain in memory as in the store, and the call
-// answers false with the refusal, so nothing launches on a release no restart would find.
+// answers false with the refusal, so nothing launches on a release no restart would find. A
+// release that stands marks the boot's relaunch of it owed until that relaunch is decided
+// (bootRelaunchOwed).
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
 // the window's end (writesHeldUntil) and leaves the claim launch_uncertain, in memory as in the
@@ -3072,10 +3514,11 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		return false, writesHeldUntil(until)
 	}
 	m.claim.State = StateQueued
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
+	m.bootRelaunchOwed = true
 	return true, nil
 }
 
@@ -3107,10 +3550,8 @@ type UpdateAskOutcome int
 const (
 	// UpdateAskDelivered is a publish that reached a session: the claim is marked asked.
 	UpdateAskDelivered UpdateAskOutcome = iota + 1
-	// UpdateAskUndelivered is a publish no live session took: the role's topic has no holder
-	// (notify.ErrNoHolder), the message bus stream refused the ask (notify.ErrStreamRefused), or
-	// the listener gave any other answer it gives the ask however often it is sent
-	// (notify.FinalRefusal). Nothing is marked, so the sweep asks the claim again.
+	// UpdateAskUndelivered is a publish no live session took, the role's topic having no holder
+	// (notify.ErrNoHolder): nothing is marked, so the sweep asks the claim again.
 	UpdateAskUndelivered
 	// UpdateAskAlreadyDelivered is an ask of a round an earlier ask of which reached a session:
 	// nothing is published.
@@ -3132,13 +3573,12 @@ const (
 // PublishUpdateAsk publishes one ask of the claim's update round through publish, and marks the
 // claim asked (UpdateTaskedAt) when, and only when, that publish reached a session. publish
 // answers true for a publish a session of the role took, false for a topic no live session holds
-// (notify.ErrNoHolder), an ask the stream refused (notify.ErrStreamRefused) or any other answer the
-// listener gives the ask however often it is sent (notify.FinalRefusal), and an error for every
-// other failure; it must not call into this machine, whose lock it runs under. The outbox's
-// update-ask row is the one caller (internal/daemon's updateAsk). The sweep only enqueues the row
-// and marks nothing (internal/daemon's askRound): an ask counts once it reached a session, and an
-// ask that reached none is lost, not given, so the claim stays unasked and a later sweep asks it
-// again (dispatch://INFRA-4109 R4, dispatch://INFRA-4131 R4).
+// (notify.ErrNoHolder), and an error for every other failure; it must not call into this machine,
+// whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
+// updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
+// ask counts once it reached a session, and an ask that reached none is lost, not given, so the
+// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4,
+// dispatch://INFRA-4131 R4).
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:
@@ -3182,7 +3622,7 @@ const (
 //     UpdateAskDelivered with the store's error: the row stays queued, its next attempt makes the
 //     owed write at its head (repair), finds the mark and publishes nothing, and it answers an
 //     error for as long as the write stays owed. A write the rule refuses is not owed
-//     (SortClaimWriteFailure): the section ends by building the machine again over the claim's
+//     (fault.ClaimWrite): the section ends by building the machine again over the claim's
 //     row read again (settleRefusal), which holds no mark, so the call answers UpdateAskDelivered
 //     with no error, the publish having happened, and the row ends. The machine keeps that the
 //     ask of round reached the role (Machine.askDelivered) across that rebuild, and a later ask of
@@ -3283,7 +3723,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	}
 	at := m.deps.Clock.Now()
 	*mark = &at
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		*mark = nil
 		return false, err
 	}
@@ -3339,17 +3779,16 @@ func (c Claim) UnfinishedLaunch() bool {
 // start's own work — including when that start carries no task of its own to deliver, where
 // nothing else would ask.
 //
-// The one held task it does not send is one the start's own task supersedes (task, the request
-// the start delivers once the claim is brought back, nil for a start that carries none;
-// supersedes): a tree's root architect's task of an earlier run, or of a lower entry of the same
-// run, that carries an entry of its own and that nothing of is in the agent's hands. Sent here,
-// it would be the re-admitted architect's first prompt — a task saying what was true of a run
-// that is over (dispatch://INFRA-2614 R3) — and the start's own task, the one the transition that
-// raised the newer entry wrote (R4), would wait behind its turn. The start's delivery retires it
-// unsent instead (queue), which releases the decisions it names for the catch-up that follows to
-// tell. A start of no entry supersedes nothing, and a held task of no entry, a wake's
-// (workflow's wakeRow) among them, is superseded by nothing, so either way a held task is sent
-// at the start as before.
+// A task the start's own task supersedes is replaced before this method releases the claim lock
+// (releaseHeld, queue). This includes a root architect's untaken task of an earlier run or entry,
+// and a phase worker's untaken task of another plan task in the same run
+// (Delivery.SupersededByPlanTask). Otherwise a ready between StartedBy and the outbox's later
+// Handle could send the old task, even if this method skipped its immediate send. queue retires
+// the old delivery and stores the replacement with its row, entry and handshake before any
+// relaunch or ready can send it. An in-flight send or outstanding prompt keeps its delivery:
+// that prompt can still start the session's next turn, which must not confirm a replacement.
+// A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
+// and no entry, so no entry's task supersedes it and it is sent at the start.
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -3380,19 +3819,20 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	return m.releaseHeld(ctx, row, task)
 }
 
-// releaseHeld is StartedBy's send of the pending task, which it skips for a task the start's own
-// task supersedes (supersedes, the one rule queue applies when that task arrives).
+// releaseHeld installs a superseding start's task through queue while StartedBy still holds the
+// claim lock. Otherwise it sends the task the claim already holds.
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
 	if p := m.claim.Pending; p != nil && task != nil && m.supersedes(*p, *task) {
-		m.log.Info("supervise: the start's own task supersedes the held task, so the held task is not sent; the start's delivery retires it",
+		m.log.Info("supervise: the start's own task supersedes the held task; installing the replacement before releasing the claim lock",
 			"row", row, "held", p.ID, "heldGeneration", p.Generation, "heldEntry", p.Entry,
 			"generation", task.Generation, "entry", task.Entry)
-		return nil
+		return m.queue(ctx, storetext.Strings(*task))
 	}
 	return m.sendPending(ctx)
 }
 
-// EntryGiven records that this claim was given the work of phase entry entry (Claim.GivenEntry)
+// EntryGiven records that this claim was given the work of phase entry entry of role
+// (Claim.GivenEntryOf: Claim.GivenEntry for the claim's own role, its RoleEntries for another)
 // where no delivery of that entry records it. Its one caller is the outbox, on the branch that
 // holds a start's task back because the claim already holds its phase's task (internal/daemon's
 // outbox): the task the claim holds is that entry's work, so the entry was given, and the
@@ -3401,12 +3841,15 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 // through a second task of the same entry.
 //
 // The handshake is written with the number (Claim.Handshake), from the task the claim holds where
-// that task carries entry: its queued time is when that entry's work was first queued, and its
-// confirmed time, where a turn has confirmed it, when the worker took it. A claim holding no task
-// of entry has no handshake of it to record and keeps the one it holds.
+// that task carries entry and is of the claim's own role: its queued time is when that entry's
+// work was first queued, and its confirmed time, where a turn has confirmed it, when the worker
+// took it. A claim holding no task of entry has no handshake of it to record and keeps the one it
+// holds, and an entry of another role has none: the handshake is the claim's own role's.
 //
-// A claim already at or above entry is left alone and written nothing: the number only rises, so
-// a row run again after the claim was given a later entry's work cannot take it back.
+// A claim already at or above entry of role is left alone and written nothing: the number only
+// rises, so a row run again after the claim was given a later entry's work cannot take it back.
+// An entry of another role is weighed against that role's number alone, since each role numbers
+// its entries apart.
 //
 // The raised number stands in memory while its write is owed, as the row StartedBy records does:
 // the claim holds that entry's task either way, and a write the rule owes is made again at the
@@ -3414,18 +3857,22 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 // section ends by reading the claim's row and building the machine again over it (unlock,
 // settleRefusal), so memory holds the number the store holds, and the call answers the refusal,
 // which fails the outbox's row for its next attempt.
-func (m *Machine) EntryGiven(ctx context.Context, entry int64) error {
+func (m *Machine) EntryGiven(ctx context.Context, role claim.Role, entry int64) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "EntryGiven"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if entry <= m.claim.GivenEntry {
+	if entry <= m.claim.GivenEntryOf(role) {
 		return nil
 	}
+	if other := m.claim.otherRole(role); other != "" {
+		m.claim.RoleEntries = m.claim.RoleEntries.with(other, RoleEntry{Given: entry, Served: m.claim.RoleEntries[other].Served})
+		return m.persist(ctx)
+	}
 	m.claim.GivenEntry = entry
-	if p := m.claim.Pending; p != nil && p.Entry == entry {
+	if p := m.claim.Pending; p != nil && p.Entry == entry && p.Role == "" {
 		m.claim.Handshake = m.claim.Handshake.queued(entry, p.Generation, p.QueuedAt).confirmed(*p)
 	}
 	return m.persist(ctx)
@@ -3445,27 +3892,36 @@ func (c Claim) ServingRun() uint64 {
 	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask())
 }
 
-// ServingEntry is the phase entry of the task this claim's worker took, and 0 for a claim that
-// has taken none that carried one. It is the finer of the two: every phase entry of one run
-// carries that run, where each entry that hands this role a task carries a number of its own.
+// ServingEntry is the phase entry this claim's worker serves for role. Readers pass the role whose
+// phases row they compare the entry with. Each role numbers its entries independently, so both
+// sources are role-local: the held task, if it belongs to role (pendingOf), and the retired entry
+// of role (servedEntryOf). The claim's own retired entry is ServedEntry; another role's is kept in
+// RoleEntries. A tester serving its own entry 4 and a reviewer step at entry 2 therefore reads 4
+// for the tester and 2 for the reviewer, including after the reviewer delivery retires.
+// An empty role means the claim's own role (OwnRole).
+//
 // A task of no entry answers for none of them: an operator's own, every start of no entry
 // (record.SuperviseRequest.Entry, which lists them), and every task a daemon older than the
 // entry delivered — so a worker resumed by one of those is never refused an in-flight
 // completion for an entry it was never given. The older work an unread task's entry could be
-// mistaken for is an entry this claim was left serving, and nothing else: a worker whose last
-// task carried none — one of those starts, a pre-entry daemon's delivery — is on its first
-// entry still, and the fallback is what lets it complete.
-func (c Claim) ServingEntry() int64 {
-	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask())
+// mistaken for is an entry of role this claim was left serving, and nothing else: a worker whose
+// last task of role carried none — one of those starts, a pre-entry daemon's delivery — is on its
+// first entry still, and the fallback is what lets it complete.
+func (c Claim) ServingEntry(role claim.Role) int64 {
+	served := c.servedEntryOf(role)
+	return serving(c.pendingOf(role), deliveredEntry, served, served != 0, c.openRoundHoldsTask())
 }
 
-// ServingAt is the run and the phase entry this claim serves while its issue stands at run
-// generation in phase at. It is the one reading of them that every reader of what a claim owes
-// its phase takes (dispatch://INFRA-2746 R1): the owed answer and the completion route (api's
+// ServingAt is the run and the phase entry of role this claim serves while its issue stands at run
+// generation in phase at. It is the one reading of them that every reader of what a claim owes its
+// phase takes: the owed answer and the completion route (api's
 // claimServes), the idle release's reminder hold, through the idle view
 // (pods.IdleClaim.ReadServing, workflow's IdleRelease), and the three writers of a released or
 // pause-stopped worker's backstop (internal/daemon's getsBackstop). Each of them knows the issue,
-// and none of them reads ServingRun or ServingGeneration as the run a claim serves.
+// and none of them reads ServingRun or ServingGeneration as the run a claim serves. Each asks with
+// the role whose phases row it weighs the entry against: the two routes with the role of the step
+// the claim works (api's completionPosition.stepRole), the idle view and the backstop with the
+// claim's own role, whose row they read.
 //
 // It answers ServingRun and ServingEntry, with one fallback. A claim that has retired no run
 // (ServingGeneration 0) and holds a task its agent neither confirmed nor was marked as reading is
@@ -3474,7 +3930,9 @@ func (c Claim) ServingEntry() int64 {
 // while the agent goes on and does the phase's work in a turn of its own or waits for its first
 // task. So the run and the entry are taken from the task the claim holds, which names the
 // generation and the phase itself, where that task is of the issue's run and phase (HoldsTaskOf):
-// a task of run generation and of phase at. A task of news alone (Delivery.NewsOnly) counts too:
+// a task of run generation and of phase at. The entry is the task's where the task is of role,
+// and otherwise the entry of role the claim was left serving, since a task of another role
+// carries none of role's (pendingOf). A task of news alone (Delivery.NewsOnly) counts too:
 // it names that run and phase and carries no entry, so a fresh claim that holds one unconfirmed
 // serves the run at entry 0, which compares with no entry, as the completion route read such a
 // claim before this fallback was every reader's. A task of another run, of another phase, or of
@@ -3490,14 +3948,17 @@ func (c Claim) ServingEntry() int64 {
 // ServingEntry alone: one kept across a new generation of its issue whose first task of the new
 // run no turn has confirmed still serves the run and the entry it was left serving, and one whose
 // turn confirmed that task serves the task's run and entry (serving's first rule).
-func (c Claim) ServingAt(generation uint64, at phase.Phase) (run uint64, entry int64) {
+func (c Claim) ServingAt(generation uint64, at phase.Phase, role claim.Role) (run uint64, entry int64) {
 	if p := c.Pending; c.ServingGeneration == 0 && (p == nil || (p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero())) {
 		if !HoldsTaskOf(p, generation, at) {
 			return 0, 0
 		}
+		if c.pendingOf(role) == nil {
+			return p.Generation, c.servedEntryOf(role)
+		}
 		return p.Generation, p.Entry
 	}
-	return c.ServingRun(), c.ServingEntry()
+	return c.ServingRun(), c.ServingEntry(role)
 }
 
 // HoldsTaskOf is whether pending, the delivery a claim holds, is a task (HoldsTask) of the issue
@@ -3583,9 +4044,11 @@ func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 // ServingEntry, the production check look for ServingCheck, the retro of no phase for
 // ServingRetro — from the three sources all four read, in this order. carried is what the pending
 // delivery holds of it, and retired what the claim was left serving (ServingGeneration,
-// ServedEntry, ServingCheckLook, ServingRetroRun); the zero value of any of them is a task, or a
-// claim, that answers for none of them. The order of the three sources lives here once, and each
-// caller supplies what counts as older work for the field it is asking about (servedOlder, below).
+// servedEntryOf's entry of the role asked, ServingCheckLook, ServingRetroRun); the zero value of any
+// of them is a task, or a claim, that answers for none of them. The order of the three sources
+// lives here once, and each caller supplies what counts as older work for the field it is asking
+// about (servedOlder, below). ServingEntry passes a pending task of the role asked alone
+// (pendingOf), so neither source of one role can be taken for another's entry.
 //
 //  1. The task whose turn is running. A completion is a tool call inside a turn, and one process
 //     runs one turn at a time.
@@ -3680,6 +4143,25 @@ func (m *Machine) View() ClaimView {
 // refreshStalePlugins), at a sweep of every claim, where a copy of each would be garbage.
 func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
+}
+
+// SignOffLaunchOwed is whether the launch the sign-off mark is for is still owed, as the machine
+// last published the claim; it never waits on the decision in flight, as Published does not. The
+// mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
+// boot restores as launch_uncertain. A queued claim is owed its launch only while the boot's
+// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
+// relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
+// may then bring the merger back without the mark. Another start row run against a claim whose
+// launch is owed (StartedBy) would end the mark before that launch reaches ready. The mark is
+// what the boot's placement, the gate's queue and the let-out's logged reason read (wakeReason,
+// wakeRan).
+func (m *Machine) SignOffLaunchOwed() bool {
+	p := m.view.Load()
+	c := p.Claim
+	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
+		return false
+	}
+	return c.State != StateQueued || p.bootRelaunchOwed
 }
 
 // WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
@@ -3797,7 +4279,11 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy},
+		bootRelaunchOwed: m.bootRelaunchOwed}
+	if m.send != nil {
+		view.SendCopy = m.send.copy
+	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -3819,11 +4305,14 @@ func (m *Machine) pacedWake() *wake {
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
 // holds none (wake.place); for a launch held for its claim's failed launches, the moment that hold
-// ends (until), the zero time for every other view.
+// ends (until), the zero time for every other view; and whether the boot's relaunch of a launch it
+// released is still to be decided (bootRelaunchOwed).
 type publishedView struct {
 	ClaimView
 	place *wakepace.Place
 	until time.Time
+	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
+	bootRelaunchOwed bool
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero
@@ -3880,9 +4369,9 @@ func (m *Machine) stoppingProcess() func() {
 // ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
 // the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
-// sections there are now.
+// are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
+// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
+// list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -3996,6 +4485,7 @@ func (m *Machine) logTurn(line, delivery string) {
 // the bound is disarmed and its due forgotten, and the first decision that leaves the claim ready
 // or idle again arms it afresh (armRestoredResult). A compaction is no turn, and leaves it as it is.
 func (m *Machine) startTurn(delivery string) {
+	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
@@ -4008,17 +4498,36 @@ func (m *Machine) startTurn(delivery string) {
 // daemon never saw begin — a restart mid-turn, or a turn a busy answer recorded whose own start
 // was never read — holds no identity here, and its end line names no delivery rather than the
 // claim's pending task, which is the safe answer for a turn nobody can say the task of.
+// An answer that took back the task its start confirmed has cleared that name already
+// (disownTurn).
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery = ""
 }
 
-// Wait blocks until every send the machine started has had its outcome handled — what a daemon
-// waits for before closing the store the outcome is written to.
+// disownTurn follows an answer of the task's prompt that took back the confirmation the running
+// turn's start took for the task (beginTurn): the prompt that start was taken for ran no turn, was
+// refused, or was never sent, so the turn is another input's, and its end line names no delivery
+// (endTurn), as the end of a turn that started naming none does. The turn itself runs on and still
+// ends through turnEnded. A take-back that kept the confirmation for a prompt of the task still
+// outstanding (takeBackPending) leaves the turn that prompt's, and its name with it. A provider
+// error's take-back does not come here (providerErrored): its turn did run the task's prompt.
+func (m *Machine) disownTurn() {
+	if m.claim.Pending.ConfirmedAt.IsZero() {
+		m.turnsDelivery = ""
+	}
+}
+
+// Wait blocks until every send and registration event the machine started has been handled,
+// before the daemon closes the store. At shutdown it first drains the registration's write,
+// whose Taken callback joins registrationEvents before that write returns.
 func (m *Machine) Wait() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for m.goroutines > 0 {
+	if m.ctx.Err() != nil {
+		m.stopRegistration()
+	}
+	for m.goroutines > 0 || m.registrationEvents.Load() > 0 {
 		m.idle.Wait()
 	}
 }
@@ -4070,43 +4579,49 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnStart:
-		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID) {
+		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
 	case StreamPromptResult:
-		// The result of a prompt for a delivery the claim no longer holds — retired, or taken back
-		// under a new id — answers a question nothing is still asking. A prompt of the pending task
-		// still outstanding is the one exception: the wait for its turn took the task back under a
-		// new id, or a later send's busy answer did, and the turn the prompt ran is the task's all
-		// the same, since a session's next turn after an admission is that prompt's
-		// (Machine.outstanding). A death's take-back replaces the prompt the agent was running and
-		// ends the wait for its result (interrupted), so that prompt's result is stale even where a
-		// read later finds the process running over the death: the task goes again to that process
-		// behind the sentence of a task sent again, with no provider-error note or retry for the
-		// replaced prompt, and behind an earlier launch's end that still tells, one whose telling
-		// by the replaced prompt's confirmation the take-back undid among them (Delivery.message,
-		// EndedWork.SentAgain, interrupted).
-		if pending == nil || (pending.ID != ev.DeliveryID && !m.outstandingPrompt(ev.DeliveryID)) {
+		// The result of a prompt for a delivery the claim no longer holds — retired, or replaced by
+		// a newer task — answers a question nothing is still asking. Every prompt of the pending
+		// task carries its one id (Delivery), and the shim lets one of them reach Oh My Pi until Oh
+		// My Pi's answer leaves the task still to do (shimwire's Dedupe), so a result naming the
+		// pending id is the task's, whichever send of it Oh My Pi took, after the wait for its turn
+		// took the task back among them. The exceptions are the prompt a take-back of the task from
+		// its turn replaced (interrupted), until the task goes out again (Machine.replaced), and a
+		// prompt of an earlier launch of the claim, whose result can wait in the queues behind the
+		// relaunch's send of the task under the same id.
+		earlier := ev.Generation != 0 && ev.Generation != m.claim.Generation
+		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID || earlier {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
 	case StreamLateRefusal:
-		// A refusal naming the prompt that set the mark always reaches the table. One naming the
-		// pending id, or a prompt of the pending task still outstanding, does when its connection
+		// A refusal naming the task while it is marked always reaches the table: the prompt that set
+		// the mark carried the task's one id, and the table tells by the request whether the refusal
+		// is that send's (answersAnotherSend). One naming the pending id does when its connection
 		// sent that prompt, or when it takes back a task a turn not its own confirmed
 		// (takesBackConfirmed): a replayed refusal answers an earlier send, and the pending id may be
-		// the one its connection re-sent.
-		named := pending != nil && pending.MarkedBy == ev.DeliveryID
-		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !ev.Replayed
-		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
+		// the one its connection re-sent. One that arrived on a connection older than the one whose
+		// acknowledgement set the mark answers a prompt that acknowledgement superseded, and reaches
+		// nothing (Machine.markedThrough).
+		superseded := ev.ConnSequence != 0 && ev.ConnSequence < m.markedThrough
+		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
+		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && !ev.Replayed
+		if pending == nil || superseded || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started)
+		// The send's request is read here, fenced out or not: a late refusal naming it names a
+		// send whose outcome is known, not the send in flight (Machine.prompts).
+		m.notePrompt(ev.DeliveryID, ev.Request, false)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.Started, ev.send, false)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started)
+		m.notePrompt(ev.DeliveryID, ev.Request, false)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.Started, ev.send, errors.Is(ev.Err, errSendAnswered))
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -4166,8 +4681,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 // (providererror.go), the grace deadline of a hold on a phase task's adoption
 // (armAdoptionRetry), and the bound of a confirmation in doubt (armRestoredResult). Each is fenced
 // on the claim's pending delivery as well as on the id the arming recorded, so one that fires
-// after the task it was armed for was replaced, or taken back under a new id, decides nothing
-// about the task that replaced it.
+// after the task it was armed for was replaced decides nothing about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
 	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry, TimerRestoredResult:
@@ -4180,17 +4694,13 @@ func timesADelivery(kind TimerKind) bool {
 // fenceOutcome is the fence on a prompt's outcome. The send it belongs to is over either way; an
 // outcome for a delivery or a generation the claim has moved past records nothing — and when it
 // was the machine's own send that finished late, the delivery that replaced it may go now, if the
-// claim is one sendPending sends to. The acknowledgement of a send whose busy answer arrived first
-// is one of those: that answer took the task back under a new id (takeBackPending), so the
-// acknowledgement adds no prompt to the ones the task waits on a result for (Machine.outstanding),
-// and the same answer recorded the claim working (recordBusyTurn), so nothing goes from here into
-// the turn it named: the task waits for that turn's end. So is the outcome of a send that an
-// answer read first has made moot (sending.resulted): its own prompt's result, a result reporting
-// a turn of an earlier prompt of the task, or its own prompt's refusal after the acknowledgement
+// claim is one sendPending sends to. So is the outcome of a send that an answer read first has
+// made moot (sending.resulted): its own prompt's result, a result reporting a turn of an earlier
+// prompt of the task, or its own prompt's busy answer or refusal after the acknowledgement
 // (lateRefused). A result that ran a turn settled the task where its turn was over
 // (promptResulted), so an acknowledgement after it would wait on a result that has come already,
-// and with the task held, nothing would retire it; an answer that ran none took the task back
-// under a new id, which may go from here.
+// and with the task held, nothing would retire it; an answer that ran none took the task back,
+// and the task may go from here.
 //
 // The outcome of a send this machine no longer holds is moot the same way where it names the
 // pending delivery and that delivery holds its result (Delivery.Ran): a send that a rebuild from
@@ -4205,17 +4715,38 @@ func timesADelivery(kind TimerKind) bool {
 // claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
 //
+// So is the outcome of a send this machine no longer holds that wrote no prompt because an answer
+// reached it first (unsent, errSendAnswered), whatever the row holds: a rebuild forgot the send
+// (giveBackHeld) when the answer's decision met a refused claim write, and the row it read holds
+// no result of that answer. No prompt went out, so the outcome is no transport loss (refused) and
+// nothing of the task follows from it; it is dropped as stale, and the task stays as the rebuild
+// left it. For a send the machine holds, the answer's own mark says as much (sending.resulted).
+//
+// A task keeps its delivery id and generation across its sends, so the send pointer tells a
+// forgotten send's outcome from a newer send's of the same task: an outcome of another attempt
+// than the machine's latest send (send, else lastSend once that send's outcome cleared it) is
+// stale (fence=send), even after the latest send's own outcome.
+//
 // An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
 // whatever outcome: the working copy moved whether or not the prompt went.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt) (bool, error) {
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, send *sending, unsent bool) (bool, error) {
+	current := m.send
+	if current == nil {
+		current = m.lastSend
+	}
+	if send != nil && current != nil && send != current {
+		m.dropStale(event, "send", deliveryID, current.id)
+		return false, nil
+	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
 		m.send = nil
 	}
+	forgotUnsent := unsent && !own
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
-	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
+	if !resulted && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
 		m.keepStarted(started)
 		return true, nil
 	}
@@ -4228,6 +4759,8 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
 	case ran:
 		m.dropStale(event, "result", deliveryID, "ran")
+	case forgotUnsent:
+		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
@@ -4417,7 +4950,17 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
 // around the budget's own failure launches such a claim inside that hour.
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+}
+
+// launchGated is launchAfter with gate, a check made after the launch's own checks above and
+// before the wake gate, which ends the launch where it answers that the launch waits (true), with
+// the error it answers; a nil gate checks nothing. A retry the lifecycle check or a read arms
+// keeps the gate. The one gate is a waiting reviewer's read of its pull request
+// (reviewPullRequestWaits).
+func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
+	gate func(context.Context) (bool, error)) error {
+	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -4426,6 +4969,11 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 	}
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+	}
+	if gate != nil {
+		if waits, err := gate(ctx); waits || err != nil {
+			return err
+		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -4508,7 +5056,8 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 // (relaunchRefused), and its start's work, now done with, is cleared. Whatever task of a phase the
 // claim holds then — the one the start handed it, or one queued during the wait that hands no
 // work its issue still holds — is retired unsent with the suspension (settle), and the start of
-// the role's next work resumes the claim by rule.
+// the role's next work resumes the claim by rule. A suspension for the daemon is no stranded claim
+// of a role that works no step the task stands at (workflow.Stranded).
 //
 // It answers err, the judge's ErrStartLeft, with whatever the suspension's write answered. The
 // decision that raised the launch may be the start's own request, a spawn whose first try failed
@@ -4593,20 +5142,98 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	if !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting}, nil)
+	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
+		stopFirst: stopsFirst(cause)}, nil)
 }
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
 // carries to its grant (askPod): the intent of the stale-plugin relaunch the launch is, for the
-// retries it may arm (relaunchAtProbe); whether its next try waits the backoff (charged); whether
+// retries it may arm (relaunchAfter); whether its next try waits the backoff (charged); whether
 // the request that raised it is one the wake pacing lets through, which also keeps the controller's
 // aged session (exempt, replaceAgedSession); whether a request raised it at all, which the pod's
-// gate reads (requested); and whether the launch retries a wait for its pod's update round that is
-// logged already, which a charged failure ends (startWaitsForPodRound, waiting).
+// gate reads (requested); whether the launch retries a wait for its pod's update round that is
+// logged already, which a charged failure ends (startWaitsForPodRound, waiting); whether the
+// process the launch let go still runs, nothing else having asked it to stop, so the first try
+// that reaches its start stops it there (stopsFirst, stopFirst); and whether a try of it waited
+// for its issue's first recorded pull request, which each retry asks the record before it takes a
+// wake of the pacing (review, reviewPullRequestWaits).
 type launchTry struct {
-	intent                              *pluginIntent
-	charged, exempt, requested, waiting bool
+	intent                                                 *pluginIntent
+	charged, exempt, requested, waiting, stopFirst, review bool
 }
+
+// ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
+// yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
+// got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
+// nothing about the claim, so launchTries charges nothing for it and tries the same launch again
+// at the probe interval, capped for a reviewer waiting for its first pull request. A builder wraps
+// it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
+var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// ErrNoReviewPullRequest is a reviewer launch whose issue records no pull request
+// (internal/daemon's reviewCommits): a reviewer reviews only commits the record holds. It
+// is a refusal, which launchTries charges to the launch budget as every refusal, so the claim fails
+// once that budget runs out and its architect is told. The one exception is the launch
+// firstMessageWaits names, which waits for the pull request instead (ErrReviewPullRequestWaits).
+var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
+
+// ErrReviewPullRequestWaits is a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) that waits for one, charging nothing (launchTries): the launch of a
+// reviewer that got its claim from its first message, before its step, while that message can
+// still arrive (firstMessageWaits).
+var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
+
+// firstMessageWaits is whether a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) waits for one rather than being refused: only the launch of the
+// first-message start that gave the claim (Claim.LastStartRow), before the role's step, while that
+// message's keep has not ended by the machine's clock (Deps.FirstMessageKeepEnds), so every such
+// wait ends by that keep's end.
+// Every other launch is refused as before first messages started a role: a step's, a production
+// check's, a wake's, a retry's, and that first message's once its keep has ended.
+func (m *Machine) firstMessageWaits(ctx context.Context) (bool, error) {
+	if m.deps.FirstMessageKeepEnds == nil {
+		return false, nil
+	}
+	ends, err := m.deps.FirstMessageKeepEnds(ctx, m.current())
+	if err != nil || ends.IsZero() {
+		return false, err
+	}
+	return m.deps.Clock.Now().Before(ends), nil
+}
+
+// reviewRefusal is what a reviewer launch whose issue records no pull request ends with: err, a
+// refusal, where firstMessageWaits answers no, and err wrapped as a wait for that pull request
+// (ErrReviewPullRequestWaits) where it answers yes. A read of the first-message start
+// that failed refuses the launch too, the read's failure beside err: a refusal of that read is
+// bounded by the launch budget, where a wait for it would not be.
+func (m *Machine) reviewRefusal(ctx context.Context, err error) error {
+	switch waits, read := m.firstMessageWaits(ctx); {
+	case read != nil:
+		return errors.Join(err, read)
+	case waits:
+		return fmt.Errorf("%w: %w", err, ErrReviewPullRequestWaits)
+	}
+	return err
+}
+
+// reviewPullRequestRetry is the most a reviewer's launch that waits for its first recorded pull
+// request (ErrReviewPullRequestWaits) waits before it asks the record again: the probe interval
+// where that is shorter. Each retry asks the record before it takes a wake of the pacing
+// (reviewPullRequestWaits), so the wait spends none of the project's paced wakes.
+const reviewPullRequestRetry = 30 * time.Second
+
+// AssignedHeadMoved is the refusal of a reviewer's launch whose assigned pull request GitHub
+// answers at another head than its architect assigned, past the bound of the launch's wait for a
+// new assignment (the daemon's readReviewBase); Refusal is its sentence. A launch whose budget it
+// spends fails under CauseAssignedHeadMoved (failLaunch): the cause is read off this type, which
+// only that read builds, so no other refusal reads as it, whatever its text quotes.
+type AssignedHeadMoved struct{ Refusal string }
+
+func (e *AssignedHeadMoved) Error() string { return e.Refusal }
+
+// launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
+// (ErrLaunchWaits).
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
@@ -4631,12 +5258,21 @@ type podGrant struct {
 // gate holds it (pauseHeldTry). A pause that begins after this check finds the claim published
 // launching, and its catch-up asks the claim's stop.
 //
+// A launch whose let-go left its process running (stopFirst) stops it right before the first
+// start: the start waits out the process it replaces (runtime.Runtime's Resume), and a process
+// nothing asked to stop would hold that start for the runtime's whole stop grace and then fail
+// it, a launch failure charged to a relaunch that charges nothing. The stop comes after the
+// try's write, so a write the store refuses stops nothing (tryUnwritten), and after the gates,
+// whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
+// Warn and the start goes on, waiting the process out as a start of any other launch does.
+//
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
 // cuts short any other.
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
 	starting, started := m.startable(ctx)
 	defer started()
+	stopAsked := false
 	for {
 		var token string
 		var hold *podHold
@@ -4662,6 +5298,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			var parked bool
 			if hold, parked = m.askPod(starting, l, token); parked {
 				return nil
+			}
+			if l.stopFirst {
+				l.stopFirst, stopAsked = false, true
+				if err := m.stopPrevious(starting); err != nil {
+					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+						"generation", m.claim.Generation, "error", err)
+				}
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -4692,12 +5335,24 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// launch of the claim is that start's (Claim.Start).
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
+			// The profile this try was built on is the claim's from here, the profile of its last
+			// launch that started a process, and this write carries it into the launch's row.
+			m.claim.LaunchProfile = m.startedProfile()
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			return m.persist(starting)
+			profile := m.launchProfiles.Load()
+			recorded := false
+			if m.deps.LaunchStarted != nil {
+				recorded = m.deps.LaunchStarted(m.current())
+			}
+			err := m.persist(starting)
+			if recorded || err == nil {
+				profile.recorded.Store(true)
+			}
+			return err
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
@@ -4706,11 +5361,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// recorded, which that suspension's own row then suspends (holdSuspendUntilReady), and
 			// which the next boot launches again once its orphan reconciliation has reaped every
 			// process no claim records, the one let go included. Until that boot the process this
-			// launch let go was never stopped, which is what the owner of a stalled worker is told
-			// (stopUnconfirmed).
-			m.stopUnconfirmed = true
+			// launch let go was never stopped, unless the launch stopped it before its start
+			// (stopFirst), whose answer the record already holds: that is what the owner of a
+			// stalled worker is told (stopUnconfirmed).
+			if !stopAsked {
+				m.stopUnconfirmed = true
+			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if errors.Is(err, errForgetUnwritten) {
+			return m.tryUnwritten(starting, l, err)
 		}
 		if errors.Is(err, errHoldUnanswered) {
 			// The store did not answer the session's hold, which says nothing about the claim or
@@ -4722,7 +5383,30 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return errors.Join(err, m.persist(starting))
 		}
+		// A reviewer whose issue records no pull request is refused (ErrNoReviewPullRequest), and
+		// charged below as every refusal is, but for the launch of its first message's start,
+		// which waits for the pull request while that message can still arrive (reviewRefusal).
+		if errors.Is(err, ErrNoReviewPullRequest) {
+			err = m.reviewRefusal(starting, err)
+		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, ErrLaunchWaits) {
+			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
+			// started, nothing about the claim refused it, so nothing is charged, and the same
+			// launch is tried again after a bounded delay: the probe interval, or at most
+			// reviewPullRequestRetry for a reviewer that waits for its issue's pull request
+			// (ErrReviewPullRequestWaits), whose retries ask the record before they take a wake
+			// (reviewPullRequestWaits). The failure stays on the claim, so an operator reading a
+			// claim that waits sees what it waits for.
+			err = errors.Join(err, m.stopPrevious(starting))
+			delay := m.deps.Timeouts.Probe
+			if errors.Is(err, ErrReviewPullRequestWaits) {
+				delay, l.review = min(delay, reviewPullRequestRetry), true
+			}
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
+			m.relaunchAfter(l, delay)
+			return errors.Join(err, m.persist(starting))
+		}
 		if errors.Is(err, runtime.ErrSessionStore) {
 			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
 		}
@@ -4799,43 +5483,29 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 // writeTry is a fresh try of the launch (launchTries): the claim at the next generation with a
 // new boot token, written launching with no failure, then the backoff of a charged try. It
 // answers the boot token, or the error the launch ends with at this try, which launchTries
-// returns: a write the store did not take, which is tried again at the probe interval unless the
-// try's own context ended (relaunchAtProbe), or a backoff cut short. A write the store took is
-// the moment a HandleStart caller answers at, so it tells that caller, once (launchWritten).
-//
-// A write that failed owed stops the process the launch let go (stopPrevious), since no start is
-// coming to wait it out, and the window after a refused claim write holds that stop on the owed
-// mark with the write itself (holdAfterRecord), the process possibly running meanwhile
-// (stopUnconfirmed). A write the store refused stops nothing and leaves no retry: the claim is
-// built again over its row (settleRefusal), which still records that process where the launch
-// replaced one, and relaunches a row that names a launch no process carries (rebuild).
+// returns: a write the store did not take, which tryUnwritten ends, or a backoff cut short. A
+// write the store took is the moment a HandleStart caller answers at, so it tells that caller,
+// once (launchWritten).
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+	m.claim.State = StateLaunching
+	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	if !m.claim.StartOwedSince.IsZero() {
+		m.claim.StartOwedGeneration = m.claim.Generation
+	} else {
+		m.claim.StartOwedGeneration = 0
+	}
 	token = rand.Text()
 	m.claim.BootTokenHash = HashBootToken(token)
 
-	m.claim.State = StateLaunching
 	// The pod end goes with the failure: a claim being launched again carries nothing of the end
 	// that stopped the process before it (Claim.PodEnd).
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt, m.claim.PodEnd = "", "", time.Time{}, ""
+	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
+		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
+	}
 	if err = m.persist(starting); err != nil {
-		switch {
-		case SortClaimWriteFailure(err) == WriteRefused:
-			return "", err
-		case errors.Is(err, errWritesWait):
-			if m.previous != nil {
-				m.stopUnconfirmed = true
-				m.holdAfterRecord(afterRecord{stopPrevious: true})
-			}
-		default:
-			err = errors.Join(err, m.stopPrevious(starting))
-		}
-		if starting.Err() == nil {
-			m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
-				"generation", m.claim.Generation, "error", err)
-			m.relaunchAtProbe(l)
-		}
-		return "", err
+		return "", m.tryUnwritten(starting, l, err)
 	}
 	if m.launchWritten != nil {
 		close(m.launchWritten)
@@ -4849,32 +5519,105 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	return token, nil
 }
 
-// relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
-// interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
-// that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the two tries
-// that started nothing and were refused by nothing about the claim: a write the store did not
-// take, and a hold of the session the store did not answer (launchTries).
+// tryUnwritten ends a try whose claim write did not land before any process started: writeTry's
+// write of the try, and startFresh's write of a forget for a changed profile (errForgetUnwritten).
+// A write that failed owed stops the process the launch let go (stopPrevious), since no start is
+// coming to wait it out, and the window after a refused claim write holds that stop on the owed
+// mark with the write itself (holdAfterRecord), the process possibly running meanwhile
+// (stopUnconfirmed). Either is tried again at the probe interval unless the try's own context
+// ended (relaunchAtProbe). A write the store refused stops nothing and leaves no retry: the claim
+// is built again over its row (settleRefusal), which still records that process where the launch
+// replaced one, and relaunches a row that names a launch no process carries (rebuild).
+func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
+	switch {
+	case writeFailureOf(err) == WriteRefused:
+		return err
+	case errors.Is(err, errWritesWait):
+		if m.previous != nil {
+			m.stopUnconfirmed = true
+			m.holdAfterRecord(afterRecord{stopPrevious: true})
+		}
+	default:
+		err = errors.Join(err, m.stopPrevious(starting))
+	}
+	if starting.Err() == nil {
+		m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
+			"generation", m.claim.Generation, "error", err)
+		m.relaunchAtProbe(l)
+	}
+	return err
+}
+
+// relaunchAtProbe is relaunchAfter at the probe interval: the retry of the two tries that started
+// nothing and were refused by nothing about the claim, a write the store did not take
+// (tryUnwritten) and a hold of the session the store did not answer (launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
-	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
+	m.relaunchAfter(l, m.deps.Timeouts.Probe)
+}
+
+// relaunchAfter leaves the launch launchTries was making to be tried again after delay
+// (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
+// waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
+// refresh credit that launch was admitted on. Besides relaunchAtProbe's two, it is the retry of a
+// spec that waits for what it reads (ErrLaunchWaits, launchTries), after the probe interval or, for
+// a reviewer whose issue records no pull request yet, reviewPullRequestRetry.
+func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
+	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 }
 
 // launchFromTop is the launch l's tries belong to raised anew from the top: as no request's,
 // letting no process go (noEnd), and as the lane whose intent it carried (retryHolding). The
-// retries of a try that started nothing take it (relaunchAtProbe), and so does every try the
+// retries of a try that started nothing take it (relaunchAfter), and so does every try the
 // wake gate let past that a gate then holds, for the lifecycle recheck of its let-out after a
-// pause (heldTryWake, wake.again).
+// pause (heldTryWake, wake.again). A launch a try of which waited for its issue's first recorded
+// pull request (launchTry.review) asks the record again before it takes a wake
+// (reviewPullRequestWaits).
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+		var gate func(context.Context) (bool, error)
+		if l.review {
+			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
+		}
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
 	})
+}
+
+// reviewPullRequestWaits is the gate of a retry of a reviewer's launch that waited for its issue's
+// first recorded pull request (launchTry.review, ErrReviewPullRequestWaits). It reads the head the
+// record holds for the issue's pull request (Deps.ReviewHead) after the launch's own checks and
+// before the launch takes a place in the wake pacing (launchGated, reserveWake). While the record
+// holds none and the launch still waits for it (firstMessageWaits), it writes the try's line and
+// arms the next try after reviewPullRequestRetry, as the try that waited did (launchTries),
+// charging nothing and leaving the claim launching with that try's failure, so a reviewer that
+// waits for its pull request takes none of its project's paced wakes. A recorded head, a launch
+// that waits no more (its first message's keep has ended), a read that failed and a daemon that
+// reads no head let the launch go on to the wake gate: its spec reads the record itself, and a
+// launch that waits no more is refused there and charged (reviewRefusal).
+func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
+	if m.deps.ReviewHead == nil {
+		return false, nil
+	}
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
+	if err != nil || head != "" {
+		return false, nil
+	}
+	if waits, err := m.firstMessageWaits(ctx); err != nil || !waits {
+		return false, nil
+	}
+	delay := min(m.deps.Timeouts.Probe, reviewPullRequestRetry)
+	m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine,
+		fmt.Errorf("no pull request is recorded for %s: %w", m.claim.Issue, ErrReviewPullRequestWaits),
+		"generation", m.claim.Generation, "retryAfter", delay)
+	m.relaunchAfter(l, delay)
+	return true, m.persist(ctx)
 }
 
 // promptRefused is a start the runtime refused because the role's composed system prompt is larger
 // than the one bound that still applies to it (runtime.PromptTooLarge): the start frame a pod's
 // launcher reads, which the sandbox runtime measures before anything starts. Nothing was
 // started, and every later try would compose the same text from the same files and be refused
-// the same way until the deployment changes them, which takes a restart of the daemon. So it is
+// the same way until the deployment changes them, which takes a restart of the daemon, or, for a
+// role of the issue's plan, until a later version of the plan changes its prompt. So it is
 // charged no launch failure and not tried again: the claim fails at once, under the cause the
 // charged path at its limit would name (launchTries), with the refusal's sentence — the role, the
 // prompt's size and the limit — as its failure and as LastStartFailure, which read_state serves as
@@ -4892,9 +5635,17 @@ func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) er
 // is this claim's own cause only where nothing else is already being relaunched after: a claim
 // that died and whose relaunch the runtime then refused reads died (Claim.PendingCause). Its own
 // cause is the one a refused launch's outcome derives (failureCause of runtime.OutcomeLaunchFailed).
+// A refusal of a reviewer's launch for its assigned pull request's moved head (AssignedHeadMoved)
+// is its cause whatever is pending, CauseAssignedHeadMoved: the sentence names its architect's
+// assignment as the fix, and that assignment retries a claim that failed under this cause alone
+// (internal/api's retryFailedReviewer), so the cause says the refusal that ended the claim.
 func (m *Machine) failLaunch(ctx context.Context, err error, detail string) error {
 	cause := m.claim.PendingCause
-	if cause == "" {
+	var moved *AssignedHeadMoved
+	switch {
+	case errors.As(err, &moved):
+		cause = CauseAssignedHeadMoved
+	case cause == "":
 		cause = failureCause(runtime.OutcomeLaunchFailed)
 	}
 	return errors.Join(err, m.fail(ctx, cause, detail))
@@ -5186,7 +5937,7 @@ const (
 	// wayFile is a Resume of the session file the claim records.
 	wayFile resumeWay = "file"
 	// wayID is a Resume of the session the claim records, by its id alone, which the pod's
-	// launcher found in its session table or the tmux runtime in the pane's sessions directory.
+	// launcher found in its session table, and the tmux runtime in the pane's sessions directory.
 	wayID resumeWay = "id"
 	// wayAgentLookup is a Resume of that session through a pod launcher that cannot look a
 	// session up by its id, whose agent's own command resolves the id (runtime.SpawnSpec's
@@ -5200,7 +5951,22 @@ const (
 // the repository of the spec it started that process with, which the launch records as the one
 // the process works where the place it runs in names none (workingRepository):
 //
-//   - A claim that records a session file resumes that file.
+//   - A claim that records a session file resumes that file, but for a Claude Code claim whose
+//     transcript ran another role profile than this launch: a resumed Claude Code session keeps
+//     the system prompt of its earlier launch whatever this launch names (SessionLossProfileChanged),
+//     so it would run the other profile's roles. Such a claim holds its session's names as a
+//     resume does (holdRecorded, below), then forgets the session, writes that forget before the
+//     spawn, and spawns a fresh agent in the same try, charged nothing (startFresh); the forget's
+//     line names the launch's generation and both profiles. The transcript's profile is
+//     SessionRun.Profile, recorded with its session and file: a newer actual launch row can
+//     change LaunchProfile before the locator write, or a final from before a restart can make
+//     that value unknown, without changing which transcript the claim records. writeTry pins the
+//     profile of an older recorded session before anything starts; a record that names none
+//     reads as legacy, the roles every launch before the profile ran (runtime.LegacyRoleProfile).
+//     A changed-profile Claude Code launch writes its forget before it spawns (startFresh), so a
+//     crash or a refused locator write cannot restore the old transcript beside a new profile.
+//     An Oh My Pi claim resumes on another profile as on its own: Oh My Pi reads the prompt file
+//     each launch names.
 //   - A claim that records a session and no file resumes the session by its id alone
 //     (resumeByID), and spawns no fresh agent while it records the session: the fence would
 //     refuse that agent's registration as another session (claim.SameAgentRefusal), and the
@@ -5213,12 +5979,24 @@ const (
 // A Resume the runtime answers with runtime.ErrSessionFileMissing found the recorded session
 // nowhere it could be resumed: no store holds it any more. Both runtimes answer that way for that
 // one fact, of a file and of an id — the tmux runtime when no folder it searched holds the
-// session, the Kubernetes launcher when the session table does not hold the row
+// session, and the Kubernetes launcher when the session table does not hold the row
 // (internal/shimwire's LauncherStartResult) — and neither has started anything when it does.
 // Resuming would fail the same way on every try and wedge the claim until its launch budget ran
 // out, so the claim forgets the session and the same try spawns a fresh agent, which registers a
 // session of its own (startFresh, SessionLossGone). It is charged nothing: a store that lost a
 // session is not the claim failing.
+//
+// A Resume the runtime answers with runtime.ErrResumeDirectoryUnknown was never sent either: the
+// pod the runtime would keep cannot show that its Oh My Pi takes --resume-in-cwd, which every Oh
+// My Pi resume carries, and a resume without it could run the session in the directory it was
+// saved in. The session is still in its store, but no resume of it in that pod is safe, so the
+// same try forgets it and spawns a fresh agent in the pod's launch directory, charged nothing and
+// told in words that say the session was not lost (startFresh,
+// SessionLossResumeDirectoryUnknown). That Spawn, and every launch of the fresh agent until it is
+// ready, carries runtime.SpawnSpec.InPlaceOfResume (spawnSpec), so the current plugin pair is
+// installed into the kept pod and the fresh agent registers on this daemon's contract: the
+// stale-plugin relaunch a registration on the image's older plugin would raise is a Resume the
+// runtime would refuse again. It is the same for a resume by the file and by the id (resumeByID).
 //
 // A store that could not answer at all is not that fact and never gets here: it wraps
 // runtime.ErrSessionStore and the caller waits for the store (startWaitsForStore). Any other
@@ -5236,15 +6014,17 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	claude := runtime.Of(spec.Backend) == runtime.BackendClaude
 	switch {
 	case m.claim.SessionFile == "" && m.claim.Session == "":
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
-	case m.claim.SessionFile == "" && runtime.Of(spec.Backend) == runtime.BackendClaude:
+	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
 		return m.resumeByID(ctx, token, spec)
@@ -5252,17 +6032,26 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
 	}
+	if profile := spec.RoleProfile(); claude && profile != launched {
+		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
+			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
+	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
-	if !errors.Is(err, runtime.ErrSessionFileMissing) {
-		return loc, wayFile, spec.Repository, err
+	switch {
+	case errors.Is(err, runtime.ErrSessionFileMissing):
+		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
-	return m.startFresh(ctx, token, SessionLossGone, err)
+	return loc, wayFile, spec.Repository, err
 }
 
 // resumeByID is start's resume of the session a claim records with no file, by its id alone,
 // once the names it runs under are held to the claim (holdByID). A Resume the runtime answers
-// with runtime.ErrSessionFileMissing forgets the session, as a missing file does (start).
+// with runtime.ErrSessionFileMissing forgets the session, as a missing file does, and one it
+// answers with runtime.ErrResumeDirectoryUnknown forgets it as a resume by the file does (start),
+// whichever of the two Resumes below answers it.
 //
 // One it answers with runtime.ErrSessionLookupUnavailable was never sent: the pod's launcher is
 // older than the lookup and has not said in its hello that it can make it (dispatch://INFRA-4108
@@ -5296,6 +6085,8 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
@@ -5307,6 +6098,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
 	}
@@ -5328,7 +6122,10 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 // itself (resumeByID), and the builder adds the sentence that the workspace may have been
 // recreated. The claim the machine keeps is marked only once that start has succeeded, after its
 // build, and each later try moves the generation before it builds, so no other build finds the
-// mark equal to the generation.
+// mark equal to the generation. A launch that follows a forget whose resume the runtime refused
+// for a pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown)
+// carries runtime.SpawnSpec.InPlaceOfResume, so its Spawn keeps the plugin pair the builder gives
+// it for that cause (start).
 func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
 	building := m.claim
 	building.SessionLost = m.lostCause
@@ -5343,11 +6140,29 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	// The profile this try runs if it starts a process, kept off the claim until it does
+	// (startedProfile): a try that starts nothing leaves the claim naming the last launch that did.
+	m.tryOn(spec.RoleProfile())
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
-	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
-	if m.claim.Role == claim.RoleReviewer {
+	// reads, since a send reads it only of the process the claim records (reviewHeadHolds). Whether
+	// the claim's role commits in its phase, and so whether it reviews a recorded head, is the
+	// launch's own answer where the builder gave one (runtime.SpawnSpec.PhaseCommits), kept for this
+	// launch's generation and its pending task's entry as a read of it is, so the process it starts
+	// is judged by the definition of its role the launch was built by (roleCommits); a builder that
+	// gave none has it read here. The spec carries that one answer to the runtime either way, which
+	// so reads it no second time (sandbox's Runtime.prepare).
+	if spec.PhaseCommits.Known {
+		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
+	if plan.ReviewWorker(m.claim.Role, commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second
@@ -5360,6 +6175,53 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	return spec, nil
 }
 
+// launchProfileAt keeps immutable generation/profile data for concurrent final-frame readers.
+// recorded is atomic too: once the row is durable, the next try can drop this private entry.
+// A late frame then finds the existing write-once row and cannot relabel it.
+type launchProfileAt struct {
+	generation uint64
+	profile    string
+	previous   *launchProfileAt
+	recorded   atomic.Bool
+}
+
+func (m *Machine) tryOn(profile string) {
+	previous := m.launchProfiles.Load()
+	for previous != nil && previous.recorded.Load() {
+		previous = previous.previous
+	}
+	if previous != nil && previous.generation == m.claim.Generation {
+		if previous.profile == profile {
+			return
+		}
+		previous = previous.previous
+	}
+	m.launchProfiles.Store(&launchProfileAt{generation: m.claim.Generation, profile: profile, previous: previous})
+}
+
+// startedProfile reads the spec that the successful start just used. Every successful start
+// builds a spec first, including fresh-session and agent-lookup paths.
+func (m *Machine) startedProfile() string {
+	return m.launchProfiles.Load().profile
+}
+
+// LaunchProfileAt reads a private generation's spec without waiting on the runtime call.
+// Only the keeper of an authenticated final frame uses it: that frame proves a process ran.
+// Pruned generations already have immutable rows. Older unknown launches are never inferred
+// from current settings.
+func (m *Machine) LaunchProfileAt(generation uint64) string {
+	for held := m.launchProfiles.Load(); held != nil; held = held.previous {
+		if held.generation == generation {
+			return held.profile
+		}
+	}
+	return ""
+}
+
+// errForgetUnwritten is a forget for a changed profile whose claim write did not land, so the try
+// starts nothing (startFresh, tryUnwritten).
+var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
+
 // startFresh forgets the session the claim records, for cause, and spawns a fresh agent in its
 // place in the same try, charged nothing (start, resumeByID). cause chooses the words of the
 // forget's warning line and of its two texts (forgetWords): the reason the claim keeps with the
@@ -5368,7 +6230,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // answer is the runtime's answer that led to the forget, nil for a Claude Code claim's, which
 // asked the runtime nothing. It is a far side's error text, so the line carries it as the claim
 // keeps one (logFarSideError). Only the texts of a session no store holds (SessionLossGone) carry
-// that kept text; the texts of the other two causes carry no answer (forgetWords).
+// that kept text; the texts of the other causes carry no answer (forgetWords). fields are what the
+// line names beside the session and its file: the generation and the two profiles of a forget for
+// a changed role profile (start).
 //
 // The workflow is told once, by the launch's next claim write, whatever its spawn answered: the
 // report joins the acts that wait for the claim's record (awaitRecord, afterRecord.lost), and the
@@ -5382,18 +6246,32 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // launches that follow the forget, which Machine.lostCause names and says until when, so each of
 // them is built for a claim that knows its session was forgotten, and the agent that comes up is
 // told in its own prompt rather than left to infer it from an empty transcript.
-func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+//
+// A forget for a changed profile (SessionLossProfileChanged) is written before the spawn, and that
+// write tells the workflow. Once the new process exists, its actual-start fact (Deps.LaunchStarted)
+// or its final frame can add its launch row before the write that records its locator, and a
+// claim read names the newest row's profile as the last launch's. The stored session must already
+// be gone then: a restart, or a rebuild after a refused locator write, would otherwise resume the
+// old profile's Claude Code transcript as a session of the new profile. A forget whose write did
+// not land starts nothing (errForgetUnwritten); its try ends as a try whose own write failed.
+func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
+	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
-		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, fields...)
 	} else {
-		m.log.Warn(line, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
 	m.forgetSession(why)
 	m.lostCause = cause
 	if m.deps.SessionLost != nil {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
+	}
+	if cause == SessionLossProfileChanged {
+		if err := m.persist(ctx); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
+		}
 	}
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
@@ -5434,15 +6312,21 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // forgetLine is the warning line of a forget for cause (startFresh). For a session no store holds
 // it keeps the words it had before there was a cause, with the prefix a production check reads
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
-// beside it, which for a session the pod's launcher could not look up names the pod, and writes
-// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile): the runtime was
-// asked nothing.
+// beside it, which for a session the pod's launcher could not look up names the pod, and for a pod
+// that cannot show its Oh My Pi takes --resume-in-cwd names the pod, its image and its record of
+// its maker, and writes none for a Claude Code claim's session with no file
+// (SessionLossClaudeNoFile) or whose last launch ran another role profile
+// (SessionLossProfileChanged): the runtime was asked nothing.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossClaudeNoFile:
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
+	case SessionLossProfileChanged:
+		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
+	case SessionLossResumeDirectoryUnknown:
+		return "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 	}
 	return "supervise: the recorded session is found nowhere the runtime can resume it, so the claim starts a fresh agent, charged nothing"
 }
@@ -5455,7 +6339,13 @@ func forgetLine(cause SessionLoss) string {
 // look up, neither says that the session was lost or that no store holds it, and neither carries
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
-// recorded the session with no transcript file.
+// recorded the session with no transcript file. For a Claude Code session whose last launch ran
+// another role catalog (SessionLossProfileChanged), both say that the role's instructions
+// changed and that a resumed Claude Code session keeps the system prompt of its earlier launch.
+// For a session the runtime would not resume in a pod that cannot show its Oh My Pi takes
+// --resume-in-cwd (SessionLossResumeDirectoryUnknown), both say why it was not resumed, neither
+// says it was lost, and neither carries the answer: the store still holds the session, and the
+// workspace's files are where they were.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
 	case SessionLossNotResumedByID:
@@ -5464,6 +6354,12 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossClaudeNoFile:
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossProfileChanged:
+		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
+			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossResumeDirectoryUnknown:
+		return fmt.Sprintf("the pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s was not resumed there: without that option it could run in the directory it was saved in rather than the workspace", session),
+			fmt.Sprintf("the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s this claim recorded was not resumed there, since without that option it could run in the directory it was saved in rather than the workspace; the session and the workspace's files are kept, and it runs a fresh agent in the workspace that has read none of its own earlier turns", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)
@@ -5477,23 +6373,26 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return m.deps.Runtime.Spawn(ctx, spec)
 }
 
-// stopPrevious stops the process letGo moved into previous when a launch fails, or when a try of it
+// stopPrevious stops the process letGo moved into previous when a launch fails, when a try of it
 // is held rather than started — parked at its issue pod's gate, or held by the project's pause
-// (stopLetGo): the claim no longer records it, so nothing else ends it.
+// (stopLetGo) — and before the start of a launch whose let-go left that process running
+// (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
 // a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
 // stops that one process alone, and does nothing for one already gone or replaced; previous is
 // kept, for the next launch to wait out.
 //
 // A refusal is recorded as well as returned, and a stop the runtime makes clears that record
-// (stopUnconfirmed): every caller goes on — to the retry, to the next try, to the hold, or to the
-// failed claim — joining a refusal to an error of its own or returning it, but for the hold, which
-// logs it at Warn and answers no error, for the reason askPod gives (stopLetGo). So the process is
-// left possibly running, and the owner of a stalled worker is told that rather than that it was
-// stopped. The tries of one launch stop one process, the one letGo moved into previous (launchTries
-// holds it until a start succeeds), so what the record answers is whether that process was seen
-// to stop, and the latest answer about it is the answer: a stop refused and then made is a process
-// somebody saw stop, and an owner told otherwise is sent after a pod that is not there.
+// (stopUnconfirmed): every caller goes on — to the retry, to the next try, to the hold, to the
+// start, or to the failed claim — joining a refusal to an error of its own or returning it, but
+// for the hold, which logs it at Warn and answers no error, for the reason askPod gives
+// (stopLetGo), and the start, which logs it at Warn and goes on to wait the process out
+// (launchTries). So the process is left possibly running, and the owner of a stalled worker is
+// told that rather than that it was stopped. The tries of one launch stop one process, the one
+// letGo moved into previous (launchTries holds it until a start succeeds), so what the record
+// answers is whether that process was seen to stop, and the latest answer about it is the answer:
+// a stop refused and then made is a process somebody saw stop, and an owner told otherwise is sent
+// after a pod that is not there.
 func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
@@ -5913,7 +6812,7 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // is told, as every stop is, once the process has ended, and before any relaunch has registered,
 // since the relaunch was still parked when the suspension came. The delete's two conditions then
 // guard a relaunch's registration as they do for any stop: cleanSessionStop
-// (internal/daemon/daemon.go) says what they keep.
+// (internal/daemon/daemon_sessions.go) says what they keep.
 //
 // The daemon dates the stop when it is told, and the listener keeps a registration written after
 // that moment. Told after the process has ended, the stop comes after the process's last
@@ -5939,17 +6838,19 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // wrote it last (cleanSessionStop reads its client instance id first), and where another claim
 // holds the id its live process can be that writer, as after a rollback: the stop of this claim's
 // ended process would delete the registration of a process it never ran, and that claim's role
-// would read gone until the next heartbeat. The boot suspends such a claim (the merge of
-// cybermonklabs/legion#4088 into #4220 made that suspension send a stop), so the stop is held as
-// a publish to the claim's role is (outbox.publish). A store that does not answer sends nothing
-// either, since whose registration the id names is then unknown; the registration lapses when its
-// record expires, the wait the session had before the stop existed. A claim holding its session
-// is stopped as before (R9): with names this machine has admitted already (Machine.heldNames) it
-// asks nothing of the store, and with names it has not, as after a restart, which NewMachine
-// starts with none of, it asks the store once, and a store that does not answer then sends no
-// stop for it either. That ask runs on a context the decision's end does not cancel, bounded by
-// the store write's own timeout (Machine.write): the daemon's stop must not cut a clean stop
-// short (sessionStop.send says why), and a hold cancelled mid-ask would send none.
+// would read gone until the next heartbeat. The boot suspends such a claim with a request that
+// says it holds no name it records (SuspendSessionNotHeld, RequestSuspend.sessionNotHeld), which
+// sends no stop and asks nothing here; a death of such a claim, or any other suspension of it,
+// comes here, so the stop is held as a publish to the claim's role is (outbox.publish). A store that
+// does not answer sends nothing either, since whose registration the id names is then unknown;
+// the registration lapses when its record expires, the wait the session had before the stop
+// existed. A claim holding its session is stopped as before (R9): with names this machine has
+// admitted already (Machine.heldNames) it asks nothing of the store, and with names it has not, as
+// after a restart, which NewMachine starts with none of, it asks the store once, and a store that
+// does not answer then sends no stop for it either. That ask runs on a context the decision's end
+// does not cancel, bounded by the store write's own timeout (Machine.write): the daemon's stop
+// must not cut a clean stop short (sessionStop.send in internal/daemon/daemon_sessions.go says
+// why), and a hold cancelled mid-ask would send none.
 func (m *Machine) sessionGone(ctx context.Context) {
 	m.sessionGoneOf(ctx, m.claim.Session, m.claim.SessionFile)
 }
@@ -6047,7 +6948,7 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 //
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended (EndedWork): a record that still tells is marked told, by no delivery (ToldBy empty), so no
-// take-back of a confirmation ever untells it (moveTelling). The abandoned session's sentence
+// take-back of a confirmation ever untells it (untellBy). The abandoned session's sentence
 // already says that the turns, tool calls, subagents and background jobs of the old session are
 // gone, and the fresh agent started none of them, so the record's sentence would tell it that work
 // it never had has stopped. A record that tells beside an abandoned session that tells is therefore
@@ -6061,8 +6962,8 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // the project's controller can be told again if the new one goes the same way — which is what makes
 // a fresh session a recovery the controller can repeat (api's freshSession). Without it a claim
 // that was told once would never be told again until a turn of it ended with no error at all. The
-// session's run of ended launches goes with it too (Claim.SessionRun): the new session has ended no
-// launch and finished no turn.
+// session's own profile and its run of ended launches go with it too (Claim.SessionRun): the new
+// session has no transcript profile, ended no launch and finished no turn.
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -6309,7 +7210,8 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its prompt
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a prompt to
-// it carried (carried): the next process has been sent nothing yet. So does the copy of the news
+// it carried (carried): the next process has been sent nothing yet. So does the working copy the
+// agent works in (agentCopy): the next process has taken no phase task. So does the copy of the news
 // of the approved design that a prompt to it carried, on a task no turn confirmed
 // (Delivery.Carried, copyTurnNews, which writes none once no prompt is outstanding): no turn of
 // that prompt can start any more, so a turn of the next process's own, after a restart, is never
@@ -6347,7 +7249,16 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
-	m.recordEnd(ctx, cause, "", false, false, false)
+	// Only the controller's or operator's suspension or stop keeps a waiting launch's position.
+	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
+	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	if keepsWakePlace(cause) {
+		m.keepWakePlace()
+	}
+	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.Locator != nil && mayHaveLostBackground {
+		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+	}
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -6363,11 +7274,17 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch = nil
+	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
+	m.agentCopy = ""
+	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
+	// start the claim is owed stays, through the launch this let-go may be part of, until that
+	// start's ready (Claim.StartOwedSince).
+	m.claim.ProcessEnded = EndedProcess{}
+	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
 		after.revoke = []Enrollment{*enrollment}
@@ -6459,11 +7376,33 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // relaunch held for the compaction's end (afterTurn) — leaves this an observation of a process the
 // claim no longer records, so judge returns nil there: such an observation decides nothing more,
 // as the fence decides one (Machine.fence).
-func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) error {
+//
+// The record of the process's end is durable too (Claim.ProcessEnded). A gone verdict's normal
+// decision carries it with its judgement, after the take-back, so recording the fact adds no
+// write ahead of that decision's refusal boundary. Under a launch already waiting, judge logs
+// the dropped observation before persisting any fresh gone mark. Any error after a fresh gone
+// mark writes that observation if the claim still records the same process. That write publishes
+// neither a tentative judgement nor a take-back. What a running verdict does to that record is
+// recordProcessVerdict's; judge writes it in the clear's write, before the guard (writeCleared).
+// A row the store refuses still ends by rebuilding from its row: no later write of that decision
+// can make a current durable snapshot (claimWriteFailed, settleRefusal).
+func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
-	if cleared, delivery := m.reportedProcess(observation); cleared {
-		if waitingRelaunch {
+	cleared, delivery, outlived := m.recordProcessVerdict(observation)
+	marked := processReadOf(observation.Kind) == ProcessGone && m.markProcessEnded()
+	defer func() {
+		if marked && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
+			err = errors.Join(err, m.persistEndedObservation(ctx))
+		}
+	}()
+	if cleared || outlived {
+		if cleared && waitingRelaunch {
 			m.dropOutlivedRelaunch()
+		} else if cleared {
+			// A restart keeps a decided death's queued start over its recorded end (build), with no
+			// wake to carry it until the boot's replay. A running verdict that disproves the death
+			// before that replay ends the start unless a launch is still owed (spendStart).
+			m.spendStart()
 		}
 		if err := m.writeCleared(ctx, delivery); err != nil {
 			return err
@@ -6480,6 +7419,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		m.log.Info("supervise: an observation of the process a waiting launch replaces decides nothing; its turn replaces that process",
 			"incarnation", observation.Locator.Incarnation, "observed", string(observation.Kind),
 			"detail", observation.Detail, "due", m.wake.due())
+		if marked {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	switch observation.Kind {
@@ -6539,6 +7481,10 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 		return m.died(ctx, observation)
 	case runtime.StaleAddress:
+		if observation.AfterTurn && m.claim.State == StateWorking {
+			m.holdRepoint(observation)
+			return nil
+		}
 		return m.repoint(ctx, observation)
 	case runtime.Uncertain:
 		m.claim.UncertainStreak++
@@ -6547,6 +7493,29 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return m.persist(ctx)
 	}
 	return fmt.Errorf("supervise: an observation of kind %q", observation.Kind)
+}
+
+// recordProcessVerdict records what one verdict of the runtime found of the process the claim
+// records, for both places that observe that process: a report judge judges and a recovery read
+// (ReadProcess). It is the one place a verdict's effect on the record is decided, so the two
+// cannot part on it. Every verdict goes through reportedProcess, which records what the verdict
+// says of the process. A verdict that finds the process running also takes the recorded end off
+// that process and puts back the turn that end closed (Claim.ProcessEnded; outlivedEnd says when
+// the turn goes back): the end stands only while the last verdict that said anything of the
+// process found it gone, whether or not a death was charged for it. A verdict that finds the
+// process gone records no end here: judge marks the first one as it judges it (markProcessEnded),
+// and a recovery read marks none.
+//
+// It answers reportedProcess's cleared and delivery, and outlived, whether an end was taken off.
+// Where cleared or outlived is true, the caller writes the claim (writeCleared): the slots reading
+// reads the end from the store (record.HolderClaimFacts), and a restart builds the claim from it,
+// so an end taken off in memory alone would still close the live process's turn.
+func (m *Machine) recordProcessVerdict(observation runtime.Observation) (cleared, delivery, outlived bool) {
+	cleared, delivery = m.reportedProcess(observation)
+	if processReadOf(observation.Kind) == ProcessRuns {
+		outlived = m.outlivedEnd()
+	}
+	return cleared, delivery, outlived
 }
 
 // reportedProcess records what this report found of the process the claim records, which is
@@ -6587,17 +7556,18 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // prompt taken since the daemon started (interrupted). One told otherwise goes back told, by the
 // confirmation that told it: where the take-back was refused, that prompt's result that takes the
 // task back, a provider error or one that ran no turn, takes the telling back too
-// (takeBackPending, moveTelling), so the retry tells that end again in its own sentence, with its
+// (takeBackPending, untellBy), so the retry tells that end again in its own sentence, with its
 // background work, and with the out-of-memory note its death kind gives where the task carries
 // that end's out-of-memory mark, as with no false death. Where the take-back landed, the task goes
 // to the process again behind the earlier end where it still tells, in that end's own words, with
 // the memory guidance of the marks the read puts back on it, and then the one sentence that says
 // the daemon read the process wrongly as ended (EndedWork.SentAgain, Delivery.message). A record
-// that keeps an earlier one tells that the take-back landed by the id it gave the task
-// (EndedWork.TookBack), and a record that keeps none by the task's turn, the task's mark and the
-// task unconfirmed: a take-back that lands clears the task's confirmation (interrupted), and one
-// the store refused leaves it. Where the false death overwrote the earlier task's marks, the read
-// restores the marks the take-back saved (EndedWork.TookBackEarlierTask and
+// that keeps an earlier one tells that the take-back landed by the id of the task it took back,
+// which only a take-back whose write landed records (EndedWork.TookBack), and a record that keeps
+// none by the task's turn, the task's mark and the task unconfirmed: a take-back that lands clears
+// the task's confirmation (interrupted), and one the store refused leaves it. Where the false
+// death overwrote the earlier task's marks, the read restores the marks the take-back saved
+// (EndedWork.TookBackEarlierTask and
 // TookBackEarlierOutOfMemory). The take-back saves them only where the daemon has taken no clean
 // result of the prompt it replaced since it started: a turn that ran that prompt to its result was
 // not interrupted, and Machine.ranTask is memory only, so after a restart between that result and
@@ -6664,7 +7634,7 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 			// leaves both standing over a task still confirmed. A record that keeps an earlier
 			// launch's (Earlier) can say the task's turn was cut off where either end cut it
 			// (joined), and the task can carry the earlier end's marks whether that end is told
-			// or not, so there the id the death's take-back gave the task says it
+			// or not, so there the id the death's take-back recorded with its write says it
 			// (EndedWork.TookBack).
 			taken := ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
 			if ended.Earlier != nil {
@@ -6703,9 +7673,102 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 	return cleared, delivery
 }
 
-// writeCleared writes what a verdict that found the process running cleared (reportedProcess):
-// the claim and, if it removed or restored the pending delivery's interruption marks, the
-// delivery in the same transaction. A failure the rule owes is owed, as every claim write's is
+// markProcessEnded records the first end of the process the claim records (Claim.ProcessEnded).
+// A standing queue time belongs to that end's relaunch only if a launch still waits on the
+// machine or a start is under way. Otherwise the old start is over and the relaunch takes its
+// own raise time. A claim that records no process has none to mark.
+func (m *Machine) markProcessEnded() bool {
+	if m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() {
+		return false
+	}
+	if !m.launchMet() && !IsStarting(m.claim.State) {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
+	m.claim.ProcessEnded = EndedProcess{At: m.deps.Clock.Now(), Generation: m.claim.Generation,
+		Incarnation: m.claim.Locator.Incarnation}
+	return true
+}
+
+// persistEndedObservation writes the observed end and its owed-start fact after an error leaves
+// the same process recorded. Read the durable claim first so this write cannot publish a tentative
+// judgement, change a budget, or settle a full-claim write the machine owes. The machine's lock
+// serializes its decisions; a different stored process takes no observation.
+//
+// It writes the end without the undo of a turn close (EndedProcess.TurnStart, TurnClosedAt,
+// TurnEndBefore): that undo belongs to the decision's close of the turn (closeEndedTurn), which
+// this write leaves unwritten, so a durable undo always stands beside the close it undoes. A row
+// that already records this end keeps its own record, the first one, with the undo of the close
+// the row holds.
+func (m *Machine) persistEndedObservation(ctx context.Context) error {
+	observed, token := m.claim.ProcessEnded, m.claim.Token
+	ended := EndedProcess{At: observed.At, Generation: observed.Generation, Incarnation: observed.Incarnation}
+	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
+	err := m.writeClaim(ctx, func(ctx context.Context) error {
+		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
+		if err != nil {
+			return fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
+		}
+		if !found {
+			return nil
+		}
+		recorded := stored.ProcessEnded
+		already := !stored.ProcessEndedAt().IsZero()
+		stored.ProcessEnded = ended
+		if stored.ProcessEndedAt().IsZero() {
+			return nil
+		}
+		if already {
+			stored.ProcessEnded = recorded
+		}
+		stored.StartOwedSince, stored.StartOwedGeneration = owed, owedGeneration
+		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
+	})
+	return m.claimWriteFailed("PutClaim", err)
+}
+
+// outlivedEnd takes the mark of an end off the process a verdict has found running, and answers
+// whether there was one to take off. Where a decision on that end closed the claim's turn
+// (closeEndedTurn) and the claim's two turn times still stand as it left them — the same turn's
+// start, and the end it dated — the turn's end goes back to the one it replaced, so the turn the
+// false death cut off is open again from its own start. A turn begun or ended since is a turn of
+// its own, and keeps its times. Its one caller is recordProcessVerdict, which says which verdicts
+// take an end off.
+func (m *Machine) outlivedEnd() bool {
+	e := m.claim.ProcessEnded
+	if e == (EndedProcess{}) {
+		return false
+	}
+	if !m.claim.ProcessEndedAt().IsZero() && !e.TurnClosedAt.IsZero() &&
+		m.claim.LastTurnStart.Equal(e.TurnStart) && m.claim.LastTurnEnd.Equal(e.TurnClosedAt) {
+		m.claim.LastTurnEnd = e.TurnEndBefore
+	}
+	m.claim.ProcessEnded = EndedProcess{}
+	return true
+}
+
+// closeEndedTurn dates the end of the claim's last turn now, for a decision on the end of the
+// process the claim records that closes the turn that process had open or the task it held
+// (chargeDeath, endedFromOutside), and keeps on that end's record, once, the turn it closed and
+// the end it replaced (EndedProcess), for a verdict that finds the process running to put back
+// (outlivedEnd).
+func (m *Machine) closeEndedTurn() {
+	now := m.deps.Clock.Now()
+	if e := &m.claim.ProcessEnded; !m.claim.ProcessEndedAt().IsZero() && e.TurnClosedAt.IsZero() {
+		e.TurnStart, e.TurnClosedAt, e.TurnEndBefore = m.claim.LastTurnStart, now, m.claim.LastTurnEnd
+	}
+	m.claim.LastTurnEnd = now
+}
+
+// clearTurnUndo ends the undo at an actual turn boundary. Timestamps can coincide on a fixed
+// clock, so equality of turn times alone cannot prove no real turn has ended or begun since.
+func (m *Machine) clearTurnUndo() {
+	e := &m.claim.ProcessEnded
+	e.TurnStart, e.TurnClosedAt, e.TurnEndBefore = time.Time{}, time.Time{}, time.Time{}
+}
+
+// writeCleared writes what a running verdict cleared or took off (recordProcessVerdict): the
+// claim and, if it removed or restored the pending delivery's interruption marks, the delivery in
+// the same transaction. A failure the rule owes is owed, as every claim write's is
 // (claimWriteFailed, repair), and one it refuses ends the decision with the machine built again
 // over the claim's row (settleRefusal), as persist's does.
 func (m *Machine) writeCleared(ctx context.Context, delivery bool) error {
@@ -6775,14 +7838,26 @@ func (m *Machine) armRegistration() {
 // replaced, or after a relaunch, is fenced out even if stopping it came too late.
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.AfterFunc(after, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AfterFuncKind(kind, after, f)
+	} else {
+		cancel = m.deps.Clock.AfterFunc(after, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
 }
 
 // armAt is arm for a timer due at a moment (Clock.At).
 func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.At(at, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AtKind(kind, at, f)
+	} else {
+		cancel = m.deps.Clock.At(at, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at}
 }
 
@@ -6799,12 +7874,17 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
-// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
+// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
+// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
+// error is kept, so a write that failed beside the wait is still read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
+	case errors.Is(err, ErrLaunchWaits):
+		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}
@@ -6863,7 +7943,7 @@ func (m *Machine) forgetSend() {
 // since a second try of a release answers the names it freed as none (the last paragraph).
 // Store.AdmitClaim and Store.CheckLaunch keep today's behaviour and take no deadline: what they
 // wait on is an advisory lock another transaction holds, so a deadline there would fail a launch
-// that was only queued behind its predecessor. So do the reads of the record — PhaseHolds,
+// that was only queued behind its predecessor. So do the reads of the record — StepStands,
 // RetroWakeHolds, RetroAfterCloseHolds, RootHears, RootTask, DesignNews, TreeClosable — which
 // decide what the next write will say rather than hold the row, and whose failure costs the
 // decision and nothing after it. The deadline is what keeps a database that has stopped answering
@@ -6879,16 +7959,17 @@ func (m *Machine) forgetSend() {
 // dispatch://INFRA-3904). A call made again may have been applied the first time, whatever its
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
-// (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; MarkDeliveryRan sets a mark the first try may have
-// set, and folds a copy whose second fold changes nothing; HoldSessions inserts on conflict do
-// nothing; StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must
+// (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
+// landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
+// a mark the first try may have set, and folds a copy whose second fold changes nothing;
+// HoldSessions inserts on conflict do nothing; StartAtRefused tells each task once
+// (Deps.StartAtRefused). A new caller of write must
 // have such a reason too. The one bounded write that has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
 // repair). Any other failure is answered at once and is not made
 // again here. What a failure is, owed or refused, is read by the caller of each write, where what
-// the decision does with it is known (SortClaimWriteFailure, sortWriteFailure): write itself reads
+// the decision does with it is known (writeFailureOf, sortWriteFailure): write itself reads
 // no rule.
 //
 // A decision in which the store has refused a claim write makes no other write: while the refusal
@@ -6917,18 +7998,8 @@ func (m *Machine) write(ctx context.Context, call func(context.Context) error) e
 // holding its lock through a third bound.
 const claimWriteTries = 2
 
-// BegunWriteError is the one contract between the store and write's retry about which errors a
-// write may be made again for: an error of a transaction whose BEGIN the database answered, so the
-// database was handed the write. The store's error type asserts at compile time that it implements
-// this interface (store's begunError), and cutByBound reads nothing else, so the two cannot drift
-// apart without the store failing to build.
-type BegunWriteError interface {
-	error
-	WriteBegun() bool
-}
-
 // cutByBound is the one place that decides whether write makes a call again: err is a deadline,
-// while the decision's own context still runs, on a BegunWriteError. So a dial the bound cut, a
+// while the decision's own context still runs, on a pg.BegunWriteError. So a dial the bound cut, a
 // wait in the pool's queue that ran out its bound (defaultClaimAcquire), and a BEGIN that never
 // came back are owed at once: the database was never handed the write, and a second try would
 // hold the machine's lock another bound for a database that answers nothing. A connection that
@@ -6936,7 +8007,7 @@ type BegunWriteError interface {
 // are owed or answered at once too. A call the daemon's stop ended carries the stop's
 // cancellation, or a deadline once ctx has ended, and is not made again: the daemon is going.
 func cutByBound(ctx context.Context, err error) bool {
-	var begun BegunWriteError
+	var begun pg.BegunWriteError
 	return ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && errors.As(err, &begun) && begun.WriteBegun()
 }
 
@@ -6988,6 +8059,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
+		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -7002,7 +8074,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 // read, since the decision ends by building the machine again over the claim's row
 // (settleRefusal). A write that landed or is owed publishes what memory holds.
 func (m *Machine) publishAnswered(err error) {
-	if err == nil || SortClaimWriteFailure(err) != WriteRefused {
+	if err == nil || writeFailureOf(err) != WriteRefused {
 		m.publish()
 	}
 }
@@ -7038,8 +8110,11 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 // writes the claim row under it. Every write of a whole delivery alone that a decision makes goes
 // through it, and it marks nothing and puts nothing to the rule: a delivery write that fails has a
 // mark of its own (saved, settle), and its caller puts the failure to the rule (writeFailed). The
-// mark of a prompt's clean result is written apart (markDeliveryRan).
+// mark of a prompt's clean result is written apart (markDeliveryRan). The write records what this
+// machine knows of the shim's record of d's id (Delivery.ShimRecord), as putClaimAndDelivery's
+// does.
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
+	d.ShimRecord = m.shimRecord(d)
 	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
 }
 
@@ -7047,15 +8122,15 @@ func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 // memory has set, to the claim's row alone (Store.MarkDeliveryRan): the write of a prompt's clean
 // result (promptResulted). It is fenced on the delivery's id, where a write of the whole delivery
 // (putPending) is an upsert on the claim, so the mark never writes back a delivery the store has
-// already retired, nor writes over one that a rotation of the id left on the row.
+// already retired, nor writes over another delivery a write left on the row.
 //
 // Neither of the fence's refusals is a failure of the mark, and neither marks the delivery
 // unsaved: the row is what the retirement of the delivery memory holds reads, and that retirement
 // — in the settle that ends this decision, or at the turn's end where the result came first —
 // meets the same refusal and reads it as designed (retirePending): the retirement the store has
 // already made, and the row that lacks exactly memory's delivery, which it writes over the
-// rotation's row and retires. Marked unsaved here, the delivery would be written back by the next
-// settle first: a retired task put back on the row, or the rotation's row written over before any
+// other delivery's row and retires. Marked unsaved here, the delivery would be written back by the
+// next settle first: a retired task put back on the row, or the other row written over before any
 // retirement read it. So each answers nil, and memory keeps its mark.
 //
 // A delivery memory already holds unsaved is not marked alone: the row is behind memory, so the
@@ -7082,19 +8157,20 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 // row appended and whose delivery is not the claim's pending one until the store has taken both
 // — what it writes is ahead of memory rather than equal to it, so neither the delivery's mark nor
 // the claim write the machine may owe can be read off this write, and queue writes memory itself
-// once the store has answered — takeBackPending, whose delivery is the pending one under the id
-// it takes only once the store has taken it, beside a claim whose telling that take-back moved
-// (moveTelling), so its saved mark is takeBackPending's own; interrupted, whose delivery is the
-// task taken back under the id it takes only once the store has taken it, beside a claim whose
-// telling a let-go took back (untellInFlight); providerErrorClears, whose claim and delivery are
-// memory's own, each changed first; and putClaimAndPending, which passes memory's own claim with
-// memory's own pending delivery and is the call that settles both. Each caller puts the failure
-// to the rule itself (claimWriteFailed, writeFailed). A write that lands moves the row to c's
-// state (Machine.rowState), whatever else of c is ahead of memory.
+// once the store has answered — takeBackPending, whose delivery is the pending one beside a claim
+// whose telling that take-back took back (untellBy), so its saved mark is takeBackPending's own;
+// interrupted, whose delivery is the task taken back, which memory takes only once the store has
+// taken it, beside a claim whose telling a let-go took back (untellInFlight); providerErrorClears,
+// whose claim and delivery are memory's own, each changed first; and putClaimAndPending, which
+// passes memory's own claim with memory's own pending delivery and is the call that settles both.
+// Each caller puts the failure to the rule itself (claimWriteFailed, writeFailed). A write that
+// lands moves the row to c's state (Machine.rowState), whatever else of c is ahead of memory.
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	d.ShimRecord = m.shimRecord(d)
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	return nil
 }
@@ -7109,7 +8185,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // (confirmCarrying, repair, writeCleared).
 //
 // Its callers are the decisions that write both of memory's own rows: confirmCarrying, refused where
-// the confirmation it takes back takes its telling back with it (moveTelling), settle's write of a
+// the confirmation it takes back takes its telling back with it (untellBy), settle's write of a
 // delivery an earlier write left unsaved, repair's branch for a claim that holds a pending delivery,
 // retirePending's write of a project pause's stop it owes before the retirement, writeCleared's
 // write of what a verdict that found the process running cleared where it changed the pending
@@ -7182,6 +8258,19 @@ func (m *Machine) pendingWriteMethod() string {
 		return "PauseStopped"
 	}
 	return "PutClaimAndDelivery"
+}
+
+// registered tells Deps.Registered of the registration persist just wrote, under the claim-write
+// bound (bounded), so a database that has stopped answering does not hold the machine's lock for
+// the length of the outage. It is one call and no retry: Deps.Registered answers nothing and logs a
+// write it could not make.
+func (m *Machine) registered(ctx context.Context) {
+	if m.deps.Registered == nil {
+		return
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	m.deps.Registered(writing, StoredClaim(m.claim))
 }
 
 // putStep writes the claim's step columns and nothing else (Store.PutClaimStep): what the
@@ -7259,6 +8348,13 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // and the start's work, which it holds only while it records none (Claim.Start). It returns an
 // enrollment that lost that process so callers can revoke it at the broker, and whether it changed
 // anything of c, so a caller that read c from the store writes it back (internal/daemon's restore).
+//
+// The record of a process's end is of the process the claim records (Claim.ProcessEnded), so a
+// claim that records none, or records a launch of another generation than the record's, carries
+// none: a write that moved the generation or the locator by any road leaves no end of an earlier
+// process to read the next one by. A stopped claim — suspended, failed or retired — is owed no
+// start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
+// that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if !HoldsCapability(c.State) {
 		if len(c.CapabilityHash) != 0 {
@@ -7294,6 +8390,16 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		if enrollment = ClearEnrollment(c); enrollment != nil {
 			changed = true
 		}
+	}
+	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
+		c.ProcessEnded, changed = EndedProcess{}, true
+	}
+	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement, changed = PodReplacementHold{}, true
+	}
+	if c.OwedStartSince().IsZero() &&
+		(!c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0) {
+		c.StartOwedSince, c.StartOwedGeneration, changed = time.Time{}, 0, true
 	}
 	return enrollment, changed
 }
@@ -7333,7 +8439,9 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	c.WorkAdvance = m.workAdvance
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -7438,6 +8546,8 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case PodUpdateEnded:
 		return ev.Claim
+	case RoundHoldReleased:
+		return ev.Claim
 	case PodUpdateSignalled:
 		return ev.Claim
 	case RequestSpawn:
@@ -7484,11 +8594,14 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim
+	case PodSessionTaken:
+		return ev.Claim
 	}
 	return ""
 }
 
 func copyClaim(c Claim) Claim {
+	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()
@@ -7506,6 +8619,7 @@ func copyClaim(c Claim) Claim {
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
+	c.RoleEntries = maps.Clone(c.RoleEntries)
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.Readmissions = maps.Clone(c.Readmissions)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)

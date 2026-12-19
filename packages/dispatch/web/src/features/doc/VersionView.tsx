@@ -8,6 +8,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -217,13 +218,14 @@ export function VersionView({
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
       if (embedded !== undefined && highlighted !== undefined) {
-        editor.focusMark(highlighted.id);
+        let found = editor.focusMark(highlighted.id);
         // A diagram or a card above the quote that draws after this focus pushes it down, so the
-        // focus runs again once the drawing has settled; the cleanup drops it once unmounted.
-        disposeRefocus = refocusWhenSettled(
-          () => editor.focusMark(highlighted.id),
-          editor.view.dom
-        );
+        // focus runs again once the drawing has settled; the cleanup drops it once unmounted. A
+        // run opens the folds over the quote only until one has found it: a fold the reader
+        // closed over the quote since stays closed.
+        disposeRefocus = refocusWhenSettled(() => {
+          if (editor.focusMark(highlighted.id, { reveal: !found })) found = true;
+        }, editor.view.dom);
       }
       if (baseline === undefined) return;
       // The baseline is drawn - or parsed, where its answer carried no reading - by the shared
@@ -253,6 +255,8 @@ export function VersionView({
       setEditorHandle(undefined);
     };
   }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+
+  usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -291,23 +295,26 @@ export function VersionView({
         <div ref={root} />
         {/* The read-only editor paints the version itself and draws its references as
             decorations: why the renderer has no mount here is the reading list's
-            `document-version-body` (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return (
-            <AskBlockCard
-              ask={asks.find((candidate) => candidate.block_id === blockId)}
-              host={host}
-              inBody={false}
-              key={host.key}
-              owner={owner}
-              readOnly
-              rowResolution={false}
-              served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
-            />
-          );
-        })}
+            `document-version-body` (`DISPATCH_READING_SURFACES`). Its link titles and ask blocks
+            read their records together (`ReadTogether`), as the live document's do. */}
+        <ReadTogether waiting={renderError === undefined}>
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={asks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                owner={owner}
+                readOnly
+                rowResolution={false}
+                served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
       </article>
     </section>
   );

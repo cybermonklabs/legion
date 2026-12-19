@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -37,12 +38,16 @@ func mergedRowOf(key string, merge record.Merge) record.PullRequest {
 
 // seedOnRow records key, the root of a tree of its own that runs, standing at at with status, its
 // pull request's row row, and snapshot as its merge snapshot where snapshot names a pull request.
+// The row is recorded once the issue is and before the seed at at starts any run of it, so each
+// run names it from its start and keeps it once it ends (record.Store.StartRun).
 func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row record.PullRequest, snapshot record.Merge) {
 	r.t.Helper()
-	seedIssue(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
-		Title: key, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
-	seedTreeLifecycle(r.t, r.pool, key)
+	issue := record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
+		Title: key, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}
+	seedIssue(r.t, r.pool, issue)
 	seedPR(r.t, r.pool, row)
+	seedAt(r.t, r.pool, issue, at)
+	seedTreeLifecycle(r.t, r.pool, key)
 	if snapshot.Merged() {
 		seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
 			written, err := record.NewStore().PutMergeSnapshot(r.t.Context(), tx, key, snapshot)
@@ -63,14 +68,14 @@ func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) 
 	r.seedOnRow(waitRoot, phase.Retro, "retro", row, snapshot)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
-	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer)})
 }
 
 // retroCompletes is the root's retro completing, which moves it into merging on its merged pull
 // request, and so into verifying.
 func (r *waitRig) retroCompletes() {
 	r.t.Helper()
-	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		r.t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}
@@ -111,11 +116,20 @@ func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
 // beforeMergeNoResult is a before_merge check of the root's Verification document as the results
 // read answers it: compared with the root's merged pull request at head, where it has no result.
 func beforeMergeNoResult(id, head string) dispatch.CheckBlock {
+	return beforeMergeAnswered(id, head, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
+}
+
+// beforeMergeAnswered is beforeMergeNoResult where the check stands with answer and reason. A fail
+// names its deciding result result-<id>.
+func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 	number := waitRootNumber
 	basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: true}
+	subject := dispatch.PassStandsSubject{Basis: basis, Answer: answer, Reason: reason}
+	if reason == dispatch.PassStandsReasonFail {
+		subject.Results = []string{"result-" + id}
+	}
 	return dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{basis},
-		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult,
-			Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}
+		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
 // An entry into verifying on a merge a release before recorded on the pull request's row alone,
@@ -144,9 +158,10 @@ func TestAnEntryKeepsEachFieldTheSnapshotNames(t *testing.T) {
 	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
 }
 
-// The entry takes nothing from the merged row of another pull request than the snapshot names: a
-// snapshot of #41 that names its merge commit alone still names #41, and nothing of #42's, the
-// root's merged row, once the root enters verifying.
+// The entry mixes no two pull requests in the snapshot: a snapshot of #41 that names its merge
+// commit alone takes nothing of #42's, the root's merged row, and the entry on that row, the newest
+// merge of the run (keepMergeOfRun), replaces it whole, so once the root enters verifying the
+// snapshot names #42's merge and holds no field of #41's.
 func TestAnEntryTakesNothingFromTheRowOfAnotherPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -154,7 +169,7 @@ func TestAnEntryTakesNothingFromTheRowOfAnotherPullRequest(t *testing.T) {
 	rig.seedRetroOnRow(mergedRowOf(waitRoot, rootsMerge), earlier)
 	rig.retroCompletes()
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.snapshotIs(waitRoot, earlier, "after the entry on #42's row")
+	rig.snapshotIs(waitRoot, rootsMerge, "after the entry on #42's row")
 }
 
 // GitHub's answer fills what the merged row could not. A row that names the merge commit and no
@@ -285,7 +300,7 @@ func TestGitHubsAnswerFillsOnlyTheMissingFieldsOfTheIssuesOwnMerge(t *testing.T)
 			level: "WARN", field: "reason", said: fmt.Sprintf("GitHub answers pull request #42 from branch \"legion/%s\", which is no branch of %s", other, waitRoot)},
 		{name: "GitHub's answer differs in fields the snapshot names", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) {
-				read.Merge = record.Merge{Number: waitRootNumber, Head: headTwo, SHA: waitLaterMerge, Base: "main", Repo: "sjawhar/renamed", MergedAt: waitMergedAt.Add(time.Hour)}
+				read.Merge = record.Merge{Number: waitRootNumber, Head: headTwo, SHA: waitLaterMerge, Base: "main", Repo: "Sjawhar/Legion", MergedAt: waitMergedAt.Add(time.Hour)}
 			}, want: rootsMerge},
 		{name: "the read began at another generation", snapshot: noBase,
 			answer: func(read *intake.MergeSnapshotRead) { read.Generation = waitGeneration - 1 }, want: noBase},
@@ -381,7 +396,7 @@ func TestTheBootKeepsTheFieldsAnIncompleteSnapshotNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			snapshot := record.Merge{Number: tc.number, Head: headTwo, SHA: waitLaterMerge, Repo: "acme/kept",
+			snapshot := record.Merge{Number: tc.number, Head: headTwo, SHA: waitLaterMerge, Repo: "Sjawhar/Legion",
 				MergedAt: waitMergedAt.Add(-time.Hour)}
 			rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), snapshot)
 
@@ -390,6 +405,97 @@ func TestTheBootKeepsTheFieldsAnIncompleteSnapshotNames(t *testing.T) {
 			want := snapshot
 			want.Base = tc.base
 			rig.snapshotIs(waitRoot, want, "after the boot beside a conflicting merged row")
+		})
+	}
+}
+
+// The take of a merge fills nothing from the merged row of a pull request of another repository
+// that carries the number of the snapshot's own: LEGION-208's snapshot names its own
+// sjawhar/legion#42 by its number and final head alone, as a release before left it, and the
+// issue links acme/deploy#42, merged, beside acme/deploy#43, whose read is owed and holds the
+// close, so each take stops once it has completed the snapshot. The take on acme/deploy#42's row
+// leaves the snapshot as it stands; the control, the take on the issue's own row, fills the rest
+// of its own merge.
+func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *testing.T) {
+	t.Parallel()
+	const deploy = "acme/deploy"
+	rig := newWaitRig(t, "")
+	own := record.Merge{Number: waitRootNumber, Head: headOne}
+	rig.seedOnRow(waitRoot, phase.Merging, "retro", mergedRowOf(waitRoot, rootsMerge), own)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, waitRoot,
+			[]record.PullRequestLink{{Repo: deploy, Number: waitRootNumber}, {Repo: deploy, Number: waitRootNumber + 1}})
+	})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: deploy, Number: waitRootNumber, Branch: "fix/deploy",
+		Base: "main", HeadSHA: headTwo, MergeSHA: waitLaterMerge, MergedAt: waitMergedAt.Add(-time.Hour), Failing: []string{}})
+	takeOn := func(repo string) {
+		t.Helper()
+		applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+			if err != nil {
+				return err
+			}
+			pr, err := rig.engine.store.PullRequestByNumber(ctx, tx, repo, waitRootNumber)
+			if err != nil {
+				return err
+			}
+			if pr == nil {
+				return fmt.Errorf("the record holds no row of %s", prName(repo, waitRootNumber))
+			}
+			s, err := firstScope(ctx, tx, rig.engine, *issue)
+			if err != nil {
+				return err
+			}
+			holds, err := rig.engine.closeMerged(ctx, tx, s, pr, pr)
+			if err == nil && len(holds) == 0 {
+				err = fmt.Errorf("the take of %s's merge found nothing that holds the close, want the owed read of %s", prName(repo, waitRootNumber),
+					prName(deploy, waitRootNumber+1))
+			}
+			return err
+		})
+	}
+	takeOn(deploy)
+	rig.snapshotIs(waitRoot, own, "after the take of acme/deploy#42's merge")
+	takeOn(waitRepo)
+	rig.snapshotIs(waitRoot, rootsMerge, "after the take of its own #42's merge")
+}
+
+// GitHub's answer for the pull request an incomplete snapshot names fills what the snapshot lacks
+// where the pull request is one the issue links, whatever branch it is on: LEGION-208's snapshot
+// names the merge of acme/deploy#6990 by its repository, number and final head alone, and GitHub
+// answers that pull request merged from fix/deploy, no issue's branch, onto main. Where the issue
+// does not link it, and where GitHub's answer is of that number in another repository, though from
+// the issue's own branch, nothing is written.
+func TestGitHubsAnswerCompletesTheSnapshotOfALinkedPullRequestOnAnyBranch(t *testing.T) {
+	t.Parallel()
+	snapshot := record.Merge{Number: deployLink.Number, Head: "head-6990", Repo: deployLink.Repo}
+	answer := record.Merge{Number: deployLink.Number, Head: "head-6990", SHA: "merge-6990", Base: "main", Repo: deployLink.Repo, MergedAt: waitMergedAt}
+	for _, tc := range []struct {
+		name, branch, repo string
+		linked             bool
+		want               record.Merge
+	}{
+		{name: "the issue links it", branch: "fix/deploy", repo: deployLink.Repo, linked: true, want: answer},
+		{name: "the issue does not link it", branch: "fix/deploy", repo: deployLink.Repo, want: snapshot},
+		{name: "GitHub's answer is of the number in another repository", branch: claim.IssueBranch(waitRoot), repo: "acme/other", linked: true,
+			want: snapshot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), snapshot)
+			if tc.linked {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, waitRoot,
+						[]record.PullRequestLink{{Repo: deployLink.Repo, Number: deployLink.Number}})
+				})
+				seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: deployLink.Repo, Number: deployLink.Number,
+					Branch: "fix/deploy", Base: "main", HeadSHA: "head-6990", MergeSHA: "merge-6990", MergedAt: waitMergedAt, Failing: []string{}})
+			}
+			read := answer
+			read.Repo = tc.repo
+			rig.githubAnswers(waitRoot, true, tc.branch, read)
+			rig.snapshotIs(waitRoot, tc.want, "after GitHub's answer")
 		})
 	}
 }

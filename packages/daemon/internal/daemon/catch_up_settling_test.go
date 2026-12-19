@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -33,11 +34,11 @@ type hookPublisher struct {
 }
 
 func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload})
+	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
 func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: true})
+	return false, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *hookPublisher) publish(published outboxPublish) error {
@@ -295,7 +296,7 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 					return err
 				}
 				stored.Generation = 2
-				return records.PutIssue(ctx, tx, *stored)
+				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		},
 	}

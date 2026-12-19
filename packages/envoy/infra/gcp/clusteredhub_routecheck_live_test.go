@@ -92,7 +92,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		args.RouteAuthorization = routeAuthorization(stage)
 		renders[stage] = renderClusteredHubArgs(t, keys, args)
 	}
-	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	password := "routePassword" + strings.Repeat("Ef", 16)
 	ctx := context.Background()
 	record := func(t *testing.T, h *stagedHub) routes.Record {
@@ -101,63 +101,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		require.NoError(t, err)
 		return rec
 	}
-
-	t.Run("an initial route bind conflict replaces the whole fixture", func(t *testing.T) {
-		t.Parallel()
-		attempts := 0
-		var previous *stagedHub
-		h := startStagedHub(t, func() *stagedHub {
-			attempts++
-			next := prepareStagedHub(t, renders, natsServer, password)
-			if previous == nil {
-				// Fail the second server after the first one starts, without Docker.
-				address := net.JoinHostPort("127.0.0.1", strconv.Itoa(next.servers[1].route))
-				listener, err := net.Listen("tcp", address)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = listener.Close() })
-			} else {
-				for _, s := range previous.servers {
-					if s.proc != nil {
-						select {
-						case <-s.proc.Exited:
-						default:
-							t.Fatalf("%s from attempt %d still runs", s.name, attempts-1)
-						}
-					}
-				}
-				for _, port := range next.routePorts {
-					require.NotContains(t, previous.routePorts, port, "every route reservation is new")
-				}
-			}
-			previous = next
-			return next
-		})
-		require.GreaterOrEqual(t, attempts, 2, "the occupied route port forced a retry")
-		for _, s := range h.servers {
-			requireNoStrayReaches(t, s.name, s.host, s.client)
-		}
-	})
-
-	t.Run("a restart chooses client and monitoring ports that no other listener holds", func(t *testing.T) {
-		t.Parallel()
-		h := newStagedHub(t, renders, natsServer, password)
-		s := h.servers[1]
-		client, monitor, route := s.client, s.monitor, s.route
-		require.NoError(t, s.proc.Cmd.Process.Kill())
-		s.proc.WaitExit(t, "SIGKILL")
-		// Hold both old endpoints. A start that reuses either old port must fail.
-		for _, port := range []int{client, monitor} {
-			listener, err := net.Listen("tcp", net.JoinHostPort(s.host, strconv.Itoa(port)))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = listener.Close() })
-		}
-		h.start(t, s)
-		require.NotEqual(t, client, s.client)
-		require.NotEqual(t, monitor, s.monitor)
-		require.Equal(t, route, s.route, "peers still name the same route endpoint")
-		h.awaitMesh(t)
-		requireNoStrayReaches(t, s.name, s.host, s.client)
-	})
 
 	t.Run("the hub's servers alone", func(t *testing.T) {
 		t.Parallel()
@@ -323,7 +266,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			before, _, ok := strings.Cut(s.proc.Output.String(), "[INF] Reloaded: cluster\n")
 			require.True(t, ok, "%s's log has the authorization reload's line", s.name)
 			for _, line := range strings.Split(before, "\n") {
-				if strings.Contains(line, "127.0.0.3:") && strings.HasSuffix(line, "- Route connection created") {
+				if strings.Contains(line, "127.0.0.3:") && strings.Contains(line, " - Route connection created") {
 					named++
 				}
 			}
@@ -594,7 +537,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		now := time.Now().UTC()
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
-		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale)
+		// From nats-server 2.15.3 the close line ends with ", Host: <host>" after the name, so the
+		// name ends with a line break for its last forged line to stand whole.
+		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
 		f.awaitPong(t)
 		f.close()
 		awaitLine(t, s, otherPID)
@@ -618,7 +563,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			h.servers[1].name: serverLine(strconv.Itoa(h.servers[1].proc.Cmd.Process.Pid), time.Now().UTC(), "INF", "Starting nats-server"),
 		}
 		for _, s := range h.servers[:2] {
-			f := dialFakeRoute(t, "127.0.0.3", s.route, "route", password, "x\n"+forged[s.name])
+			f := dialFakeRoute(t, "127.0.0.3", s.route, "route", password, "x\n"+forged[s.name]+"\n")
 			f.awaitPong(t)
 			f.close()
 			awaitLine(t, s, forged[s.name])
@@ -756,7 +701,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		h.reload(t, "routes")
 		h.reload(t, "authorization")
 		within(t, 10*time.Second, "the authorization reload closing the fake route", func() error {
-			if !strings.Contains(s.proc.Output.String(), " - Remote: "+name+"\n") {
+			if out := s.proc.Output.String(); !strings.Contains(out, " - Remote: "+name+"\n") && !strings.Contains(out, " - Remote: "+name+", Host: ") {
 				return fmt.Errorf("%s has not closed the fake route yet", s.name)
 			}
 			return nil

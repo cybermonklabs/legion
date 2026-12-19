@@ -8,7 +8,7 @@ import (
 )
 
 // With ENVOY_CI_VERIFY on, a suite that is not completed holds the head by the same rule as with
-// it off (suiteHolds), at each check of the verify path, all of which read settlementReady: the
+// it off (suiteHolds), at each check of the verify path, all of which read SettlementReady: the
 // claim (schedule), the wait (checkVerify) and the authorization point (ClaimStillHeld). A record a
 // listener before that rule left, its runs finished, beside another App's queued suite, is claimed
 // and asked about, and publishes on Dispatch's answer. The same record beside GitHub Actions'
@@ -37,10 +37,10 @@ func TestWithVerifyOnAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing
 			})
 			z, pub := testSummarizer(s, 0), &recPub{}
 			now := fake.Now().UnixMilli()
-			z.pass(pub, logging.New("test"), now)
+			z.pass(t.Context(), pub, logging.New("test"), now)
 
 			if tc.want == 0 {
-				z.pass(pub, logging.New("test"), now)
+				z.pass(t.Context(), pub, logging.New("test"), now)
 				requests, err := writer.VerifyRequests(context.Background())
 				if wait, held := waiting(z); held || err != nil || len(requests) != 0 || pub.count() != 0 {
 					t.Fatalf("a head held by %s: wait %+v (held %v), verify requests %+v (%v), %d settlements; want none of them", tc.name, wait, held, requests, err, pub.count())
@@ -52,7 +52,7 @@ func TestWithVerifyOnAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing
 				t.Fatalf("a head beside %s published %d settlements before any answer", tc.name, pub.count())
 			}
 			answer(t, writer, requested, s)
-			z.pass(pub, logging.New("test"), now)
+			z.pass(t.Context(), pub, logging.New("test"), now)
 			if pub.count() != 1 {
 				t.Fatalf("a head beside %s published %d settlements on the answer to request %d, want 1", tc.name, pub.count(), requested)
 			}

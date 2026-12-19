@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The authorities of the ask rows (authorities_v2.go): a value that reads or
@@ -59,7 +60,7 @@ var (
 func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
-		askInvalidRefusal,
+		askInvalidRefusal, assigneeNotSignedInRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
 	}...), more...)
 }
@@ -285,6 +286,12 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
+	return scanAskV2Rows(rows, read.markOf != "")
+}
+
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
+// statements select too; marked is whether it selects the caller's snooze.
+func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
 	for rows.Next() {
@@ -303,7 +310,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -446,12 +453,35 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
+// askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
+// names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
+// named so the static guards read its text where askV2ByID sends it.
+var (
+	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
+		` + askReadFrom + askScopeJoin + `
+		where a.id = $1
+		order by a.id`
+	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
+		` + askReadFrom + askScopeJoin + `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
+		where a.id = $1
+		order by a.id`
+)
+
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
 // one, or 404 ASK_NOT_FOUND.
 func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
-	read.where("a.id = " + read.argument(id))
-	rows, err := s.askV2Rows(ctx, q, read, nil)
+	var held pgx.Rows
+	var err error
+	if markOf == "" {
+		held, err = q.Query(ctx, askV2ByIDRead, id)
+	} else {
+		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the asks: %w", err)
+	}
+	rows, err := scanAskV2Rows(held, markOf != "")
 	if err != nil {
 		return nil, err
 	}
@@ -613,12 +643,12 @@ func askStateCondition(state string, acrossProjects bool) string {
 
 // askSource reads source=<kind>:<id> into the kind and id of a reference source, the kinds
 // refs.ScopeOf reads (questionSourceKinds), the id a whole uuid or an id written short
-// (text.IsIDPrefix): any other value names no source, and is refused as a malformed query.
+// (mentions.IsIDPrefix): any other value names no source, and is refused as a malformed query.
 func askSource(source string) (kind, id string, err error) {
 	kind, id, found := strings.Cut(source, ":")
 	id = strings.TrimSpace(id)
 	_, notUUID := uuid.Parse(id)
-	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !text.IsIDPrefix(id)) {
+	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !mentions.IsIDPrefix(id)) {
 		return "", "", errorf(apicode.InvalidQuery,
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
@@ -650,7 +680,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}
@@ -855,6 +885,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
+			warnLoneCRActSession(r, actor, body.Actor)
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
@@ -888,8 +919,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
+			// The reasons compared with line feeds alone: the sent one as recordResolution stores
+			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
+			// earlier write stored with its carriage returns is still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(sent.Reason), resolution.Reason
+			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -904,12 +938,17 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
+			warnLoneCRActSession(r, actor, body.Actor)
+			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
+			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
+			// write stored with its carriage returns is still the note sent again.
 			note := ""
 			if body.Reason != nil {
-				note = strings.TrimSpace(*body.Reason)
+				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
 			}
+			stored := pmdoc.LineFeeds(resolution.Reason)
 			sent, current := body, body
-			sent.Reason, current.Reason = &note, &resolution.Reason
+			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -936,9 +975,10 @@ func actorIdentity(actor model.Actor) string {
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
-// where it is given, reading what the route answers of the ask and the session on the write's own
-// transaction before it commits (writeAskFollower). It writes a refusal itself and answers false.
+// (followerPathSession) put on or taken off the ask's followers, recorded as who the credential
+// acts for, with readBack, where it is given, reading what the route answers of the ask and the
+// session on the write's own transaction before it commits (writeAskFollower). It writes a refusal
+// itself and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
@@ -951,16 +991,14 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return false
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {
-		var ok bool
 		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}
@@ -989,7 +1027,7 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 		}
-		return fmt.Errorf("session %s follows ask %s, and its read of the followers finds no such row", sessionID, askID)
+		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
 	}) {
 		return
 	}

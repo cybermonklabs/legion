@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
@@ -1053,23 +1054,55 @@ html:has([data-issue-page])
   background-color: var(--color-editor-table-head-bg);
 }
 
-/* The paragraph sets the column's minimum width, up to the editor's 24em reference cap.
-   Break long words inside that box, not while the browser is choosing column widths. */
+/* A column is never narrower than the widest one-line width of its cells, up to 24em, and is as
+   wide as that one line where the frame has room: automatic table layout gives a table's room
+   above its columns' narrowest widths to each column by how far its one-line width is above its
+   narrowest, so a column whose words fit on one line keeps that width, and only a column whose
+   words wrap grows past 24em. CSS has no width that is "the one-line width, up to 24em" and
+   leaves the column free to grow past it, so each cell's one-line width is read off the page
+   (`@legion/proof-editor`'s `cell-line-widths.ts`): on a body's cell as `--proof-cell-line`,
+   which its paragraph inherits, and in the editor as the `width` attribute of the `<svg>` in the
+   hidden box at the end of each cell, since nothing in the editor's DOM carries a style
+   attribute. A long word breaks inside its column rather than widen it. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
-  width: max-content;
-  min-width: 1em;
-  max-width: 24em;
+  min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
 }
 
-/* A short paragraph still follows the column's alignment when another cell makes it wider. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] > p {
-  margin-inline: auto;
+/* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
+   and out of reach of a press or a selection, and the containing block of each copy, so no copy
+   widens a scroll box while it is read. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
+  display: block;
+  position: relative;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] > p {
-  margin-left: auto;
+/* The editor's one-line width: its box is as wide as this `<svg>` while the table is sized, up to
+   24em. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
+  display: block;
+  height: 0;
+  max-width: 24em;
+}
+
+/* A copy of a cell's block while it is read: its words on one line, whatever the cell's width. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td)
+  > .proof-cell-line
+  > .proof-cell-line-copy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
 }
 
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
@@ -1085,6 +1118,64 @@ html:has([data-issue-page])
    description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+/* A level of a document nested deeper than its column leaves room for stops indenting
+   (`nesting-room.css` in `@legion/proof-editor`, which gates the library's own list and quote
+   indents). The room is twenty zeros of the widest font a text block inside the level is drawn
+   in, the blocks of the levels it holds included, which the library's `nesting-room.ts` gives the
+   level as `--proof-nesting-room` where it is not twenty characters of the level's own font
+   (`20ch`). In a document a list item also takes Tailwind Typography's own indent (`prose`'s
+   `ul > li` and `ol > li`, `padding-inline-start: 0.375em`), so its text starts 1.875em past the
+   content of the level that holds it: the list's 1.5em (`.milkdown ul, .milkdown ol` in the
+   library's `lib.css`) and the item's 0.375em. This gate counts the item's indent too, and takes
+   it away with the list's where the item's text would have less than that room, so such an item
+   starts its text where the level that holds it starts its text. The item's percentages are of
+   its list's content box, whose width the gate does not change. Where the item has the room, both
+   values are the ones the item had without this rule. (0,3,2) outranks the library's gate
+   (0,2,2). */
+.dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  padding-left: clamp(
+    0px,
+    calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
+    0.375em
+  );
+}
+
+/* A decision block's frame takes its content in by its borders and padding (`border border-l-4
+   px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`): 4px and 1rem at its left,
+   1rem and 1px at its right. Where the box that holds the frame leaves less than those and the
+   room of its text (`--proof-nesting-room`, as above), the frame steps back over its left border
+   and padding as the library's quote does, so its content starts where the content of the level
+   that holds it starts, and its accent lies over that level's own indent. It also gives up its
+   right padding and lets its 1px right border stand past the holder's edge, so its content takes
+   the holder's whole width, which the levels above leave at that room or more. The percentages
+   are of the holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
+.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(
+    calc(-4px - 1rem),
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  margin-right: clamp(
+    -1px,
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  padding-right: clamp(
+    0px,
+    calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    1rem
+  );
+}
+
+/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
+   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
+   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
+   preview too, and the preview shows again once the paragraph does. */
+.milkdown [hidden] + [data-link-preview] {
+  display: none;
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
@@ -1283,8 +1374,9 @@ html:has([data-issue-page])
    this build's schema is out of date for. The box's `:has()` is cheap: its subject is the one
    editor box the page draws, not `html`, so a change of what it matches recalculates the style of
    that box and what it holds alone, where an `html:has()` ancestor recalculated the whole
-   document's; and what it looks for, one class and one attribute of the article, changes only as
-   the issue closes or the document's admission does. */
+   document's; what it looks for, one class and one attribute of the article, changes only as the
+   issue closes or the document's admission does; and `:has(:focus)` matches only while a
+   descendant (the editor) holds the focus, not when the box itself takes it via `tabIndex={-1}`. */
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
   [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
@@ -1297,7 +1389,7 @@ html:has([data-issue-page])
   }
 }
 
-[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):focus-within {
+[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
@@ -1435,9 +1527,15 @@ html:has([data-issue-page])
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked. */
+   docked styling is the library's own, for the bar that is already docked.
+
+   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
+   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+  html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);

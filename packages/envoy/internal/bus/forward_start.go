@@ -24,14 +24,13 @@ const (
 type forwardStartup struct {
 	client    *Client
 	ctx       context.Context
-	conn      *nats.Conn
 	msg       *nats.Msg
 	phase     forwardStartPhase
 	abandoned bool
 	done      chan struct{}
 	result    *PendingForward
 	err       error
-	life      <-chan struct{}
+	watch     connWatch
 	replies   *nats.Subscription
 }
 
@@ -63,8 +62,8 @@ func (c *Client) awaitForwardAdmission(ctx context.Context, msg *nats.Msg) error
 	}
 }
 
-func (c *Client) startForward(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*PendingForward, error) {
-	s := &forwardStartup{client: c, ctx: ctx, conn: conn, msg: msg, done: make(chan struct{})}
+func (c *Client) startForward(ctx context.Context, msg *nats.Msg) (*PendingForward, error) {
+	s := &forwardStartup{client: c, ctx: ctx, msg: msg, done: make(chan struct{})}
 	c.forwardStepForTest("worker", msg, nil)
 	go func() { s.run(s.subscribe()) }()
 	c.forwardStepForTest("await", msg, nil)
@@ -75,19 +74,20 @@ func (c *Client) startForward(ctx context.Context, conn *nats.Conn, msg *nats.Ms
 	return s.takeResult()
 }
 
-// subscribe records the life before subscribing: a loss between those operations
-// must also end the life PendingForward.Wait watches. Both native operations can
-// wait for the connection lock, so both belong to the startup worker.
+// subscribe takes the connection's watch before subscribing: a loss between those operations
+// must also end the life PendingForward.Wait watches. The watch's reads and the subscribe can
+// wait for the connection lock, so all of them belong to the startup worker.
 func (s *forwardStartup) subscribe() error {
-	s.life = lifeOf(s.conn).current()
-	s.msg.Reply = s.conn.NewInbox()
+	s.watch = s.client.watchConnection()
+	s.msg.Reply = s.watch.conn.NewInbox()
 	s.client.forwardStepForTest("subscribe", s.msg, nil)
 	var err error
-	s.replies, err = s.conn.SubscribeSync(s.msg.Reply)
-	if err == nil {
-		s.client.forwardStepForTest("subscribed", s.msg, s.replies)
+	s.replies, err = s.watch.conn.SubscribeSync(s.msg.Reply)
+	if err != nil {
+		return s.client.refusedAtSend(s.msg.Subject, err)
 	}
-	return err
+	s.client.forwardStepForTest("subscribed", s.msg, s.replies)
+	return nil
 }
 
 func (s *forwardStartup) run(subscribeErr error) {
@@ -101,7 +101,10 @@ func (s *forwardStartup) run(subscribeErr error) {
 		s.complete(notSent(subscribeErr))
 		return
 	}
-	s.complete(s.client.publishForwardConfirmed(s.ctx, s.conn, s.msg, s.publish))
+	requestCtx, stopWatching := s.watch.bound(s.ctx)
+	err := s.client.publishForwardConfirmedOn(s.ctx, requestCtx, s.watch, s.msg, s.publish)
+	stopWatching()
+	s.complete(err)
 }
 
 func (s *forwardStartup) publish(msg *nats.Msg) error {
@@ -110,7 +113,7 @@ func (s *forwardStartup) publish(msg *nats.Msg) error {
 		return s.ctx.Err()
 	}
 	s.client.forwardStepForTest("publish", msg, s.replies)
-	err := s.conn.PublishMsg(msg)
+	err := s.watch.conn.PublishMsg(msg)
 	s.publishReturned()
 	return err
 }
@@ -141,14 +144,15 @@ func (s *forwardStartup) publishReturned() {
 }
 
 func (s *forwardStartup) complete(err error) {
+	pending := err == nil || errors.Is(err, ErrPublishUnconfirmed) || ackInInbox(s.replies, err)
 	s.client.forwardMu.Lock()
 	if s.abandoned {
 		s.client.forwardMu.Unlock()
 		return
 	}
 	replies := s.replies
-	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		s.result = &PendingForward{replies: replies, life: s.life, window: s.ctx, caller: s.ctx, unconfirmed: err}
+	if pending {
+		s.result = &PendingForward{replies: replies, watch: s.watch, window: s.ctx, caller: s.ctx, unconfirmed: err}
 		s.replies = nil
 	} else {
 		s.err = err
@@ -157,6 +161,17 @@ func (s *forwardStartup) complete(err error) {
 	close(s.done)
 	s.client.forwardMu.Unlock()
 	s.client.forwardStepForTest("completed", s.msg, replies)
+}
+
+// ackInInbox reports whether err is the loss of the forward's connection in its flush with a reply
+// already in replies: Wait answers that acknowledgement over the loss, as requestConfirmedOn
+// answers a reply already queued.
+func ackInInbox(replies *nats.Subscription, err error) bool {
+	if replies == nil || !errors.Is(err, ErrRequestLostWithConnection) {
+		return false
+	}
+	queued, _, pendingErr := replies.Pending()
+	return pendingErr == nil && queued > 0
 }
 
 func (s *forwardStartup) takeResult() (*PendingForward, error) {

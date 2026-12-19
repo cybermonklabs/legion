@@ -26,7 +26,7 @@ func pinnedCaptureReadRetainsEarlierProvenance(t *testing.T, stopping bool) {
 	cfg.now, cfg.clock = clk.Now, clk
 	cfg.streamCaptures = func(context.Context, string, time.Duration) (bool, bool) { return false, true }
 	failure := fmt.Errorf("%w: %w: %w", errEarlierAttemptInProcess, bus.ErrForwardNotStored, nats.ErrNoResponders)
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
 		return nil, failure
 	}
 	cfg = wireTestRoleForwarder(t, cfg)

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -338,21 +339,37 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // notification is the signal that a stored value has a new one even where this pod's own reread
 // failed. RefreshOne takes that set itself, so no caller reads what moved against another one.
 func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{})
+}
+
+// RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not
+// serve, the requests miss path's reread: the same reread and merge, with the store let answer
+// its last List, whatever its age (secretstore.ReadOptions.FromLastList). Any session
+// may ask for such a name every few seconds. A store with a request budget answers
+// without a call; a store with no kept listing asks its service. A write's reread is
+// RefreshOne, which still asks for the write subject to the store's request budget.
+func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, error) {
+	return c.refresh(ctx, name, secretstore.ReadOptions{FromLastList: true})
+}
+
+// refresh is RefreshOne, its Describe asked with opts.
+func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
 	before := c.Get()
-	lk, err := c.refreshOne(ctx, name)
+	lk, err := c.refreshOne(ctx, name, opts)
 	lk.Moved = c.movedByReread(name, before)
 	return lk, err
 }
 
-// refreshOne is RefreshOne for a name CheckName passed, but for Moved.
-func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
+// refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
+// opts.
+func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, err := c.rereadAndRead(ctx, read)
+	lk, err := c.rereadAndRead(ctx, read, opts)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -372,7 +389,7 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name)
+		own, err := c.rereadAndRead(ctx, name, opts)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -392,8 +409,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name)
+func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -490,15 +507,15 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 	return names
 }
 
-// reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
-// base and the publish of a change, answering the reread's Lookup and the value read it calls for
-// (listOne), if any.
-func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
+// reread is RefreshOne up to its value read, under the writer lock: the reread, its Describe asked
+// with opts, its merge into base and the publish of a change, answering the reread's Lookup and
+// the value read it calls for (listOne), if any.
+func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
 	}
 	defer c.unlock()
-	lk, err := c.loader.LoadOne(ctx, name)
+	lk, err := c.loader.loadOne(ctx, name, opts)
 	if err != nil {
 		return Lookup{}, nil, err
 	}
@@ -642,20 +659,22 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 // took the lock, and nil once it has recorded every read it was handed. Holding the lock, it
 // records each outcome whose key is still the one listed (a load or reread since that lists
 // another reads that itself):
-//
 //   - the decoder refuses the value, or the store answers a value that is not text
-//     (secretstore.ErrValueNotText), which no mint could use either: the secret's value is refused at
-//     that version, and the set made live leaves the secret out under ReasonValueMalformed
-//     (withhold), which publish writes as one RefusedMessage line, marked first_load when first;
-//   - the value decodes: any refusal of the value ends, which publish writes as one
-//     ServableMessage line;
-//   - the read fails (a permission, a timeout, the store's own failure): nothing is decoded, and
-//     the secret keeps the state it had, but for a refusal of another version than the one read,
-//     which ends, since a new version was listed. The first failure of a run writes
-//     ValueReadFailedMessage, and the read that succeeds after it ValueReadRecoveredMessage. A
-//     failure recorded after a read of the same key succeeded - a reload and a reread that read
-//     it at once - is stale and records nothing: that key is decoded, so no later read would come
-//     to end the failure it would start.
+//     (secretstore.ErrValueNotText), which no mint could use either, or the loader's check of a
+//     decoded value refuses it as a stored value or as one the deployment does not bind
+//     (Loader.CheckValue): the secret's value is refused at that version, and the set made live
+//     leaves the secret out under ReasonValueMalformed (withhold), which publish writes as one
+//     RefusedMessage line, marked first_load when first;
+//   - the value decodes, and the loader's check passes: any refusal of the value ends, which
+//     publish writes as one ServableMessage line;
+//   - the read fails (a permission, a timeout, the store's own failure), or the loader's check
+//     fails for any other reason than the stored value or the binding (an upstream that refused or
+//     did not answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
+//     another version than the one read, which ends, since a new version was listed. The first
+//     failure of a run writes ValueReadFailedMessage, and the read that succeeds after it
+//     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
+//     reload and a reread that read it at once - is stale and records nothing: that key is
+//     decoded, so no later read would come to end the failure it would start.
 func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
 	if len(reads) == 0 {
 		return nil
@@ -678,9 +697,11 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		case err != nil:
 			outcome.err = err
 		default:
-			if err := DecodeValue(read.key.secretType, value); err != nil {
-				outcome.refused, outcome.why = true, err.Error()
-			}
+			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
+		}
+		if outcome.err != nil && ctx.Err() != nil {
+			cut = ctx.Err()
+			break
 		}
 		outcomes = append(outcomes, outcome)
 	}
@@ -722,6 +743,28 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		c.publish(c.withhold(), first)
 	}
 	return cut
+}
+
+// decode decodes value, read for read, under its type (DecodeValue), and checks a value that
+// decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
+// value is refused, and why; or else the check's failure for any cause but the stored value or the
+// deployment's binding, which readValues records as a read that failed.
+func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
+	if err := DecodeValue(read.key.secretType, value); err != nil {
+		return true, err.Error(), nil
+	}
+	if c.loader.CheckValue == nil {
+		return false, "", nil
+	}
+	spend, _ := TrimLineEnding(value)
+	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
+	case err == nil:
+		return false, "", nil
+	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
+		return true, err.Error(), nil
+	default:
+		return false, "", err
+	}
 }
 
 // RefuseValue refuses the value of the type secret name at version, read as type, as
@@ -913,3 +956,8 @@ func (c *Current) serves(set *Set, id string) bool {
 
 // Get answers the live policy.
 func (c *Current) Get() *Set { return c.set.Load() }
+
+// Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's
+// own, every other namespace of a dotted name being the person's whose email's local part it is
+// (ReasonNamespaceOwnerMismatch). The file is read once, at boot, so the answer never changes.
+func (c *Current) Namespaces() []string { return c.loader.Profiles.Namespaces() }

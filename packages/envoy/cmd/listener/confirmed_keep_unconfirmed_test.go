@@ -42,7 +42,7 @@ func TestAPublishWhoseKeepFailedOnNATSIsAnsweredUnavailable(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
 			calls := 0
-			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				calls++
 				return bus.StoredAck{}, row.err
 			}
