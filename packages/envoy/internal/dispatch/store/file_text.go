@@ -267,6 +267,36 @@ func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
+// FileTextBacklogTurnHold is how far ahead TakeFileTextBacklogTurn sets the shared turn while the
+// lane that took it runs its batch: longer than a batch of one file can take (fileReadTimeout, the
+// claim and the write), so no other process's lane runs beside it, and short enough that a turn a
+// stopped process held comes back within minutes.
+const FileTextBacklogTurnHold = 2 * time.Minute
+
+// TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
+// (file_text_backlog_turn, migration 20261218181249) where its time has come, setting it
+// FileTextBacklogTurnHold ahead, and answers whether it took it. A lane that took it runs one
+// batch and then ends it (EndFileTextBacklogTurn). So two app pods' backlog lanes run their
+// batches one after another, paced together, as one process's does.
+func (s *Store) TakeFileTextBacklogTurn(ctx context.Context) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `
+		update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
+		 where next_at <= now()`, FileTextBacklogTurnHold.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("take the file text backlog's turn: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// EndFileTextBacklogTurn ends the turn a lane took, so the next turn comes pause from now: the
+// pause the batch's text gives (api's fileTextBacklogPausePerMiB), or none.
+func (s *Store) EndFileTextBacklogTurn(ctx context.Context, pause time.Duration) error {
+	if _, err := s.Pool.Exec(ctx, `update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)`, pause.Seconds()); err != nil {
+		return fmt.Errorf("end the file text backlog's turn: %w", err)
+	}
+	return nil
+}
+
 // claimFileTexts claims a batch of lane's owed rows (claimFreshFileTextsQuery,
 // claimBacklogFileTextsQuery): FileTextBatch of them, and FileTextBacklogBatch for the backlog
 // lane.

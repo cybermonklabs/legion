@@ -23,6 +23,7 @@
 --
 -- file_text_search_owed has no foreign key, so creating it locks no other table: an artifact
 -- deleted before its item is queued leaves a row the lane queues and the worker reads as gone.
+-- file_text_backlog_turn, one row, paces the backlog lanes of every process together (below).
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on file_text, which waits for the file text
 -- writes in flight and holds every later one until this transaction commits; the insert then reads
@@ -38,6 +39,7 @@
 --   drop trigger file_text_search_items_queue on file_text;
 --   drop function file_text_search_items_queue();
 --   drop table file_text_search_owed;
+--   drop table file_text_backlog_turn;
 --   delete from schema_migrations where version = 20261218181249;
 set local lock_timeout = '500ms';
 
@@ -65,3 +67,14 @@ create table file_text_search_owed (
 
 insert into file_text_search_owed (artifact_id)
 select artifact_id from file_text where state = 'text';
+
+-- file_text_backlog_turn is the one turn the backlog lanes of every process share: a lane runs a
+-- batch only once next_at has passed, sets it ahead while the batch runs, and then sets it the
+-- batch's pause ahead (store.TakeFileTextBacklogTurn, store.EndFileTextBacklogTurn). So the
+-- backlog's share of the search items lock is the same with two app pods as with one.
+create table file_text_backlog_turn (
+  one boolean primary key default true check (one),
+  next_at timestamptz not null default now()
+);
+
+insert into file_text_backlog_turn default values;

@@ -473,13 +473,16 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 // one before, 28 of them writes whose text the extractor writes, so that their p95 is a percentile
 // of 28 samples. A newly owed version that waited for a backlog read, or a write that waited behind
 // a queue of backlog items each holding the search items lock for about a second, would miss 2 s.
+// Two extractors run, as production's two app pods each run one; their backlog lanes take the one
+// turn they share (store.TakeFileTextBacklogTurn) in turn. One worker drains.
 //
 // Negative controls: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s; an extractor that claims every 5 s (fileTextExtractorInterval) fails the
 // latency of the writes it writes the text of; an extractor whose fresh lane takes no row, every
 // owed row going through the backlog lane behind the backfill (store.FileTextLane), fails the
-// latency of the backfill run's writes whose text the extractor writes; and a backlog lane that
-// neither waits for its last item nor pauses (extractFileTexts) fails the backfill run's latency.
+// latency of the backfill run's writes whose text the extractor writes; a backlog lane that neither
+// waits for its last item nor pauses (extractFileTexts) fails the backfill run's latency; and two
+// backlog lanes that each keep a turn of their own fail it too.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
 	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
 	// test's load would be in it.
@@ -488,6 +491,7 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 	seedSearchItemsParent(t, database)
 	issue := fileIssue(t, handler)
 	startSearchItemsWorker(t, database)
+	startFileTextExtractor(t, database, objects)
 	startFileTextExtractor(t, database, objects)
 	followWritesWithinTheLatency(t, database, handler, issue, 70, "", false)
 	t.Run("while the file text extractor reads a backfill", func(t *testing.T) {

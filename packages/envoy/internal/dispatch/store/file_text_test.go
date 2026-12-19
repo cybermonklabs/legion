@@ -264,6 +264,35 @@ func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
 	}
 }
 
+// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken by one
+// lane at a time; while it is held, or until the pause its end set has passed, no lane takes it;
+// a turn ended with no pause is taken again at once.
+func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	take := func(what string, want bool) {
+		t.Helper()
+		took, err := store.TakeFileTextBacklogTurn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took != want {
+			t.Errorf("%s: took the turn %v, want %v", what, took, want)
+		}
+	}
+	take("the first lane", true)
+	take("another lane while the first holds it", false)
+	if err := store.EndFileTextBacklogTurn(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	take("a lane once the turn ended with no pause", true)
+	if err := store.EndFileTextBacklogTurn(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	take("a lane during the pause", false)
+}
+
 // openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where
 // objects is.
 func openerOf(objects files.Store) FileObjectOpener {
