@@ -1590,7 +1590,7 @@ export function answersReducer(
 ): SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery> {
   return {
     id: "pi-envoy.answers",
-    version: 5,
+    version: 6,
     scope: "path",
     retains: `no message position, answers record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped answers records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; complete outstanding Stop ids, or a fence for good once they passed 256 ids or 16384 JSON bytes; target identities and final outcomes of the newest mentioned ids up to 256 ids and 16384 JSON bytes of ids, and once one was dropped ${DROPPED_KEYS_FORMAT} of every target id met`,
     init: () => ({
@@ -1823,7 +1823,7 @@ export function answersTakesReducer(
 ): SessionReducer<TakesState, SessionTakes, TakesQuery> {
   return {
     id: "pi-envoy.answers-takes",
-    version: 1,
+    version: 2,
     scope: "file",
     retains: `the newest take rows fitting 256 rows and 16384 JSON bytes, with ${DROPPED_KEYS_FORMAT} for older Dispatch ids and turn keys`,
     init: () => ({ rows: [], dropped: "" }),

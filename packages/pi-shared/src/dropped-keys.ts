@@ -7,11 +7,14 @@ import { createHash } from "node:crypto";
 // false positive costs a full read of the session, never a wrong answer. It never grows. A reducer
 // asks it only for a key its own state does not hold, so a key it keeps costs nothing.
 //
-// A filter of `bits` bits (64 Ki unless a reducer sizes it) has each key set 7 of them at
-// `(h1 + j * h2) mod bits`, `h1` and `h2` the first two big-endian 32-bit words of the SHA-256 of
-// the key's UTF-8 bytes: a standard digest, so a filter a record stores reads the same in every
-// runtime and build. A filter's size is its byte length, so a read needs no size. At 64 Ki bits
-// and 2,000 keys a key it never held reads as held about once in 100,000 asks.
+// A filter of `bits` bits (64 Ki unless a reducer sizes it) has each key set 7 of them: the first
+// seven big-endian 32-bit words of the SHA-256 of the key's UTF-8 bytes, each modulo `bits`. Each
+// position takes its own part of the digest, so a key's seven positions match another key's only
+// by chance in each; positions derived from fewer bits, as two words combined modulo a power of
+// two are, let two keys share all seven far more often. A standard digest makes a filter a record
+// stores read the same in every runtime and build. A filter's size is its byte length, so a read
+// needs no size.
+// At 64 Ki bits and 2,000 keys a key it never held reads as held about once in 100,000 asks.
 
 /** Bits of a filter no reducer sizes: 64 Ki, 8 KiB. */
 const DEFAULT_BITS = 1 << 16;
@@ -22,7 +25,7 @@ const HASHES = 7;
  *  `retains`, which the record's digest holds, so a record stored under another shape is not
  *  read. */
 export function droppedKeysFormat(bits: number = DEFAULT_BITS): string {
-  return `a SHA-256 Bloom filter of ${bits} bits and 7 positions per key`;
+  return `a SHA-256 Bloom filter of ${bits} bits and 7 positions per key, each its own 32-bit word of the digest modulo the size`;
 }
 
 /** `droppedKeysFormat` of a filter no reducer sizes. */
@@ -42,9 +45,7 @@ function bytesOf(filter: string): Uint8Array {
 /** The bits `key` sets in a filter of `bits` bits. */
 function positions(key: string, bits: number): number[] {
   const digest = createHash("sha256").update(key, "utf8").digest();
-  const h1 = digest.readUInt32BE(0);
-  const h2 = digest.readUInt32BE(4);
-  return Array.from({ length: HASHES }, (_, j) => (h1 + j * h2) % bits);
+  return Array.from({ length: HASHES }, (_, word) => digest.readUInt32BE(word * 4) % bits);
 }
 
 /** Whether `filter` may hold `key`. */

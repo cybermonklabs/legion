@@ -6,7 +6,7 @@ body: |-
     inside it, and of the failed calls a filter of their own. A resumed controller reads its older
     entries only for a request that ends at or holds a message from before the compaction, where
     before it read them at almost every request once its filter filled. Reducer version:
-    controller records 2.
+    controller records 3.
 time: 2026-12-19T13:15:00Z
 custom:
     Issue: INFRA-7923

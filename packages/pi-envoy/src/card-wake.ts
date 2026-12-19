@@ -453,7 +453,7 @@ export function cardReadsReducer(
 > {
   return {
     id: "pi-envoy.card-reads",
-    version: 2,
+    version: 3,
     scope: "path",
     retains: `the branch's reading status, its newest message time, the newest ${KEPT_CARDS} card ids with their places within ${KEPT_CARD_BYTES} JSON bytes, and every card id shown by its card's time in ${DROPPED_SLICES_FORMAT}, ages counted from the earlier of the record's time and the newest message time before its cut`,
     init: () => ({

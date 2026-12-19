@@ -368,10 +368,10 @@ export function cardTimes(branch: readonly unknown[], events: readonly string[])
 
 /** What `cardTimesReducer`'s state holds, of the branch: each event's newest recorded delivery,
  *  including `Delivery.lateOffset`, its first ledger record's time and first card's place in
- *  time, the newest message time, the newest time of a row any bound dropped (at least the
- *  greatest expiry cutoff), the events whose rows a bound dropped within 72 hours
- *  (`./dropped-slices`), the events whose delivery a step since the record left out, and whether
- *  a step since the record met a dropped event. */
+ *  time (a record keeps only the one of these its reads take), the newest message time, the
+ *  newest time of an event any bound dropped (at least the greatest expiry cutoff), the events a
+ *  bound dropped past its cap within 72 hours (`./dropped-slices`), the events whose delivery a
+ *  step since the record left out, and whether a step since the record met a dropped event. */
 interface CardTimesState {
   deliveries: [event: string, at: number, clockOffset: number | null, lateOffset: boolean][];
   recorded: [event: string, at: number][];
@@ -383,8 +383,12 @@ interface CardTimesState {
   uncertain: boolean;
 }
 
-/** The most card events whose rows a record's state of `cardTimesReducer` keeps. */
-const KEPT_EVENTS = 128;
+/**
+ * The most card events a record's state of `cardTimesReducer` keeps. The two replayed Legion
+ * sessions held at most 996 events younger than 72 hours at a compaction; this leaves half as
+ * many again before any event that young is dropped.
+ */
+const KEPT_EVENTS = 1_536;
 
 /** Whether `value` is an array of `[string, number]` pairs. */
 function isTimes(value: unknown): value is [string, number][] {
@@ -403,43 +407,61 @@ const eventOf = (row: readonly [string, ...unknown[]]) => row[0];
  * The deliveries and times the branch gives the cards a call asks about (`cardTimes`): each
  * event's newest recorded delivery (`CARD_DELIVERED_ENTRY`), else its first ledger record's time
  * (`REPLAY_DELIVERED_ENTRY`), else the newest `message` or `custom_message` time up to its first
- * card. A record's state keeps the rows of the newest events younger than 72 hours, up to
- * `KEPT_EVENTS`, each event's rows kept or dropped together, and the events of what it drops, by
- * their newest row's time, until that time is 72 hours old. Ages count from the record's horizon
+ * card. An event's time is the one its reads take: its delivery's, else its ledger record's, else
+ * its card's (`timeOf`). A record's state keeps one row of each event younger than 72 hours by
+ * that time, the one its reads take, up to `KEPT_EVENTS`, newest first, and the events it drops in
+ * slices by their time, which a bound forgets once all they cover is 72 hours old: in practice
+ * only events just older than 72 hours, or past the cap. Ages count from the record's horizon
  * (`sliceHorizon`): its time, or the newest message time before its cut when that is earlier, so
- * a record built after an idle gap keeps what the entries from its cut name. Both the answers and
- * a record built on the one before rest on one premise: an event's rows come within 72 hours of
- * each other. The stream keeps a message no longer (`DELIVERY_LEDGER_TTL_MS`, the stream's
- * retention), so a replay shows a card again only within 72 hours of its first showing, and a
- * call asks about the cards of one request, or the card the host writes, which lie at or after
- * the record's cut. An event shown again later than that would read as a new one. An event that
- * state holds no delivery for, and whose times it may have dropped, throws the fence; a record or
- * card of such an event met later is not taken as its first. Whether a recorded clock difference
- * came late depends on the record before it (`recordedDeliveries`), and a correction can come
- * days after it, with its time. When that predecessor may have been dropped, which holds for any
- * time no later than the newest dropped row's whether or not a slice still names the event, the
- * state cannot decide: it leaves the new delivery out and names its event (`skipped`), so its read
- * fences. A delivery time beyond every dropped row's time cannot match a dropped predecessor's
- * time and needs no such fallback.
+ * a record built after an idle gap keeps what the entries from its cut name.
  *
- * Events are kept newest first, by their newest row's time and then by id, so every event a bound
- * drops is older than every one it keeps, and a state built on a bounded one keeps what one built
- * from every entry keeps. A step that meets a dropped event, or moves a kept event's delivery back
- * to a time a dropped row may share, makes the state differ from that one, and `exact` refuses it.
+ * No event younger than 72 hours is dropped below the cap, so a card shown again finds its row.
+ * That rests on one premise: an event's rows come within 72 hours of each other. The stream keeps
+ * a message no longer (`DELIVERY_LEDGER_TTL_MS`, the stream's retention), so a replay shows a card
+ * again only within 72 hours of its first showing, and a call asks about the cards of one request,
+ * or the card the host writes, which lie at or after the record's cut.
+ *
+ * An event the state holds no row of, and that slices may hold, throws the fence on a read; a
+ * record or card of such an event met later is not taken as its first. Whether a recorded clock
+ * difference came late depends on the delivery before it (`recordedDeliveries`), and a correction
+ * can come days after it, with its time. When that predecessor may have been dropped, which holds
+ * for an event the state holds no row of and any time no later than the newest dropped event's,
+ * whether or not a slice still names the event, the state cannot decide: it leaves the new
+ * delivery out and names its event (`skipped`), so its read fences. An event the state holds a row
+ * of kept every row it had, so its deliveries are all there.
+ *
+ * Events are kept newest first, by their time and then by id, so every event a bound drops is
+ * older than every one it keeps, and a state built on a bounded one keeps what one built from
+ * every entry keeps. A step that meets a dropped event, or moves a kept event's time back to a
+ * time a dropped event's may pass, makes the state differ from that one, and `exact` refuses it.
  */
 export function cardTimesReducer(
   fence: HistoryFence
 ): SessionReducer<CardTimesState, CardTimes, readonly string[]> {
+  const timeOf = (state: CardTimesState, event: string): number | undefined =>
+    findRow(state.deliveries, eventOf, event)?.[1] ??
+    findRow(state.recorded, eventOf, event)?.[1] ??
+    findRow(state.positions, eventOf, event)?.[1];
+  const lowered = (state: CardTimesState, before: number, at: number) =>
+    at < before && state.droppedThrough !== null && at <= state.droppedThrough;
   const first = (state: CardTimesState, pairs: [string, number][], event: string, at: number) => {
     if (rowAt(pairs, eventOf, event) !== undefined) return;
-    if (mayHaveDroppedIn(state.slices, [event])) state.uncertain = true;
-    else pushRow(pairs, [event, at]);
+    const before = timeOf(state, event);
+    if (before === undefined && mayHaveDroppedIn(state.slices, [event])) {
+      state.uncertain = true;
+      return;
+    }
+    pushRow(pairs, [event, at]);
+    const after = timeOf(state, event);
+    if (before !== undefined && after !== undefined && lowered(state, before, after)) {
+      state.uncertain = true;
+    }
   };
   return {
     id: "pi-envoy.card-times",
-    version: 3,
+    version: 4,
     scope: "path",
-    retains: `each card event's newest recorded delivery including its late-offset flag, first ledger record time and first card time on the branch, for the newest ${KEPT_EVENTS} events with a row younger than 72 hours, each event's rows kept or dropped together, the newest time of a dropped row, and the dropped events by their newest row time in ${DROPPED_SLICES_FORMAT}, every age counted from the earlier of the record's time and the newest message time before its cut`,
+    retains: `one row of each card event: its newest recorded delivery including its late-offset flag, else its first ledger record time, else its first card time on the branch; for the newest ${KEPT_EVENTS} events younger than 72 hours by that row's time, the newest time of a dropped event, and the dropped events by their time in ${DROPPED_SLICES_FORMAT}, every age counted from the earlier of the record's time and the newest message time before its cut`,
     init: () => ({
       deliveries: [],
       recorded: [],
@@ -471,8 +493,9 @@ export function cardTimesReducer(
       if (!isCardDelivered(data)) return;
       const index = rowAt(state.deliveries, eventOf, data.event_id);
       const previous = index === undefined ? undefined : state.deliveries[index];
+      const before = timeOf(state, data.event_id);
       const throughDropped = state.droppedThrough !== null && data.at <= state.droppedThrough;
-      if (previous === undefined) {
+      if (before === undefined) {
         if (mayHaveDroppedIn(state.slices, [data.event_id])) state.uncertain = true;
         // Only an equally dated predecessor makes this offset late, and every dropped one lies at
         // or before droppedThrough, whether or not the slices still hold its event: the delivery
@@ -482,8 +505,7 @@ export function cardTimesReducer(
           if (!state.skipped.includes(data.event_id)) state.skipped.push(data.event_id);
           return;
         }
-      }
-      if (previous !== undefined && data.at < previous[1] && throughDropped) {
+      } else if (lowered(state, before, data.at)) {
         state.uncertain = true;
       }
       const lateOffset =
@@ -502,47 +524,43 @@ export function cardTimesReducer(
     bound(state, builtAt) {
       const horizon = sliceHorizon(builtAt, state.newest);
       const after = horizon - DELIVERY_LEDGER_TTL_MS;
-      // Each event's newest finite row time, and whether every row's time is finite: a row whose
-      // time is not cannot pass through JSON.
-      const events = new Map<string, { newest: number; finite: boolean }>();
-      for (const [event, at] of [...state.deliveries, ...state.recorded, ...state.positions]) {
-        const known = events.get(event) ?? { newest: Number.NEGATIVE_INFINITY, finite: true };
-        if (Number.isFinite(at)) known.newest = Math.max(known.newest, at);
-        else known.finite = false;
-        events.set(event, known);
-      }
+      const delivered = new Set(state.deliveries.map(eventOf));
+      const recorded = state.recorded.filter(([event]) => !delivered.has(event));
+      const ledger = new Set(recorded.map(eventOf));
+      const positions = state.positions.filter(
+        ([event]) => !delivered.has(event) && !ledger.has(event)
+      );
+      const times = new Map(
+        [...state.deliveries, ...recorded, ...positions].map(([event, at]) => [event, at])
+      );
+      // A time that is not finite cannot pass through JSON: its event goes to the slice of no time.
       const kept = new Set(
-        [...events]
-          .filter(([, { newest, finite }]) => finite && newest > after)
+        [...times]
+          .filter(([, at]) => Number.isFinite(at) && at > after)
           .sort(
             ([leftEvent, left], [rightEvent, right]) =>
-              right.newest - left.newest ||
-              (leftEvent < rightEvent ? -1 : leftEvent > rightEvent ? 1 : 0)
+              right - left || (leftEvent < rightEvent ? -1 : leftEvent > rightEvent ? 1 : 0)
           )
           .slice(0, KEPT_EVENTS)
           .map(([event]) => event)
       );
-      const dropped = new Map<string, number | null>();
       let droppedThrough = Math.max(state.droppedThrough ?? after, after);
+      const dropped: { at: number | null; keys: string[] }[] = [];
+      for (const [event, at] of times) {
+        if (kept.has(event)) continue;
+        const finite = Number.isFinite(at);
+        if (finite) droppedThrough = Math.max(droppedThrough, at);
+        dropped.push({ at: finite ? at : null, keys: [event] });
+      }
       const keep = <T extends [string, number, ...unknown[]]>(rows: T[]) =>
-        rows.filter(([event, at]) => {
-          if (kept.has(event)) return true;
-          const newest = events.get(event)?.newest ?? Number.NEGATIVE_INFINITY;
-          dropped.set(event, Number.isFinite(newest) ? newest : null);
-          if (Number.isFinite(at)) droppedThrough = Math.max(droppedThrough, at);
-          return false;
-        });
+        rows.filter(([event]) => kept.has(event));
       return {
         deliveries: keep(state.deliveries),
-        recorded: keep(state.recorded),
-        positions: keep(state.positions),
+        recorded: keep(recorded),
+        positions: keep(positions),
         newest: state.newest,
         droppedThrough: Number.isFinite(droppedThrough) ? droppedThrough : null,
-        slices: withDroppedSlices(
-          state.slices,
-          [...dropped].map(([event, at]) => ({ at, keys: [event] })),
-          horizon
-        ),
+        slices: withDroppedSlices(state.slices, dropped, horizon),
         skipped: [],
         uncertain: false,
       };

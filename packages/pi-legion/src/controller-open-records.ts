@@ -479,7 +479,7 @@ export function controllerRecordsReducer(
 ): SessionReducer<ControllerRecordsState, ControllerRecordsHistory, readonly unknown[]> {
   return {
     id: "pi-legion.controller-records",
-    version: 2,
+    version: 3,
     scope: "path",
     retains: `no message position, re-read record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped re-read records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; the newest successful cursor up to 256 JSON bytes or a fence`,
     init: () => ({

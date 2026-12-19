@@ -79,7 +79,7 @@ export function workspaceNoticesReducer(
 ): SessionReducer<WorkspaceNoticesState, boolean, string> {
   return {
     id: "pi-legion.workspace-notices",
-    version: 2,
+    version: 3,
     scope: "path",
     retains: `the newest ${KEPT_NOTICES} recreated-workspace notice ids on the branch, and ${droppedKeysFormat(NOTICE_BITS)} of the older ids`,
     init: () => ({ ids: [], dropped: "", uncertain: false }),

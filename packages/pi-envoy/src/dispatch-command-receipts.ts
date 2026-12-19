@@ -99,7 +99,7 @@ export function commandReceiptsReducer(
 ): SessionReducer<ReceiptsState, Map<string, CommandReceipt>, ReceiptsQuery> {
   return {
     id: "pi-envoy.command-receipts",
-    version: 1,
+    version: 2,
     scope: "file",
     retains: `each session's newest receipt of each command attempt of every branch written in the 72 hours before the record, and ${DROPPED_KEYS_FORMAT} of the older session and attempt keys`,
     init: () => ({ receipts: [], dropped: "" }),

@@ -9,7 +9,7 @@ body: |-
     older entries only where it needs one: it ends at or holds a message from before the
     compaction, or it reads every target fact after one was dropped. Stop withdrawals that once
     passed their bound stay a fence for good. A record is built from every entry only where a
-    dropped target comes back without an ended command. Reducer version: answers 5.
+    dropped target comes back without an ended command. Reducer version: answers 6.
 time: 2026-12-19T13:15:00Z
 custom:
     Issue: INFRA-7923

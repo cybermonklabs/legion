@@ -484,7 +484,7 @@ export function userTurnOriginsReducer(
 ): SessionReducer<TurnOriginsState, TurnOrigins, readonly string[]> {
   return {
     id: "pi-envoy.user-turn-origins",
-    version: 1,
+    version: 2,
     scope: "file",
     retains: `the count of the user turns of every branch, the place and recorded origin of the newest ${TURNS_KEPT}, and ${DROPPED_KEYS_FORMAT} of the older turns' entry ids`,
     init: () => ({ turns: 0, rows: [], dropped: "" }),

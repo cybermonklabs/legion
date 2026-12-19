@@ -192,7 +192,7 @@ export function handledAttemptsReducer(
 ): SessionReducer<HandledState, HandledAttempts, HandledQuery> {
   return {
     id: "pi-envoy.handled-attempts",
-    version: 1,
+    version: 2,
     scope: "file",
     retains: `the attempts of every branch first handled in the 72 hours before the record, and ${DROPPED_KEYS_FORMAT} of the older attempts and their messages`,
     init: () => ({ attempts: [], dropped: "" }),

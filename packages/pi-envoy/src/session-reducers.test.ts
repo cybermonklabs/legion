@@ -1001,12 +1001,13 @@ test("generated mixed histories preserve every reader answer or fence before ret
   expect(successes.size).toBeGreaterThanOrEqual(8);
   expect(fences.get("pi-envoy.handled-attempts")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.command-receipts")).toBeGreaterThan(0);
-  // The burst drops card events and cards younger than 72 hours: card times fence for a dropped
-  // event a later card shows again, card reads for a dropped card a check asks about.
-  for (const id of ["pi-envoy.card-times", "pi-envoy.card-reads"]) {
-    expect(successes.get(id)).toBeGreaterThan(0);
-    expect(fences.get(id)).toBeGreaterThan(0);
-  }
+  // The burst drops cards younger than 72 hours, so card reads fence for a dropped card a check
+  // asks about. Card times keep every event that young under their cap, so the burst's events a
+  // later card shows again answer with no fence.
+  expect(successes.get("pi-envoy.card-reads")).toBeGreaterThan(0);
+  expect(fences.get("pi-envoy.card-reads")).toBeGreaterThan(0);
+  expect(successes.get("pi-envoy.card-times")).toBeGreaterThan(0);
+  expect(fences.get("pi-envoy.card-times")).toBeUndefined();
   expect(fences.get("pi-envoy.answers")).toBeGreaterThan(0);
 });
 
@@ -1161,17 +1162,89 @@ test("card clock corrections fence when a dropped predecessor could make the off
       expect(read(["m2", "m5"])()).toEqual(expected);
     }
     // The record after a correction that may be late, built on the one before, is refused, so
-    // the host builds it from every entry. That record, at the cut after a card of the corrected
-    // event, and built at its cut's time or long after it, answers the card's request.
+    // the host builds it from every entry.
     expect(recordsAcross(reducer, entries, entries, ["m2", "m5"]).refused).toBe(
       at === START ? 1 : 0
     );
+    // That record, at the cut after a card of the corrected event, built at its cut's time or long
+    // after it, answers the card's request where the card comes within 72 hours of its event's
+    // delivery, as the stream's retention makes every card shown again.
+    if (at === START) continue;
     const onPath = new Set(entries.map((entry) => entry.id));
     for (const builtAt of [RESUME + 5 * HOUR, RESUME + 200 * HOUR]) {
       const whole = storedState(reducer, entries, onPath, "m7", builtAt);
       expect(resumedRead(reducer, entries, entries, whole, builtAt, events)).toEqual(expected);
     }
   }
+});
+
+/** Card events `from` to `to`, a minute apart from START: each a card, a ledger record and a
+ *  delivery with a clock difference, or a card alone. */
+function cardEvents(from: number, to: number, records: boolean): HostEntry[] {
+  const rows: Record<string, unknown>[] = [];
+  for (let index = from; index < to; index++) {
+    const event = `event-${index}`;
+    const at = START + index * 60_000;
+    const stamp = { timestamp: new Date(at).toISOString() };
+    rows.push({ ...envoyCardEntry(event, `card-${index}`), ...stamp });
+    if (!records) continue;
+    rows.push({ ...custom(REPLAY_DELIVERED_ENTRY, { event_id: event, at }), ...stamp });
+    rows.push({
+      ...custom(CARD_DELIVERED_ENTRY, { event_id: event, at, clock_offset: 5 }),
+      ...stamp,
+    });
+  }
+  return rows as HostEntry[];
+}
+
+/** `rows` as one branch, `m0` on, each a child of the one before, a cut entry after them, a card
+ *  of `again` shown again an hour later, and another cut entry. */
+function shownAgain(rows: readonly HostEntry[], again: string): HostEntry[] {
+  const last = Date.parse(String(rows.at(-1)?.timestamp));
+  const stamp = (hours: number) => ({ timestamp: new Date(last + hours * HOUR).toISOString() });
+  return [
+    ...rows,
+    { type: "custom", customType: "cut", ...stamp(0) },
+    { ...envoyCardEntry(again, `card-${again}-again`), ...stamp(1) },
+    { type: "custom", customType: "cut", ...stamp(2) },
+  ].map((row, index) => ({
+    ...row,
+    id: `m${index}`,
+    parentId: index === 0 ? null : `m${index - 1}`,
+  }));
+}
+
+// Two Legion sessions held at most 996 card events younger than 72 hours at a compaction. A card a
+// replay shows again within 72 hours finds its event's row however many events came after it.
+test("card times answer a card shown again within 72 hours after hundreds of newer events, with no fence", () => {
+  const entries = shownAgain(cardEvents(0, 400, true), "event-0");
+  const reducer = cardTimesReducer(fence);
+  const query = ["event-0"];
+  const expected = cardTimes(entries, query);
+  expect(expected.recorded.get("event-0")?.clockOffset).toBe(5);
+  const cut = `m${entries.length - 3}`;
+  expect(resumedAcross(reducer, entries, entries, query, [cut], RESUME)).toEqual(expected);
+  expect(recordsAcross(reducer, entries, entries, [cut, `m${entries.length - 1}`]).refused).toBe(0);
+});
+
+// Past its cap a record keeps the newest 1,536 events and puts the older ones in slices: one of
+// them shown again makes the next record build from every entry, and its read fences.
+test("card times past 1,536 events younger than 72 hours put the oldest in slices, which refuse and fence", () => {
+  const entries = shownAgain(cardEvents(0, 1_600, false), "event-0");
+  const reducer = cardTimesReducer(fence);
+  const cut = `m${entries.length - 3}`;
+  const { state } = storedState(
+    reducer,
+    entries,
+    new Set(entries.map((entry) => entry.id)),
+    cut,
+    Date.parse(String(entries.at(-3)?.timestamp))
+  );
+  if (!reducer.validate(state)) throw new Error("card times refused their bounded state");
+  expect(state.positions).toHaveLength(1_536);
+  expect(state.slices.reduce((sum, [, count]) => sum + count, 0)).toBe(64);
+  expect(() => resumedAcross(reducer, entries, entries, ["event-0"], [cut], RESUME)).toThrow(Fence);
+  expect(recordsAcross(reducer, entries, entries, [cut, `m${entries.length - 1}`]).refused).toBe(1);
 });
 
 // A record built long after its cut, as after an idle gap, counts its 72 hours back from the
@@ -1539,10 +1612,10 @@ describe("records built on the record before are those built from every entry un
     return { refusals, answered };
   };
 
-  // A notice held again and an event shown again after their bound dropped them make the records
-  // `exact` refuses; every other record is built on the one before. A card id written again after
-  // the bound dropped it refuses nothing: card reads' filter holds every card id shown, so the
-  // record built on the one before is the one built from every entry.
+  // A notice held again after its bound dropped it makes the record `exact` refuses; every other
+  // record is built on the one before. An event shown again refuses nothing: card times keep every
+  // event younger than 72 hours under their cap, and card reads' filter holds every card id shown,
+  // so the record built on the one before is the one built from every entry.
   test("held notices", () => {
     const { refusals } = across(heldNotices, ({ entries }) => ({
       query: undefined,
@@ -1558,9 +1631,8 @@ describe("records built on the record before are those built from every entry un
       query: events,
       expected: cardTimes(branch, events),
     }));
-    expect(refusals).toBeGreaterThan(0);
-    expect(refusals).toBeLessThan(3 * 10);
-    expect(answered).toBeGreaterThan(0);
+    expect(refusals).toBe(0);
+    expect(answered).toBe(3);
   });
 
   test("card reads", () => {
@@ -1613,43 +1685,50 @@ test("the replay state read answers the newest state where the whole read fences
   });
 });
 
-test("card times drop whole events past the newest 128, and droppedThrough covers every dropped row", () => {
-  const recent = START + 400 * HOUR;
+test("card times drop whole events past the newest 1,536, keep one row of each, and droppedThrough covers every dropped event", () => {
+  const events = 1_550;
   const rows: Record<string, unknown>[] = [];
-  for (let index = 0; index < 140; index++) {
+  for (let index = 0; index < events; index++) {
     const event = `event-${index}`;
+    const at = START + index * 60_000;
+    const stamp = { timestamp: new Date(at).toISOString() };
     rows.push(
-      { type: "custom_message", customType: ENVOY_MESSAGE, details: { event_id: event } },
-      custom(REPLAY_DELIVERED_ENTRY, { event_id: event, at: recent + index * 60_000 }),
-      custom(CARD_DELIVERED_ENTRY, { event_id: event, at: recent + index * 60_000 })
+      { type: "custom_message", customType: ENVOY_MESSAGE, details: { event_id: event }, ...stamp },
+      { ...custom(REPLAY_DELIVERED_ENTRY, { event_id: event, at }), ...stamp },
+      { ...custom(CARD_DELIVERED_ENTRY, { event_id: event, at }), ...stamp }
     );
   }
   // The cut, then a clock difference measured later for the newest dropped event's delivery, at
   // that delivery's own time: late, as a full read reads it.
-  rows.push({ type: "custom", customType: "cut" });
-  rows.push(
-    custom(CARD_DELIVERED_ENTRY, {
-      event_id: "event-11",
-      at: recent + 11 * 60_000,
+  const builtAt = START + events * 60_000;
+  rows.push({ type: "custom", customType: "cut", timestamp: new Date(builtAt).toISOString() });
+  rows.push({
+    ...custom(CARD_DELIVERED_ENTRY, {
+      event_id: "event-13",
+      at: START + 13 * 60_000,
       clock_offset: 40,
-    })
-  );
+    }),
+    timestamp: new Date(builtAt + 60_000).toISOString(),
+  });
   const entries = history(rows);
+  const cut = `m${events * 3}`;
   const reducer = cardTimesReducer(fence);
-  const builtAt = Date.parse(String(entries[420]?.timestamp));
   const onPath = new Set(entries.map((entry) => entry.id));
-  const stored = storedState(reducer, entries, onPath, "m420", builtAt);
+  const stored = storedState(reducer, entries, onPath, cut, builtAt);
   if (!reducer.validate(stored.state)) throw new Error("card times refused their bounded state");
   const kept = new Set(stored.state.deliveries.map(([event]) => event));
-  expect(kept.size).toBe(128);
-  expect([...kept].some((event) => ["event-0", "event-11"].includes(event))).toBe(false);
-  expect(stored.state.droppedThrough).toBeGreaterThanOrEqual(recent + 11 * 60_000);
+  expect(kept.size).toBe(1_536);
+  expect(stored.state.recorded).toEqual([]);
+  expect(stored.state.positions).toEqual([]);
+  expect([...kept].some((event) => ["event-0", "event-13"].includes(event))).toBe(false);
+  expect(kept.has("event-14")).toBe(true);
+  expect(stored.state.droppedThrough).toBeGreaterThanOrEqual(START + 13 * 60_000);
 
-  const query = ["event-11"];
-  expect(cardTimes(entries, query).recorded.get("event-11")?.lateOffset).toBe(true);
+  const query = ["event-13"];
+  expect(cardTimes(entries, query).recorded.get("event-13")?.lateOffset).toBe(true);
   expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(cardTimes(entries, query));
-  expect(() => resumedAcross(reducer, entries, entries, query, ["m420"], builtAt)).toThrow(Fence);
-  const folded = foldFrom(reducer, stored.state, entries, onPath, "m420");
+  expect(() => resumedAcross(reducer, entries, entries, query, [cut], builtAt)).toThrow(Fence);
+  const folded = foldFrom(reducer, stored.state, entries, onPath, cut);
   expect(reducer.exact?.(folded)).toBe(false);
 });
 
@@ -1695,10 +1774,12 @@ test("a held notice the handed filter may hold is never taken as handed", () => 
 test("encoded states stay under fixed bounds as a session grows tenfold", () => {
   const encoded = (state: unknown) =>
     Buffer.from(Bun.zstdCompressSync(Buffer.from(JSON.stringify(state)))).toString("base64").length;
+  // Card times keep up to 1,536 events with a row each: their bound is what the largest record of
+  // the two replayed Legion sessions leaves under the host's 256 KiB cap, 84,580 bytes.
   const bounds: [SessionReducer<unknown, unknown, never>, number][] = [
     [replayLedgerReducer(fence), 48 * 1024],
     [heldNotices, 4 * 1024],
-    [cardTimesReducer(fence), 24 * 1024],
+    [cardTimesReducer(fence), 80 * 1024],
     [cardReadsReducer(fence), 24 * 1024],
   ];
   // Three days, then thirty, of a card each two minutes.
@@ -1718,8 +1799,8 @@ test("encoded states stay under fixed bounds as a session grows tenfold", () => 
 // keys in their filters once those are 72 hours old: the keys a filter holds, and so how often a
 // new event or card reads as held, stay those of 72 hours of traffic however long the session runs.
 test("card times and card reads hold the keys of 72 hours of traffic only", () => {
-  const perDay = 300;
-  // Thirty days at about 300 cards a day.
+  // Thirty days at 720 cards a day: 2,160 in 72 hours, more than card times keep before slices.
+  const perDay = 720;
   const { entries, branch } = envoyTraffic(6, 30 * perDay, (24 * 60) / perDay);
   const onPath = new Set(branch.map((entry) => entry.id));
   const last = branch.at(-1);
