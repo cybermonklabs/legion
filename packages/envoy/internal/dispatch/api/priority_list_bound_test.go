@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
@@ -682,7 +683,8 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 // one of the two with no span of its own (storetest.WaitForQueuedBehind), polling through the
 // writer's own connection, since a poll on a pool connection of its own could wait behind the
 // read it watches. Once the backend is seen waiting, the locks it waits on are named, the writer
-// ends, so read ends too, and its error is reported where it had one.
+// ends, so read ends too (testwait.Receive, which names the wait if it never does), and its error
+// is reported where it had one.
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {
 	t.Helper()
 	ctx := context.Background()
@@ -729,7 +731,7 @@ func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, table
 		t.Fatalf("name what backend %d waits on: %v", reader, err)
 	}
 	end()
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the read's end once the writer ended", done); err != nil {
 		t.Errorf("the read while a writer held its tables failed once the writer ended: %v", err)
 	}
 	return blocked
