@@ -108,12 +108,15 @@ func mainHead(t Task, pr PullRequest) string {
 // applyOnMain is LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is
 // on main ends by applying the task's step as work on main (R7: no more work is asked of a merged
 // task, LEGION 15:49Z). The task at ti moves on as a report's move does, and its passed head is the
-// head on main. The held commit, on no merged head, stays in the implementer's row and the run's end
+// head on main. The loader computes PassedHeadOnMain at the passed head, so where that head moves the
+// fact falls, as passAttested drops it, until the next load reads it again (the copy's applyOnMain,
+// Step.lean). The held commit, on no merged head, stays in the implementer's row and the run's end
 // (worked.Commit), where the close's loader reads it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
 	t := st.s.Tasks[ti]
+	t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 	t.PassedHead = head
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
