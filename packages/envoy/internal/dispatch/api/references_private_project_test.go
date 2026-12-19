@@ -666,12 +666,12 @@ func countIn(t *testing.T, path, counted string, answer *httptest.ResponseRecord
 }
 
 // TestARestrictedMemberReadsNoNodeOfNoProject: a node of no project - a person, a session, a file of
-// an agent's conversation - is read by a viewer that sees every row - the server, and a full member
-// while no project is private - and by no other: not a restricted member, nor a full member once a
-// project is private (unreadProject, the rule of access.OwnedRowClause and #9626's referenceSeen).
-// An issue's references closure loses such a row for those viewers, and with a link of a document
-// it leaves out, that document's member (seenClosure). A node of the project the viewer sees stays
-// for each, the control that the rule holds a node of no project alone.
+// an agent's conversation - is read by an open viewer - the server, and a full member whether or
+// not a project is private (spec v21's decision d2) - and not by a restricted member (unreadProject,
+// access.OpenClause's rule). An issue's references closure loses such a row for that member, and
+// with a link of a document it leaves out, that document's member (seenClosure, TD10407f's H1). A
+// node of the project the viewer sees stays for each, the control that the rule holds a node of no
+// project alone.
 func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []struct {
@@ -682,7 +682,7 @@ func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 		{"a full member while no project is private", model.Viewer{Open: true, Sees: []string{brokerTestProject}}, true},
 		{"the server", *model.ServerViewer, true},
 		{"a restricted member", model.Viewer{Restricted: true, Sees: []string{brokerTestProject}}, false},
-		{"a full member once a project is private", model.Viewer{Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}, false},
+		{"a full member once a project is private", model.Viewer{Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}, true},
 	} {
 		if unread := unreadProject(reader.viewer, ""); unread == reader.reads {
 			t.Errorf("%s: a node of no project unread %t, want %t", reader.name, unread, !reader.reads)
@@ -711,15 +711,15 @@ func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 	}
 }
 
-// TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate: an edge whose source is a node of no
-// project - a comment on a file of an agent's conversation, which cites the public issue - is
-// listed and counted for a full member while no project is private (R5), and, once the private
-// project is private, neither listed in the public issue's ?to= read nor in its references read's
-// linked_from, nor counted in its referenced_by_count, for a full member off that project's list:
-// such a member does not see every row, and the lists and the count hold the one rule
-// (unreadProject, refs' hiddenRow). The same file, read by its own address, then answers that
-// member, and a restricted member before and after, exactly as a file no row holds answers.
-func TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate(t *testing.T) {
+// TestAFullMemberReadsAnEdgeOfNoProjectWhileAProjectIsPrivate (spec v21's decision d2): an edge whose
+// source is a node of no project - a comment on a file of an agent's conversation, which cites the
+// public issue - is listed in the public issue's ?to= read and in its references read's
+// linked_from, and counted in its referenced_by_count, for a full member off the private project's
+// list while that project is private, and the file, read by its own address, answers that member.
+// The control: a restricted member who sees the public issue's project is shown none of it and
+// counts none (unreadProject, refs' hiddenRow), and the file answers that member exactly as a file
+// no row holds answers.
+func TestAFullMemberReadsAnEdgeOfNoProjectWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -776,9 +776,9 @@ func TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate(t *testing.T) {
 	to := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+public)
 	linked := "/api/v1/issues/" + public + "/references"
 	read := "/api/v1/issues/" + public
-	shown := func(path string) bool {
-		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, unlistedPerson)
-		requireTaken(t, "GET "+path+" as "+unlistedPerson, answer, http.StatusOK)
+	shown := func(reader, path string) bool {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader)
+		requireTaken(t, "GET "+path+" as "+reader, answer, http.StatusOK)
 		return strings.Contains(answer.Body.String(), comment)
 	}
 	fileAddress := "dispatch://agent/" + conversationSession + "/artifact/photo-png"
@@ -796,25 +796,23 @@ func TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate(t *testing.T) {
 			t.Errorf("GET ?to= the conversation's file as %s answers %d %s, want 200", reader, answer.Code, answer.Body.String())
 		}
 	}
-	if !shown(to) || !shown(linked) {
-		t.Fatalf("while no project is private, %s is not shown the comment on the conversation's file in GET %s or GET %s", unlistedPerson, to, linked)
-	}
-	// The control: before the project is private the count reaches the comment's edges at all.
-	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count == 0 {
-		t.Fatalf("while no project is private, GET %s as %s counts no backlink of %s, want the comment's", read, unlistedPerson, public)
-	}
-	fileRead(unlistedPerson, false)
-	fileRead(restricted, true)
 	rig.makePrivate(t)
-	if shown(to) {
-		t.Errorf("once %s is private, GET %s as %s, off its list, shows the comment on the conversation's file", privateTestProject, to, unlistedPerson)
+	for _, row := range []struct {
+		reader string
+		reads  bool
+	}{
+		{unlistedPerson, true},
+		{restricted, false},
+	} {
+		for _, path := range []string{to, linked} {
+			if got := shown(row.reader, path); got != row.reads {
+				t.Errorf("while %s is private, GET %s as %s shows the comment on the conversation's file %t, want %t", privateTestProject, path, row.reader, got, row.reads)
+			}
+		}
+		count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, row.reader))
+		if (count > 0) != row.reads {
+			t.Errorf("while %s is private, GET %s as %s counts %d backlinks of %s, want the comment's counted %t", privateTestProject, read, row.reader, count, public, row.reads)
+		}
+		fileRead(row.reader, !row.reads)
 	}
-	if shown(linked) {
-		t.Errorf("once %s is private, GET %s as %s shows the comment on the conversation's file in linked_from", privateTestProject, linked, unlistedPerson)
-	}
-	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count != 0 {
-		t.Errorf("once %s is private, GET %s as %s counts %d backlinks of %s, want 0", privateTestProject, read, unlistedPerson, count, public)
-	}
-	fileRead(unlistedPerson, true)
-	fileRead(restricted, true)
 }

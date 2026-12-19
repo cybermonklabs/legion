@@ -48,14 +48,14 @@ func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
 		offset 0)) as hidden`
 }
 
-// hiddenRow is whether the graph_nodes row alias names is one the caller does not read: the rule
-// of access.OwnedRowClause over a row on no conversation file, the rule api's unreadProject copies
-// for the lists beside the count. A row of a project passes where the caller sees that project
-// (access.ProjectClause), and a row of no project - a file of an agent's conversation, a person, a
-// session, a component - where the caller sees every row (access.PartyClause over no parties: the
-// server, or an open caller while no project is private).
+// hiddenRow is whether the graph_nodes row alias names is one the caller does not read, by the
+// shared clauses api's unreadProject copies for the lists beside the count: a row of a project the
+// caller does not see (access.ProjectClause), and a row of no project - a file of an agent's
+// conversation, a person, a session, a component - to a caller that is not open, a restricted
+// member (access.OpenClause; spec v21's decision d2, until row security replaces both).
 func (t backlinkTarget) hiddenRow(alias string) string {
-	return `not ` + access.OwnedRowClause(alias+`.project_key`, `null::text`, t.hides)
+	return `(case when ` + alias + `.project_key is null then not ` + access.OpenClause(t.hides) +
+		` else not ` + access.ProjectClause(alias+`.project_key`, t.hides) + ` end)`
 }
 
 // CountKey is everything of viewer that a backlink count read for it reads (hiddenRow,
@@ -100,8 +100,8 @@ func (t backlinkTarget) hiddenOf(alias string) string {
 
 // readsEveryRow is whether the caller whose projects param binds sees every row - the server's
 // viewer, or an open one while the deployment holds no private project - as a subquery of no row
-// of the statement's, which Postgres reads once for the statement. It is the test api's
-// unreadProject and #9626's viewerSeesEveryRow make, so the count and the list beside it agree.
+// of the statement's, which Postgres reads once for the statement. Such a caller passes hiddenRow
+// for every row, so the gate only spares the read of graph_nodes.
 func readsEveryRow(param string) string {
 	return `(select ` + access.ViewerFlag(param, "all") + ` or (` + access.OpenClause(param) + ` and not ` + access.ViewerFlag(param, "private") + `))`
 }

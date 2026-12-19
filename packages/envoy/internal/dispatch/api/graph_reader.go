@@ -147,19 +147,19 @@ func viewerReads(viewer model.Viewer, project string) bool {
 // unreadProject reports whether project, the project a node of the reference graph belongs to
 // ("" for a node of none: a file of an agent's conversation, a person, a session), is one viewer
 // does not read: such a node is answered as a node no row holds where it is named itself
-// (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. It is the rule of
-// access.OwnedRowClause over a row on no conversation file, and #9626's referenceSeen: a viewer
-// that sees every row - the server's (All), or an open one while no project is private - reads
-// every node; every other reads a node of a project it sees (viewerReads) and no node of no
-// project. Every read that holds a node to the caller's projects - the references reads, an
-// issue's references read and the lens read - asks this one rule; a backlink count binds the
-// clause itself (refs' hiddenRow), and whichever of this change and #9626 merges second keeps one
-// copy (referenceSeen). Row security (INFRA-6168's slice 9) replaces both.
+// (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. A node of a project is
+// read where the viewer sees that project (viewerReads, access.ProjectClause's rule). A node of no
+// project is read by an open viewer, a full member or the server, as access.OpenClause holds such
+// a row, whether or not a project is private: spec v21's decision d2 makes such rows visible to full
+// members (and to their parties, which row security, INFRA-6168's slice 9, adds), so a restricted
+// member reads none until then. Every read that holds a node to the caller's projects - the
+// references reads, an issue's references read and the lens read - asks this one rule; a backlink
+// count binds the same clauses (refs' hiddenRow).
 func unreadProject(viewer model.Viewer, project string) bool {
-	if viewer.All || viewer.Open && !viewer.AnyPrivate {
-		return false
+	if project == "" {
+		return !viewer.Open && !viewer.All
 	}
-	return project == "" || !slices.Contains(viewer.Sees, project)
+	return !viewerReads(viewer, project)
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now
