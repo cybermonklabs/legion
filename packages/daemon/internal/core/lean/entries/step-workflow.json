@@ -128,7 +128,8 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Faults.OnMainWaitingPasses"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -7571,6 +7572,21 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
+      "module": "Cores.Workflow.OnMainRejoin",
+      "test": "TestLean_OnMainRejoin_rejoins_waiting_on_main"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.facts",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
     }
   ],
   "faults": [
@@ -9717,6 +9733,16 @@
       "test": "TestLean_Faults_DoneOnStalePass_refuted",
       "valid": "Workflow.Faults.DoneOnStalePass.control_here",
       "valid_test": "TestLean_Faults_DoneOnStalePass_control_here"
+    },
+    {
+      "id": "onmain-waiting-passes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "refutes": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
+      "witness": "Workflow.Faults.OnMainWaitingPasses.refutes_guard",
+      "test": "TestLean_Faults_OnMainWaitingPasses_refutes_guard",
+      "valid": "Workflow.Faults.OnMainWaitingPasses.controls",
+      "valid_test": "TestLean_Faults_OnMainWaitingPasses_controls"
     }
   ]
 }

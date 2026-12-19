@@ -35,11 +35,13 @@ the spec lets a merged task go forward (its merge moves it to verifying, R7) and
   and never comes back within a step, so the guarantee composes over a run.
 
 One move is not a return (LEGION 2026-12-18 20:16Z, on main's engine, `workflow/attestation.go:672-677` at 3161ca6b,
-and (20) of 16:54Z: a settle's rejoin is no return): the settle's rejoin of an attester whose join went stale
-(`rejoinAttester`), also where its own work is on main. It runs the task's attesting step again: back at its first
-attesting place, running, waiting for the join of its next attempt, its count raised (`rejoinedTask`). A task that
-implements nothing holds no work of its own to send back: the rejoin keeps its id, its own pull request's merge
-(`pullState`, `pullMergedIntoIssueBase`), the loader's fact `passedHeadOnMain` and its passed head (`passedHead`).
+and (20) of 16:54Z: a settle's rejoin is no return): the settle's rejoin of an attester (`rejoinAttester`), also where
+its own work is on main: where its join went stale (20:16Z), and where it waits for its attestation and its work was
+rejected or its join is stale (LEGION 2026-12-19 02:28:59Z, main's `workflow/attestation.go:719` at 6ad3bb3e). It runs
+the task's attesting step again: back at its first attesting place, running, waiting for the join of its next attempt,
+its count raised (`rejoinedTask`). A task that implements nothing holds no work of its own to send back: the rejoin
+keeps its id, its own pull request's merge (`pullState`, `pullMergedIntoIssueBase`), the loader's fact
+`passedHeadOnMain` and its passed head (`passedHead`).
 `NoneSentBack` reads each task on main in a step's input as not sent back (`NotSentBack`), or, where it implements
 nothing, as not sent back from its rejoin (`RejoinedNotBack`); a task on main that implements anything keeps its count,
 place and pass as before.
@@ -83,7 +85,8 @@ def rejoinedTask (T : Task) : Task :=
            joinAttempt := T.joinAttempt + 1 }
 
 /-- `T'`, a step's output of the input's task `T` that implements nothing, is not sent back from `T`'s rejoin (LEGION
-2026-12-18 20:16Z): the rejoin is the one move back, and nothing sends it back from there. -/
+2026-12-18 20:16Z, and 2026-12-19 02:28:59Z for the rejoin of a task waiting for its attestation): the rejoin is the one
+move back, and nothing sends it back from there. -/
 def RejoinedNotBack (T T' : Task) : Prop :=
   implements T = false ∧ NotSentBack (rejoinedTask T) T'
 

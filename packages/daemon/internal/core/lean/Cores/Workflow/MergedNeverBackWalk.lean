@@ -1332,8 +1332,8 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 /-! ### The settle of the attestations: a rejoin, or a move of a task that runs -/
 
 /-- The body of `settleAttestations`'s loop in the fixed copy's own words (`GateRules.settleBody` reads the loop
-before LEGION's guards of 2026-12-17 22:52Z; the stale-join rejoin reads no on-main fact since LEGION's 2026-12-18
-20:16Z). -/
+before LEGION's guards of 2026-12-17 22:52Z; neither rejoin reads an on-main fact since LEGION's 2026-12-18 20:16Z, the
+stale-join rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation). -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -1348,7 +1348,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
@@ -1368,9 +1368,9 @@ theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
   unfold settleAttestations
   rfl
 
-/-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (one not on main where its
-work was rejected or its join is stale at its wait for attestation; any where its join went stale), or moves on a task
-that runs at a step of its line. -/
+/-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (where its work was rejected
+or its join is stale at its wait for attestation, or where its join went stale), or moves on a task that runs at a step
+of its line. -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ implements t = false ∧ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
@@ -1384,7 +1384,7 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
     | (rename_i hc
        refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, rfl⟩)⟩
        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-       first | exact hc.1.1.1.1 | exact hc.1.1 | (simp_all))
+       first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
 
 /-! ### The reference of a settle that rejoins a task on main -/
