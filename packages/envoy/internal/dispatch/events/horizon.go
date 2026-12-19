@@ -30,9 +30,11 @@
 // the event writers, run after S, that finds none below X shows T had ended: its row is visible
 // to every later statement, or it rolled back and g is a gap for good.
 //
-// Online event writers draw each event id through the insert's column default. Two tests check
-// the migrations for the conditions below, and for no others; semantic review covers every other
-// route by which an event id could be drawn, or events_id_seq moved, outside that default.
+// The id-draw rule: online event writers draw each event id through the insert's column default;
+// nothing else may draw an event id or move events_id_seq, and no event row takes its id any other
+// way. Two tests check the migrations for the conditions below, and for no others; semantic review
+// covers every other route by which an event id could be drawn, or events_id_seq moved, outside
+// that default.
 //
 // store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault fails when it reads no migration
 // file, and otherwise parses each one with libpg_query (eventidtest.Analyze), which reads SQL text

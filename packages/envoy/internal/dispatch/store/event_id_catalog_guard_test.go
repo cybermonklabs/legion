@@ -57,6 +57,9 @@ const eventIDCatalogOffences = `
 	select 'events is not a plain table (relkind ' || relkind::text || ')'
 	from pg_class where oid = 'public.events'::regclass and relkind <> 'r'
 	union all
+	select 'events_id_seq is not a sequence'
+	where not exists (select 1 from pg_sequence where seqrelid = 'public.events_id_seq'::regclass)
+	union all
 	select 'events_id_seq has CACHE ' || seqcache || ', where the safe horizon needs CACHE 1'
 	from pg_sequence where seqrelid = 'public.events_id_seq'::regclass and seqcache <> 1
 	union all
