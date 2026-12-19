@@ -183,16 +183,18 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // `stacks` yet, so `stopStacks` would stop nothing and remove the run directory under a
   // server that is still up. The wait is bounded, so a start that never settles still ends.
   if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
-  // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
-  // the run ended: the log directories of a run of more than one stack (a run of one stack, such
-  // as e2e/harness-up.ts's, has none, and `clearRunDir` removes its directory either way). No
-  // container's log is printed for them: a SIGTERM is how e2e/visual-run.sh ends harness-up after
-  // every run, passed or failed, and printing there would put a whole Postgres log in every visual
-  // job's output. A signal that lands while stacks are still starting ends that start: the log of
-  // each stack's container that had come up is printed as the start stops it, and a container
+  // Stacks that are up are stopped keeping what a failed run keeps only where there is more than
+  // one, since nothing here knows how the run ended: the log directories of a run of more than one
+  // stack. A run of one stack, such as e2e/harness-up.ts's, keeps nothing here, not even its
+  // Postgres's `postgres.log` that a failed run keeps (`clearRunDir`): a SIGTERM is how
+  // e2e/visual-run.sh ends harness-up after every run, passed or failed, and each would leave a
+  // run directory behind. No container's log is printed either, for the same reason: printing
+  // there would put a whole Postgres log in every visual job's output. A signal that lands while
+  // stacks are still starting ends that start, which keeps its logs as a failed start does: the log
+  // of each stack's container that had come up is printed as the start stops it, and a container
   // still waiting to answer is removed unread; a start that has not settled within
   // `terminateGraceMs` is left, and the stacks that are up are stopped here, printing nothing.
-  await stopStacks(true, false);
+  await stopStacks(stacks.length > 1, false);
   process.kill(process.pid, signal);
 }
 
@@ -416,29 +418,48 @@ async function stackBucket(
  *  the stacks' logs, the only record of what their servers said, and loses the data directories,
  *  which are the bulk of it - each stack's Postgres data and, in a bus run, its bus's JetStream
  *  store; a directory a stack's Postgres made as another user (the image provider's container)
- *  can outlive the run rather than fail its exit status. */
+ *  can outlive the run rather than fail its exit status. The logs are whatever is left once the
+ *  data directories go: a run of more than one stack's log directories, and the `postgres.log` of
+ *  the template and of each stack that the binaries provider writes, which a run of one stack has
+ *  too although its processes write to this process's stderr. A run that holds no log, such as one
+ *  of one stack on the database its caller named, leaves nothing. */
 function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
-  const removed = keep
+  const data = keepLogs
     ? readdirSync(root).flatMap((entry) => [
         join(root, entry, "pgdata"),
         join(root, entry, "nats-store"),
       ])
-    : [root];
-  for (const path of removed) {
-    try {
-      rmSync(path, { force: true, recursive: true });
-    } catch (error) {
-      console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
-    }
-  }
+    : [];
+  for (const path of data) remove(path);
+  const keep = keepLogs && holdsFile(root);
   if (keep) console.error(`${named}: the stacks' logs are in ${root}`);
+  else remove(root);
+}
+
+/** Removes `path` and everything under it, saying so where it cannot. */
+function remove(path: string): void {
+  try {
+    rmSync(path, { force: true, recursive: true });
+  } catch (error) {
+    console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
+  }
+}
+
+/** Whether `root` holds a file anywhere under it, rather than directories alone. */
+function holdsFile(root: string): boolean {
+  try {
+    return readdirSync(root, { recursive: true, withFileTypes: true }).some(
+      (entry) => !entry.isDirectory()
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Starts `count` stacks at once - each is an initdb or a `docker run` and a server build away,

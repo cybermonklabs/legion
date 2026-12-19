@@ -11,7 +11,8 @@ its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
+showed that it passed. A run of one stack keeps only its Postgres's
+`postgres.log` files, the template's and the stack's, since that stack's
 servers write to the run's own stderr.
 The hook also makes one directory for the run under the temporary directory,
 once its preflight has passed, or as it returns for servers you started. Bun

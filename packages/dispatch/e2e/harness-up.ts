@@ -85,5 +85,7 @@ console.log("export DISPATCH_E2E_REUSE_SERVERS=1");
 // second SIGTERM ends it at once, the pool's rule for a sender that will not wait.
 await interrupted.promise;
 // The stack wrote its output to this process's stderr rather than to a log directory, which is
-// what a run of one stack does, so there are no logs to keep.
+// what a run of one stack does, and this script does not know how the run it served ended: so
+// it keeps nothing, not even its Postgres's postgres.log, which each visual run would otherwise
+// leave behind.
 await stopStacks(false);

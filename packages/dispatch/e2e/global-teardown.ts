@@ -12,8 +12,9 @@
  *  why it answers "did this run pass" rather than "did a row fail": the logs are kept unless the
  *  run SHOWED that it passed, so a run no reporter of ours loaded for keeps them. What is kept
  *  is each stack's log directory, the only record of what its servers said, which a run of more
- *  than one stack writes and a run of one does not have at all; the data directories, which are
- *  the bulk of what the run wrote, go either way (`e2e/harness-pool.ts`). A run given
+ *  than one stack writes, and each `postgres.log` the binaries provider writes, the template's
+ *  and each stack's, which a run of one stack has too; the data directories, which are the bulk
+ *  of what the run wrote, go either way (`e2e/harness-pool.ts`). A run given
  *  `DISPATCH_E2E_KEEP_LOGS=1` keeps them whatever it did: dispatch-browser.yaml's shard legs set it
  *  (.github/scripts/dispatch-browser-shard-suite.sh), so the leg's record holds each stack's
  *  `postgres.log`, with every reset's own lines (e2e/reset.ts), red or green.
