@@ -916,8 +916,8 @@ func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule callerRule) {
 	key := r.PathValue("key")
 	daemon := legionDaemonSessionOf(key)
-	switch {
-	case rule.Kind == callerRoleHolderDaemon:
+	switch rule.Kind {
+	case callerRoleHolderDaemon:
 		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
