@@ -56,9 +56,17 @@ func taskCountSpec(owned bool) string {
 // creation (POST /api/v1/issues) and an upload of the spec (POST /api/v1/issues/{key}/artifacts).
 // Each route writes the spec twice, once with an ask block whose server-owned attributes the write
 // takes off and once without them, and the work its parses did up to the reference index is read
-// for both (indexBegins). A count that parsed the stored markdown again where no read-back of it
-// exists would do the padded spec's length of work more for the first than for the second; the
-// two differ only by the attributes' own bytes. Each issue then reads 1 of 2 tasks.
+// for both (indexBegins). It holds two bounds on that work:
+//   - The reads the write makes of its text before the index are the ones it needs to store it
+//     (readsToStore): the parse of the written markdown with the read-back of its rendering, and
+//     the weighing of that rendering. Neither write may read more than those, with half a read
+//     to spare, so a count that parses the stored markdown again on every write, both variants
+//     alike, reads the padded spec once too often for each.
+//   - The first write may read no more than the second. A count that parsed the stored markdown
+//     again only where no read-back of it exists does the padded spec's length of work more for
+//     the first; the two differ only by the attributes' own bytes.
+//
+// Each issue then reads 1 of 2 tasks.
 func TestATaskCountThroughItsRouteParsesTheStoredMarkdownNoMore(t *testing.T) {
 	// Not parallel: pmdoc.ScanWork counts the whole process, and a top-level test that is not
 	// parallel runs while every parallel test of the package waits.
@@ -77,6 +85,18 @@ func TestATaskCountThroughItsRouteParsesTheStoredMarkdownNoMore(t *testing.T) {
 		}
 		return writes.at - before, key
 	}
+	// needed is the scan work of the reads a whole-text write of the spec needs to store it: the
+	// parse of the written markdown and the read-back of its rendering (pmdoc.ParseWritten), and
+	// the weighing of the rendering for the document's size bound (pmdoc.MeasureDocument, which
+	// docs' weighRendering reads). Neither counts a task. It is read of the spec without the
+	// owned attributes, whose few bytes more the half read spared covers.
+	before := pmdoc.ScanWork()
+	if _, _, err := pmdoc.ParseWritten(taskCountSpec(false), nil); err != nil {
+		t.Fatalf("parse the spec as a write does: %v", err)
+	}
+	pmdoc.MeasureDocument(taskCountSpec(false))
+	needed := pmdoc.ScanWork() - before
+	spare := uint64(len(taskCountPadding)) / 2
 	projects := 0
 	project := func() string {
 		projects++
@@ -107,7 +127,16 @@ func TestATaskCountThroughItsRouteParsesTheStoredMarkdownNoMore(t *testing.T) {
 			plainWork, _ := measure(t, func() string { return route.write(t, false) })
 			ownedWork, ownedKey := measure(t, func() string { return route.write(t, true) })
 			t.Logf("%s: work up to the index %d with the attributes the write takes off, %d without them", route.name, ownedWork, plainWork)
-			if extra := int64(ownedWork) - int64(plainWork); extra > int64(len(taskCountPadding))/2 {
+			for _, written := range []struct {
+				name string
+				work uint64
+			}{{"with the attributes the write takes off", ownedWork}, {"without them", plainWork}} {
+				if written.work > needed+spare {
+					t.Errorf("%s %s read %d up to the index, past the %d of the reads it needs to store the spec (its parse, the read-back and the weighing) and half a read: a read of the stored markdown (%d bytes) more, as a count of its tasks from markdown is",
+						route.name, written.name, written.work, needed, len(taskCountSpec(true)))
+				}
+			}
+			if extra := int64(ownedWork) - int64(plainWork); extra > int64(spare) {
 				t.Errorf("%s parsed %d more than the same write of a spec it stores as written: one more parse of the stored markdown (%d bytes) between the write and its index",
 					route.name, extra, len(taskCountSpec(true)))
 			}
