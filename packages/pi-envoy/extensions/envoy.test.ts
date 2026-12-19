@@ -31,6 +31,7 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_WATCH_INTERVAL_MS,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
@@ -18841,12 +18842,16 @@ describe("envoy OMP extension", () => {
 
       /**
        * Boots ses_delivery on a host that runs typed input, in a working directory of its own and
-       * with a viewer watching its live stream. The limit a command is stopped after is read when
-       * the extension instance is made, so it is set before the boot; the harness deletes it after
-       * every row (`rowSetVariables`). A row that names no `limitMs` gives its commands the time the
-       * row has left as the session boots: counted from a command's own later start, that limit
-       * runs past the row's deadline, so the session stops no command while the row waits on it,
-       * and a row that runs long fails at the wait it ran out on.
+       * with a viewer watching its live stream. The viewer pings its watch every
+       * `AGENT_STREAM_WATCH_INTERVAL_MS` until the row ends, as the relay's does, well inside the
+       * `AGENT_STREAM_WATCH_TTL_MS` a watch keeps the session publishing on its real clock: a
+       * command that answers later than that after the boot still reaches the live view. The
+       * limit a command is stopped after is read when the extension instance is made, so it is
+       * set before the boot; the harness deletes it after every row (`rowSetVariables`). A row
+       * that names no `limitMs` gives its commands the time the row has left as the session
+       * boots: counted from a command's own later start, that limit runs past the row's deadline,
+       * so the session stops no command while the row waits on it, and a row that runs long fails
+       * at the wait it ran out on.
        *
        * The session shuts down when its row ends (`rowSessionShutdown`), and its shutdown kills the
        * command it still runs, as a host's does; the row's end then waits for each loop the row
@@ -18923,9 +18928,13 @@ describe("envoy OMP extension", () => {
           loopEnds.push(ended);
           return pid;
         };
-        natsState.controls
-          .get("agentstream.ses_delivery.control")
-          ?.push(JSON.stringify({ type: "watch", v: 1 }));
+        const watch = () =>
+          natsState.controls
+            .get("agentstream.ses_delivery.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+        watch();
+        const ping = setInterval(watch, AGENT_STREAM_WATCH_INTERVAL_MS);
+        rowShutdown(() => clearInterval(ping));
         return { ...session, loopRunning, work };
       };
 
