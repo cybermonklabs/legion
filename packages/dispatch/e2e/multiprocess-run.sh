@@ -18,7 +18,9 @@
 # release with packages/envoy/scripts/dispatch-build-prepare.sh (the newest legion-envoy-v* release
 # in main's history; a verified copy of a DISPATCH_BUILD_CACHE entry, else the build), the retention
 # pair with e2e/tools/retention-pair.ts (the last line of its report), and a stall directory of
-# its own.
+# its own. On a leg of ci.yaml, where DISPATCH_BUILD_CACHE is set, the leg built the previous
+# release for it, so e2e/previous-build-check.sh first holds the target to that copy: it fails by
+# name where the leg left none, rather than let prepare build one.
 #
 # Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
 # which Playwright resolves from this package): a run empties its output directory when it starts.
@@ -33,6 +35,9 @@ if [[ -n "${RUNNER_TEMP:-}" ]]; then
 else
   : "${TEST_TMPDIR:?e2e/multiprocess-run.sh prepares its builds under TEST_TMPDIR, which Bazel sets}"
   previous=$TEST_TMPDIR/dispatch-previous
+  if [[ -n "${DISPATCH_BUILD_CACHE:-}" ]]; then
+    e2e/previous-build-check.sh
+  fi
   ../envoy/scripts/dispatch-build-prepare.sh prepare previous "$previous"
   report=$TEST_TMPDIR/retention-pair.txt
   set +o pipefail

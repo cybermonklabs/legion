@@ -7,7 +7,8 @@
 #   selection.json         the run's manifest, which targets writes after every check and the
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
+#                          bun_checkout, playwright, dispatch_host, docs_chromium,
+#                          dispatch_previous (optional, false where absent), machine_watch,
 #                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
 #                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
 #                          test of the part, or a rule its data reaches, declares in its
@@ -189,6 +190,8 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             On a leg whose entry says dispatch_previous, before that ledger, it makes the
+#             previous release's build its readers take, at most once (previous_build).
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs and its Go tests' test2json events (each
 #             executed result's file listed in the ledger's executed.jsonl), then the rest of the
@@ -307,8 +310,8 @@ no_later_attempt() {
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, daily, inherited (the entry's env_inherit), bun_checkout, playwright, machine_watch and
-# manifest_sha from them, and exports LEGION_BASE_SHA.
+# labels, daily, inherited (the entry's env_inherit), bun_checkout, playwright, machine_watch,
+# dispatch_previous and manifest_sha from them, and exports LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -348,6 +351,7 @@ validate_selection() {
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
+  dispatch_previous=$(jq -r '.dispatch_previous // false' <<<"$entry")
   mapfile -t inherited < <(jq -r '.env_inherit[]' <<<"$entry")
   docker=$(jq -r '.docker' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
@@ -849,6 +853,55 @@ forward_cut() {
   fi
 }
 
+# previous_build: on a leg whose entry says dispatch_previous, the one that holds the readers of the
+# previous release's build (targets.py packs those tagged leg-prepare:dispatch-previous onto it),
+# that build, made at most once, before the leg's Bazel run. The restore step left there the cache
+# entry its key named, in the first directory of DISPATCH_BUILD_CACHE, but that key was resolved
+# before validate set origin/main to the change base, and on a main tip that carries a release tag
+# it names that release where the readers resolve the one before; so the commit is resolved again
+# here, as the readers resolve it. Where the directory holds no complete build of that commit, by
+# build-dispatch-build.sh's own test (which the script makes on a non-empty directory and builds
+# nothing there), the directory is emptied and the commit built into it once, with the command
+# ci-caches.yaml's fill uses, within CI_LEG_PREVIOUS_BUILD_SECONDS. A failed or cut build leaves
+# the directory holding only the record FAILED, which names the commit; each reader reads it and
+# fails by name (packages/dispatch/e2e/previous-build-check.sh), and the leg's other tests still
+# run. No step saves the build, as only main saves these entries, so a re-run builds it again.
+previous_build() {
+  local scripts=packages/envoy/scripts dir commit status=0 refusal why
+  local bound=${CI_LEG_PREVIOUS_BUILD_SECONDS:-600} started=$SECONDS
+  [[ $bound =~ ^[1-9][0-9]*$ ]] || fail "CI_LEG_PREVIOUS_BUILD_SECONDS is $bound; want whole seconds"
+  dir=${DISPATCH_BUILD_CACHE:-}
+  dir=${dir%%:*}
+  [[ $dir == /* ]] ||
+    fail "the leg holds a reader of the previous release's build, and DISPATCH_BUILD_CACHE names no directory for it (\"${DISPATCH_BUILD_CACHE:-}\"): ci.yaml's step \"Resolve the earlier Dispatch builds\" sets it"
+  if commit=$("$scripts/dispatch-build-prepare.sh" resolve previous); then
+    if [ -d "$dir" ] && [ -n "$(ls -A -- "$dir")" ]; then
+      if refusal=$("$scripts/build-dispatch-build.sh" --commit "$commit" --out "$dir" 2>&1); then
+        echo "ci-leg: $job leg $leg: $dir holds a complete build of the previous release, $commit, so nothing builds it"
+        return 0
+      fi
+      echo "ci-leg: $job leg $leg: $dir holds no complete build of the previous release, $commit: ${refusal//$'\n'/ }"
+    fi
+    { rm -rf -- "$dir" && mkdir -p -- "$dir"; } || fail "could not empty $dir"
+    echo "ci-leg: $job leg $leg: building the previous release, $commit, into $dir once, within $bound s, for its readers"
+    timeout --kill-after=10s "${bound}s" "$scripts/build-dispatch-build.sh" --commit "$commit" --out "$dir" || status=$?
+    case "$status" in
+      0)
+        echo "ci-leg: $job leg $leg: built the previous release, $commit, in $((SECONDS - started)) s"
+        return 0
+        ;;
+      124 | 137) why="the build of $commit: its bound of $bound s cut it" ;;
+      *) why="the build of $commit: build-dispatch-build.sh exited $status" ;;
+    esac
+  else
+    why="dispatch-build-prepare.sh resolve previous failed, so it built nothing"
+  fi
+  { rm -rf -- "$dir" && mkdir -p -- "$dir"; } || fail "could not empty $dir"
+  printf "the leg's build of the previous release failed: %s (ci-leg.sh, %s leg %s)\n" "$why" "$job" "$leg" \
+    > "$dir/FAILED" || fail "could not write $dir/FAILED"
+  echo "::error::ci-leg: $job leg $leg: the build of the previous release failed: $why; its readers fail by name, and the leg's other tests run" >&2
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -867,6 +920,7 @@ cmd_ordinary() {
   [[ $step_minutes =~ ^[0-9]+$ ]] && [ "$step_minutes" -ge 2 ] ||
     fail "the selection manifest gives $job leg $leg the test step limit $step_minutes; want whole minutes, at least 2 (targets.py's step_minutes)"
   [[ $margin =~ ^[0-9]+$ ]] || fail "CI_LEG_DEADLINE_MARGIN_SECONDS is $margin; want whole seconds"
+  [ "$dispatch_previous" != true ] || previous_build
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
