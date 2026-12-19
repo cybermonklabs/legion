@@ -294,7 +294,7 @@ let pageCase = 0;
  * main content laid out in view; answers the page writes the timing modules made while `body`
  * ran. Each step of `body` ends once the page's mutation records have reached their observers, the
  * press's hold's and the watch's among them, so their callbacks run while the writes are watched.
- * Where the timing modules made any write, that is the answer even if `body` then failed, since a
+ * A failure of `body` fails the row, naming each write the timing modules made before it, since a
  * write can break what `body` reads next.
  */
 async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise<string[]> {
@@ -414,8 +414,11 @@ async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise
     layout.mockRestore();
     screen.restore();
   }
-  if (spy.writes.length === 0 && failure !== undefined) throw failure;
-  return spy.writes;
+  if (failure === undefined) return spy.writes;
+  if (spy.writes.length === 0) throw failure;
+  const message = failure instanceof Error ? failure.message : String(failure);
+  const made = spy.writes.map((write) => write.split("\n", 1)[0]).join(", ");
+  throw new Error(`${message}\n\nafter the timing modules wrote: ${made}`, { cause: failure });
 }
 
 /** The open's one mark, which must be its result's own paint. */

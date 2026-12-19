@@ -466,7 +466,7 @@ const WIDE_TABLE = `| Wide |\n|------|\n| ${WIDE_ROW} |`;
 /** A code block's line, which an Inbox body wraps rather than scrolls. */
 const CODE_LINE = "const wide = 'a line wider than its block';";
 
-test("after an open in its scope, a same-text preserving paint keeps its code, diagram, snippet and wide table nodes with their attributes, the table's sideways scroll and a selection, and tags none of them again", async () => {
+test("after an open in its scope ends at its paint, a same-text preserving paint keeps its code, diagram, snippet and wide table nodes with their attributes, the table's sideways scroll and a selection, tags none of them again and marks no second open", async () => {
   withAddOnWorker();
   const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
   const markdown = [
@@ -494,6 +494,12 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
   );
   let unmount: (() => void) | undefined;
   const restoreScroll = clampTableScroll();
+  // Every element of the main content is laid out in view, so the open ends at their paint.
+  const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+  });
   try {
     opens.open(inboxOpenPrefix("1", "thread-1"));
     const view = renderWithQueries(draw(), { container: main });
@@ -515,6 +521,11 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
       return [code, diagram, snippet, table];
     });
     expect(body).not.toHaveAttribute("data-markdown-pending");
+    expect(opens.marks(), "a mark before the body painted").toEqual([]);
+    act(() => opens.paint(performance.now()));
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+    expect(opens.marks()[0]).toMatchObject({ render_source: "element" });
+    expect(opens.marks()[0]).not.toHaveProperty("missed_paint");
     const attributes = drawn.map((element) =>
       Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
     );
@@ -544,12 +555,14 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
       [true, 2, 8]
     );
     expect(retagged.take().map((record) => described(record.target))).toEqual([]);
+    expect(opens.marks(), "the open's marks after the repaint").toHaveLength(1);
     retagged.stop();
   } finally {
     unmount?.();
     opens.restore();
     main.remove();
     route.mockRestore();
+    layout.mockRestore();
     restoreScroll();
   }
 });

@@ -15,7 +15,9 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 
 import { PLACED_TEST_HOOK } from "../web/src/features/inbox/placed-test-hook";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { INBOX_OPEN_MISSING } from "../web/src/lib/inbox-open-end";
 import {
   INBOX_OPEN_INCOMPLETE,
   type InboxOpenMissedPaint,
@@ -1024,23 +1026,87 @@ function standing(page: Page, body: string, moved: string) {
   );
 }
 
-/** Holds the element `moved`, which a shorter body above it moved up into view, to a first paint
- *  made in view: its earliest entry has a non-empty intersection. A native end could otherwise
- *  come from a later paint of it, which the end rule took after skipping the one Chromium made
- *  while the body above held it out of view. */
-function expectFirstPaintInView(evidence: OpenEvidence, moved: number, what: string): void {
-  const [first] = evidence.entries
-    .filter((entry) => entry.element === moved)
-    .sort((one, other) => one.renderTime - other.renderTime);
-  expect(first, `${what}: an entry of the reply moved up`).toBeDefined();
+/** One element an open's mark credits (`moved_into_view`), its times in ms from the press. */
+interface CreditedMove {
+  readonly id: string;
+  readonly entered_ms: number;
+  readonly paint_id: string;
+  readonly render_ms: number;
+}
+
+/**
+ * Holds the open to a native end that credits `moved`, an element Chromium painted only out of
+ * view and the page's own layout then moved into view: no entry of it was painted in view, the end
+ * rule over the record credits it from the frame its entering record falls in, its own end is that
+ * frame's presentation, and the mark names it in `moved_into_view` (`expectElementEnd` checks that
+ * credit against the record read without the rule). With the record's frames and entering records
+ * withheld from the rule, the same open is a missing observation that names `moved` painted out of
+ * view.
+ */
+function expectCreditedMove(
+  evidence: OpenEvidence,
+  judged: Judgement,
+  moved: number,
+  what: string
+): void {
+  const entries = evidence.entries.filter((entry) => entry.element === moved);
+  expect(entries.length, `cannot decide: ${what}: the moved reply has no entry`).toBeGreaterThan(0);
   expect(
-    first?.rect != null && first.rect.width > 0 && first.rect.height > 0,
-    `${what}: the reply moved up first painted at ${first?.renderTime} with an empty intersection (${JSON.stringify(first?.rect)}), so a native end came from a later paint of it after the rule skipped that one`
-  ).toBe(true);
+    entries
+      .filter(({ rect }) => rect !== null && rect.width > 0 && rect.height > 0)
+      .map(({ renderTime }) => renderTime),
+    `cannot decide: ${what}: entries of the moved reply painted in view, which end the open with no credit`
+  ).toEqual([]);
+  const credit =
+    judged.rule !== null && "end" in judged.rule
+      ? judged.rule.credited.find(({ element }) => element === moved)
+      : undefined;
+  expect(
+    credit,
+    `${what}: the end rule over the record credits the reply the layout moved into view (${JSON.stringify(judged.rule)})`
+  ).toBeDefined();
+  expect(
+    endOf(judged.own[moved]),
+    `${what}: the moved reply's own end, against the presentation of the frame that moved it`
+  ).toBe(credit?.entry.renderTime ?? Number.NaN);
+  const prefix = evidence.mark?.decision?.prefix ?? "";
+  const id = judged.shown.find(({ element }) => element === moved)?.identifier.slice(prefix.length);
+  const named = (evidence.mark?.context.moved_into_view ?? []) as readonly CreditedMove[];
+  expect(
+    named.map((item) => item.id),
+    `${what}: the elements the mark credits (moved_into_view)`
+  ).toContain(id);
+  const withheld = judge({ ...evidence, moves: null });
+  expect(
+    withheld.own[moved],
+    `${what}: the moved reply, with the record's frames and entering records withheld from the rule`
+  ).toEqual({ missing: [{ element: moved, reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+  expect(
+    withheld.rule,
+    `${what}: the open, with the credit withheld: a missing observation`
+  ).toHaveProperty("missing");
+}
+
+/** The computed visibility of the element `selector` matches in the Inbox's pane. */
+function visibilityIn(page: Page, selector: string): Promise<string> {
+  return inboxPane(page)
+    .locator(selector)
+    .first()
+    .evaluate((element) => getComputedStyle(element).visibility);
+}
+
+/** Waits until the element `selector` matches was first painted, after its latest insertion,
+ *  with an empty intersection: out of view, so Chromium makes no later entry for it as it stands. */
+async function expectPaintedOutOfView(page: Page, selector: string, what: string): Promise<void> {
+  await expect
+    .poll(async () => (await firstPaints(page, selector)).outOfView, {
+      message: `cannot decide: ${what} was never first painted out of view`,
+    })
+    .toBe(1);
 }
 
 // SLOW(>=2s): a thread whose first reply, over 2,000 characters with no stored tree, formats only once the parse worker's chunk is let through.
-test("a long reply with no stored tree at the column's top, formatted after its raw text painted into a shorter body, ends natively with the reply it moved up into view on a valid entry", async ({
+test("a long reply with no stored tree at the column's top, formatted after its raw text painted into a shorter body, ends natively at the frame that moved the reply below it into view, crediting that reply", async ({
   page,
 }) => {
   const issue = await seedIssue();
@@ -1081,6 +1147,11 @@ test("a long reply with no stored tree at the column's top, formatted after its 
     })
     .toBeGreaterThan(0);
   await expect(pane.locator(below)).toBeAttached();
+  expect(
+    await visibilityIn(page, below),
+    "the reply below the long one while the raw text above it waits for its parse"
+  ).toBe("visible");
+  await expectPaintedOutOfView(page, below, "the reply below the long one");
   const before = await standing(page, body, below);
   expect(
     before.top,
@@ -1107,16 +1178,16 @@ test("a long reply with no stored tree at the column's top, formatted after its 
     "cannot decide: the reply the formatting moved up was not in view at the mark"
   ).toContain(before.element);
   const why =
-    "Chromium can paint the reply below the long one while the raw text holds it out of view, and the shorter formatted body then moves it up into view with no insertion; unless the page has it painted again in view, its only entry has an empty intersection and the open is a missing observation, a frame estimate whose missed_paint names painted_out_of_view";
-  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
+    "Chromium paints the reply below the long one while the raw text holds it out of view, and the shorter formatted body then moves it up into view with no new entry of it; the open ends at its paint only where the end rule credits the frame that moved it, and with the credit removed the open is a missing observation, a frame estimate whose missed_paint names that reply";
   expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
+  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
   expectElementEnd(opened, "the open of the long reply");
   expectCounted(judged, "moved", "the open of the long reply");
-  expectFirstPaintInView(opened, before.element, "the open of the long reply");
+  expectCreditedMove(opened, judged, before.element, "the open of the long reply");
 });
 
 // SLOW(>=2s): a thread standing alone whose first reply is a Mermaid block, drawn only once its worker is let through while that reply's byline holds the open.
-test("a Mermaid block at the column's top in a thread standing alone, drawn after its code painted into a shorter diagram, ends natively with the reply it moved up into view on a valid entry", async ({
+test("a Mermaid block at the column's top in a thread standing alone, drawn after its code painted into a shorter diagram, ends natively at the frame that moved the reply below it into view, crediting that reply", async ({
   page,
 }) => {
   const issue = await seedIssue();
@@ -1157,6 +1228,11 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
     "cannot decide: the diagram drew before its worker was let through"
   ).toHaveCount(0);
   await expect(pane.locator(below)).toBeAttached();
+  expect(
+    await visibilityIn(page, below),
+    "the reply below the diagram while the diagram's code stands above it"
+  ).toBe("visible");
+  await expectPaintedOutOfView(page, below, "the reply below the diagram");
   const before = await standing(page, body, below);
   expect(
     before.top,
@@ -1192,156 +1268,119 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
     "cannot decide: the reply the drawing moved up was not in view at the mark"
   ).toContain(before.element);
   const why =
-    "Chromium can paint the reply below the diagram while its code holds it out of view, and the shorter drawing then moves it up into view with no insertion; unless the page has it painted again in view, its only entry has an empty intersection and the open is a missing observation, a frame estimate whose missed_paint names painted_out_of_view";
-  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
+    "Chromium paints the reply below the diagram while its code holds it out of view, and the shorter drawing then moves it up into view with no new entry of it; the open ends at its paint only where the end rule credits the frame that moved it, and with the credit removed the open is a missing observation, a frame estimate whose missed_paint names that reply";
   expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
+  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
   expectElementEnd(opened, "the open of the diagram's thread");
   expectCounted(judged, "moved", "the open of the diagram's thread");
-  expectFirstPaintInView(opened, before.element, "the open of the diagram's thread");
+  expectCreditedMove(opened, judged, before.element, "the open of the diagram's thread");
 });
 
-/** One frame of a thread the page may hold back parts of, read in a frame callback, before that
- *  frame paints: the column's scroll, how many of the thread's elements carry an inline
- *  `visibility: hidden`, how many of its blocks are still to settle, and each watched part's
- *  computed visibility and top in the column's content, null while it is not drawn. */
-interface HoldFrame {
-  readonly at: number;
-  readonly scrollTop: number;
-  readonly held: number;
-  readonly unsettled: number;
-  readonly parts: Readonly<
-    Record<string, { readonly visibility: string; readonly top: number } | null>
-  >;
-}
-
-/** What `watchHold` saw from its start to its stop. */
-interface HoldWatch {
-  readonly frames: readonly HoldFrame[];
-  /** Each write that left an element of the thread with an inline `visibility: hidden`. */
-  readonly hides: readonly { readonly at: number; readonly element: string }[];
-  /** The first mutation callback in which the element the watch's `until` names stood in the
-   *  page, with each watched part's computed visibility then; null with no `until`, or while it
-   *  never came. It runs after the page's own hold has answered the same change, since a page
-   *  calls its mutation observers in the order they were made, and the hold's was made as the
-   *  thread was first drawn. */
-  readonly appeared: {
-    readonly at: number;
-    readonly parts: Readonly<Record<string, string | null>>;
-  } | null;
-  /** For each watched part, the first frame or mutation callback that read it visible; null
-   *  while none did. */
-  readonly visibleAt: Readonly<Record<string, number | null>>;
-}
-
-/** Starts reading thread `thread` and each of `parts` at every frame (`HoldFrame`), and every
- *  change in the column, until the stop it answers, which answers what it saw; and, where `until`
- *  is given, when the element it names first stands in the page (`HoldWatch.appeared`). */
-async function watchHold(
-  page: Page,
-  thread: string,
-  parts: Readonly<Record<string, string>>,
-  until: string | null = null
-): Promise<() => Promise<HoldWatch>> {
-  await page.evaluate(
-    ({ parts, thread, until }) => {
-      const column = document.querySelector("[data-inbox-pane-scroller]");
-      if (column === null || document.querySelector(thread) === null) {
-        throw new Error(`${thread} is not drawn in the column`);
-      }
-      const unsettled = "[data-markdown-pending], [data-mermaid-pending]";
-      const named = Object.entries(parts);
-      const place = (selector: string) => {
-        const element = document.querySelector(selector);
-        if (element === null) return null;
-        const port = column.getBoundingClientRect().top + column.clientTop;
-        return {
-          top: element.getBoundingClientRect().top - port + column.scrollTop,
-          visibility: getComputedStyle(element).visibility,
-        };
-      };
-      const visibility = (selector: string) => {
-        const element = document.querySelector(selector);
-        return element === null ? null : getComputedStyle(element).visibility;
-      };
-      const frames: HoldFrame[] = [];
-      const hides: { at: number; element: string }[] = [];
-      let appeared: HoldWatch["appeared"] = null;
-      let stopped = false;
-      const visibleAt: Record<string, number | null> = Object.fromEntries(
-        named.map(([name]) => [name, null])
-      );
-      const noteShown = (at: number) => {
-        for (const [name, selector] of named) {
-          if (visibleAt[name] === null && visibility(selector) === "visible") visibleAt[name] = at;
-        }
-      };
-      const sample = () => {
-        const scope = document.querySelector(thread);
-        frames.push({
-          at: performance.now(),
-          held: [...(scope?.querySelectorAll("[style]") ?? [])].filter(
-            (element) => element instanceof HTMLElement && element.style.visibility === "hidden"
-          ).length,
-          parts: Object.fromEntries(named.map(([name, selector]) => [name, place(selector)])),
-          scrollTop: column.scrollTop,
-          unsettled: scope?.querySelectorAll(unsettled).length ?? 0,
-        });
-        noteShown(performance.now());
-        if (!stopped) requestAnimationFrame(sample);
-      };
-      const changes = new MutationObserver((records) => {
-        const at = performance.now();
-        for (const { attributeName, target } of records) {
-          if (
-            attributeName === "style" &&
-            target instanceof HTMLElement &&
-            target.style.visibility === "hidden" &&
-            target.closest(thread) !== null
-          ) {
-            hides.push({
-              at,
-              element: `${target.localName} ${(target.textContent ?? "").trim().slice(0, 60)}`,
-            });
-          }
-        }
-        noteShown(at);
-        if (until !== null && appeared === null && document.querySelector(until) !== null) {
-          appeared = {
-            at,
-            parts: Object.fromEntries(
-              named.map(([name, selector]) => [name, visibility(selector)])
-            ),
-          };
-        }
-      });
-      changes.observe(column, {
-        attributeFilter: ["style", "data-markdown-pending", "data-mermaid-pending"],
-        attributes: true,
-        childList: true,
-        subtree: true,
-      });
-      Reflect.set(window, "__stopHoldWatch", (): HoldWatch => {
-        stopped = true;
-        changes.disconnect();
-        return { appeared, frames, hides, visibleAt };
-      });
-      sample();
-    },
-    { parts, thread, until }
+// SLOW(>=2s): a thread opened at its unread reply, under a read reply standing above the column's view and a picture above that, whose bytes are held while the unread reply's byline holds the open.
+test("a picture that loads above a read reply standing above the column's view moves that reply into view, and the open ends natively at the frame the load painted, crediting that reply", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const picture = await seedPicture(issue, "above.png", 240, 400);
+  const thread = await seedThread(issue, picture.markdown, [
+    { body: "The read reply that the picture's load moves into view." },
+    { body: filler(20, "The first unread reply"), by: "other" },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  const [moved, unread] = thread.replies;
+  await sql(
+    `update user_threads set read_through = (select created_at from comments where id = ${sqlLiteral(moved)}::uuid) where login = 'alice' and thread_id = ${sqlLiteral(thread.root)}::uuid`
   );
-  return () => page.evaluate(() => (Reflect.get(window, "__stopHoldWatch") as () => HoldWatch)());
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  const bytes = await holdGets(page, (url) => url.pathname === picture.bytes);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const root = `${turnOf(thread.root)} [data-inbox-open-body]`;
+  const words = `${turnOf(moved)} [data-inbox-open-body] p`;
+  const target = threadTarget(thread.root, { kinds: { moved: words } });
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  await expect(
+    pane.locator(`${turnOf(unread)} [data-agent-name][data-inbox-open-naming]`),
+    "cannot decide: the unread reply's byline never stood unsettled, holding the open"
+  ).toHaveCount(1);
+  await expect(pane.locator(words)).toBeAttached();
+  expect(await visibilityIn(page, words), "the read reply while the picture above it loads").toBe(
+    "visible"
+  );
+  await expectPaintedOutOfView(page, words, "the read reply above the column's view");
+  await expect
+    .poll(() => bytes.seen(), {
+      message: "cannot decide: the page never asked for the picture's bytes",
+    })
+    .toBeGreaterThan(0);
+  const before = await standing(page, root, words);
+  expect(
+    before.top,
+    "cannot decide: the read reply did not stand above the column's view while the picture loaded"
+  ).toBeLessThan(0);
+  bytes.release();
+  await expect(
+    pane.locator(`${root} img`),
+    "cannot decide: the picture never loaded"
+  ).toHaveJSProperty("complete", true);
+  await nextFrames(page);
+  const after = await standing(page, root, words);
+  expect(
+    after.inView,
+    "cannot decide: the picture's load did not move the read reply into view"
+  ).toBe(true);
+  const releasedAt = await page.evaluate(() => performance.now());
+  registry.release();
+  const opened = await awaitMark(page, from, target);
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    "cannot decide: the open was marked before the picture moved the read reply into view"
+  ).toBeGreaterThan(releasedAt);
+  const judged = judge(opened);
+  expect(
+    judged.shown.map(({ element }) => element),
+    "cannot decide: the read reply the picture moved was not in view at the mark"
+  ).toContain(before.element);
+  const why =
+    "Chromium paints the read reply while it stands above the column's view, and the picture's load then moves it down into view with no new entry of it; the open ends at its paint only where the end rule credits the frame that moved it, and with the credit removed the open is a missing observation, a frame estimate whose missed_paint names that reply";
+  expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
+  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
+  expectElementEnd(opened, "the open under the picture");
+  expectCounted(judged, "moved", "the open under the picture");
+  expectCreditedMove(opened, judged, before.element, "the open under the picture");
+});
+
+/** Records, from the page's first script on, each read mark the page sends for thread `root`
+ *  (`PUT /api/v1/me/threads/{root}/read`): when it called `fetch` for it. Answers the reader of
+ *  those times. */
+async function watchReadMarks(page: Page, root: string): Promise<() => Promise<number[]>> {
+  await page.addInitScript((path) => {
+    const sent: number[] = [];
+    Reflect.set(window, "__readMarks", sent);
+    const send = window.fetch;
+    const marked = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : undefined;
+      const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+      const url = new URL(request?.url ?? String(input), location.href);
+      if (method === "PUT" && url.pathname === path) sent.push(performance.now());
+      return send(input, init);
+    };
+    window.fetch = marked as typeof window.fetch;
+  }, `/api/v1/me/threads/${root}/read`);
+  return () => page.evaluate(() => [...(Reflect.get(window, "__readMarks") as number[])]);
 }
 
-/** The computed visibility of the element `selector` matches in the Inbox's pane. */
-function visibilityIn(page: Page, selector: string): Promise<string> {
-  return inboxPane(page)
-    .locator(selector)
-    .first()
-    .evaluate((element) => getComputedStyle(element).visibility);
-}
+/** How much earlier than its paint's `renderTime` a read mark's dwell can start: Chromium
+ *  presents a frame after the intersection record whose callback starts the dwell (fact 7), and
+ *  the dwell's observer reports a frame or two after the paint it reads. */
+const DWELL_LEAD_MS = (2 * 1000) / 60;
 
-// SLOW(>=2s): a thread whose first reply, over 2,000 characters with no stored tree, stays raw while the parse worker's chunk is held, and whose next reply is held back until the reader's wheel.
-test("a reply held back under a long reply still formatting shows at the reader's wheel, in every frame in which the column stands scrolled, where it was laid out", async ({
+// SLOW(>=2s): a thread whose read long reply stays raw while the parse worker's chunk is held, above its unread newest reply, through that reply's read dwell.
+test("a newest reply under a body still parsing is marked read only once it was painted in view, and no sooner than one dwell after that paint", async ({
   page,
 }) => {
   const issue = await seedIssue();
@@ -1351,13 +1390,16 @@ test("a reply held back under a long reply still formatting shows at the reader'
   ).toBeGreaterThan(markdownWorkerThreshold);
   const thread = await seedThread(issue, "The root above a long reply.", [
     { body: LONG_REPLY },
-    { body: "The reply under the long one, held back while the long one formats." },
+    { body: "The newest reply, unread, under the long one still parsing." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  await readAll(thread.root);
+  const [formatted, newest] = thread.replies;
+  await sql(
+    `update user_threads set read_through = (select created_at from comments where id = ${sqlLiteral(formatted)}::uuid) where login = 'alice' and thread_id = ${sqlLiteral(thread.root)}::uuid`
+  );
   await awaitListed([thread.root, other.root]);
   await readyPage(page);
-  const [formatted, held] = thread.replies;
+  const readMarks = await watchReadMarks(page, thread.root);
   await withoutStoredTree(page, formatted);
   const worker = await holdParseWorker(page);
   await openInbox(page);
@@ -1366,168 +1408,125 @@ test("a reply held back under a long reply still formatting shows at the reader'
   await selectRow(page, target.row);
   const pane = inboxPane(page);
   const body = `${turnOf(formatted)} [data-inbox-open-body]`;
-  const reply = `${turnOf(held)} [data-inbox-open-body] p`;
+  const words = `${turnOf(newest)} [data-inbox-open-body] p`;
   await expect(
     pane.locator(`${body}[data-markdown-pending]`),
     "cannot decide: the long reply never stood as its raw text, waiting for its parse"
   ).toHaveCount(1);
   await expect
-    .poll(() => worker.seen(), {
-      message: "cannot decide: the page never asked for the parse worker's chunk",
-    })
-    .toBeGreaterThan(0);
-  await expect
-    .poll(() => visibilityIn(page, reply), {
-      message: "cannot decide: the reply under the long one was never held back",
-    })
-    .toBe("hidden");
-  expect(
-    await pane.locator(reply).evaluate((element) => element.getBoundingClientRect().height),
-    "cannot decide: the held reply is not laid out"
-  ).toBeGreaterThan(0);
-  const scroller = paneScroller(page);
-  expect(
-    await scroller.evaluate(
-      (column) => column.scrollHeight - column.clientHeight - column.scrollTop
-    ),
-    "cannot decide: the column has no room to scroll down"
-  ).toBeGreaterThan(100);
-  const stop = await watchHold(page, `[data-testid="inbox-pane"] ${target.scope}`, { reply });
-  await scroller.hover();
-  await page.mouse.wheel(0, 200);
-  await settledValue("the column's scroll after the wheel", () =>
-    scroller.evaluate((column) => column.scrollTop)
-  );
-  await nextFrames(page);
-  const seen = await stop();
+    .poll(readMarks, { message: "the newest reply's read mark", timeout: 15_000 })
+    .not.toEqual([]);
+  const [markedAt = Number.NaN] = await readMarks();
   await expect(
     pane.locator(`${body}[data-markdown-pending]`),
-    "cannot decide: the long reply formatted during the wheel, which moves the reply under it"
+    "cannot decide: the long reply formatted before the read mark, so no body above the newest reply stood pending"
   ).toHaveCount(1);
-  const [before] = seen.frames;
   expect(
-    before?.parts.reply?.visibility,
-    "cannot decide: the reply was shown before the wheel"
-  ).toBe("hidden");
-  const scrolled = seen.frames.filter((frame) => frame.scrollTop !== before?.scrollTop);
-  expect(
-    scrolled.length,
-    "cannot decide: no frame read the column scrolled by the wheel"
+    worker.seen(),
+    "cannot decide: the page never asked for the parse worker's chunk"
   ).toBeGreaterThan(0);
+  const painted = await page.evaluate((selector) => {
+    const state = window.__completion;
+    if (state === undefined) throw new Error("the completion record is not on this page");
+    state.flush();
+    const numbers = new Set([...document.querySelectorAll(selector)].map(state.idOf));
+    return state.entries
+      .filter(
+        ({ element, rect }) =>
+          element !== null &&
+          numbers.has(element) &&
+          rect !== null &&
+          rect.width > 0 &&
+          rect.height > 0
+      )
+      .map(({ renderTime }) => renderTime);
+  }, words);
+  const seen = painted.filter((at) => at < markedAt);
   expect(
-    scrolled.filter((frame) => frame.held > 0 || frame.parts.reply?.visibility !== "visible"),
-    "frames in which the column stood scrolled by the reader and something of the thread was still held back"
-  ).toEqual([]);
+    seen,
+    `the newest reply's paints in view before its read mark, sent at ${markedAt}: a reply hidden while a body above it parses is marked read unseen`
+  ).not.toEqual([]);
   expect(
-    seen.frames.filter(
-      (frame) =>
-        frame.parts.reply === null ||
-        Math.abs(frame.parts.reply.top - (before?.parts.reply?.top ?? Number.NaN)) > 0.5
-    ),
-    `frames in which the reply stood elsewhere in the column than where it was laid out while held, at ${before?.parts.reply?.top}`
-  ).toEqual([]);
+    markedAt - Math.min(...seen),
+    "how long after the newest reply was first painted in view its read mark went, against the dwell"
+  ).toBeGreaterThanOrEqual(DWELL_MS - DWELL_LEAD_MS);
 });
 
-// SLOW(>=2s): a thread whose first reply is a Mermaid block the renderer refuses, its answer held while that reply's byline holds the thread's opening.
-test("what a pending diagram held back shows in the same frame as the renderer's refusal, and the open's mark, sent after it, finds nothing held back", async ({
-  page,
-}) => {
-  const issue = await seedIssue();
-  // A source of no diagram type Mermaid knows, which its renderer refuses.
-  const refused = ["```mermaid", "no-such-diagram-type", "  A --> B", "```"].join("\n");
-  const thread = await seedThread(issue, "The root above a refused diagram.", [
-    { body: `Words above the diagram.\n\n${refused}\n\nWords under the diagram.`, by: "other" },
-    { body: "The reply under the refused diagram." },
-  ]);
-  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  await readAll(thread.root);
-  await awaitListed([thread.root, other.root]);
-  await readyPage(page);
-  await holdMermaidWorkers(page);
-  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
-  await openInbox(page);
-  const [drawn, under] = thread.replies;
-  const body = `${turnOf(drawn)} [data-inbox-open-body]`;
-  const reply = `${turnOf(under)} [data-inbox-open-body] p`;
-  const target = threadTarget(thread.root);
-  await leaveRow(page, target.row);
-  const from = await aim(page, target);
-  await selectRow(page, target.row);
-  const pane = inboxPane(page);
-  await expect(
-    pane.locator(`${body} pre[data-mermaid-pending]`),
-    "cannot decide: the diagram never stood pending"
-  ).toHaveCount(1);
-  await expect(
-    pane.locator(`${turnOf(drawn)} [data-agent-name][data-inbox-open-naming]`),
-    "cannot decide: the diagram's byline never stood unsettled, holding the thread's opening"
-  ).toHaveCount(1);
-  await expect
-    .poll(() => visibilityIn(page, reply), {
-      message: "cannot decide: the reply under the diagram was never held back",
-    })
-    .toBe("hidden");
-  expect(
-    await pane.locator(reply).evaluate((element) => element.getBoundingClientRect().height),
-    "cannot decide: the held reply is not laid out"
-  ).toBeGreaterThan(0);
-  const stop = await watchHold(
-    page,
-    `[data-testid="inbox-pane"] ${target.scope}`,
-    { reply },
-    `[data-testid="inbox-pane"] ${body} [role="status"]`
+/** One frame of a thread, read in a frame callback before that frame paints: how many of its
+ *  blocks are still to settle, and each watched part's computed visibility, null while it is not
+ *  drawn. */
+interface ShownFrame {
+  readonly at: number;
+  readonly unsettled: number;
+  readonly parts: Readonly<Record<string, string | null>>;
+}
+
+/** What `watchShown` saw from its start to its stop: every frame, and each write that left an
+ *  element of the thread with an inline `visibility: hidden`. */
+interface ShownWatch {
+  readonly frames: readonly ShownFrame[];
+  readonly hides: readonly { readonly at: number; readonly element: string }[];
+}
+
+/** Starts reading thread `thread` and each of `parts` at every frame (`ShownFrame`), and every
+ *  write of a style in the column, until the stop it answers, which answers what it saw. */
+async function watchShown(
+  page: Page,
+  thread: string,
+  parts: Readonly<Record<string, string>>
+): Promise<() => Promise<ShownWatch>> {
+  await page.evaluate(
+    ({ parts, thread }) => {
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      if (column === null || document.querySelector(thread) === null) {
+        throw new Error(`${thread} is not drawn in the column`);
+      }
+      const unsettled = "[data-markdown-pending], [data-mermaid-pending]";
+      const named = Object.entries(parts);
+      const visibility = (selector: string) => {
+        const element = document.querySelector(selector);
+        return element === null ? null : getComputedStyle(element).visibility;
+      };
+      const frames: ShownFrame[] = [];
+      const hides: { at: number; element: string }[] = [];
+      let stopped = false;
+      const sample = () => {
+        frames.push({
+          at: performance.now(),
+          parts: Object.fromEntries(named.map(([name, selector]) => [name, visibility(selector)])),
+          unsettled: document.querySelector(thread)?.querySelectorAll(unsettled).length ?? 0,
+        });
+        if (!stopped) requestAnimationFrame(sample);
+      };
+      const changes = new MutationObserver((records) => {
+        for (const { target } of records) {
+          if (
+            target instanceof HTMLElement &&
+            target.style.visibility === "hidden" &&
+            target.closest(thread) !== null
+          ) {
+            hides.push({
+              at: performance.now(),
+              element: `${target.localName} ${(target.textContent ?? "").trim().slice(0, 60)}`,
+            });
+          }
+        }
+      });
+      changes.observe(column, { attributeFilter: ["style"], attributes: true, subtree: true });
+      Reflect.set(window, "__stopShownWatch", (): ShownWatch => {
+        stopped = true;
+        changes.disconnect();
+        return { frames, hides };
+      });
+      sample();
+    },
+    { parts, thread }
   );
-  await page.evaluate(() => window.__releaseMermaid?.());
-  await expect(
-    pane.locator(`${body} [role="status"]`),
-    "cannot decide: the renderer did not refuse the diagram"
-  ).toContainText("Unable to render Mermaid diagram");
-  await nextFrames(page);
-  const seen = await stop();
-  expect(
-    seen.appeared,
-    "cannot decide: no change in the column drew the refusal while the watch ran"
-  ).not.toBeNull();
-  const refusedAt = seen.appeared?.at ?? Number.POSITIVE_INFINITY;
-  expect(
-    seen.appeared?.parts.reply,
-    "the held reply in the mutation callback that saw the refusal"
-  ).toBe("visible");
-  const earlier = seen.frames.filter((frame) => frame.at < refusedAt);
-  expect(earlier.length, "cannot decide: no frame came before the refusal").toBeGreaterThan(0);
-  expect(
-    earlier.filter((frame) => frame.parts.reply?.visibility !== "hidden"),
-    "frames before the refusal in which the reply under the pending diagram was not held back"
-  ).toEqual([]);
-  const later = seen.frames.filter((frame) => frame.at > refusedAt);
-  expect(later.length, "cannot decide: no frame followed the refusal").toBeGreaterThan(0);
-  expect(
-    later.filter((frame) => frame.held > 0 || frame.parts.reply?.visibility !== "visible"),
-    "frames after the refusal in which something of the thread was still held back"
-  ).toEqual([]);
-  expect(
-    await page.evaluate(
-      ({ marks, row }) =>
-        window.__completion?.marks.slice(marks).filter((mark) => mark.item === row).length ?? -1,
-      { marks: from.marks, row: target.row }
-    ),
-    "cannot decide: the open was marked before its byline settled"
-  ).toBe(0);
-  registry.release();
-  const opened = await awaitMark(page, from, target);
-  expect(opened.mark, "cannot decide: the open made no mark").not.toBeNull();
-  expect(
-    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
-    "the open's mark against the refusal"
-  ).toBeGreaterThan(refusedAt);
-  expect(
-    opened.mark?.decision?.held,
-    "elements of the thread held back at the open's mark"
-  ).toEqual([]);
-});
+  return () => page.evaluate(() => (Reflect.get(window, "__stopShownWatch") as () => ShownWatch)());
+}
 
 // SLOW(>=2s): a thread whose diagrams' drawings are held past its opening, one of them in a reply that an edit gives a diagram after the opening ended.
-test("diagrams whose drawings land after the thread's opening has ended, one of them pending only from after it, hold nothing back in any frame", async ({
+test("a reply under a diagram still drawing, and the words after each diagram, show in every frame from the thread's opening, through a live edit that gives another reply a diagram, until both diagrams draw", async ({
   page,
 }) => {
   const issue = await seedIssue();
@@ -1561,39 +1560,19 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
   await expect(pendingA, "cannot decide: diagram A never stood pending").toHaveCount(1);
   await expect(
     pane.locator(`${turnOf(first)} [data-agent-name][data-inbox-open-naming]`),
-    "cannot decide: diagram A's byline never stood unsettled, holding the thread's opening"
+    "cannot decide: diagram A's byline never stood unsettled, holding the open"
   ).toHaveCount(1);
-  await expect
-    .poll(() => visibilityIn(page, `${turnOf(edited)} [data-inbox-open-body] p`), {
-      message: "cannot decide: the thread's opening never held back the reply under diagram A",
-    })
-    .toBe("hidden");
-  registry.release();
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          (scope) =>
-            [...(document.querySelector(scope)?.querySelectorAll("[style]") ?? [])].filter(
-              (element) => element instanceof HTMLElement && element.style.visibility !== ""
-            ).length,
-          scope
-        ),
-      {
-        message:
-          "the thread's opening, which waits on no diagram, ends once its bylines settle and its bodies have formatted, diagram A still to draw: elements of the thread with an inline visibility",
-        // Far short of the hold's own bound (`PRESS_LIMIT_MS`), so an end that came only with
-        // that bound is no pass.
-        timeout: 2_000,
-      }
-    )
-    .toBe(0);
-  await expect(pendingA, "cannot decide: diagram A drew before the opening ended").toHaveCount(1);
-  const stop = await watchHold(page, scope, {
+  const stop = await watchShown(page, scope, {
     afterA: `${turnOf(first)} [data-inbox-open-body] p:last-of-type`,
     afterB: `${turnOf(edited)} [data-inbox-open-body] p:last-of-type`,
     underA: `${turnOf(edited)} [data-inbox-open-body] p`,
   });
+  registry.release();
+  await expect(pane.locator(`${turnOf(first)} [data-inbox-open-naming]`)).toHaveCount(0);
+  await expect(
+    pendingA,
+    "cannot decide: diagram A drew before its worker was let through"
+  ).toHaveCount(1);
   await editComment(
     edited,
     { body: `Words before diagram B.\n\n${diagram("B")}\n\nWords after diagram B.` },
@@ -1601,7 +1580,7 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
   );
   await expect(
     pane.locator(`${turnOf(edited)} pre[data-mermaid-pending]`),
-    "cannot decide: the edit's diagram B never stood pending after the opening ended"
+    "cannot decide: the edit's diagram B never stood pending"
   ).toHaveCount(1);
   await page.evaluate(() => window.__releaseMermaid?.());
   await expect(
@@ -1618,124 +1597,13 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
     seen.frames.filter((frame) => frame.unsettled > 0).length,
     "cannot decide: no frame read a diagram still to draw"
   ).toBeGreaterThan(0);
-  expect(
-    seen.hides,
-    "writes that held back an element of the thread after its opening ended"
-  ).toEqual([]);
-  expect(
-    seen.frames.filter((frame) => frame.held > 0),
-    "frames in which an element of the thread was held back"
-  ).toEqual([]);
+  expect(seen.hides, "writes that hid an element of the thread").toEqual([]);
   expect(
     seen.frames.filter((frame) =>
-      Object.values(frame.parts).some((part) => part !== null && part.visibility !== "visible")
+      Object.values(frame.parts).some((part) => part !== null && part !== "visible")
     ),
     "frames in which a reply, or the words after a diagram, were not shown"
   ).toEqual([]);
-});
-
-// SLOW(>=2s): a thread whose root, alice's, holds a diagram still to draw above a session's reply whose name the registry answers late; the registry answers first, then the drawing.
-test("a reply held back in view by position keeps the open waiting: its mark comes after the reply shows, and counts it in view", async ({
-  page,
-}) => {
-  const issue = await seedIssue();
-  const diagram = ["```mermaid", "graph TD", "  Held1[Held starts] --> Held2[Held ends]", "```"];
-  const thread = await seedThread(
-    issue,
-    ["Alice's root holds a diagram still to draw.", "", ...diagram].join("\n"),
-    [{ body: "The session's reply, held back under the diagram.", by: "other" }]
-  );
-  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  await readAll(thread.root);
-  await awaitListed([thread.root, other.root]);
-  await readyPage(page);
-  await holdMermaidWorkers(page);
-  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
-  await openInbox(page);
-  const [reply] = thread.replies;
-  const target = threadTarget(thread.root, { kinds: { reply: turnOf(reply) } });
-  const scope = `[data-testid="inbox-pane"] ${target.scope}`;
-  const words = `${turnOf(reply)} [data-inbox-open-body] p`;
-  await leaveRow(page, target.row);
-  const from = await aim(page, target);
-  await selectRow(page, target.row);
-  const pane = inboxPane(page);
-  await expect(
-    pane.locator(`${turnOf(thread.root)} pre[data-mermaid-pending]`),
-    "cannot decide: the root's diagram never stood pending"
-  ).toHaveCount(1);
-  await expect(
-    pane.locator(`${turnOf(reply)} [data-agent-name][data-inbox-open-naming]`),
-    "cannot decide: the reply's byline never stood unsettled, holding the thread's opening"
-  ).toHaveCount(1);
-  await expect
-    .poll(() => visibilityIn(page, words), {
-      message: "cannot decide: the diagram never held the reply back",
-    })
-    .toBe("hidden");
-  const held = await page.evaluate(
-    ({ scope, turn }) => {
-      const column = document.querySelector("[data-inbox-pane-scroller]");
-      const mark = document.querySelector(`${scope} ${turn}`)?.closest("[data-inbox-open-held]");
-      if (column === null || mark === null || mark === undefined) return null;
-      const outer = column.getBoundingClientRect();
-      const top = outer.top + column.clientTop;
-      const left = outer.left + column.clientLeft;
-      const box = mark.getBoundingClientRect();
-      return {
-        box: { bottom: box.bottom, left: box.left, right: box.right, top: box.top },
-        inView:
-          box.height > 0 &&
-          box.width > 0 &&
-          box.bottom > top &&
-          box.top < top + column.clientHeight &&
-          box.right > left &&
-          box.left < left + column.clientWidth,
-      };
-    },
-    { scope, turn: turnOf(reply) }
-  );
-  expect(
-    held,
-    "cannot decide: no element around the held reply carries the hold's mark (data-inbox-open-held)"
-  ).not.toBeNull();
-  expect(
-    held?.inView,
-    `cannot decide: the box held back around the reply does not lie in the column's view by position (${JSON.stringify(held?.box)})`
-  ).toBe(true);
-  expect(registry.seen(), "cannot decide: the page read the session elsewhere").toBeGreaterThan(0);
-  const stop = await watchHold(page, scope, { reply: words });
-  registry.release();
-  await page.evaluate(() => window.__releaseMermaid?.());
-  await expect
-    .poll(() => visibilityIn(page, words), {
-      message: "the reply held back under the diagram shows once its name and the diagram settle",
-    })
-    .toBe("visible");
-  await expect(
-    pane.locator(`${turnOf(thread.root)} .dispatch-mermaid svg`),
-    "cannot decide: the diagram never drew"
-  ).toHaveCount(1);
-  const opened = await awaitMark(page, from, target);
-  const seen = await stop();
-  const shownAt = seen.visibleAt.reply;
-  expect(shownAt, "cannot decide: the watch never read the reply shown").not.toBeNull();
-  expect(opened.mark, "cannot decide: the open made no mark").not.toBeNull();
-  expect(
-    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
-    `the open's mark against the reply it held back showing, at ${shownAt}: an end rule that reads a held box as out of view completes on what is visible, before the reply shows`
-  ).toBeGreaterThan(shownAt ?? Number.POSITIVE_INFINITY);
-  expect(
-    shownOf(judge(opened), "reply").length,
-    "the reply that showed, among the open's demanded elements in view at the mark"
-  ).toBeGreaterThan(0);
-  const judged = expectElementEnd(opened, "the open of the reply held back under the diagram");
-  expectCounted(judged, "reply", "the open of the reply held back under the diagram");
-  expectEndNoEarlierThan(
-    judged,
-    await paintedAfterInsertion(page, words, shownAt ?? Number.POSITIVE_INFINITY),
-    "the open of the reply held back under the diagram, against the reply's first paint in view once it showed"
-  );
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.
@@ -3218,11 +3086,11 @@ async function guardRun(
     ).toBeAttached();
     await expect(
       g.locator("[data-inbox-open-naming]"),
-      "cannot decide: the reviewer's byline never stood unsettled, holding the thread's opening"
+      "cannot decide: the reviewer's byline never stood unsettled, holding the open"
     ).toHaveCount(1);
     await take("the sliced body complete");
     // The diagrams draw, and the renderer refuses one, while the reviewer's byline still holds
-    // the thread's opening, so each run's hold answers each of them.
+    // the open.
     await page.evaluate(() => window.__releaseMermaid?.());
     await expect(g.locator(`${turnOf(seed.reviewer)} [role="status"]`)).toContainText(
       "Unable to render Mermaid diagram"
@@ -3303,22 +3171,6 @@ test("guard (c): the same script run twice unarmed and once armed draws and tags
     checkpointDifferences(first.checkpoints, second.checkpoints),
     "cannot decide: the two unarmed runs of one script differ"
   ).toEqual([]);
-  // Each run holds back what follows a diagram still to draw in checkpoint 1, hidden and marked,
-  // so the comparison reads the hold armed and unarmed alike.
-  expect(
-    [first, second, armed].map(({ checkpoints }) => {
-      const dom = checkpoints[0]?.dom ?? "";
-      return {
-        hidden: /\sstyle="[^"]*visibility: hidden/.test(dom),
-        marked: dom.includes(" data-inbox-open-held="),
-      };
-    }),
-    "checkpoint 1 of the unarmed, unarmed and armed runs: what follows a diagram still to draw, held back by an inline visibility: hidden and marked data-inbox-open-held"
-  ).toEqual([
-    { hidden: true, marked: true },
-    { hidden: true, marked: true },
-    { hidden: true, marked: true },
-  ]);
   expect(
     checkpointDifferences(first.checkpoints, armed.checkpoints),
     "the armed run against the unarmed runs"

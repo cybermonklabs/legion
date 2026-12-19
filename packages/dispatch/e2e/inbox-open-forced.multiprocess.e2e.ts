@@ -31,11 +31,6 @@
  * `target-scrolled-out` scrolls the pane, before the frame that first paints that holder, just far
  * enough that it leaves the pane for good while the root's later words stay shown: out of view at
  * completion, it is not waited for, and the open ends at the paints in view.
- * `watcher-armed-late` needs a build that delays the result watch's arming by
- * `window.__INBOX_OPEN_ARM_DELAY_MS` and counts each delayed arming in
- * `window.__INBOX_OPEN_ARM_DELAYED`: the watch reads insertions and entries from the press, so the
- * open still ends at its paint. The product has no such hook, so that row runs only where
- * `INBOX_OPEN_FORCED_ARM_DELAY=on` as well.
  * The picture sequences reopen a root whose picture, which the driver answers with one pixel,
  * stands above its opening words; the B sequences reopen one of two paragraphs, holder A and the
  * later holder B. Each of them presses the middle of the column, off its scrollbar, before it
@@ -116,7 +111,6 @@ import { expect, test } from "./test";
 import { signIn } from "./users";
 
 const enabled = process.env.INBOX_OPEN_FORCED === "on";
-const armDelay = process.env.INBOX_OPEN_FORCED_ARM_DELAY === "on";
 const iterations = Number(process.env.FORCED_ITERATIONS || "10");
 if (!Number.isInteger(iterations) || iterations < 1) {
   throw new Error(`FORCED_ITERATIONS ${iterations} is not a whole number of iterations`);
@@ -127,7 +121,6 @@ if (!Number.isInteger(iterations) || iterations < 1) {
 const SEQUENCES = {
   none: "native",
   "scroll-clipped-at-delivery": "native",
-  "watcher-armed-late": "native",
   "replace-after-paint": "native",
   "tagged-after-paint": "estimate",
   "unloaded-picture-after-paint": "overBound",
@@ -167,7 +160,6 @@ const B_MARKER = "Paragraph B is the later holder.";
 const ROOM_MARKER = "Room paragraph";
 
 const PROJECT = "FORCED";
-const ARM_DELAY_MS = 200;
 /** How long the page must have sent no read before a press. */
 const QUIET_MS = 1_500;
 /** How long past the press limit the driver waits for the page's own mark. */
@@ -257,8 +249,6 @@ interface ForcedState {
 declare global {
   interface Window {
     __inboxForced: ForcedState;
-    __INBOX_OPEN_ARM_DELAY_MS?: number;
-    __INBOX_OPEN_ARM_DELAYED?: number;
     DD_RUM?: DatadogRum;
   }
 }
@@ -723,7 +713,7 @@ function instrument({
       });
     });
   };
-  const acts = sequence !== "none" && sequence !== "watcher-armed-late";
+  const acts = sequence !== "none";
   // A mutation callback runs in a microtask of the task that changed the page, before the frame
   // that first paints what the change attached.
   new MutationObserver(() => {
@@ -1312,10 +1302,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
     browser,
   }, testInfo) => {
     test.skip(!enabled, "only a command that sets INBOX_OPEN_FORCED=on runs this");
-    test.skip(
-      sequence === "watcher-armed-late" && !armDelay,
-      "only a build with the arm-delay overlay and INBOX_OPEN_FORCED_ARM_DELAY=on runs this"
-    );
     test.setTimeout(120_000 + iterations * (3 * (PRESS_LIMIT_MS + MARK_GRACE_MS) + 40_000));
     const seed = await seedInbox(sequence);
     const marks = await readerMarks();
@@ -1395,19 +1381,17 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           // the identifier's parts on either side of a stand-in generation.
           const [head, tail] = inboxOpenPrefix("\n", a.id).split("\n");
           const start = await page.evaluate(
-            ({ armDelayMs, marker, sequence, tagged, target }) => {
+            ({ marker, tagged, target }) => {
               const state = window.__inboxForced;
               state.target = target;
               state.tagged = tagged;
               state.marker = marker;
               state.staleTags = new WeakSet(document.querySelectorAll(tagged));
-              state.fired = sequence === "watcher-armed-late";
-              if (state.fired) window.__INBOX_OPEN_ARM_DELAY_MS = armDelayMs;
+              state.fired = false;
               state.armed = true;
               return {
                 at: performance.now(),
                 columnWrites: state.columnWrites.length,
-                delayed: window.__INBOX_OPEN_ARM_DELAYED ?? 0,
                 entries: state.entries.length,
                 inputs: state.inputs.length,
                 marks: state.marks.length,
@@ -1415,9 +1399,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
               };
             },
             {
-              armDelayMs: ARM_DELAY_MS,
               marker: a.opening,
-              sequence,
               tagged: `[elementtiming^="${head}"][elementtiming*="${tail}"]`,
               target: drawnA,
             }
@@ -1436,7 +1418,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
             const state = window.__inboxForced;
             return {
               columnWrites: state.columnWrites.slice(from.columnWrites),
-              delayed: (window.__INBOX_OPEN_ARM_DELAYED ?? 0) - from.delayed,
               entries: state.entries.slice(from.entries),
               fired: state.fired,
               inputs: state.inputs.slice(from.inputs),
@@ -1469,9 +1450,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           }
           if (sequence !== "none" && !seen.fired) {
             problems.push(`iteration ${iteration} did not apply ${sequence}`);
-          }
-          if (sequence === "watcher-armed-late" && seen.delayed === 0) {
-            problems.push(`iteration ${iteration} armed on time: the build lacks the arm delay`);
           }
           for (const problem of forcedProblems(sequence, seen, mark)) {
             problems.push(`iteration ${iteration} ${problem}`);

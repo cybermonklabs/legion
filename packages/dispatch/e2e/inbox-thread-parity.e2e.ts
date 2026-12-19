@@ -1179,6 +1179,95 @@ for (const { shape, kind, legacy } of OWN_SEND_SHAPES) {
   });
 }
 
+/** Records, from the page's first script on, each Element Timing entry the page receives, with
+ *  the page clock's time at its arrival, and each read mark the page sends (a `PUT` to one of
+ *  `paths`), with the time on the browser's own clock and on the page's: the page's clock, which
+ *  the row spends, times the mark's dwell, and the browser's times every paint. A text block of
+ *  the reading pane put in with no `elementtiming`, as the base builds them, is given one before
+ *  its first paint, so either build's paints are read alike. */
+async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<void> {
+  await page.addInitScript((paths) => {
+    const clock = Reflect.get(window, "__pwClock") as
+      | { builtins?: { performance?: Pick<Performance, "now"> } }
+      | undefined;
+    const browserNow = () => clock?.builtins?.performance?.now() ?? performance.now();
+    const paints: {
+      element: Element | null;
+      inView: boolean;
+      renderTime: number;
+      arrived: number;
+    }[] = [];
+    const marks: { browser: number; page: number }[] = [];
+    Reflect.set(window, "__dwellPaints", { marks, paints });
+    type ElementEntry = PerformanceEntry & {
+      element: Element | null;
+      intersectionRect: DOMRectReadOnly;
+      renderTime: number;
+    };
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as ElementEntry[]) {
+        const { height, width } = entry.intersectionRect;
+        paints.push({
+          arrived: performance.now(),
+          element: entry.element,
+          inView: width > 0 && height > 0,
+          renderTime: entry.renderTime,
+        });
+      }
+    }).observe({ buffered: true, type: "element" });
+    const holders = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (!(node instanceof Element) || node.closest("#inbox-pane") === null) continue;
+          for (const holder of [node, ...node.querySelectorAll(holders)]) {
+            if (holder.matches(holders) && !holder.hasAttribute("elementtiming")) {
+              holder.setAttribute("elementtiming", "parity-dwell");
+            }
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+    const send = window.fetch;
+    const marked = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : undefined;
+      const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+      const url = new URL(request?.url ?? String(input), location.href);
+      if (method === "PUT" && paths.includes(url.pathname)) {
+        marks.push({ browser: browserNow(), page: performance.now() });
+      }
+      return send(input, init);
+    };
+    window.fetch = marked as typeof window.fetch;
+  }, paths);
+}
+
+/** Waits two frames the browser draws, through its own `requestAnimationFrame`, which the page's
+ *  clock keeps in `__pwClock.builtins`: by then the dwell's observer has reported what the first
+ *  of them showed. */
+function browserFrames(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const clock = Reflect.get(window, "__pwClock") as
+      | { builtins?: { requestAnimationFrame?: typeof requestAnimationFrame } }
+      | undefined;
+    const frame = clock?.builtins?.requestAnimationFrame ?? requestAnimationFrame;
+    const done = Promise.withResolvers<void>();
+    frame(() => frame(() => done.resolve()));
+    return done.promise;
+  });
+}
+
+/** Spends `ms` of the page's clock, which runs the dwell's timer, then makes one round trip, which
+ *  answers only once any read mark the timer sent has left the page. */
+async function spendDwell(page: Page, ms: number): Promise<void> {
+  await page.clock.runFor(ms);
+  await page.evaluate(() => fetch("/api/v1/me/state").then(({ status }) => status));
+}
+
+/** How much sooner than one dwell after a paint's arrival its read mark may go on the page's clock:
+ *  the dwell's observer can report the frame before the entry of the paint it saw arrives. */
+const DWELL_LEAD_MS = (2 * 1000) / 60;
+
 for (const kind of [
   "issue-comment",
   "answered-ask",
@@ -1190,7 +1279,7 @@ for (const kind of [
   "decision",
   "decision-reply",
 ] as const) {
-  // SLOW(>=2s): actual short, interrupted and sustained exposure exercise the base's 1,000 ms visibility dwell.
+  // SLOW(>=2s): short, interrupted and sustained exposure, spent on the page's clock, exercise the base's 1,000 ms visibility dwell.
   test(`${kind}: only visible content completing its dwell is marked read`, async ({
     page,
     context,
@@ -1206,6 +1295,14 @@ for (const kind of [
     const expectedAgent =
       agentRow?.kind === "agent" ? [...(agentRow.unread_reply_ids ?? [])].sort() : [];
     if (kind === "agent") expect(expectedAgent).toEqual(thread.members.slice(6).sort());
+    const markPaths = [
+      `/api/v1/me/threads/${thread.id}/read`,
+      `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`,
+    ];
+    // The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, installed before
+    // the first load.
+    await page.clock.install();
+    await watchDwellPaints(page, markPaths);
     await page.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => {
         const style = document.createElement("style");
@@ -1217,27 +1314,12 @@ for (const kind of [
     const marks: Json[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (
-        request.method() === "PUT" &&
-        (path === `/api/v1/me/threads/${thread.id}/read` ||
-          path === `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`)
-      ) {
+      if (request.method() === "PUT" && markPaths.includes(path)) {
         marks.push(normalizedJson(request.postDataJSON(), seed.aliases));
       }
     });
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
     await expect(inboxPane(page).locator(parityResultSelector(thread)).first()).toBeAttached();
-    // A mount alone must send no read mark: one dwell and 150 ms more would have sent it.
-    await pause(DWELL_MS + 150);
-    const mount = structuredClone(marks);
-    expect(mount).toEqual([]);
-    const expose = (visible: boolean) =>
-      page.evaluate((visible) => {
-        const style = document.querySelector<HTMLStyleElement>("#parity-unseen");
-        if (style === null) throw new Error("the hidden-stage control was not installed");
-        style.disabled = visible;
-      }, visible);
-    await expose(true);
     // A decision's document draws other blocks' threads below its own, so its newest reply is
     // looked for inside its own block.
     const host =
@@ -1245,26 +1327,81 @@ for (const kind of [
         ? inboxPane(page)
         : inboxPane(page).locator(parityResultSelector(thread));
     const newest = host.locator("[data-inbox-thread-turn], [data-reply]").last();
-    await newest.scrollIntoViewIfNeeded();
+    // A mount alone must send no read mark: one dwell and 150 ms more would have sent it.
+    await spendDwell(page, DWELL_MS + 150);
+    const mount = structuredClone(marks);
+    expect(mount).toEqual([]);
+    const expose = (visible: boolean) =>
+      newest.evaluate((turn, visible) => {
+        const style = document.querySelector<HTMLStyleElement>("#parity-unseen");
+        if (style === null) throw new Error("the hidden-stage control was not installed");
+        style.disabled = visible;
+        // In the column's view before the frame that first paints it, so that paint is one in
+        // view: a scroll after it would move the reply in with no entry of it.
+        if (visible) turn.scrollIntoView({ block: "nearest" });
+      }, visible);
+    await expose(true);
+    await browserFrames(page);
     // A third of the dwell is too short to mark: a mark sent by its end would be early.
-    await pause(Math.floor(DWELL_MS / 3));
+    await spendDwell(page, Math.floor(DWELL_MS / 3));
     const short = structuredClone(marks);
     expect(short).toEqual([]);
     await expose(false);
+    await browserFrames(page);
     // Hidden content must not complete its dwell: one dwell and 150 ms would have marked it.
-    await pause(DWELL_MS + 150);
+    await spendDwell(page, DWELL_MS + 150);
     const hidden = structuredClone(marks);
     expect(hidden).toEqual([]);
     await expose(true);
-    await newest.scrollIntoViewIfNeeded();
+    await browserFrames(page);
     const marksNothing = kind === "open-ask" || kind === "decision";
-    if (!marksNothing)
-      await expect.poll(() => marks.length, { timeout: 10_000 }).toBeGreaterThan(0);
-    else {
+    if (!marksNothing) {
+      // The dwell's timer is armed only once its observer has reported the reply, so the jump
+      // repeats until the mark is sent.
+      await expect
+        .poll(
+          async () => {
+            await spendDwell(page, DWELL_MS);
+            return marks.length;
+          },
+          { timeout: 10_000 }
+        )
+        .toBeGreaterThan(0);
+      const dwell = await newest.evaluate((turn) => {
+        const record = Reflect.get(window, "__dwellPaints") as {
+          marks: { browser: number; page: number }[];
+          paints: {
+            element: Element | null;
+            inView: boolean;
+            renderTime: number;
+            arrived: number;
+          }[];
+        };
+        return {
+          marks: record.marks,
+          paints: record.paints
+            .filter(({ element, inView }) => inView && element !== null && turn.contains(element))
+            .map(({ arrived, renderTime }) => ({ arrived, renderTime })),
+        };
+      });
+      const [first] = dwell.marks;
+      expect(first, "cannot decide: the page's record kept no read mark it sent").toBeDefined();
+      const seen = dwell.paints.filter(
+        ({ renderTime }) => renderTime < (first?.browser ?? Number.NEGATIVE_INFINITY)
+      );
+      expect(
+        seen.map(({ renderTime }) => renderTime),
+        `${kind}: the newest reply's paints in view before its read mark, sent at ${first?.browser}`
+      ).not.toEqual([]);
+      expect(
+        (first?.page ?? Number.NaN) - Math.min(...seen.map(({ arrived }) => arrived)),
+        `${kind}: how long on the page's clock after the newest reply's first paint in view its read mark went, against the dwell`
+      ).toBeGreaterThanOrEqual(DWELL_MS - DWELL_LEAD_MS);
+    } else {
       // An open ask or decision waits on its reader, so the server lists it in her Waiting on you
       // and never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
       // mark watches (`useMarkThreadRead`): one dwell and 150 ms shows none is sent.
-      await pause(DWELL_MS + 150);
+      await spendDwell(page, DWELL_MS + 150);
     }
     const sustained = structuredClone(marks);
     if (kind === "agent") {

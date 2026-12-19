@@ -132,7 +132,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_AS
 ```
 
 `INBOX_ASK_MOVES=no-view-flush` drops the staging input and scroll listeners before application scripts run.
-Every kind must fail: End must stop short of the completed thread's end or expose deferred content in view.
+Each kind passes only where End stops short of the completed thread's end or exposes deferred content in view, and fails where End shows neither.
 A fully drawn thread at input invalidates the control rather than proving sensitivity.
 Records are `<move>.json` under each row's output directory.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the moves' judgement over made-up records.

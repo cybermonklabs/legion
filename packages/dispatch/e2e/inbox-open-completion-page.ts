@@ -5,7 +5,8 @@
  *  each open, the frames and entering transitions of the elements Chromium painted out of view
  *  (`watchMoves`); the judge that reads that record with the shared end rule
  *  (`web/src/lib/inbox-open-end.ts`), every input of the rule taken from the record and none from
- *  the application's watch; and the seeds, holds and samplers its rows share. */
+ *  the application's watch, and that checks each element the mark credits from the record alone
+ *  (`creditProblem`); and the seeds, holds and samplers its rows share. */
 import { writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import { DISPATCH_TIMING_HEADER } from "@legion/contracts/dispatch-api-limits";
@@ -48,6 +49,9 @@ import { expect, test } from "./test";
 /** How far apart the mark's end and the end rule's may be. Both are `renderTime`s of one entry;
  *  the mark takes its press from the event's own time, and the record reads the same event. */
 const END_TOLERANCE_MS = 1;
+/** How far a credited element's entering record may stand from where its mark's times put it:
+ *  the mark gives ms from the press, and the press is read back from the credited paint. */
+const CREDIT_TOLERANCE_MS = 1;
 /** How long past the press's bound the row waits for the page's own mark. */
 const MARK_GRACE_MS = 3_000;
 /** How many frames after a mark the record is read, so a slice attached after the mark would be
@@ -132,8 +136,6 @@ export interface Decision {
   /** Whether the result still held a body that formats later, or a byline still naming. */
   readonly pending: boolean;
   readonly naming: boolean;
-  /** The result's elements hidden by an inline `visibility: hidden`. */
-  readonly held: readonly number[];
   readonly active: number | null;
   readonly scrollTop: number | null;
   /** The table cells of the result, and the elements inside them, that stood wholly outside their
@@ -504,13 +506,6 @@ export async function instrument(page: Page): Promise<void> {
         const active = document.activeElement;
         return {
           active: active === null ? null : idOf(active),
-          held: scopes.flatMap((scope) =>
-            [scope, ...scope.querySelectorAll("[style]")]
-              .filter(
-                (element) => element instanceof HTMLElement && element.style.visibility === "hidden"
-              )
-              .map(idOf)
-          ),
           moment,
           naming: scopes.some((scope) => scope.querySelector("[data-inbox-open-naming]") !== null),
           pending: scopes.some(
@@ -750,6 +745,105 @@ export interface Judgement {
   readonly shown: readonly ShownElement[];
   /** The shown elements whose own latest valid entry is the rule's end. */
   readonly endedOn: readonly ShownElement[];
+  /** Why the record, read without the end rule, refutes an element the mark credits
+   *  (`creditProblem`), or names one the rule credits and the mark does not: empty where the
+   *  record bears out every credit. */
+  readonly creditProblems: readonly string[];
+}
+
+/** One element an Inbox open's mark credits (`moved_into_view`), its times in ms from the press. */
+interface MovedIntoView {
+  readonly id: string;
+  readonly entered_ms: number;
+  readonly paint_id: string;
+  readonly render_ms: number;
+}
+
+/**
+ * Why the record refutes `item`, an element the mark credits, read from the record alone and not
+ * through the end rule, or null where the record bears it out: an element in view at the mark
+ * that carries the credited identifier under `prefix` was painted out of view after its latest
+ * insertion (`p`); the record's own watch saw it enter view at `t`, its first entering record after
+ * `p`, at or before the mark's `moment`; none of `readerActs` came in `(p, t]`; an entry of
+ * `paint_id` was painted at or after the frame sample before `t` and at or before `t`; and `t` and
+ * that entry's `renderTime` stand where the mark's `entered_ms` and `render_ms` put them.
+ */
+function creditProblem(
+  evidence: OpenEvidence,
+  shown: readonly ShownElement[],
+  prefix: string,
+  moment: number,
+  readerActs: readonly number[],
+  item: MovedIntoView
+): string | null {
+  const moves = evidence.moves;
+  if (moves === undefined || moves === null) return "the record kept no watch of moves into view";
+  const elements = shown.filter(({ identifier }) => identifier === `${prefix}${item.id}`);
+  if (elements.length === 0) return "no element in view at the mark carries its identifier";
+  const paints = evidence.entries.filter(
+    (entry) => entry.identifier === `${prefix}${item.paint_id}` && entry.paintTime !== null
+  );
+  if (paints.length === 0) return `the record holds no entry of ${item.paint_id} with a paint time`;
+  const reasons = [
+    "the record's watch kept no entering record of it by the mark",
+    "the record holds no paint of it out of view after its latest insertion and before it entered view",
+    "a reader's act came between its paint out of view and its entering record",
+    "the record holds no frame sample at or before its entering record",
+    `no entry of ${item.paint_id} was painted in the frame that moved it`,
+    `its entering record or ${item.paint_id}'s paint stands elsewhere than its ${item.entered_ms} ms and ${item.render_ms} ms put them`,
+  ];
+  let reached = 0;
+  for (const { element, inserted } of elements) {
+    const entered = moves.entered
+      .filter((each) => each.element === element && each.at <= moment)
+      .map(({ at }) => at);
+    for (const at of entered) {
+      const paintedOut = Math.max(
+        Number.NEGATIVE_INFINITY,
+        ...evidence.entries
+          .filter(
+            ({ element: painted, rect }) =>
+              painted === element && rect !== null && (rect.width <= 0 || rect.height <= 0)
+          )
+          .map((entry) => entry.paintTime ?? entry.renderTime)
+          .filter(
+            (paintedAt) => paintedAt > (inserted ?? Number.NEGATIVE_INFINITY) && paintedAt < at
+          )
+      );
+      if (
+        paintedOut === Number.NEGATIVE_INFINITY ||
+        entered.some((each) => each > paintedOut && each < at)
+      ) {
+        reached = Math.max(reached, 1);
+        continue;
+      }
+      if (readerActs.some((act) => act > paintedOut && act <= at)) {
+        reached = Math.max(reached, 2);
+        continue;
+      }
+      let sampled: number | undefined;
+      for (const sample of moves.frameSamples) if (sample <= at) sampled = sample;
+      if (sampled === undefined) {
+        reached = Math.max(reached, 3);
+        continue;
+      }
+      const frame = sampled;
+      const inFrame = paints.filter(
+        ({ paintTime }) => paintTime !== null && paintTime >= frame && paintTime <= at
+      );
+      if (inFrame.length === 0) {
+        reached = Math.max(reached, 4);
+        continue;
+      }
+      const placed = inFrame.some(
+        ({ renderTime }) =>
+          Math.abs(at - (renderTime - item.render_ms) - item.entered_ms) <= CREDIT_TOLERANCE_MS
+      );
+      if (placed) return null;
+      reached = Math.max(reached, 5);
+    }
+  }
+  return reasons[reached] ?? null;
 }
 
 export function endOf(result: InboxOpenEnd<number> | null | undefined): number {
@@ -806,7 +900,33 @@ export function judge(evidence: OpenEvidence): Judgement {
     const alone = read([element.element]);
     if (alone !== null) own[element.element] = alone;
   }
+  const named = context.moved_into_view;
+  const items: readonly MovedIntoView[] = Array.isArray(named) ? named : [];
+  const more = typeof context.moved_into_view_more === "number" ? context.moved_into_view_more : 0;
+  const prefix = decision?.prefix ?? null;
+  const creditProblems =
+    decision === null || prefix === null
+      ? []
+      : [
+          ...items.flatMap((item) => {
+            const why = creditProblem(evidence, shown, prefix, decision.moment, readerActs, item);
+            return why === null ? [] : [`${item.id}: ${why}`];
+          }),
+          ...(more > 0
+            ? [`the mark names ${items.length} of ${items.length + more} credited elements`]
+            : rule !== null && "end" in rule
+              ? rule.credited.flatMap(({ element }) => {
+                  const id = shown
+                    .find((each) => each.element === element)
+                    ?.identifier.slice(prefix.length);
+                  return items.some((item) => item.id === id)
+                    ? []
+                    : [`${id}: the end rule credits it and the mark does not name it`];
+                })
+              : []),
+        ];
   return {
+    creditProblems,
     endedOn: shown.filter((element) => endOf(own[element.element]) === endOf(rule)),
     markEnd: press !== null && typeof duration === "number" ? press + duration : null,
     missedPaint: context.missed_paint ?? null,
@@ -819,7 +939,8 @@ export function judge(evidence: OpenEvidence): Judgement {
 }
 
 /** Holds the open to the end the shared rule gives over the record: an element mark, its end at
- *  the rule's end, and every element the rule counts one the application times, so a mark timed
+ *  the rule's end, every element the mark credits borne out by the record read without the rule
+ *  (`creditProblem`), and every element the rule counts one the application times, so a mark timed
  *  on a header, which no holder kind names, fails. Answers the judgement for the row's own
  *  checks. */
 export function expectElementEnd(evidence: OpenEvidence, what: string): Judgement {
@@ -841,6 +962,10 @@ export function expectElementEnd(evidence: OpenEvidence, what: string): Judgemen
     Math.abs((judged.markEnd ?? Number.NaN) - endOf(judged.rule)),
     `${what}: the mark's end, against the end rule's over the page's record (${record})`
   ).toBeLessThanOrEqual(END_TOLERANCE_MS);
+  expect(
+    judged.creditProblems,
+    `${what}: the elements the mark credits, against the page's record read without the end rule`
+  ).toEqual([]);
   expect(
     judged.shown
       .filter((element) => element.holder === null)

@@ -2,7 +2,14 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { notifyManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type Query,
+  QueryClient,
+  QueryClientProvider,
+  type QueryObserverOptions,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -64,6 +71,7 @@ import { agentStatesQuery } from "../refs/agent-registry";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
+import { startRequestDocumentReads } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
@@ -74,7 +82,7 @@ import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { startInboxRowRead } from "./inbox-row-reads";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
+import { artifactQueryOptions, EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
 import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -1188,6 +1196,76 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
     );
   } finally {
     view.unmount();
+  }
+});
+
+test("an approval request's documents read at its selection are the column's own queries: one request each, under the column's key and in its cache, joined by the column and drawn from their answers", async () => {
+  await warmMarkdownRenderer();
+  const ask = twoDocumentApproval();
+  const ids = ["artifact-1", "artifact-v"];
+  const reads = new Map<
+    string,
+    { resolve: (value: Artifact) => void; reject: (reason: Error) => void }
+  >();
+  getArtifact.mockImplementation((id) => {
+    const read = Promise.withResolvers<Artifact>();
+    reads.set(id, read);
+    return read.promise;
+  });
+  let documents: (Artifact | undefined)[] = [];
+  let sent: (Query | undefined)[] = [];
+  const { client, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      documents = ids.map((id) => client.getQueryData<Artifact>(["artifact", id]));
+      for (const id of ids) client.removeQueries({ exact: true, queryKey: ["artifact", id] });
+      startRequestDocumentReads(client, ask.approval);
+      sent = ids.map((id) =>
+        client.getQueryCache().find({ exact: true, queryKey: artifactQueryOptions(id).queryKey })
+      );
+    },
+  });
+  const cached = () =>
+    ids.map((id) => client.getQueryCache().find({ exact: true, queryKey: ["artifact", id] }));
+  try {
+    expect(getArtifact.mock.calls, "the reads the selection sent").toEqual([
+      ["artifact-1"],
+      ["artifact-v"],
+    ]);
+    expect(sent.map((query) => query?.state.fetchStatus)).toEqual(["fetching", "fetching"]);
+    const settings = (query: Query | undefined) => {
+      const options = query?.options as QueryObserverOptions | undefined;
+      return [options?.retry, options?.staleTime];
+    };
+    const options = sent.map(settings);
+    await waitFor(() =>
+      expect(cached().every((query) => (query?.getObserversCount() ?? 0) > 0)).toBe(true)
+    );
+    expect(
+      cached().map((query, index) => query === sent[index]),
+      "the column's queries, against those the selection's reads built"
+    ).toEqual([true, true]);
+    expect(cached().map(settings)).toEqual(options);
+    expect(getArtifact, "the reads once the column joined them").toHaveBeenCalledTimes(2);
+    await act(async () => {
+      ids.forEach((id, index) => {
+        const answer = documents[index];
+        if (answer !== undefined) reads.get(id)?.resolve(answer);
+      });
+    });
+    const list = await screen.findByRole("list", { name: "Documents of this request" });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
+    );
+    expect(getArtifact, "the reads once their answers drew the request").toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    for (const read of reads.values()) read.reject(new Error("the row ended"));
   }
 });
 

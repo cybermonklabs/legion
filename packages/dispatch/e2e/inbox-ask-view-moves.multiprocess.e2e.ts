@@ -738,6 +738,8 @@ for (const kind of ["answered-ask", "issue-comment", "agent"] as const) {
       }
     }
     if (control) {
+      // The control passes only where dropping the view flush breaks End, which shows the row
+      // can see what that flush keeps.
       expect(
         problems.End?.some(
           (problem) =>
@@ -745,10 +747,11 @@ for (const kind of ["answered-ask", "issue-comment", "agent"] as const) {
             problem.includes("stand-in in view") ||
             problem.includes("undrawn replies in view")
         ),
-        `${kind} control must break End navigation or expose deferred content`
+        `${kind} control must break End navigation or expose deferred content (${JSON.stringify(problems.End)})`
       ).toBe(true);
+      return;
     }
-    expect(problems, `each move's problems (judgeMove), control ${control}`).toEqual({
+    expect(problems, "each move's problems (judgeMove)").toEqual({
       End: [],
       PageDown: [],
       wheel: [],
