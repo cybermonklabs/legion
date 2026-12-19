@@ -169,6 +169,10 @@ type bootConfig struct {
 	// minute; only DISPATCH_TEST_DB_SAMPLE_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for each read.
 	DBSampleInterval time.Duration
+	// DBSizeInterval is how often the table and index size read runs, zero for store.DBSizeInterval's
+	// day; only DISPATCH_TEST_DB_SIZE_INTERVAL, under the test hooks, sets it, since no process-level
+	// test can wait a day for a second read.
+	DBSizeInterval time.Duration
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.

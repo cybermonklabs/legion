@@ -8405,6 +8405,10 @@ A counter or histogram has a sample only once what it counts has happened, and e
   The four leave one scrape together from one read, and none has a sample before a process's first read or once its last read is more than 3 minutes old.
   The transaction ids used in the hour that ends at T are `max(envoy_dispatch_db_xid_next) - max(envoy_dispatch_db_xid_next offset 1h)` evaluated at T, never `delta()`, which leaves out the sample at its left end and misses a burst in the hour's first minute; the reads behind the two ends are `max(envoy_dispatch_db_sampled_at_seconds and on(pod) topk(1, envoy_dispatch_db_xid_next))` and the same with `offset 1h` on both series (`testdata/xid-per-hour.rules.yaml`).
 
+- `envoy_dispatch_db_table_bytes{table}` is the bytes of each table of Dispatch's schema, its TOAST and its indexes included (`pg_total_relation_size`), and `envoy_dispatch_db_index_bytes{index}` the bytes of each index (`pg_relation_size`), from one read each process makes at its start and then every 24 h, in a read-only transaction under a 30 s `statement_timeout`, on a goroutine of its own and not on a request's path.
+  A partition is counted under its partitioned table, an index attached to a partitioned index under that index, and an index of a partition attached to none, as each project's graph of `meaning_vectors` is, under the root table's name followed by what follows the partition's name in its own (`meaning_vectors_hnsw`), or `<root>_partitions` where its name does not start with its partition's, so no series names a project's partition.
+  A read that fails, as one held past its timeout by a lock on one table is, is logged at WARN and leaves the last read's sizes served; none is served before a process's first read.
+
 - `envoy_dispatch_events_committed_total{type}` counts each event a write of the process committed, once, at its commit, by its type (`contracts.DispatchEventTypes` and the internal types, any other `other`); a write that rolls back and a relay of another process's events add nothing.
   Issue creates are its `type="issue.created"` series.
 

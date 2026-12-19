@@ -42,10 +42,12 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_db_statement_seconds":          true,
 	"envoy_dispatch_access_lines_total":            false,
+	"envoy_dispatch_db_table_bytes":                false,
+	"envoy_dispatch_db_index_bytes":                false,
 }
 
 // newSeriesLabels is every label key a new series may carry, but `le` on a histogram's buckets.
-var newSeriesLabels = []string{"type", "destination", "module", "statement", "kind", "channel", "pool", "state", "event", "projection", "outcome"}
+var newSeriesLabels = []string{"type", "destination", "module", "statement", "kind", "channel", "pool", "state", "event", "projection", "outcome", "table", "index"}
 
 // labelScale is how many of each kind of identity one run of the labels scenario writes with.
 type labelScale struct{ projects, issues, sessions, roles, people int }
@@ -62,6 +64,7 @@ var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-ses
 // The statement timer's label sets are left out of the count: they grow with the code paths a run
 // reaches, its background loops' included, and the longer run reaches more;
 // TestStatementNamesDoNotGrowWithTheData proves that one statement keeps one name whatever the data.
+// So are the size series' (schemaSeries).
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
 	// The smaller run's process still runs when the larger run starts its own.
@@ -80,6 +83,9 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 		if name == "envoy_dispatch_db_statement_seconds" {
 			continue
 		}
+		if _, ok := schemaSeries[name]; ok {
+			continue
+		}
 		if got, want := sortedKeys(large[name]), sortedKeys(small[name]); !slices.Equal(got, want) {
 			t.Errorf("%s has %d label sets after the larger run and %d after the smaller; the larger run's that the smaller lacks: %v",
 				name, len(got), len(want), without(got, want))
@@ -94,6 +100,17 @@ var undrivenSeries = map[string]string{
 	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestEveryWebhookProjectionWriteIsTimed)",
 	"envoy_dispatch_room_round_trip_seconds":       "no document socket sends an update; its outcome label is applied or refused (TestRoomRoundTripEndsWhenTheEditorIsAnswered)",
+}
+
+// schemaSeries are the series whose labels name the schema's tables and indexes. An index the
+// server builds in the background, a project's partition and _hnsw graph at the index pass a minute
+// after the project or a search index at the start, can be in one run's scrape and not yet in the
+// other's, so the two runs' label sets are not compared; their keys and values are checked as every
+// series' are, and TestTheServerServesTheSizeOfEachTableAndIndex compares them with pg_class,
+// partitions included.
+var schemaSeries = map[string]bool{
+	"envoy_dispatch_db_table_bytes": true,
+	"envoy_dispatch_db_index_bytes": true,
 }
 
 // newSeriesLabelSets runs the labels scenario at scale on a server of its own and answers, for each
@@ -143,18 +160,18 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 			t.Fatalf("session %d's comment on %s: %s", i, key, commented)
 		}
 	}
-	awaitDatabaseSample(t, process)
+	awaitDatabaseReads(t, process)
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
 }
 
-// awaitDatabaseSample waits until process's /metrics serves the database sampler's group, which it
-// serves from the sampler's first read on (store.DBSampler): that read runs once at the start and
-// then each minute, and under load it can land after the scenario has ended, which would leave the
-// group out of one run's label sets and not the other's.
-func awaitDatabaseSample(t *testing.T, process *dispatchProcess) {
+// awaitDatabaseReads waits until process's /metrics serves the database sampler's group and the
+// table sizes, which it serves from each reader's first read on (store.DBSampler, store.DBSizes):
+// that read runs once at the start, and under load it can land after the scenario has ended, which
+// would leave the series out of one run's label sets and not the other's.
+func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	t.Helper()
-	sample := "\n" + store.DBSampledAtMetric + " "
-	testwait.Until(t, "the database sampler's first read on /metrics", func() (string, bool) {
+	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBTableBytesMetric + "{"}
+	testwait.Until(t, "the database sampler's and the size read's first reads on /metrics", func() (string, bool) {
 		answer, err := process.trySend(http.MethodGet, "/metrics", "", nil)
 		if err != nil {
 			return err.Error(), false
@@ -162,7 +179,13 @@ func awaitDatabaseSample(t *testing.T, process *dispatchProcess) {
 		if answer.status != http.StatusOK {
 			return fmt.Sprintf("GET /metrics answered %d", answer.status), false
 		}
-		return "no " + store.DBSampledAtMetric + " sample", strings.Contains("\n"+string(answer.body), sample)
+		text := "\n" + string(answer.body)
+		for _, sample := range samples {
+			if !strings.Contains(text, sample) {
+				return "no sample like " + strings.TrimSpace(sample), false
+			}
+		}
+		return "", true
 	})
 }
 

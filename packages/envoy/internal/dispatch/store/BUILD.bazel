@@ -13,6 +13,7 @@ go_library(
         "connect.go",
         "cursor_fill.go",
         "db_sampler.go",
+        "db_sizes.go",
         "document_search_fill.go",
         "embedding_project_key_fill.go",
         "fill_progress.go",
