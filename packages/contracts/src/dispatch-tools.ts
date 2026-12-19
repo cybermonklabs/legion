@@ -237,56 +237,45 @@ const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdow
  *  (uploadPreconditionArgument). */
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe("Token for the exact canonical document returned by dispatch doc-read.")
-        .optional(),
-      blocks: z
-        .array(
-          z.object({
-            id: z.string({ min: 1 }).describe("Stable block id dispatch doc-read --blocks lists."),
-            token: z
-              .string({ min: 1 })
-              .describe("That block's full-state token, including inline marks."),
-          }),
-          { min: 1 }
-        )
-        .describe(
-          "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
-        )
-        .optional(),
-      delete_count: guardDeleteCount(z),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe("Token for the exact canonical document returned by dispatch doc-read.")
+          .optional(),
+        blocks: z
+          .array(
+            z.object({
+              id: z
+                .string({ min: 1 })
+                .describe("Stable block id dispatch doc-read --blocks lists."),
+              token: z
+                .string({ min: 1 })
+                .describe("That block's full-state token, including inline marks."),
+            }),
+            { min: 1 }
+          )
+          .describe(
+            "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
+          )
+          .optional(),
+      },
+      { strict: true }
+    )
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
     .optional();
 }
 
-/** The count of deletes a guard names beside its token: the one the read that printed the token
- *  printed with it, which the write sends as the count its content was made at. */
-function guardDeleteCount<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
-  return z
-    .number({ int: true, min: 0 })
-    .describe(
-      "The delete count the read that printed the token printed beside it (`Delete count: <n>`); the same as delete_count."
-    )
-    .optional();
-}
-
 /** The count of deletes a write of a document's content names as the one its content was made
- *  at. Dispatch refuses a write made at another count than the document's own (409
- *  DOCUMENT_DELETED_SINCE_READ), so it is the count of the read the content came from. A tool
- *  whose write takes a precondition takes the count there too (`inPrecondition`). */
-function deleteCountArgument<E extends SchemaNode<E>>(
-  z: SchemaApi<E>,
-  inPrecondition: boolean
-): E {
+ *  at, its own `delete_count`: no precondition carries one. Dispatch refuses a write made at
+ *  another count than the document's own (409 DOCUMENT_DELETED_SINCE_READ), so it is the count of
+ *  the read the content came from. */
+function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .number({ int: true, min: 0 })
     .describe(
-      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at" +
-        (inPrecondition ? "; it may also go in precondition beside document" : "") +
-        ". Without it the command reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "Without it the command reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
 }
@@ -323,14 +312,16 @@ function asOfArgument<E extends SchemaNode<E>>(
  *  line, so the one shape serves both. */
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe(
-          "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
-        ),
-      delete_count: guardDeleteCount(z),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe(
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+          ),
+      },
+      { strict: true }
+    )
     .describe(
       "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
     )
@@ -2077,7 +2068,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
-      delete_count: deleteCountArgument(z, false),
+      delete_count: deleteCountArgument(z),
     }),
     validation: {
       check: (value) => {
@@ -2724,7 +2715,7 @@ export const dispatchToolSpecs = [
           `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
-      delete_count: deleteCountArgument(z, true),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
@@ -3421,7 +3412,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
-      delete_count: deleteCountArgument(z, true),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {

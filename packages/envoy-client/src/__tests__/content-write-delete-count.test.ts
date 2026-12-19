@@ -504,22 +504,32 @@ describe("a command that names the count its content was made at", () => {
     expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
   });
 
-  test("doc-edit's count inside --precondition-json is sent as the flag's is, outside the precondition", async () => {
-    const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
+  // A write's count travels in one place, its own delete_count (--delete-count): the precondition
+  // object carries no count, on the wire or in a tool's input.
+  test.each([
+    { tool: "dispatch_doc_edit", args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } } },
+    {
+      tool: "dispatch_doc_edit",
+      args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 1 }, delete_count: 1 },
+    },
+    {
+      tool: "dispatch_artifact",
+      args: {
+        issue: "DSP-42",
+        name: "plan.md",
+        content: "# Plan\n",
+        force: true,
+        precondition: { ...EARLIER, delete_count: 0 },
+      },
+    },
+  ])("$tool with a count inside --precondition-json is refused before any request, naming --delete-count", async (row) => {
+    const { sent, fetchImpl } = dispatch(1);
 
-    const refused = await refusal(
-      run(
-        "dispatch_doc_edit",
-        { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } },
-        fetchImpl
-      )
-    );
+    const refused = await refusal(run(row.tool, row.args, fetchImpl));
 
-    expect(refused).toMatchObject(STALE);
-    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
-    const body = bodyOf(sent, DOC_EDIT.write);
-    expect(body.precondition).toEqual(EARLIER);
-    expect(body.delete_count).toBe(0);
+    expect(refused).toBeInstanceOf(ToolInputError);
+    expect(String((refused as Error).message)).toContain("--delete-count");
+    expect(sent).toEqual([]);
   });
 
   test("doc-edit naming no count reads the text first and sends the read's count", async () => {
@@ -544,19 +554,6 @@ describe("a command that names the count its content was made at", () => {
       write: "POST /api/v1/issues/DSP-42/artifacts",
     },
     {
-      command: "artifact --force with the count in --precondition-json",
-      tool: "dispatch_artifact",
-      args: {
-        issue: "DSP-42",
-        name: "plan.md",
-        content: "# Plan\n",
-        force: true,
-        precondition: { ...EARLIER, delete_count: 0 },
-      },
-      reads: ["POST /api/v1/markdown/round-trip"],
-      write: "POST /api/v1/issues/DSP-42/artifacts",
-    },
-    {
       command: "edit-ask",
       tool: "dispatch_edit_ask",
       args: { ask: BLOCK_ASK, question: "Which window, now?" },
@@ -572,21 +569,6 @@ describe("a command that names the count its content was made at", () => {
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...row.reads, row.write]);
     expect(bodyOf(sent, row.write).delete_count).toBe(0);
-  });
-
-  test("a count in --precondition-json that differs from --delete-count is refused before any request", async () => {
-    const { sent, fetchImpl } = dispatch(1);
-
-    const refused = await refusal(
-      run(
-        "dispatch_doc_edit",
-        { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 }, delete_count: 1 },
-        fetchImpl
-      )
-    );
-
-    expect(refused).toBeInstanceOf(ToolInputError);
-    expect(sent).toEqual([]);
   });
 
   test.each([-1, 1.5])("a count of %p is refused before any request", async (count) => {
