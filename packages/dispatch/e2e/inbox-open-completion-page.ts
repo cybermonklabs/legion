@@ -1547,6 +1547,9 @@ export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
  *  never mounts, and every later token shifts. */
 const USE_ID = /_r_[0-9a-z]+_|«r[0-9a-z]+»|:r[0-9a-z]+:/g;
 
+/** What a `recordDraws` record of a write to an element's `style` attribute holds. */
+const STYLE_RECORD = '"attribute":"style"';
+
 /** `point` with each `useId` token named by its order of first appearance in the checkpoint: the
  *  DOM, the focus, the holders and the selection first, then the records in the order of their
  *  words with every token masked, so neither the order components mounted in nor the order the
@@ -1572,7 +1575,14 @@ function withIdsInOrder(point: Checkpoint): Checkpoint {
     .map((record) => ({ masked: masked(record), record }))
     .sort((one, other) => (one.masked < other.masked ? -1 : one.masked > other.masked ? 1 : 0))
     .map(({ record }) => rename(record))
-    .sort();
+    .sort()
+    // A style write is layout work, a table cell's line width or a scroller's, and how many of
+    // them a reselection's swap makes on one element follows how its changes fall into frames, so
+    // two unarmed runs of one script can differ in that count: equal style records count once. A
+    // tag or a draw is a node or another attribute, and each of those still counts.
+    .filter(
+      (record, index, sorted) => !(record.includes(STYLE_RECORD) && record === sorted[index - 1])
+    );
   return { dom, focus, holders, name: point.name, records, scroll: point.scroll, selection };
 }
 
