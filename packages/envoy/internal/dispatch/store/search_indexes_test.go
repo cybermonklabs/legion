@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -356,13 +355,16 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	builds := &buildBackend{}
 	store := dropSearchIndexes(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		poolOf(budget)(config)
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, builds)
+		config.ConnConfig.Tracer = builds
 	}))
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
 	ctx := context.Background()
 	own := store.Pool.Config().ConnConfig
+	// The test's own connections are not the store's, so the tracer of the build's backend
+	// (builds) is left off them.
+	own.Tracer = nil
 	own.RuntimeParams["application_name"] = testOwnConnections
 	connectOwn := func() *pgx.Conn {
 		t.Helper()
