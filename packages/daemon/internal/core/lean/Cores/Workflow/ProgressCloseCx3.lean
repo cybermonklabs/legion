@@ -4,15 +4,15 @@ import Cores.Workflow.ProgressCloseCx
 # The stale evidence the close's reruns do not reach (INFRA-6532)
 
 The settle's pass rejoins an attester whose own evidence for an input is stale, or is a verdict other than a pass at
-that input's current passed head, where the attester implements nothing and its own work is not on main (`settlePass`,
-LEGION 2026-12-18 07:39Z; `ProgressCloseCx.gate_rerun_control`), and the merge's gate opens on a task on main (15:49Z).
+that input's current passed head, where the attester implements nothing, on main or not (`settlePass`, LEGION
+2026-12-18 07:39Z, 20:16Z and 2026-12-19 02:28:59Z; `ProgressCloseCx.gate_rerun_control`).
 
 * `cx_selfFail` (`FailedAtHead`): one task that implements and attests itself, its own evidence a fail of itself at
   its current passed head. The rerun skips it: it implements. The close leaves it as it is (`selfFail_close`).
 * `mainGate_control` and `mainFail_control`: the merge task `m` at its gate, its own pull request merged to main, its
   evidence attesting its input `t` at an older head, or failing `t` at its current head. These were the on-main
   witnesses of `OwnAttestationStale` and `FailedAtHead` (`cx_mainGate`, `cx_mainFail` at `infra-6532/progress`
-  da0c2cae); the gate now opens on main, so the close moves `m` on to its merge and every open task has a next move.
+  da0c2cae); the settle now rejoins `m` on main, so it waits for its join and every open task has a next move.
 * `noReadHead_control`: the merge task `m` at its gate, its evidence a current pass of `t` that records no read head.
   The rerun's stale test does not read the read head; the coverage it reruns for needs one. The close leaves it as it
   is and no task has a next move, while the result holds none of the excluded configurations: it is `Kept`
@@ -73,31 +73,31 @@ def mainFail : State :=
     evidence := [{ (default : Attestation) with
       task := "t", attester := "m", position := 1, sourceHead := "h1", readHead := "hm", verdict := VerdictFail }] }
 
-/-- **The on-main witness of `OwnAttestationStale` now moves** (the merge's gate on main, LEGION 2026-12-18 15:49Z,
-`MainGateRules`). As `gateDeadlock`, with `m`'s own pull request merged to main: the settle moves `m` on through its
-gate, which opens on main, to its merge (place 2), where its start is owed (M1); `t` waits for its attester `m`, which
-does not cover it (M6). Before the rule `m`'s gate waited for `t` and neither had a next move (`cx_mainGate` at
+/-- **The on-main witness of `OwnAttestationStale` now moves** (the settle's stale-evidence rejoin of a waiting
+attester on main, LEGION 2026-12-19 02:28:59Z). As `gateDeadlock`, with `m`'s own pull request merged to main: the
+settle rejoins `m`, whose own evidence of `t` is stale, so it waits for its join (M5); `t` waits for its attester `m`,
+which does not cover it (M6). Before the rule `m`'s gate waited for `t` and neither had a next move (`cx_mainGate` at
 `infra-6532/progress` da0c2cae). -/
 theorem mainGate_control :
-    Inv mainGate ∧ ((closeFact step mainGate 300 []).tasks.getD 1 default).«at» = 2 ∧
+    Inv mainGate ∧ ((closeFact step mainGate 300 []).tasks.getD 1 default).wait = WaitJoin ∧
       ∀ reaches, Progressing reaches (closeFact step mainGate 300 []) := by
   refine ⟨by inv_dec gateRank, by decide +kernel, fun reaches => ?_⟩
   have hm : NextMove reaches (closeFact step mainGate 300 []) ((closeFact step mainGate 300 []).tasks.getD 1 default) :=
-    NextMove.owed (by decide +kernel) (by decide +kernel)
+    NextMove.join (by decide +kernel) (by decide +kernel)
   refine progressing_two (by decide +kernel) (fun _ => NextMove.waitsOn (Or.inl (by decide +kernel)) ?_ hm)
     fun _ => hm
   exact WaitsFor.attester (x := ((closeFact step mainGate 300 []).tasks.getD 0 default).id) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- **The on-main witness of `FailedAtHead` now moves**, as `mainGate_control`: `m`'s evidence fails `t` at `h1`, and
-the settle moves `m` on through its gate on main to its merge, its start owed (M1); `t` waits for its attester `m`
-(M6). Before the rule neither had a next move (`cx_mainFail` at `infra-6532/progress` da0c2cae). -/
+the settle rejoins `m`, which waits for its join (M5); `t` waits for its attester `m` (M6). Before the rule neither had
+a next move (`cx_mainFail` at `infra-6532/progress` da0c2cae). -/
 theorem mainFail_control :
-    Inv mainFail ∧ ((closeFact step mainFail 300 []).tasks.getD 1 default).«at» = 2 ∧
+    Inv mainFail ∧ ((closeFact step mainFail 300 []).tasks.getD 1 default).wait = WaitJoin ∧
       ∀ reaches, Progressing reaches (closeFact step mainFail 300 []) := by
   refine ⟨by inv_dec gateRank, by decide +kernel, fun reaches => ?_⟩
   have hm : NextMove reaches (closeFact step mainFail 300 []) ((closeFact step mainFail 300 []).tasks.getD 1 default) :=
-    NextMove.owed (by decide +kernel) (by decide +kernel)
+    NextMove.join (by decide +kernel) (by decide +kernel)
   refine progressing_two (by decide +kernel) (fun _ => NextMove.waitsOn (Or.inl (by decide +kernel)) ?_ hm)
     fun _ => hm
   exact WaitsFor.attester (x := ((closeFact step mainFail 300 []).tasks.getD 0 default).id) (by decide +kernel)
