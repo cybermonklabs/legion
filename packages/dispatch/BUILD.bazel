@@ -1360,7 +1360,8 @@ filegroup(
         "scripts/shell-quote.ts",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
-        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root.
+        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root,
+        # and a Firefox launch its profile's directory from @legion/test-fixtures/memory-root.
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
