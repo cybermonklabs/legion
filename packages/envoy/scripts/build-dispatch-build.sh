@@ -27,7 +27,8 @@
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
-# so a caller can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# so a caller can key a cache of <dir> by it before the build (dispatch-build-prepare.sh resolve,
+# which the `builds` steps of ci.yaml and of ci-caches.yaml's dispatch-builds fill run).
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
@@ -59,7 +60,7 @@
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
 # 20261111210103, after which a project must name a default assignee, which an older build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
+# write when it creates one (internal/dispatch/store/README.md); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail

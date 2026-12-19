@@ -84,7 +84,7 @@ func validateAskWording(question string, options []model.AskOption) error {
 
 // validateAskOptions checks the options a write sends, trims each label, and empties each
 // option's id. An option's id is read-only: it is the part the index minted for that option
-// (attachAskPartIDs), so a caller sending an option back as it read it neither mints a part id
+// (applyAskPartIDs), so a caller sending an option back as it read it neither mints a part id
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
@@ -548,7 +548,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
 	// not at the author check below: resolving a credential reads the store, and the pool
 	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
 	var asThePerson *model.Actor
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, held := s.actingPerson(w, r)
@@ -682,7 +682,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
-// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// which a Rewrite takes too (writeRunRewrite, rewriteDecisionBlock). The caller has taken the
 // ask's owner's lock, read the ask under it and checked the wording's bounds. A block ask's
 // `:::ask` block is written first and the row takes what
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
@@ -824,9 +824,9 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 // askDocument is the document a write of an ask would write, read beside the ask in the
 // statement readAskForTransition sends: a block ask's document is the one holding its block, and
 // an approval request's the one it asks approval of. It holds whether the row is there, its slug
-// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
-// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
-// and the restore take that lock too, so the mark read is the mark as it stands.
+// and name, and the deleted mark an earlier build's delete left. The read runs in the writer's
+// transaction, which holds the ask's owner's lock: a block ask's owner is its block document's
+// owner (createAskBlock). No route of this build writes or clears the mark.
 type askDocument struct {
 	found      bool
 	slug, name *string
@@ -1434,7 +1434,7 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
+// options and answer with its part revision (applyAskPartIDs), its rewrite (queueAskRewrites)
 // and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
 // ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
 // list read through it.

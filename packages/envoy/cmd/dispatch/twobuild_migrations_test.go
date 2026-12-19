@@ -3,7 +3,7 @@
 // The migration half of the two-build suite: a release boots over a database the next release's
 // runner has booted, as a rolling update and the auto-deployer's version-only rollback need, and as
 // this lane needs once a release that judges the applied text is the previous build
-// (cmd/dispatch/README.md, "A recorded version under another file").
+// (the package documentation of internal/pgmigrate).
 
 package main
 
@@ -131,6 +131,7 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 // written had it moved the row to the file's own identity, the earlier design: N then refuses the
 // row and exits 1, naming it, which is the boot this row exists to keep.
 func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
@@ -193,6 +194,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // old setup, a database N+1 migrated from empty, which records N+1's texts as applied: N refuses it
 // and exits 1, naming each, which is the red lane production's order keeps away.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	next, files := nextRelease(t, editedMigration, attributionRule)
 

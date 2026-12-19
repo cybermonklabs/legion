@@ -8,13 +8,12 @@
 # kill every git process of the machine the harness runs on.
 #
 # Run from anywhere: .github/scripts/fetch-main-history.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:fetch_main_history_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The fixtures are judged on git's defaults wherever the harness runs (as
-# fetch-depth-if-shallow.test.sh says): no git variable of the environment and no configuration
-# file of the machine or of the user.
+# The fixtures are judged on git's defaults wherever the harness runs: no git variable of the
+# environment and no configuration file of the machine or of the user.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)

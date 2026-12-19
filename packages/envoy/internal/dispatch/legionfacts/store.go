@@ -366,7 +366,7 @@ func upsert(ctx context.Context, q store.Queryer, project, build string, rows []
 // INFRA's 13,000 issues compared each of its rows with up to 13,000 keys.
 // TestEachDeletionOfStaleFactsReadsItsListOnce holds each to its plan. Each statement spells its
 // table in its own text: the census of item-row writers reads a write's table there, and refuses
-// one whose table a value fills (api's TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus).
+// one whose table a value fills (the code-rule analyzer itemwriters, internal/lint/itemwriters).
 
 // deleteStaleRows deletes the stored rows of the stated keys that computed holds no row for, and
 // answers the keys it deleted. It is the deletion of a pass that computed a set of keys: the
@@ -558,7 +558,7 @@ func readBoardRows(ctx context.Context, pool *store.Pool, project string, at tim
 // board's reads (readBoardRows), and the one their plan test takes the board's plans in, so the
 // plans the test judges are the ones the reads run. It takes one connection and holds no lock
 // another read waits on, so it is one of the reads the board runs side by side
-// (store.ReadSideBySide), as the board's snapshot read is.
+// (poolguard.ReadSideBySide), as the board's snapshot read is.
 func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {

@@ -92,15 +92,34 @@ func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine str
 	})
 }
 
-// heals registers sessionID again under token and requires a PRIV event to reach it.
-func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionStandIn, after string) {
+// heals registers sessionID again under token, requires a PRIV event to be the next frame to reach
+// it, and returns that frame's stream sequence.
+func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionStandIn, after string) uint64 {
 	t.Helper()
 	requireStatus(t, r.subscribe(t, token, sessionID, forgePrivTopic), http.StatusOK, "the registration of "+sessionID+" after "+after)
 	if listed := r.listedSessions(t, token); !slices.Contains(listed, sessionID) {
 		t.Fatalf("after %s and a registration, GET /v1/sessions lists %v, want %s", after, listed, sessionID)
 	}
 	event, _ := r.storeEvent(t, forgePrivEvent)
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), event)
+	frames := standIn.collect(t, 1, 10*time.Second)
+	requireFrames(t, frames, event)
+	return frames[0].seq
+}
+
+// relayStops is how many relay runs of sessionID have stopped: each run that loses its session
+// while it holds a pull writes one hand-over line, whatever the reason (sessionRelays.handOver).
+func (r *edgeRig) relayStops(sessionID string) int {
+	stops := 0
+	for line := range strings.SplitSeq(r.harness.logs.String(), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["session_id"] != sessionID {
+			continue
+		}
+		if message, _ := record["msg"].(string); strings.HasPrefix(message, "session relay stopped;") {
+			stops++
+		}
+	}
+	return stops
 }
 
 // G4, A1 and N1 at the edge. S_priv registers with a PRIV token; S_pub (projects [PUB]) and
@@ -130,7 +149,9 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	// receives its own project's frames.
 	rig.requireHidden(t, token, priv, "before the copies", pub, none)
 	first, _ := rig.storeEvent(t, forgePrivEvent)
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	frames := standIn.collect(t, 1, 10*time.Second)
+	requireFrames(t, frames, first)
+	acked := frames[0].seq
 
 	t.Run("G4 a copy of S_priv's bound record onto a key no session has used", func(t *testing.T) {
 		// S_priv's record was written by a conditional create, so its copy carries an expectation of
@@ -195,11 +216,21 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 		rig.requireHidden(t, token, priv, "after the copy of its interest row", victim)
 	})
 
+	// A write over S_priv's record stops its relay, which gives the server back every frame it
+	// holds unacknowledged, and the next relay delivers such a frame again ahead of the row's new
+	// event. A stop can also come late, once the heal registered and its event went out through
+	// the old relay. So a row writes only once the server has taken the session's ack of every
+	// frame so far and holds its consumer's state, and heals only once the old relay has stopped:
+	// the next relay then starts past every frame the session acknowledged, and the old one
+	// delivers nothing more.
 	for _, write := range []struct{ name, request string }{
 		{"A1 a stream info answer onto S_priv's record", testnats.StreamInfo(bus.Stream)},
 		{"N1 a pull's empty status answer onto S_priv's record", ""},
 	} {
 		t.Run(write.name, func(t *testing.T) {
+			awaitAcked(t, rig.consumers, priv, acked)
+			awaitSessionConsumerStored(t, conn, priv)
+			stops := rig.relayStops(priv)
 			request, data := write.request, []byte(nil)
 			if request == "" {
 				request, data = testnats.NoWaitPull(t, conn, bus.SessionBucket)
@@ -212,7 +243,11 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 			if listed := rig.listedSessions(t, token); slices.Contains(listed, priv) {
 				t.Errorf("after %s, GET /v1/sessions lists S_priv: %v", write.name, listed)
 			}
-			rig.heals(t, token, priv, standIn, write.name)
+			testwait.Until(t, "S_priv's relay to stop after "+write.name, func() (string, bool) {
+				now := rig.relayStops(priv)
+				return fmt.Sprintf("%d relay stops logged, %d before the write", now, stops), now > stops
+			})
+			acked = rig.heals(t, token, priv, standIn, write.name)
 		})
 	}
 }

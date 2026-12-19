@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -269,7 +270,7 @@ func TestACloseRootsOwnDoneEventKeepsTheTreeThroughAdmission(t *testing.T) {
 			HandedOver: true, LastDispatchSeq: 1})
 		// The root holds its slot and its tree runs, as an admitted root does, so admission's pass
 		// leaves it where it stands.
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-1", Index: 0, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}

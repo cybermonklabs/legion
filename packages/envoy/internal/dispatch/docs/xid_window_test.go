@@ -35,9 +35,8 @@ import (
 // This file and anchor_blocks_xid_window_test.go build without the race detector (`//go:build
 // !race`), as the API's and delivery's window tests do. Under it the rig judges no gap
 // (storetest.XidJudgesGaps) and the shape is the same rule in either build, so a race run of
-// these tests proved nothing the plain run does not: envoy-go-alone's step "Test the xid window
-// rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging shape
-// and gaps both.
+// these tests proved nothing the plain run does not: docs_alone_test (BUILD.bazel) runs them alone
+// on its runner, judging shape and gaps both.
 
 // xidService is a document service on a traced pool of a fresh database, settling after an hour so
 // only the settlement a test runs itself settles.
@@ -491,9 +490,11 @@ func TestXidWindowEditNoticeSweep(t *testing.T) {
 }
 
 // The task-progress reconciliation counts the tasks of each issue whose recorded count is not of
-// its spec's latest version, one batch of issues per transaction, holding their rows: twenty issues
-// with large specs, as a deploy whose overlap wrote versions through code that records no count
-// leaves them.
+// its spec's latest version: twenty issues with large specs, as a deploy whose overlap wrote
+// versions through code that records no count leaves them. A batch reads the specs in a
+// transaction of its own that writes nothing, counts them with none open, and then writes every
+// count and its stamp in one statement of a second transaction, after the owner locks, which then
+// reads whether drift remains and commits: that statement, the read and the commit are the window.
 func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
@@ -520,8 +521,8 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	if drifted != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %d issues still have no count of their spec's latest version", drifted)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(issues+1,
-		"one task-count update per issue of the batch and its COMMIT"))
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(3,
+		"the one statement that writes the batch's counts and their stamps, the remaining-drift read and its COMMIT"))
 }
 
 // The block-index tick's window arm gives windows to the owners whose blocks carry none: a

@@ -13,7 +13,7 @@
 // database it served alone (TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole).
 //
 // Every row uses the harness in twobuild_harness_test.go (openPreviousBuild, newTwoBuilds,
-// migrateInOrder, stop, jsonBody) and the process helpers in processes_test.go and
+// migrateInOrder, jsonBody) and the process helpers in processes_test.go (including stop) and
 // shutdown_test.go.
 
 package main
@@ -959,6 +959,7 @@ func largeListTail(items int) string {
 // row unmarked), the current build's answer diverges from the previous build's on the changed
 // excerpt or the behind state's post-restart read.
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
@@ -966,6 +967,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
 		"solo previous "+prevBuild.dir, prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", "solo current", currBinary, "")
+	// Resolve both shared templates before reserving slots, so their migrations can start a
+	// process without a reservation held by another test waiting for the same template.
+	dispatchSlots.reserve(t, 2)
 	prev.start(t)
 	curr.start(t)
 
@@ -1705,6 +1709,7 @@ func compareBothBuildsOnShared(
 // (breaking invariant I) or if a rollback left residual owed rows or differing excerpts relative
 // to the previous-only twin, either the shared-database reads or the rollback comparison fails.
 func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -1716,6 +1721,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
+	// The lane and twin templates are ready; neither can hold a slot while another test waits
+	// for its migration. The shared pair and rollback twin run three processes at once.
+	dispatchSlots.reserve(t, 3)
 
 	prev := builds.startPrevious(t, referenceEnv())
 	curr := builds.startCurrent(t, referenceEnv())
@@ -2109,6 +2117,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 // the comparison with the twin both fail. Were this build to set the rows null with the gate off,
 // the stamps read before the rollback would be null, and that check fails.
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -2119,6 +2128,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
+	dispatchSlots.reserve(t, 2)
 
 	curr := builds.startCurrent(t, referenceEnv())
 	twin.start(t)

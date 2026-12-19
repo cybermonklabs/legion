@@ -24,7 +24,7 @@ const under = (prefix: string, members: string) =>
 // object name does not exempt new members of that object.
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[]",
+    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -248,6 +248,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -262,10 +269,31 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/block-cut"],
+      ["POST", "/api/v2/_test/artifacts/{id}/block-cut"],
+    ]),
+    fields: exclusions(["block_id excerpt text", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/stored-version"],
+      ["POST", "/api/v2/_test/artifacts/{id}/stored-version"],
+    ]),
+    fields: exclusions(["markdown task_progress yjs_update_v1_b64", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/writes/_test/slow"],
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/github/_test/age"],
+      ["POST", "/api/v2/_test/github/age"],
+    ]),
+    fields: exclusions(["github_user_id person repository", "test-only control input"]),
   },
   {
     match: routes([

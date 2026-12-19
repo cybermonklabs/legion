@@ -1,11 +1,11 @@
 package bus
 
 import (
-	"context"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session's consumer filters on every form of each topic it follows (contracts.TopicForms):
@@ -22,7 +22,7 @@ import (
 func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_forms"
 	legacyIssue := contracts.DispatchIssueTopicPrefix + "INFRA-12.>"
 	if _, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session), legacyIssue}, 0); err != nil {
@@ -74,7 +74,7 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_new_form"
 	follow := contracts.DispatchIssueSubject("INFRA", "INFRA-12", ">")
 	if _, err := consumers.Ensure(ctx, session, []string{contracts.AgentSubject("INFRA", session), follow}, 0); err != nil {
@@ -98,7 +98,7 @@ func TestANewFormTopicTakesTheOldFormToo(t *testing.T) {
 func TestAConsumerStartsAtTheFirstMessageOfItsOwnAgentSubjectInEitherForm(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_first_new_form"
 	publishStored(t, owner, "notifications.github.o.r.push", "before the session")
 	first := publishStored(t, owner, contracts.AgentSubject("PRIV", session), "sent in the new form before the session registered")

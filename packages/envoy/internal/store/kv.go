@@ -261,11 +261,11 @@ func WithClock(now func() time.Time) OpenOption {
 // of the interest bucket and of the role claim listing's scan of the role bucket (roleClaimsUntil,
 // which the deregistration's fallback, ReleaseRefusedRoleClaims' fallback and the role claim
 // reaper's pass run), and the window a claim's rollback or topic merge runs in when its caller's
-// context has no deadline (claimCleanupWindow). A delete's history reconciliation (reconcileDeleted)
-// also runs its bus.RequestTimeout bound on it. A test moves its fake past a loop's tick once the
-// loop has armed it, so it waits out no interval, and a bound it does not move past never ends under
-// the test's load. WithClock is the time the registry records and judges windows by; a test that
-// wants both on one fake passes that fake's Now to WithClock too.
+// context has no deadline (claimCleanupWindow). A delete's read-back of the key's newest entry
+// (reconcileDeleted) also runs its bus.RequestTimeout bound on it. A test moves its fake past a
+// loop's tick once the loop has armed it, so it waits out no interval, and a bound it does not
+// move past never ends under the test's load. WithClock is the time the registry records and
+// judges windows by; a test that wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }
@@ -363,7 +363,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	for _, o := range options {
 		o(&opts)
 	}
-	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +526,7 @@ func (r *Registry) roles() bus.KeyValue {
 func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	// The role bucket opens first, so a failure leaves both handles on the previous connection
 	// rather than the interests on conn and the roles behind.
-	js, err := conn.JetStream(nats.MaxWait(r.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(r.requestWait))
 	if err != nil {
 		return fmt.Errorf("open role registry JetStream: %w", err)
 	}
@@ -601,7 +601,7 @@ func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	if !c.roles {
 		return c.r.watcher.Rewatch(ctx, conn)
 	}
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err != nil {
 		return fmt.Errorf("open role registry JetStream: %w", err)
 	}

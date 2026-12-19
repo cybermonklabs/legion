@@ -25,6 +25,7 @@ var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt
 // server, the claude-envoy plugin and the role's own generated plugins, the session, and
 // last `--append-system-prompt-file` on the claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
+	t.Parallel()
 	const promptFile = "/state/secrets/c-system-prompt.md"
 	got := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{Role: claim.RoleImplementer,
 		MCPConfig: "/state/claude/c/mcp.json", Session: "11111111-2222-4333-8444-555555555555", PromptFile: promptFile})
@@ -51,6 +52,7 @@ func TestClaudeInnerCommand(t *testing.T) {
 // A resumed claim continues the session its recorded transcript names, and only a transcript of the
 // claim's own Claude Code directory: a recorded Oh My Pi session is refused by name.
 func TestClaudeResumeSession(t *testing.T) {
+	t.Parallel()
 	dir := "/state/claude/legion-acme-acme-7-implementer"
 	id := "11111111-2222-4333-8444-555555555555"
 	got, err := claudelaunch.ResumeSession(dir, filepath.Join(dir, "projects", "-state-workspaces-acme-7", id+".jsonl"))
@@ -71,6 +73,7 @@ func TestClaudeResumeSession(t *testing.T) {
 }
 
 func TestNewSessionIDIsAVersion4UUID(t *testing.T) {
+	t.Parallel()
 	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	seen := map[string]bool{}
 	for range 100 {
@@ -84,6 +87,7 @@ func TestNewSessionIDIsAVersion4UUID(t *testing.T) {
 
 // The MCP configuration names the one server, on bun, with its plugin data in the claim's directory.
 func TestWriteClaudeMCPConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path, err := writeClaudeMCPConfig(dir, testClaude, paneuser.Modes{})
 	if err != nil {
@@ -122,6 +126,7 @@ func TestWriteClaudeMCPConfig(t *testing.T) {
 // writing returns at once and is shown to that reader, and the write's answer is waited for with
 // no span of its own (testwait.Receive).
 func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// plant puts the shape at path and answers the check, made once the write answered, of
@@ -205,6 +210,7 @@ const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?ss
 // leads. Without a pane user the write is what it always was, and the row above holds it to
 // that.
 func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// plant puts the pane user's symlink in the `claude` directory and answers the claim's
@@ -273,6 +279,7 @@ func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testi
 // the pairs every pane carries. Nothing on the pane turns its background tasks off: a task that
 // finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon.
 func TestClaudeEnvironment(t *testing.T) {
+	t.Parallel()
 	got := strings.Join(claudeEnvironment("/state/claude/c"), " ")
 	if got != "-e CLAUDE_CONFIG_DIR=/state/claude/c -e CLAUDE_CODE_DISABLE_CRON=1" {
 		t.Errorf("claudeEnvironment = %s", got)
@@ -286,6 +293,7 @@ func TestClaudeEnvironment(t *testing.T) {
 // a fresh one writes its claim's directory and runs the bridge, its prompt flag naming the prompt
 // file the launch hands it.
 func TestClaudeLauncherLaunch(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	spec.Backend = runtime.BackendClaude
 	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}

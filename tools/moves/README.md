@@ -106,22 +106,22 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+- `symbols` is for references written relative to a module, such as the package paths of a YAML file keyed by module directory.
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
   A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
   In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
   A `#` comment line at column 0 ends no section: it stays in the section above it.
-  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+  In such a file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml
   packages/daemon:
-    daemon-go:
+    lane:
       1:
         - internal/redact
   packages/envoy:
-    envoy-go:
+    lane:
       1:
         - internal/redact
   ```
@@ -295,16 +295,17 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module.
+CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which the leg's history step put in the checkout and `.github/scripts/ci-leg.sh` names in `REGISTRY_BASE_SHA`.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
+On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
-For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
+A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
@@ -348,7 +349,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
    In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`packages/daemon/internal/prompts/roles/pod.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
-   `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
+   The merge queue finds a conflict or a broken build only between queued entries, and removes whichever is behind; this check finds both while P is not yet queued, so M waits for P rather than breaking it.
 
 2. **P merges** at whatever head its own review approves.
    Nothing pushes to P for the move, and P never contains M.
@@ -362,7 +363,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
 
 6. **The others carry** over M after it merges, with M's map read from `main` (below), a pull request labelled `priority` later included.
 
-One race is left: a P approved after M's last check and after M's merge group passed `priority-conflicts.sh` is overtaken.
+One race is left: a P approved after M's last check is overtaken.
 M lands first and P carries over M with a review of its carried head; P's merge-group run builds P on `main` with M and fails until it does, so nothing broken reaches `main`.
 
 ## Carry a branch across the moves

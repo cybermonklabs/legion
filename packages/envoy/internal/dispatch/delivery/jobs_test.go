@@ -313,7 +313,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 
 	finished := started.Add(9 * time.Minute)
 	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 	}, true); err != nil {
@@ -374,7 +374,7 @@ func TestAReadThatLandsAfterTheRunEndedUndoesNothing(t *testing.T) {
 		t.Fatalf("end the run: %v", err)
 	}
 	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 	}, true); err != nil {

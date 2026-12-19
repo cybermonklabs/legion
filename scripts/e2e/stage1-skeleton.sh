@@ -205,7 +205,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   # version CI's service and Cloud SQL run
   docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
-    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 -c pg_textsearch.compress_segments=off >/dev/null
+    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
   # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the
   # socket while nothing listens on 5432 yet, and a daemon that connects then is reset.
   for i in $(seq 1 40); do
@@ -221,7 +221,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
 fi
 
 # The Postgres both paths name, read once from the DSN with urllib.parse, so no step reads
-# $pgport, which CI never sets (its service is localhost:5432, ci-job-daemon-go.yaml). The host
+# $pgport, which CI never sets (its service is localhost:5432, ci.yaml's test-x86_64). The host
 # comes back twice: bare, for the proxy's socket.create_connection (step 2), and in the address,
 # host:port, that step 1's DSN writes and its grep reads, with a host that holds a colon in
 # brackets, since urlsplit's hostname drops an IPv6 host's brackets and the daemon's refusal names
@@ -460,7 +460,7 @@ wait_healthz
 # part from this one.
 readyz_200
 held_by_daemon_and_keeper
-"$work/legion" state --json --port "$port" >"$work/state1.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state1.json"
 jq -e --arg p "$project" \
   '.daemon.project == $p and .daemon.boots == 1 and .admission.cap == 4 and (.issues | length) == 0' \
   "$work/state1.json" || {
@@ -521,7 +521,7 @@ jq -e '.settings.review_round_cap == 5
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
 # of the `P0:` line that names the bound and no count before it, and no words of the refusal's.
 want_p0_bound="P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs"
-p0_state=$("$work/legion" state --port "$port") || fail "legion state --port $port exited $?, want 0"
+p0_state=$("$work/legion" state --port "$port" --operator-token-file "$work/operator-token") || fail "legion state --port $port exited $?, want 0"
 p0_line=$(grep '^P0: ' <<<"$p0_state" || true)
 case "$p0_line" in
 *"$want_p0_bound"*) ;;
@@ -550,7 +550,7 @@ wait_healthz " after restart"
 # to the /healthz above as the first boot's would have been.
 readyz_200 " after restart"
 held_by_daemon_and_keeper " after restart"
-"$work/legion" state --json --port "$port" >"$work/state2.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state2.json"
 jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "the restart did not record a second boot"
   exit 1
@@ -627,7 +627,7 @@ port=$second_port
 await_second "$pid" 30 "its take of project $project's hold once the first daemon stopped" second_took "$pid"
 wait_healthz " on the second daemon's port once the first stopped"
 readyz_200 " on the second daemon's port once the first stopped"
-"$work/legion" state --json --port "$port" >"$work/state3.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state3.json"
 jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/state3.json" ||
   fail "the second daemon's state is not project $project's third boot, one more than the restart's"
 # legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.

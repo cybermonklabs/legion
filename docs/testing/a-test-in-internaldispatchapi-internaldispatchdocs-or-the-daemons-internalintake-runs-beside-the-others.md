@@ -10,6 +10,9 @@ Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 
+To preserve an expiry period, create its data after `t.Parallel()` returns.
+Data created before that call ages while the subtest waits for its parent to return and a parallel slot.
+
 A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate (`database = (select oid from pg_database where datname = current_database())`, or `datname = current_database()`).
 The tests beside it hold the same tables, OIDs and lock keys in databases cloned from the same template, so a predicate on a relation or a lock key alone counts their waiters as its own.
 
@@ -20,8 +23,8 @@ A product bound the test does not mean to race takes a value past any run throug
 A test in `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it calls (`apitest`, `storetest`, `lockstep`, `docstest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
 testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so an API test's server with its route tables, route index and delivery attributor, or a document service, a room of a 400 KB document or a peer that a cleanup shuts down, stays live for the rest of the run;
 `testcleanup.Add` lets go of it once the cleanup has run.
-Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and envoy-go-race-docs fails its step when the binary passes 8 GB (`.github/workflows/ci-job-envoy-go-race-docs.yaml`).
+Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and each package's race targets share the runner's memory with the leg's other tests: the `resources:memory` tag of each, in its package's `BUILD.bazel`, is what Bazel sets aside for it.
 
 A docs test stays serial, and says so on its first line with what it measured, when run alone it adds far more memory than the others:
 a few hundred megabytes or more of live heap after a collection, about three times that under the race detector.
-Beside the package's other tests such a test would take the binary toward the step's limit.
+Beside the package's other tests such a test would take the binary toward the runner's memory.

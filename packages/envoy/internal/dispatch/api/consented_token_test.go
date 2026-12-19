@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -34,7 +35,7 @@ type consentedTokenRig struct {
 func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})

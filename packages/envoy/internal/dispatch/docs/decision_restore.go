@@ -58,8 +58,8 @@ type DecisionIssue struct {
 	// person removed from its spec, and a section the pass leaves where it is: until its next
 	// pass, one whose body holds an ask block the document's block index does not hold yet, or
 	// whose decision cites a version of the document that holds the section and none does yet;
-	// and, until that document's restore, one that restates one answered ask whose block a deleted
-	// document of the issue holds (planRestating).
+	// and one that restates one answered ask whose block a document of the issue an earlier build
+	// marked deleted holds (planRestating), which no route of this build restores.
 	Decisions, Readings, Dropped, Removed, Left int
 	// Retired is whether the decisions document was retired (RetireDocument).
 	Retired bool
@@ -267,9 +267,9 @@ const (
 	fateRemovedAsk
 	// fateLeft is a section the pass leaves where it is, and counts: until its next pass, one
 	// whose body holds an ask block the document's block index does not hold yet, or whose
-	// decision cites the version of the document that holds the section and none does yet; and,
-	// until that document's restore, one that restates one answered ask whose block a deleted
-	// document of the issue holds (planRestating).
+	// decision cites the version of the document that holds the section and none does yet; and
+	// one that restates one answered ask whose block a document of the issue an earlier build
+	// marked deleted holds (planRestating), which no route of this build restores.
 	fateLeft
 )
 

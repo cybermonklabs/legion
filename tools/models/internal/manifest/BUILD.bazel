@@ -52,6 +52,7 @@ go_test(
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":manifest"],
     deps = ["//tools/internal/testcheckout"],
 )

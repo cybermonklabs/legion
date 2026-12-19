@@ -28,6 +28,17 @@ func init() {
 	programbound.Register(&heldReadBound)
 }
 
+// ownBound is a guard's bound for one read: own where a test of this package set one for its
+// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
+// registered bound through programbound, the registered variable itself, so that cmd/legion's
+// tests can still give it their deadline.
+func ownBound(own time.Duration, registered *time.Duration) time.Duration {
+	if own != 0 {
+		return own
+	}
+	return programbound.Of(registered)
+}
+
 // fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
 var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 
@@ -78,7 +89,7 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	if pair, ok := origin.CAPair(); ok {
 		args = slices.Concat(heldReadCredential, []string{"-c", pair[0] + "=" + pair[1]})
 	}
-	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
+	bounded, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
@@ -211,7 +222,7 @@ func againstDir(dir, url string) string {
 // nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
 // hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
 // SHA-256 repository as a ref name or an abbreviated id. commitTips's echo comparison keeps
-// both out of the exclusions.
+// both out of the exclusions. record.IsCommitID is the same check, kept twice (it says why).
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

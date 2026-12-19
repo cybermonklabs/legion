@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch's access-log line (`msg="dispatch: request"`) names how many requests the served
+  request sent to GitHub, as `github_calls`, on every line right after `roster_wait_ms`, `0` where
+  it sent none. Every request of Dispatch's GitHub App client and of its account link's OAuth
+  client counts on the line of the request whose context sent it: a `304` revalidation counts, an
+  answer from a cache, a request a rate limit holds, a request on a context that masks the line
+  and the download of an artifact from GitHub's storage count none. So the line tells which
+  route spends Dispatch's GitHub calls.
+time: 2026-12-16T09:21:54Z
+custom:
+    Issue: INFRA-4192

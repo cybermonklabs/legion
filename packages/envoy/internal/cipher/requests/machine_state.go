@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -287,7 +288,8 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, or a session's release of a name the airlock holds back, which mints the value only to
-// learn its slots. form is the value form of the GitHub profile the name is served as, which
+// learn its slots. It is never handed a scope's token (scope_tokens.go), which other releases hand
+// out. form is the value form of the GitHub profile the name is served as, which
 // says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
 // name of any other type. It runs to a bound of its own
@@ -428,8 +430,20 @@ type Machine struct {
 	Minters map[string]Minter
 	// GiveBacks maps a policy type whose minted value the upstream can take back to its GiveBack,
 	// which a release calls for each such value it read and hands to nobody (giveBack, heldBack,
-	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse.
+	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
+	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
+	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
+	// profile and the outcome: hit for a release served the token this machine held, miss for one
+	// that minted it (NewScopeTokenReleases). nil counts nothing.
+	ScopeTokenReleases *metrics.Counter
+	// ScopeTokenCheck asks GitHub whether a scope's token it refused still works
+	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
+	// the token ended. nil drops none.
+	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
+	// ScopeTokenChecks counts each ScopeTokenCheck call by its result (NewScopeTokenChecks). nil
+	// counts nothing.
+	ScopeTokenChecks *metrics.Counter
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
 	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
 	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a
@@ -468,6 +482,14 @@ type Machine struct {
 	// before any transaction. nil on a broker with no such client, which asks nothing and serves
 	// no tagged secret (policy.Loader.ProjectChecks).
 	Projects projectaccess.Access
+	// ProjectRepositories reads which repositories the issues of a project resolve to
+	// (projectrepos.Client, BROKER_PROJECT_REPOSITORIES_URL), fresh on every call. Create, an
+	// approval and every release of a GitHub profile in the project form
+	// (policy.RepositoriesProject) ask it about each project the requesting credential names, on
+	// the pool and before any transaction or mint (readProjectRepositories). nil on a broker that
+	// reads none, which refuses every request and release of such a profile
+	// ErrProjectAccessUnavailable.
+	ProjectRepositories ProjectRepositoriesReader
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
 	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
 	// the issuer the pod's enrollment recorded) or a machine's account to
@@ -533,6 +555,10 @@ type Machine struct {
 	// process starts with none.
 	permissionsLeftOutMu sync.Mutex
 	permissionsLeftOut   map[string]map[string][]string
+	// scopeTokens is the GitHub installation token this machine holds for each scope a release of
+	// an airlock name of a value-token profile minted, which every such release of the scope is
+	// served while it lives (scope_tokens.go).
+	scopeTokens scopeTokens
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
 	// deterministically move the request to another enrollment in that window, which is where an
@@ -1007,6 +1033,13 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err != nil {
 		return Request{}, err
 	}
+	// What Dispatch answers of the repositories the issues of the credential's projects resolve
+	// to, for a name whose profile is in the project form: read here on the pool, as the facts
+	// are, and held to the target by every check below (the reuse of a live grant, the profile
+	// check and the transaction's checkTarget). A target that names no repository is refused for
+	// that alone (gitHubScope), so Dispatch is not asked for it; and a github_app field's choice
+	// reads it only for the project-form profile it chooses (gitHubAppProfile).
+	var repositories *projectRepositories
 	if narrowing != nil {
 		// The facts above were read for the stored secret the body names, which the policy
 		// serves under no name of its own where the profiles file gives it none
@@ -1018,13 +1051,17 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		chosen, read, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
-		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
+		names, target, facts, repositories = []string{chosen}, narrowing.target(), candidateFacts, read
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
+	} else if len(target.Repositories) > 0 {
+		if repositories, err = m.readProjectRepositories(ctx, enr, set, names); err != nil {
+			return Request{}, err
+		}
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
@@ -1074,7 +1111,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if attempt > maxReplaceReads {
 			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing, replaces)
+		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, repositories, narrowing, replaces)
 		if err != nil {
 			return Request{}, err
 		} else if ok {
@@ -1090,7 +1127,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			// asked for. A request narrowed by a github_app field is never put to a person
 			// (below), so it needs none.
 			if narrowing == nil {
-				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target, repositories); err != nil {
 					return Request{}, err
 				}
 			}
@@ -1127,7 +1164,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			allowed = append(allowed, d.Name)
 		}
 	}
-	if err := checkTarget(set, allowed, target); err != nil {
+	if err := checkTarget(set, allowed, target, repositories); err != nil {
 		return Request{}, err
 	}
 	// A target narrows the request's one name, so every decision of it carries the target, which
@@ -2757,8 +2794,15 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// transaction answers it after the record's own approver check, so a person the record does not
 	// name is refused as ever: ErrRestrictedDecider for a restricted member, and the
 	// *projectaccess.MemberKindUncheckable when Dispatch could not be asked, deciding nothing.
+	//
+	// An approval of a GitHub profile in the project form reads Dispatch's answer of the
+	// repositories the issues of the request's credential's projects resolve to, after the person
+	// rule, so a person the rule hides the record from learns nothing of it here, and holds the
+	// request's target to it in the transaction (checkTarget): a repository Dispatch has stopped
+	// listing since the request was made refuses the approval, which grants nothing.
 	var restricted bool
 	var facts projectFacts
+	var repositories *projectRepositories
 	var deciderRestricted bool
 	var deciderUnread error
 	if approve || !who.isJudge() {
@@ -2771,6 +2815,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
 			return Decision{}, false, err
+		}
+		if approve {
+			if repositories, err = m.readProjectRepositories(reads, pre.holder, set, pre.names); err != nil {
+				return Decision{}, false, err
+			}
 		}
 		if !who.isJudge() {
 			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
@@ -2964,16 +3013,17 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	}
 	// An approval that would grant holds the request's target to the profile it is given under,
 	// as Create held it to the profile the request was made under: the request may have waited
-	// across a profiles roll that took the target's account or repositories out of its profile.
-	// Refused here, before decidedUnder binds the grant to the new entry's fingerprint, rather
-	// than granted with every release refusing the target (gitHubScope); the request stays
-	// pending for its approver, or for a profile that holds the target again.
+	// across a profiles roll that took the target's account or repositories out of its profile,
+	// or, for a profile in the project form, while Dispatch stopped listing one of its
+	// repositories. Refused here, before decidedUnder binds the grant to the new entry's
+	// fingerprint, rather than granted with every release refusing the target (gitHubScope); the
+	// request stays pending for its approver, or for a profile that holds the target again.
 	if approve && mayGrant && denied == nil {
 		names := make([]string, len(requested))
 		for i, g := range requested {
 			names[i] = g.name
 		}
-		if err := checkTarget(set, names, obj.Details[0].Target()); err != nil {
+		if err := checkTarget(set, names, obj.Details[0].Target(), repositories); err != nil {
 			return Decision{}, false, err
 		}
 	}

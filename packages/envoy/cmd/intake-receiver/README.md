@@ -42,6 +42,13 @@ The receiver uses the pure NATS dial path, not the notification bus client's str
 - Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
 - Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
+- A request line and headers above 48 KiB (49,152 bytes), or above 500 header values, get 431 `headers_too_large` before either route runs.
+  net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection), and a stored delivery's headers that copy nothing from the request take under 1 KiB, so the hook and event headers of every request the receiver reads fit the 65,535-byte header block nats-server stores.
+  GitHub's and Slack's own request heads take under 1 KiB.
+- A request net/http cannot read as HTTP gets its own answer before either route runs, counted as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
+- A Slack `type` too long for that header block is stored without its event header.
+- A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
+  Only a Slack delivery reaches it: its content holds the `event_id` whole, while GitHub's delivery id is a request header within the 48 KiB bound.
 
 Bodies are charged while buffered, including during store calls.
 The receiver reserves up to 2 MiB (one eighth of a smaller configured budget) for Slack inside the total bound.
@@ -79,8 +86,9 @@ The receipt's subject is at most 86 bytes, its object name at most 127, and the 
 Both encoder and decoder reject invalid parts by name.
 GitHub's hook ID and `X-GitHub-Hook-Installation-Target-Type` remain separate fields in the stored receipt.
 
-A definitive stream refusal or duplicate acknowledgement deletes only that attempt's object.
-A timeout retains it because the stream may have stored the delivery without returning its acknowledgement.
+A store error is classed by whether the store can hold the write, the same way for the body put and for the publish.
+A refusal nats.go makes before it sends anything (such as a message above the server's `max_payload`, or no room to buffer it while reconnecting), the stream's own refusal (a JetStream API error, a full store among them) and no stream answering the publish at all are answered `store_error`, or `full_store` for want of room, and delete only that attempt's object; so does a duplicate acknowledgement.
+Any other error, a timeout, a lost or closed connection or an unreadable acknowledgement, retains the object, because the store may hold the write without having acknowledged it, and is answered `store_timeout`.
 The processor owns later processing and orphan reclamation; the receiver never deletes an earlier attempt's object.
 
 ## Observations
@@ -99,15 +107,18 @@ There are no admin routes.
 | Metric | Labels |
 | --- | --- |
 | `envoy_intake_deliveries_total` | `route`, `hook`, `outcome` (`stored`, `duplicate`, `refused`) |
-| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`) |
+| `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`full_store`, `store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`, `headers_too_large`, `malformed`) |
 | `envoy_intake_answer_seconds` | `route` |
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
 All logs are JSON through `slog`, including dependency logs bridged from the standard logger.
 Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
+Before its signature checks, a GitHub refusal's `sender_id` holds at most the first 128 bytes of `X-GitHub-Delivery`.
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID` and `X-GitHub-Hook-Installation-Target-Type` exactly as received.
 The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
 An unverified request uses only `unverified`, not its supplied hook headers.
+An answer net/http writes before either route runs (`headers_too_large` or `malformed`) counts with the hook `unverified` under the route its connection's first request line names, where the receiver read that line whole.
+It counts under `none` for any other path, and for every later request on a kept-alive connection: the receiver reads no later request line, because the bytes read after an answer can begin anywhere in a request net/http has already buffered.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
 No raw request body is logged.
 Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.

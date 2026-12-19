@@ -62,6 +62,15 @@
 # on schema pg_toast in template1 too, which storetest's databases are made from, so Dispatch's
 # read-count tests can lock each TOAST table as they do in CI; it lets the role name a TOAST table
 # and reaches no row of a table the role does not own (start).
+#
+# Under Bazel ($TEST_UNDECLARED_OUTPUTS_DIR set), each launch inside start(), each reset and
+# restart included, appends process-start and process-ready to
+# $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl. process-start includes this start's own
+# initdb/configuration; process-ready ends at pg_ctl --wait's existing success. pid is the pg_ctl
+# startup command's, not the postmaster's. A failed timing append writes its reason to stderr and
+# to .process-timing-error in the cluster directory, and leaves the start as it was. No timing
+# variable means the same foreground pg_ctl call as before, with no additional process, clock
+# reads or timing files.
 set -eu
 
 name=legion-testpg
@@ -105,13 +114,26 @@ superuser=$(id -un)
 # (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget
 # (testlimits.PoolBudget), and the rows that need production's pool sizes refuse by name
 # (requireProductionPools).
-max_connections=1015
+max_connections=1047
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a
 # process's command line, which a role's database or role name can reach.
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
 	exit 1
+}
+
+# collation is the glibc locale start makes the cluster in (initdb --locale), the collation the
+# deployment's databases and CI's sort text in. has_collation says whether this machine's glibc
+# carries it, asked as initdb asks: glibc answers the charmap of a locale it has, and C's of one it
+# lacks. initdb's own refusal of a missing locale goes to the server's log alone, so check and start
+# refuse such a machine first, naming the locale.
+collation=en_US.UTF-8
+has_collation() {
+	[ "$(LC_ALL=$collation locale charmap 2>/dev/null)" = UTF-8 ]
+}
+no_collation() {
+	die "no $collation locale on this machine: the cluster is made in it (initdb --locale), and the worker image generates it (worker.Dockerfile, locale-gen)"
 }
 
 # bindir is the newest PostgreSQL server bin directory Debian's postgresql-<major> packages install
@@ -290,7 +312,40 @@ own_log() {
 	chmod 600 "$log" || die "making $log mode 600 failed"
 }
 
+# start_command runs the original pg_ctl command unchanged outside a measured test. In a
+# measured test it observes the startup command's pid and launch, then its existing --wait
+# success. Failed starts return pg_ctl's own status and emit no ready pair.
+# A failed append is reported on stderr and in the cluster's error file.
+start_command() {
+	if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+		"$@"
+		return $?
+	fi
+	"$@" &
+	start_pid=$!
+	process_started=$(date +%s%N)
+	if wait "$start_pid"; then
+		process_ready=$(date +%s%N)
+	else
+		return $?
+	fi
+	start_ns=$((process_started - process_began))
+	ready_ns=$((process_ready - process_started))
+	if ! printf '{"service":"postgres","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
+		process-start "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
+		process-ready "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
+		>> "$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"; then
+		message="cannot append pg_ctl startup command $start_pid timing to $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"
+		printf '%s\n' "$message" >> "$dir/.process-timing-error" ||
+			die "recording a timing failure in $dir/.process-timing-error failed"
+		printf '%s: %s\n' "$name" "$message" >&2
+	fi
+}
+
 start() {
+	if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+		process_began=$(date +%s%N)
+	fi
 	own_log
 	bin=$(bindir)
 	mkdir -p "$data" "$sockets"
@@ -309,13 +364,17 @@ start() {
 		# made: a start cut before that rename leaves no PG_VERSION in the data directory, and
 		# the next start makes the cluster again.
 		if [ ! -f "$data/PG_VERSION" ]; then
+			has_collation || no_collation
 			rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
-			# --locale-provider=icu with en-US sorts text the way CI's en_US.utf8 databases
-			# do: a suite whose ORDER BY output is a fixture would otherwise pass here and
-			# fail there on C collation. --username keeps the OS user as the superuser; the
-			# DSN's role is made below, with no superuser rights.
+			# --locale=en_US.UTF-8 with the libc provider sorts text as the deployment's
+			# databases (Cloud SQL's default en_US.UTF8) and CI's (the ci image's en_US.utf8)
+			# do: glibc's collation, which passes over a hyphen and other punctuation at the
+			# first levels, where ICU's en-US and C compare it, so a test of the database's
+			# order of two ids would otherwise read another order here than there.
+			# --username keeps the OS user as the superuser; the DSN's role is made below,
+			# with no superuser rights.
 			"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
-				--auth-host=trust --encoding=UTF8 --locale-provider=icu --icu-locale=en-US \
+				--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
 				--no-sync > "$log" 2>&1 ||
 				die "initdb failed; $log holds its output"
 			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
@@ -383,7 +442,7 @@ start() {
 		# new process for connection: …` instead. So a connect the server forked for and then
 		# failed leaves lines, a connect whose fork failed leaves that one line, and a connect
 		# with neither never reached the postmaster: a burst past the listen queue, which is
-		# 2 x max_connections = 2030, capped by gVisor's somaxconn at 1024, is dropped by the
+		# 2 x max_connections = 2094, capped by gVisor's somaxconn at 1024, is dropped by the
 		# network stack with no server line. Measured 2026-11-17: some such connects ended in
 		# EOF, which libpq reports as `server closed the connection unexpectedly`, and the rest
 		# hung until the client's timeout. The cost, measured the same day, is about 350 bytes
@@ -392,7 +451,7 @@ start() {
 		# read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed
 		# in 1.6.0), and an index holding one refuses every read until REINDEX.
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
-		"$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
+		start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
 			die "pg_ctl start failed; $log holds its output"
@@ -686,6 +745,8 @@ check)
 	bin=$(bindir)
 	"$bin/postgres" --version
 	"$bin/initdb" --version
+	has_collation || no_collation
+	echo "locale $collation"
 	# Both extensions are the selected server's, so their share directory is read from that server's own
 	# pg_config: the pg_config first on PATH is postgresql-common's, which answers for the newest
 	# client installed, and a client of another major would name a share directory this server

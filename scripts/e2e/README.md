@@ -51,11 +51,41 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
+## [live-conversation.ts](docs/live-conversation.md)
+
+### [Focused Claude Code attachment proof](docs/live-conversation.md#focused-claude-code-attachment-proof)
+
+### [Native file and directory mentions](docs/live-conversation.md#native-file-and-directory-mentions)
+
+### [Claude Code live view Stop](docs/live-conversation.md#claude-code-live-view-stop)
+
+### [Claude Code commands from Dispatch](docs/live-conversation.md#claude-code-commands-from-dispatch)
+
+### [Event rows older than the replay](docs/live-conversation.md#event-rows-older-than-the-replay)
+
+### [A row the runtime copies onto a new branch](docs/live-conversation.md#a-row-the-runtime-copies-onto-a-new-branch)
+
+### [A row's sender from its delivery](docs/live-conversation.md#a-rows-sender-from-its-delivery)
+
+### [The order of a person's Send](docs/live-conversation.md#the-order-of-a-persons-send)
+
+### [Codex rows older than the replay](docs/live-conversation.md#codex-rows-older-than-the-replay)
+
+### [An older Codex host](docs/live-conversation.md#an-older-codex-host)
+
+## [lib/live-conversation-codex.ts](docs/lib/live-conversation-codex.md)
+
+## [lib/live-conversation-sender-origin.ts](docs/lib/live-conversation-sender-origin.md)
+
+## [lib/live-conversation-send-order.ts](docs/lib/live-conversation-send-order.md)
+
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
+
+## [controller-exchange.sh](docs/controller-exchange.md)
 
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
@@ -77,17 +107,31 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
+## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
+
+## [prepush-strace-control.sh](docs/prepush-strace-control.md)
+
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
-## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
-
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
+## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
+
+## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
+
+## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
+## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
+
+## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
 
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
@@ -102,6 +146,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [check-states-publish.sh](docs/check-states-publish.md)
+
+## [check-states.sh](docs/check-states.md)
 
 ## [results-many-heads.sh](docs/results-many-heads.md)
 
@@ -137,11 +185,51 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [late-completion.sh](docs/late-completion.md)
 
+The default runs same-tree panes; explicit server and plugin refs use the separate-process tmux proof.
+
+### [Two-tree build and launch helper](docs/lib/two-tree-completion.md)
+
+### [Required pairing receipts](docs/lib/two-tree-required-pairings.md)
+
+### [Release-owned fixture seed](docs/lib/two-tree-seed.md)
+
+## [completion-rollback.sh](docs/completion-rollback.md)
+
 ## [role-holders-real-sessions.sh](docs/role-holders-real-sessions.md)
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
+
+## [first-message-receipt.sh](docs/first-message-receipt.md)
+
+## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
+
+## [first-message-phase.sh](docs/first-message-phase.md)
+
+## [first-message-pod-kind.sh](docs/first-message-pod-kind.md)
+
+## [first-message-revalidate.sh](docs/first-message-revalidate.md)
+
+## [first-message-scope.sh](docs/first-message-scope.md)
+
+## [first-message-removed.sh](docs/first-message-removed.md)
+
+## [first-message-stopped.sh](docs/first-message-stopped.md)
+
+## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
+
+## [first-message-suspension.sh](docs/first-message-suspension.md)
+
+## [first-message-completion.sh](docs/first-message-completion.md)
+
+## [first-message-unkept.sh](docs/first-message-unkept.md)
+
+## [first-message-failed-keep.sh](docs/first-message-failed-keep.md)
+
+## [next-change-reasons.sh](docs/next-change-reasons.md)
+
+### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
@@ -171,8 +259,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
@@ -180,6 +266,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
+
+## [Control patches](docs/control-patches.md)
 
 ## [step-records.sh](docs/step-records.md)
 
@@ -204,6 +292,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [review-head-relaunch.sh](docs/review-head-relaunch.md)
 
 ## [owner-steps.sh](docs/owner-steps.md)
+
+## [tasks.sh](docs/tasks.md)
+
+## [task-copies.sh](docs/task-copies.md)
+
+## [plan-task-size.sh](docs/plan-task-size.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
@@ -253,7 +347,13 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
+## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
+
 ## [lib/built-from.sh](docs/lib/built-from.md)
+
+## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
+
+## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 
@@ -299,6 +399,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
 
+## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
+
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
 ## [lib/omp-home.sh](docs/lib/omp-home.md)
@@ -336,6 +438,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/live-socket.ts](docs/lib/live-socket.md)
 
 ## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 

@@ -152,9 +152,8 @@ test("a controller's read-back answers the notice its launch published under the
       code: "NOTICE_NOT_FOUND",
     });
     // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
-    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never NOTICE_NOT_FOUND,
-    // which the controller's reader takes as no notice; the greatest int64 is a key, under which
-    // nothing was published.
+    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never
+    // NOTICE_NOT_FOUND; the greatest int64 is a key, under which nothing was published.
     const codeOf = async (asked: string) => {
       const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
       return {
@@ -437,6 +436,75 @@ test("the state lists the world's issues with their tree", async () => {
       expect(unrecorded.status).toBe(404);
     }
   );
+});
+
+// Catches: a record or a state that holds the claim's issue at generation 1 where the command line
+// names another: an owner's catch-up states the generation the owner's issue stands at, and the
+// owner's read_record would answer it otherwise; any other issue moved off generation 1, where the
+// label's world records it (rig_world_test.go generationOfSubject); or the registration's
+// generation, the launch's, which the catch-up states as its launch 1, moved with it.
+test("the record and the state hold the claim's issue at the generation --generation names, and every other issue at 1", async () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(2), tree: worldIssueKey(1), phase: "planning", status: "in_progress" },
+    ])
+  );
+  await withStandin(
+    dir,
+    [
+      PROJECT,
+      worldIssueKey(2),
+      "architect",
+      ...REPO,
+      "planning",
+      "--tree",
+      worldIssueKey(1),
+      "--issues",
+      issuesFile,
+      "--generation",
+      "3",
+    ],
+    async (standin) => {
+      const recorded = async (key: string) => {
+        const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+        return LegionIssueRecordResponse.parse(await answered.json()).generation;
+      };
+      const state = LegionStateResponse.parse(
+        await (await fetch(`${standin.url}/legion/v1/state`)).json()
+      );
+      expect({
+        registration: (await register(standin)).generation,
+        record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
+        state: [
+          state.issues[worldIssueKey(2)]?.generation,
+          state.issues[worldIssueKey(1)]?.generation,
+        ],
+      }).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
+    }
+  );
+});
+
+// Catches: a generation that is no positive whole number served as the claim's issue's, which no
+// daemon records.
+test("a --generation that is no positive whole number is refused, naming it", () => {
+  const dir = freshDir();
+  for (const generation of ["0", "2.5", "three"]) {
+    const result = refused(dir, [
+      PROJECT,
+      worldIssueKey(7),
+      "architect",
+      ...REPO,
+      "planning",
+      "--generation",
+      generation,
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(`--generation ${generation} is no positive whole number`);
+  }
 });
 
 // Catches: an --issues file that would make the claim's own issue stand in another phase or tree

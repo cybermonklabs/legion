@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // forcedMetaParked is how long the bucket row keeps the meta leader's meta layer parked after the
@@ -125,7 +126,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		api = append(api, hold)
 		mu.Unlock()
 	}
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	id := "ses_forced_bucket_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 2)
@@ -139,6 +140,6 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	for _, hold := range held {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(ctx, r.consumers, start, id) })
+	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, start, id) })
 	requireDelivered(t, got, seqs, "the first registration's consumer")
 }

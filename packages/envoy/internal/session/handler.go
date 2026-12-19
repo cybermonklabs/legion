@@ -10,13 +10,17 @@ import (
 // AgentOutcome is what a listener does with a message on a session's agent subject
 // (HandleAgentMessage). The session's own consumer delivers every such message, so no outcome
 // delivers it, and none tries it again or gives it up. Each outcome says only whether the
-// listener acknowledges the message or waits for the session.
+// listener acknowledges the message, holds it for the session's consumer, or waits for the
+// session.
 type AgentOutcome uint8
 
 const (
-	// AgentHasRecord is a session with a record, live or unresponsive, whatever its consumer
-	// holds. Its consumer delivers the message, or the consumer its next registration starts
-	// does. The listener acknowledges the message and reports no wake.
+	// AgentHasRecord is a session with a record, live or unresponsive. Its consumer delivers the
+	// message, or the consumer its next registration starts does. Where the record says its
+	// consumer holds the message (SessionEntry.ConsumerHoldsStored), a listener whose user may
+	// read session consumers holds it until that consumer takes it and reports the session's
+	// wake when it did not (cmd/listener's decideConsumerCopy); otherwise it acknowledges the
+	// message and reports no wake.
 	AgentHasRecord AgentOutcome = iota
 	// AgentOwnedElsewhere is a session whose stored interest row names another listener. That
 	// listener reads the same message from its own durable and decides it, so this one

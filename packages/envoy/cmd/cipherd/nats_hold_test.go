@@ -199,18 +199,17 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		conn.Close()
 		t.Fatal("a listener entry connected while the broker holds no hold row that verifies; want it refused hold_unknown")
 	}
-	holdUnknown := func() float64 {
+	// The broker counts a refusal only after it has sent it (natscallout's answer), so the count
+	// can trail the refused connect.
+	testwait.Until(t, "broker_nats_callout_decisions_total to count the listener's hold_unknown refusal", func() (float64, bool) {
 		var n float64
 		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
 			if strings.Contains(labels, `reason="hold_unknown"`) {
 				n += value
 			}
 		}
-		return n
-	}
-	if n := holdUnknown(); n < 1 {
-		t.Fatalf("broker_nats_callout_decisions_total counts %v hold_unknown refusals after the listener's, want at least 1", n)
-	}
+		return n, n >= 1
+	})
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
 	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))

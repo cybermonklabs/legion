@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Migration `20261217054951_drop_user_threads_readthrough_bak` drops
+  `user_threads_readthrough_bak_20261105` where a database holds it: a copy of three columns of
+  `user_threads` that a person made by hand, which no migration creates and no build reads or
+  writes. No copy of its rows is kept. On every database that does not hold it, the migration
+  does nothing.
+time: 2026-12-17T05:49:51Z
+custom:
+  Issue: INFRA-6168

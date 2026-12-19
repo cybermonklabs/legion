@@ -1017,8 +1017,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon.go) builds, from the same
-// options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
+// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
+// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
 // `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
@@ -1079,15 +1079,8 @@ func (l *roleProfileLeg) claudeSettings() {
 	}
 }
 
-// seed records the leg's tree as the daemon's start path leaves it, in one transaction whose
-// commit runs its hooks (seedTransact): the root in planning holding its slot, with its spec's
-// gate approved (as Dispatch shows it too), its architect started as a queued root's promotion
-// starts one and its planner as a mid-phase member's; each worker's child in its own phase on an
-// open pull request at the repository's head, which the stand-in GitHub answers for a reviewer's
-// child alone (pulls), holding a slot, its worker started the same way; and the sub-architect's
-// child in planning, whose architect's claim a previous daemon began launching, which this boot
-// relaunches (role_prompt_rule_live_test.go seeds one alike). No role prompt file is written below
-// the state directory, so every launch runs the composed prompts.
+// Phase copies alone give the production start path no stored task or run identity.
+// Seed the same plan and run rows as a phase transition before starting each role.
 func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1121,7 +1114,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	approved := 1
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rootIssue := issue(root, phase.Planning, "A")
-		if err := records.PutIssue(ctx, tx, rootIssue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, rootIssue, rootIssue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
@@ -1133,7 +1126,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		if err := startRoles(ctx, tx, records, engine, rootIssue, []claim.Role{claim.RoleArchitect, claim.RolePlanner}); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, issue(sub, phase.Planning, "B")); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, issue(sub, phase.Planning, "B"), phase.Planning); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, sub); err != nil {
@@ -1144,8 +1137,8 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 				continue
 			}
 			key := l.issue(role.issue)
-			member := issue(key, role.phase, string(rune('A'+role.issue)))
-			if err := records.PutIssue(ctx, tx, member); err != nil {
+			member, err := seedIssueAt(ctx, tx, records, issue(key, role.phase, string(rune('A'+role.issue))), role.phase)
+			if err != nil {
 				return err
 			}
 			number++
@@ -1396,7 +1389,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -3029,8 +3022,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

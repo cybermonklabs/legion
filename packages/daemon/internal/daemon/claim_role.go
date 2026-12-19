@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -34,7 +36,7 @@ func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role
 
 // planRoleIn is the reader for a caller that already holds tx, a transaction of the daemon's
 // store: the role is read through tx, since the pool refuses a caller that holds a connection a
-// second one of its own (store.ErrNestedAcquire). The state's snapshot is such a caller
+// second one of its own (poolguard.ErrNestedAcquire). The state's snapshot is such a caller
 // (stateNoPluginInstall).
 func planRoleIn(tx pgx.Tx) planRoleReader {
 	records := record.NewStore()
@@ -70,18 +72,108 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 	}
 }
 
+// claimRepositoriesOf is the daemon's one read of the repositories it records for a claim
+// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for,
+// in a read-only transaction of its own on st: the repositories of the claim's issues
+// (claimIssues) and of each of their recorded pull requests (record.Store.PullRequestSetsOf),
+// which can be of another repository than the issue's own where the issue links one. project is
+// the Dispatch project whose live records an architect's tree is read from. No store gives the nil
+// reader, which records none.
+func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositories {
+	if st == nil {
+		return nil
+	}
+	pool, records := st.Pool(), record.NewStore()
+	return func(ctx context.Context, issue string, role claim.Role) (named []ghrepo.Repository, err error) {
+		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			issues, err := claimIssues(ctx, tx, records, project, issue, role)
+			if err != nil {
+				return err
+			}
+			keys := make([]string, 0, len(issues))
+			for _, one := range issues {
+				keys = append(keys, one.Key)
+			}
+			sets, err := records.PullRequestSetsOf(ctx, tx, keys)
+			if err != nil {
+				return fmt.Errorf("read the pull requests of %s: %w", strings.Join(keys, ", "), err)
+			}
+			named, err = claimRepositoriesFrom(issues, sets)
+			return err
+		})
+		return named, err
+	}
+}
+
+// claimIssues is the records a claim of role on issue works: the issue's own, and for the
+// architect, which works its tree, every live record of project in the issue's tree beside it.
+// An issue the store holds no record of works none.
+func claimIssues(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) ([]record.Issue, error) {
+	own, err := records.Issue(ctx, tx, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the record of %s: %w", issue, err)
+	}
+	if own == nil {
+		return nil, nil
+	}
+	worked := []record.Issue{*own}
+	if role != claim.RoleArchitect {
+		return worked, nil
+	}
+	live, err := records.LiveIssues(ctx, tx, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the live records of the tree of %s: %w", issue, err)
+	}
+	for _, one := range live {
+		if one.Tree == own.Tree && one.Key != own.Key {
+			worked = append(worked, one)
+		}
+	}
+	return worked, nil
+}
+
+// claimRepositoriesFrom is the repository each of issues keeps GitHub's spelling of
+// (record.Issue.GitHubRepo, none where a record keeps none) and the repository of each of its
+// pull requests in sets, by issue key, in that order. A spelling that is no <owner>/<name> refuses
+// the read, naming the issue, as repositoriesOf refuses it.
+func claimRepositoriesFrom(issues []record.Issue, sets map[string][]record.PullRequest) ([]ghrepo.Repository, error) {
+	var named []ghrepo.Repository
+	for _, issue := range issues {
+		spellings := make([]string, 0, 1+len(sets[issue.Key]))
+		if issue.GitHubRepo != "" {
+			spellings = append(spellings, issue.GitHubRepo)
+		}
+		for _, pull := range sets[issue.Key] {
+			spellings = append(spellings, pull.Repo)
+		}
+		for _, spelling := range spellings {
+			repo, err := ghrepo.Parse("a repository the record of "+issue.Key+" names", spelling)
+			if err != nil {
+				return nil, err
+			}
+			named = append(named, repo)
+		}
+	}
+	return named, nil
+}
+
 // claimRole is what a claim's role is on its issue, resolved once (resolveClaimRole) for
 // everything a launch derives from it: its type, its model and its harness (def), whose
 // definition the name takes (source: Legion's, the issue's plan's or the deployment's, by
 // stepplan.SourceOf), the plan's prompt for a role of the plan (a role of the deployment runs the
-// daemon's copy of its prompt file, config.RolePromptCopy), and the App it acts as
-// (appauth.AppRoleFor). A role nobody defines resolves with source SourceNone and no App, and its
-// launch is refused (specs.rolePromptPaths).
+// daemon's copy of its prompt file, config.RolePromptCopy), the App it acts as
+// (appauth.AppRoleFor), and commits, whether the role commits in its phase
+// (stepplan.Deployment.CommitsInPhase), by the role of the name the plan in force of the issue
+// defines, else the deployment's, else Legion's: a review role commits nothing in its phase, is
+// given the commits it reviews (specs.reviewCommits) and, on the daemon's host, its review
+// environment (specs.reviewerEnvironment). A role nobody defines resolves with source SourceNone
+// and no App, and its launch is refused (specs.rolePromptPaths).
 type claimRole struct {
-	def    stepplan.RoleDef
-	source stepplan.Source
-	prompt string
-	app    appauth.AppRole
+	def     stepplan.RoleDef
+	source  stepplan.Source
+	prompt  string
+	app     appauth.AppRole
+	commits bool
 }
 
 // resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
@@ -114,7 +206,7 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 			apps = deploymentApps([]config.Role{deployed})
 		}
 	}
-	resolved := claimRole{}
+	resolved := claimRole{commits: d.CommitsInPhase(role, planned)}
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, d)
 	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt
@@ -147,6 +239,26 @@ func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.Role
 		}
 		return appauth.Planned{Defines: found, Type: defined.Type}, nil
 	}}
+}
+
+// roleCommits is the daemon's one reader of whether a role commits in its phase on an issue, and so
+// of whether it reviews a recorded head (stepplan.RoleCommits): d's policy over the deployment's
+// roles (config.Config.Deployment) with the role of the name the plan in force of the issue
+// defines, read through read (planRoleReader.of: no read for a role of Legion's, a claim of no
+// issue, or a nil read), whose type decides over d's role of the name, as the plan decides every
+// other part of the role (resolveClaimRole). A plan's role of type review is then a review role as
+// the deployment's is, and a plan's role of any other type commits in its phase. The boot builds
+// one over its reader of the store (openSupervision) and shares it: each claim's machine
+// (supervise.Deps.RoleCommits), which hands the runtime its answer in the spec of each launch
+// (runtime.SpawnSpec.PhaseCommits), and the outbox's held messages, read once for each attempt
+// (mergeForwardMessage, conflictRoleMessage, heldMessage.reviews). The launch and the pod-update
+// walk read the plan's role once of their own (resolveClaimRole, supervision.readPodPlanRoles) and
+// ask d's rule of it (stepplan.Deployment.CommitsInPhase).
+func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
+	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
+		row, found, err := read.of(ctx, issue, role)
+		return row.PlanRole(), found, err
+	})
 }
 
 // roleBackend is the harness role runs on for a claim of issue (roleBackends).
