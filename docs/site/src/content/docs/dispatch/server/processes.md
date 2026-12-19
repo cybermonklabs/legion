@@ -263,7 +263,8 @@ What the two processes share, and what each keeps to itself:
   A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders);
   a process whose heartbeat lapsed is no live process, so the fleet it reads can agree on another build's commit, and it inserts nothing for that commit, which it would otherwise name with its own build's kinds;
   any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>` and `started_at` the database's time of the announcement.
-  Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
+  Each process looks when a process joins or leaves the registry and when an announcement is inserted (each commit notifies, migrations `20261217042200` and `20261217042202`), and at the earliest heartbeat lapse of a live process, a read of the registry alone; after a pass that could not decide or announce (a failed read, a held lock, a bus that is down, a failed publish) it looks again 5 seconds later.
+  An advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.
   Builds before this registry do not register:

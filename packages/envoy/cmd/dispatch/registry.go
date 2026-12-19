@@ -83,7 +83,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 	slog.Info("dispatch: registered this server process", "instance", registration.ID)
 	// Timer that stays.
 	go processes.RunPrune(ctx, database.Pool, leases)
-	// Timer that stays.
+	// Woken loop.
 	go announcer.Run(ctx)
 	return registration, nil
 }
