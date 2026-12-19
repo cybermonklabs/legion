@@ -389,8 +389,8 @@ func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 }
 
 // A concurrent detach beside a reader that holds text_trees for 4 s waits the reader out and
-// detaches: its lock timeout is as long as its statement timeout, since no read or store waits on
-// it. The reader's transaction stays on the test goroutine; the detach runs on a goroutine of its own.
+// detaches: its lock timeout bounds each wait at 14 s, long since no read or store waits on it. The
+// reader's transaction stays on the test goroutine; the detach runs on a goroutine of its own.
 func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -516,7 +516,7 @@ func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
 	}
 }
 
-// The detach's 15 s statement_timeout and 14 s lock_timeout are session SETs on one connection,
+// The detach's 55 s statement_timeout and 14 s lock_timeout are session SETs on one connection,
 // which the pass resets: every connection of the display tree fill's pool reads the pool's own
 // minute and no lock_timeout after a pass that detached.
 func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {

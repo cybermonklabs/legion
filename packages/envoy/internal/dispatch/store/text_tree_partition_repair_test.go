@@ -350,8 +350,9 @@ func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 
 // A FINALIZE of a pending partition waits for every snapshot older than it in the database while it
 // holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. Its lock timeout
-// (textTreeDetachLockTimeout, 14 s, 1 s below its statement timeout) ends it with 55P03, so an
-// ensure that tries again meanwhile succeeds once it ends: within the boot's 60 s window.
+// (textTreeDetachLockTimeout, 14 s, which bounds that wait on each old transaction's virtualxid)
+// ends it with 55P03, so an ensure that tries again meanwhile succeeds once it ends: within the
+// boot's 60 s window.
 func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -413,7 +414,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	if !isSQLState(finalizeErr, "55P03") {
 		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout (55P03)", finalizeErr)
 	}
-	if finalizeTook < textTreeDetachLockTimeout || finalizeTook >= textTreeDetachStatementTimeout+5*time.Second {
+	if finalizeTook < textTreeDetachLockTimeout || finalizeTook >= textTreeDetachLockTimeout+5*time.Second {
 		t.Errorf("the FINALIZE ended after %s, want about its lock timeout %s", finalizeTook, textTreeDetachLockTimeout)
 	}
 	if p := partitionNamed(t, store, "text_trees_v14"); p.DetachPending {
@@ -532,8 +533,9 @@ func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t
 
 // A repair whose FINALIZE waits behind a snapshot older than itself for longer than its lock
 // timeout ends with that lock timeout (55P03), which the boot tries again, and not with its
-// statement timeout (57014), which no caller tries again, since a statement past it may be a slow
-// one: the lock timeout is below the statement timeout. The partition stays pending.
+// statement timeout (57014), which no caller tries again, since it ends only a statement stuck in
+// its own work: the lock timeout bounds each wait, and the statement timeout is far above it. The
+// partition stays pending.
 func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

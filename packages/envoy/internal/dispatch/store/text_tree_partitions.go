@@ -54,17 +54,20 @@ const (
 	// explicitly so a pool's own lock_timeout cannot cut a wait shorter: a 2 s one made a detach
 	// beside a reader of a few seconds fail and leave the partition pending.
 	//
-	// The lock timeout is 1 s below the statement timeout, so that a wait which outlasts it - FINALIZE
-	// behind an old snapshot, the detach behind a reader - ends with 55P03, which the boot tries again
-	// within its window and the fill and retention on their next pass. With the two equal the
-	// statement timer, which starts first, fired first: the error was 57014, and the boot gave up on
-	// a FINALIZE behind a 20 s snapshot with 45 s of its window left. 57014 stays an error no caller
-	// tries again, since a statement past its timeout may be a slow one. Each lock wait has a lock
-	// timeout of its own, so a statement whose several waits add up past the statement timeout still
-	// ends with 57014. A detach or FINALIZE that times out leaves the partition pending, which the
-	// next pass or boot attempt finishes.
-	textTreeDetachStatementTimeout = 15 * time.Second
-	textTreeDetachLockTimeout      = textTreeDetachStatementTimeout - time.Second
+	// Every wait of theirs is a lock wait, which the lock timeout bounds, each wait on its own: on a
+	// lock of text_trees or of the partition, and the wait for older transactions, a ShareLock on
+	// each one's virtualxid (pg_locks shows FINALIZE behind an old snapshot so on PostgreSQL 18.6,
+	// wait event Lock/virtualxid, and lock_timeout ends it with 55P03). A wait that outlasts 14 s
+	// ends with 55P03, which the boot tries again within its window and the fill and retention on
+	// their next pass. Besides their waits the two statements do catalog work only, so the statement
+	// timeout is long, 55 s, under the boot's 60 s window: it ends only a statement that is itself
+	// stuck, with 57014, which no caller tries again, since such a statement may be slow for a reason
+	// a retry does not mend. At 15 s it ended a FINALIZE that had waited 2 s for text_trees during
+	// its wait for an old transaction, with 57014, and the boot gave up with most of its window left.
+	// A detach or FINALIZE that times out leaves the partition pending, which the next pass or boot
+	// attempt finishes.
+	textTreeDetachStatementTimeout = 55 * time.Second
+	textTreeDetachLockTimeout      = 14 * time.Second
 	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
 	// drops. A table attached again meanwhile is read by this release's generic plans, which queue
 	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
