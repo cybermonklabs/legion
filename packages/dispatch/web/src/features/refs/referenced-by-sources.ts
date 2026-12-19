@@ -1,40 +1,11 @@
 import type { GraphEdge } from "../../api/types";
-import { type BlockItemKind, isBlockItemKind } from "./block-reference";
+import { isBlockItemKind } from "./block-reference";
+import { blockItem, sourceKey } from "./referenced-by-keys";
 
-/** How a list of what references a node takes its rows from a read's edges: the source each row
- *  is drawn under, and the rows the new page's Details leaves out (`listedEdges` and
- *  `groupBySource`, `ReferencedBy.tsx`). A module of its own, with no React, so a script run by
- *  Bun takes a surface's rows from today's whole answer by the same rules. */
-
-/** The ask, comment or message a graph node is a block of: its parent, for a block node naming
- *  no document (`ask/<uuid>#b2`, `comment/<uuid>#b2`, `message/<uuid>#b1`); null for any
- *  other node, as the read itself carries null for a node with no parent. A part of an ask reads
- *  as its ask, as a block of a comment reads as its comment: one set of item kinds says which
- *  (`isBlockItemKind`). */
-export function blockItem(
-  node: GraphEdge["node"]
-): (NonNullable<GraphEdge["node"]["parent"]> & { kind: BlockItemKind }) | null {
-  const parent = node.parent;
-  return node.kind === "block" &&
-    node.document === undefined &&
-    parent !== null &&
-    isBlockItemKind(parent.kind)
-    ? { ...parent, kind: parent.kind }
-    : null;
-}
-
-/** The source a list draws `edge` under: the citing node's document, else the ask, comment or
- *  message a block of one belongs to (`blockItem`), else the node itself, by its reference or
- *  else by its kind and id. A document that both holds an ask's anchor and mentions it is one
- *  source, and so is a document attached to an issue with each of its blocks that cites it. */
-export function sourceKey(edge: GraphEdge): string {
-  return (
-    edge.node.document ??
-    blockItem(edge.node)?.ref ??
-    edge.node.ref ??
-    `${edge.node.kind}:${edge.node.id}`
-  );
-}
+/** How a list of what references a node takes its rows from a read's edges: its rows by the
+ *  source each is drawn under (`sourceKey`), and the rows the new page's Details leaves out
+ *  (`listedEdges` and `groupBySource`, `ReferencedBy.tsx`). A module of its own, with no React, so
+ *  a script run by Bun takes a surface's rows from today's whole answer by the same rules. */
 
 /** Whether `edge`'s citing item - the node, or the ask, comment or message a block of one belongs
  *  to (`blockItem`) - is an ask, comment or message of the issue `issueKey`: a row the new page's

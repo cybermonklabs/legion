@@ -1,9 +1,4 @@
-import {
-  type InfiniteData,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -12,6 +7,7 @@ import { Link } from "react-router-dom";
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { ShowMore } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -24,7 +20,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { focusEntry } from "../shell/roving";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -32,18 +27,17 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
+import { blockItem, referencedByRowKey } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import {
   heldReferencedByRows,
   heldReferencedBySources,
   REFERENCED_BY_PAGE_ROWS,
-  type ReferencedByPage,
   referencedByCountQuery,
   referencedByPagesQuery,
-  referencedByRowKey,
   useListedCount,
 } from "./referenced-by-pages";
-import { blockItem, citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
+import { citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
@@ -373,7 +367,8 @@ type RowAt = (index: number) => Element | null | undefined;
 interface ReferencedByProps {
   className?: string;
   /** Whether the list is drawn in the new page's Details: in the page's colours, and without the
-   *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`). */
+   *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`, and
+   *  for an issue's list the `details` surface its pages are read of). */
   page?: boolean;
   /** With `page`, the pages its rows are drawn in, which Details holds (`useListPages`): how
    *  many rows the list draws, and the control under them that draws the next ones, which says
@@ -461,13 +456,14 @@ function CountedPages(props: ReferencedByProps): ReactNode {
 
 /**
  * An issue's list read a page at a time, of the surface it is drawn on: its rows, the pages held
- * joined (`heldReferencedByRows`), each source linked by the node count the page answers give it
- * (`heldReferencedBySources`), drawn 20 at a time. No page is read before a press of the control
- * under the rows asks for its rows: Details' Show more (`pages`), which names the rows left once
- * the list's `count` answers, or the application's (`components/ShowMore.tsx`), which says "Show
- * more" and no number. The control is drawn while rows are held past those drawn or the last page
- * answer says rows follow (`more`), never by the count, which, answering later, would move the
- * rows under it.
+ * joined (`heldReferencedByRows`) and drawn as they are, since the server lists only the rows of
+ * the kinds and the surface the read names, each source linked by the node count the page answers
+ * give it (`heldReferencedBySources`), drawn 20 at a time. No page is read before a press of the
+ * control under the rows asks for its rows: Details' Show more (`pages`), which names the rows
+ * left once the list's `count` answers, or the application's (`components/ShowMore.tsx`), which
+ * says "Show more" and no number. The control is drawn while rows are held past those drawn or
+ * the last page answer says rows follow (`more`), never by the count, which, answering later,
+ * would move the rows under it.
  *
  * A press draws the next 20 rows from the rows held, and reads the next page only where fewer
  * are held. It shows at once that it took the press: the control is held (`heldPress`), never
@@ -489,19 +485,14 @@ function PagedList({
   const queryClient = useQueryClient();
   const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
   const query = useInfiniteQuery({ ...pagesRead, ...freshness });
-  const listed = (data: InfiniteData<ReferencedByPage> | undefined) =>
-    listedEdges(heldReferencedByRows(data), reference, page);
-  const edges = listed(query.data);
+  const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
   const held = edges?.length ?? 0;
   const more = query.hasNextPage;
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
   const drawn = paged?.drawn ?? ownDrawn;
-  // Whether a press of the application's Show more or of a next page's Retry waits on a read, as
-  // the press lands (`pressing`) and as the control draws it (`busy`).
-  const pressing = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, press } = usePressAndFocus();
   const nextRetry = useRef<HTMLButtonElement>(null);
   // The pages held when the read of a next page failed, which the list says until a next page
   // lands or no page is left to read: a refresh, which reads the pages held again, leaves it.
@@ -522,7 +513,7 @@ function PagedList({
       !answer.isFetchNextPageError &&
       (answer.data?.pages.length ?? 0) <= before &&
       answer.hasNextPage &&
-      (listed(answer.data)?.length ?? 0) < wanted
+      (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
     ) {
       answer = await query.fetchNextPage({ cancelRefetch: false });
     }
@@ -532,32 +523,21 @@ function PagedList({
     if (pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) nextRetry.current?.focus();
     return false;
   };
-  const pressOwn = async (rowAt: RowAt) => {
-    if (pressing.current) return;
+  const pressOwn = (rowAt: RowAt) => {
     const first = ownDrawn;
-    if (held < first + REFERENCED_BY_PAGE_ROWS && more) {
-      pressing.current = true;
-      setBusy(true);
-      await readNext(first + REFERENCED_BY_PAGE_ROWS);
-      pressing.current = false;
-    }
-    flushSync(() => {
-      setBusy(false);
-      setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS);
+    return press({
+      draw: () => setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS),
+      focusTarget: () => rowAt(first),
+      read:
+        held < first + REFERENCED_BY_PAGE_ROWS && more
+          ? () => readNext(first + REFERENCED_BY_PAGE_ROWS)
+          : undefined,
     });
-    focusEntry(rowAt(first));
   };
   // The press whose read failed drew past the rows held, so the rows the page brings are drawn as
   // it lands, and the focus goes to the first of them.
-  const retryNext = async (rowAt: RowAt) => {
-    if (pressing.current) return;
-    pressing.current = true;
-    setBusy(true);
-    const read = await readNext(drawn);
-    pressing.current = false;
-    flushSync(() => setBusy(false));
-    if (read) focusEntry(rowAt(held));
-  };
+  const retryNext = (rowAt: RowAt) =>
+    press({ focusTarget: (read) => (read ? rowAt(held) : undefined), read: () => readNext(drawn) });
   // How many rows the list holds once it is known: where no page is left to read the rows held,
   // and else the count's answer, where it names rows past those held.
   const known = more ? (count !== undefined && count > held ? count : undefined) : held;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import type { GraphEdge } from "../../api/types";
 import { groupBySource } from "./ReferencedBy";
-import { sourceKey } from "./referenced-by-sources";
+import { sourceKey } from "./referenced-by-keys";
 import { parseNodeReference, referenceHref } from "./routes";
 
 // A page of an issue's Referenced by list names each source it holds rows of by the key the server

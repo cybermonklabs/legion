@@ -24,6 +24,7 @@ import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
+import { citesFromIssueConversation } from "../refs/referenced-by-sources";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
@@ -139,11 +140,20 @@ const READ: GraphReferences = {
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
 
-/** CORE-1's list of `edges` read a page at a time, each page answered from them, and its count,
- *  `count`. */
+/** The rows of `edges` that `surface` lists, as the server lists them: today's header every row,
+ *  and Details none that the issue's own asks, comments and messages cite. */
+function surfaceRows(edges: readonly GraphEdge[], surface: string | undefined) {
+  return surface === "details"
+    ? edges.filter((edge) => !citesFromIssueConversation(edge, "CORE-1"))
+    : edges;
+}
+
+/** CORE-1's list of `edges` read a page at a time, each page answered from the rows its surface
+ *  lists (`surfaceRows`), and its count, `count`. */
 function answerPages(edges: readonly GraphEdge[], count: number) {
-  const page = spyOn(api, "getReferencedByPage").mockImplementation(async ({ offset = 0 }) =>
-    referencedByPageAt(READ.node, edges, offset)
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(
+    async ({ offset = 0, surface }) =>
+      referencedByPageAt(READ.node, surfaceRows(edges, surface), offset)
   );
   const counted = spyOn(api, "getReferencedByCount").mockResolvedValue({ count });
   return {
@@ -182,8 +192,8 @@ function expectExcerpt(
 }
 
 test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
-  // Both surfaces answer every row, as a server that filters none would: the list leaves out
-  // what it does not list itself (`listedEdges`). The count is the new page's, of its one row.
+  // Each surface answers the rows the server lists of it (`answerPages`). The count is the new
+  // page's, of its one row.
   const reads = answerPages(READ.edges ?? [], 1);
   const client = clientWithSummaries();
   const panel = (page: boolean) => (
@@ -213,6 +223,7 @@ test("with page false an issue's own comment that references it is listed, and w
         "the page draws no source"
       ).toHaveLength(1)
     );
+    expect(reads.page.mock.calls.map(([read]) => read.surface)).toEqual(["header", "details"]);
     expect(pageList.textContent, "the page lists the issue's own comment").not.toContain(
       "own comment cites it"
     );
@@ -294,7 +305,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
       "Details' Referenced by Retry left the focus on the page while it read"
     ).toHaveFocus();
     await act(async () => {
-      again.resolve(referencedByPageAt(READ.node, READ.edges ?? []));
+      again.resolve(referencedByPageAt(READ.node, surfaceRows(READ.edges ?? [], "details")));
     });
     // The read drew the list: CORE-2's comment, each issue it cites as its status mark and its key.
     await waitFor(() =>

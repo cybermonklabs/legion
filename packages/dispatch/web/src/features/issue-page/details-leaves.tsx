@@ -3,9 +3,9 @@ import { flushSync } from "react-dom";
 
 import { heldPress } from "../../components/held-press";
 import { statusGlyph } from "../../components/status-glyph";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { focusEntry } from "../shell/roving";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -86,8 +86,8 @@ export interface ListMore {
  * entries of a source drawn after another take the places after that one's, share its pages and
  * its control, and count in the `count` the control is given, which is the whole list's.
  *
- * The press draws the next entries before it returns (`flushSync`), and moves the focus to the
- * first of them (`focusEntry`), whether the control stays or goes, rather than let it fall to the
+ * The press (`usePressAndFocus`) draws the next entries before it returns, and moves the focus to
+ * the first of them, whether the control stays or goes, rather than let it fall to the
  * page as the last press takes the control away. A control that a change made elsewhere takes
  * away, as the list falls to what it draws, hands nothing on: that loss is not the reader's, and
  * the focus stays on the page's body.
@@ -99,10 +99,7 @@ export interface ListMore {
  */
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
-  const [reading, setReading] = useState(false);
-  // Whether a press waits on the read of the next page, as the press lands: the render's
-  // `reading` can be older than a second press made before React draws the first.
-  const pressed = useRef(false);
+  const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
   return {
     drawn,
@@ -117,33 +114,18 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
       } = {}
     ) => {
       if (count <= drawn && next === undefined) return null;
-      const drawNext = () => {
-        flushSync(() => {
-          setReading(false);
-          setDrawn(drawn + LIST_PAGE);
-        });
-        focusEntry(entry(drawn));
-      };
       return (
         <ShowMore
           className={className}
-          held={reading}
+          held={busy}
           left={counted && count > drawn ? count - drawn : undefined}
-          onMore={() => {
-            if (next === undefined) {
-              drawNext();
-              return;
-            }
-            if (pressed.current) return;
-            pressed.current = true;
-            setReading(true);
-            void next()
-              .catch(() => undefined)
-              .then(() => {
-                pressed.current = false;
-                drawNext();
-              });
-          }}
+          onMore={() =>
+            void press({
+              draw: () => setDrawn(drawn + LIST_PAGE),
+              focusTarget: () => entry(drawn),
+              read: next,
+            })
+          }
         />
       );
     },

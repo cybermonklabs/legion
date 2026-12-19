@@ -62,6 +62,25 @@ function comment(n: number): GraphEdge {
   };
 }
 
+/** A comment of CORE-1 itself that cites it: a row of the issue's own conversation. */
+function ownComment(): GraphEdge {
+  const id = "55555555-5555-4555-8555-000000000001";
+  return {
+    created_at: CREATED_AT,
+    direction: "in",
+    excerpt: { text: "Comment own cites the issue." },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-1",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-1/comment/${id}`,
+    }),
+    source_seq: 200,
+  };
+}
+
 const NOTES = "dispatch://CORE-3/artifact/notes-md";
 
 /** Block `block` of CORE-3's notes, which cites CORE-1: the notes are one source, whose blocks are
@@ -947,6 +966,29 @@ for (const form of FORMS) {
       ["b1", "b2", "b3"].map((block) => `/issues/CORE-3/artifacts/notes-md#b-${block}`)
     );
     expect(drawn.every((row) => row.textContent?.startsWith("Artifact·"))).toBe(true);
+  });
+}
+
+// The server lists the rows of the kinds the list names and of its surface (`listedBy`), so the
+// list draws the rows its pages hold as they hold them, and the rows it draws are those `more` and
+// the count account for: here a row of an edge kind this build does not draw, and a row of the
+// issue's own conversation, which a whole read on the new page's Details leaves out
+// (`listedEdges`).
+for (const form of FORMS) {
+  test(`${form.name}: it draws every row its pages hold, those a whole read would leave out among them`, async () => {
+    const reads = stubReads([
+      ownComment(),
+      { ...comment(1), kind: "widget_of" },
+      ...comments(2, 19),
+    ]);
+    const { client } = openList(form, reads);
+
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    expect(rowWords().slice(0, 2)).toEqual(["Comment own", "Comment 1"]);
+    if (form.page) {
+      await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(20));
+    }
+    expect(control(form)).toBeNull();
   });
 }
 

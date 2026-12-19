@@ -452,6 +452,24 @@ function rowNamed(name: string): Row {
   return row;
 }
 
+// A rule that tests a held read's node alone names no edge, so no edge it changed can stand past
+// the pages held: where it chooses no page of an issue's list, it chooses no count of it either,
+// whatever the last page held says follows it.
+const NODE_ONLY = [
+  "a comment's edit",
+  "a reply to a block of a comment",
+  "an unknown issue event",
+] as const;
+
+for (const name of NODE_ONLY) {
+  test(`${name}, whose rule tests the node alone, with an issue's pages cut short and their last saying rows follow: no count is refreshed`, () => {
+    const { targets } = rowNamed(name);
+    for (const issue of ISSUES) {
+      expect(reachedBy(targets, { held: 0, issue, more: true }).count, issue).toEqual([]);
+    }
+  });
+}
+
 // The list on the new page reads its count with each read of its first page, so a refresh chooses
 // the count only where it chooses no page of the same list: an event that chooses the pages
 // chooses no count, and an edge that can stand past the pages held, or a list of no page held,

@@ -10,7 +10,7 @@ import {
 import { useCallback, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
-import type { GraphEdge } from "../../api/types";
+import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 
 /**
@@ -144,12 +144,6 @@ export function useListedCount(reference: string): number | undefined {
     [client, reference]
   );
   return useSyncExternalStore(subscribe, () => listedCount(client, reference));
-}
-
-/** What tells one row of a list from every other: its citing node, its kind, its direction and
- *  the block of the read's node it meets. */
-export function referencedByRowKey(edge: GraphEdge): string {
-  return `${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`;
 }
 
 type HeldEdge = NonNullable<ReferencedByPage["items"]>[number];
