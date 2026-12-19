@@ -79,6 +79,10 @@ worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
+The hook also names every run in `DISPATCH_E2E_RUN_ID`, which every worker
+inherits: `e2e/update-refused.multiprocess.e2e.ts`, whose hook runs three rows'
+work at once, keys the outcomes it stores to it, so a worker that replaces the
+first later in the run replays them and runs none of that work again.
 `DISPATCH_E2E_REUSE_SERVERS=1` says the ports name a harness you started
 yourself, and the hook then starts nothing. `e2e/harness-ports.ts` states that
 rule in full — the accepted values and what a bad or duplicated port does. The
