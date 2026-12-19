@@ -513,12 +513,14 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 }
 
 // watchUnowned is the watch of a request on conn, a connection no client owns
-// (RequestConfirmedOnConn): conn's life (lifeOf), taken before its reconnect count is read, as
-// watchConnection takes them, with no client and no client's connection events. Both reads wait
-// for nats.go's connection lock, so its caller makes them within ctx (readWithin).
+// (RequestConfirmedOnConn): its reconnect count, then conn's life once the drain has taken every
+// report nats.go sent before that read (lifeOf, connLife.settled), as watchConnection takes them,
+// with no client and no client's connection events. Both reads wait for nats.go's connection lock,
+// so its caller makes them within ctx (readWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
-	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
-	watch.reconnects = conn.Stats().Reconnects
+	life := lifeOf(conn)
+	watch := connWatch{conn: conn, reconnects: conn.Stats().Reconnects}
+	watch.life = life.settled()
 	return watch
 }
 
