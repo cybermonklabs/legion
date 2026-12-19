@@ -162,6 +162,52 @@ func TestLean_Faults_OweLeavesPlace_control_current_b(t *testing.T) {
 	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_b")
 }
 
+// The step-wide invariant of the same decision: no start stays owed where its task does not stand, over every step and
+// every run (Cores/Workflow/OwesAtStandingStep.lean), and its planted fault, a move on that keeps the owes of the place
+// it leaves (Cores/Workflow/Faults/OwesAtStanding.lean).
+var owesAtStandingStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.OwesAtStandingStep",
+	"Workflow.step_owes_at_standing", "Workflow.step_keeps_owes_at_standing", "Workflow.run_owes_at_standing",
+	"Workflow.step_keeps_owes_inv", "Workflow.run_keeps_owes_inv")
+
+var owesAtStandingFault = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OwesAtStanding",
+	"Workflow.Faults.OwesAtStanding.fires", "Workflow.Faults.OwesAtStanding.refutes",
+	"Workflow.Faults.OwesAtStanding.control_copy", "Workflow.Faults.OwesAtStanding.control_harness",
+	"Workflow.Faults.OwesAtStanding.control_owe_stays", "Workflow.Faults.OwesAtStanding.needs_distinct_ids")
+
+func TestLean_step_owes_at_standing(t *testing.T) {
+	owesAtStandingStep.Check(t, "Workflow.step_owes_at_standing")
+}
+func TestLean_step_keeps_owes_at_standing(t *testing.T) {
+	owesAtStandingStep.Check(t, "Workflow.step_keeps_owes_at_standing")
+}
+func TestLean_run_owes_at_standing(t *testing.T) {
+	owesAtStandingStep.Check(t, "Workflow.run_owes_at_standing")
+}
+func TestLean_step_keeps_owes_inv(t *testing.T) {
+	owesAtStandingStep.Check(t, "Workflow.step_keeps_owes_inv")
+}
+func TestLean_run_keeps_owes_inv(t *testing.T) {
+	owesAtStandingStep.Check(t, "Workflow.run_keeps_owes_inv")
+}
+func TestLean_Faults_OwesAtStanding_fires(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.fires")
+}
+func TestLean_Faults_OwesAtStanding_refutes(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.refutes")
+}
+func TestLean_Faults_OwesAtStanding_control_copy(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.control_copy")
+}
+func TestLean_Faults_OwesAtStanding_control_harness(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.control_harness")
+}
+func TestLean_Faults_OwesAtStanding_control_owe_stays(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.control_owe_stays")
+}
+func TestLean_Faults_OwesAtStanding_needs_distinct_ids(t *testing.T) {
+	owesAtStandingFault.Check(t, "Workflow.Faults.OwesAtStanding.needs_distinct_ids")
+}
+
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
 	proofs.Check(t, "Workflow.stale_reads_the_first_task")

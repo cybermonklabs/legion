@@ -147,6 +147,9 @@ import Cores.Workflow.StartAgentStep
 import Cores.Workflow.Faults.StaleEntryReowes
 import Cores.Workflow.SupersedingRules
 import Cores.Workflow.Faults.OweLeavesPlace
+import Cores.Workflow.OwesAtStandingWalk
+import Cores.Workflow.OwesAtStandingStep
+import Cores.Workflow.Faults.OwesAtStanding
 import Cores.Workflow.StartAgentMove
 import Cores.Workflow.StartAgentSettle
 import Cores.Workflow.StartAgentRelease

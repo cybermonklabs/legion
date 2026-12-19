@@ -71,6 +71,8 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.SupersedingRules",
       "Cores.Workflow.Faults.OweLeavesPlace",
+      "Cores.Workflow.OwesAtStandingStep",
+      "Cores.Workflow.Faults.OwesAtStanding",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
       "Cores.Workflow.DoneKept",
@@ -5073,6 +5075,61 @@
       "test": "TestLean_Faults_OweLeavesPlace_control_current_b"
     },
     {
+      "name": "Workflow.step_owes_at_standing",
+      "module": "Cores.Workflow.OwesAtStandingStep",
+      "test": "TestLean_step_owes_at_standing"
+    },
+    {
+      "name": "Workflow.step_keeps_owes_at_standing",
+      "module": "Cores.Workflow.OwesAtStandingStep",
+      "test": "TestLean_step_keeps_owes_at_standing"
+    },
+    {
+      "name": "Workflow.run_owes_at_standing",
+      "module": "Cores.Workflow.OwesAtStandingStep",
+      "test": "TestLean_run_owes_at_standing"
+    },
+    {
+      "name": "Workflow.step_keeps_owes_inv",
+      "module": "Cores.Workflow.OwesAtStandingStep",
+      "test": "TestLean_step_keeps_owes_inv"
+    },
+    {
+      "name": "Workflow.run_keeps_owes_inv",
+      "module": "Cores.Workflow.OwesAtStandingStep",
+      "test": "TestLean_run_keeps_owes_inv"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.fires",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_fires"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.refutes",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_refutes"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.control_copy",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_control_copy"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.control_harness",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_control_harness"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.control_owe_stays",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_control_owe_stays"
+    },
+    {
+      "name": "Workflow.Faults.OwesAtStanding.needs_distinct_ids",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "test": "TestLean_Faults_OwesAtStanding_needs_distinct_ids"
+    },
+    {
       "name": "Workflow.await_agent_owes_free_start",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_await_agent_owes_free_start"
@@ -7902,6 +7959,16 @@
       "test": "TestLean_Faults_OweLeavesPlace_refutes_b",
       "valid": "Workflow.Faults.OweLeavesPlace.control_current_b",
       "valid_test": "TestLean_Faults_OweLeavesPlace_control_current_b"
+    },
+    {
+      "id": "move-on-keeps-left-owe",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OwesAtStanding",
+      "refutes": "Workflow.step_keeps_owes_at_standing",
+      "witness": "Workflow.Faults.OwesAtStanding.refutes",
+      "test": "TestLean_Faults_OwesAtStanding_refutes",
+      "valid": "Workflow.Faults.OwesAtStanding.control_copy",
+      "valid_test": "TestLean_Faults_OwesAtStanding_control_copy"
     },
     {
       "id": "merged-attester-returns",

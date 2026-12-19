@@ -545,6 +545,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.OweLeavesPlace",
+        "Cores.Workflow.Faults.OwesAtStanding",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
@@ -601,6 +602,8 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackWalk",
         "Cores.Workflow.MergedRejectionRules",
         "Cores.Workflow.OnMainRejoin",
+        "Cores.Workflow.OwesAtStandingStep",
+        "Cores.Workflow.OwesAtStandingWalk",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
@@ -952,6 +955,10 @@ MODULES = {
     "Cores.Workflow.Faults.OweLeavesPlace": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.OwesAtStanding": [
+        "Cores.Workflow.Faults.OweLeavesPlace",
+        "Cores.Workflow.OwesAtStandingStep",
+    ],
     "Cores.Workflow.Faults.PassedHoldEnd": [
         "Cores.Workflow.HeldCompletion",
     ],
@@ -1160,6 +1167,13 @@ MODULES = {
     ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.OwesAtStandingStep": [
+        "Cores.Workflow.DoneKeptStep",
+        "Cores.Workflow.OwesAtStandingWalk",
+    ],
+    "Cores.Workflow.OwesAtStandingWalk": [
+        "Cores.Workflow.DoneKeptWalk",
     ],
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
@@ -1535,6 +1549,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
             "Cores.Workflow.Faults.OweLeavesPlace",
+            "Cores.Workflow.Faults.OwesAtStanding",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
@@ -1542,6 +1557,7 @@ ENTRIES = {
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.OwesAtStandingStep",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

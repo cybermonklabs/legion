@@ -839,21 +839,26 @@ place it left:
 A return to the task's own place leaves nothing, and its entry withdraws the start owed there as any entry does
 (`LeavesFor`, the `d = T.at` branch). `rejoinAttester` moots every owe of its task already (`entry_superseded`).
 
-The step-wide invariant these discharge at each move site is being proved, stacked on this head, as:
+The step-wide invariant these discharge at each move site is proved in `OwesAtStandingWalk.lean` and
+`OwesAtStandingStep.lean`:
 
 ```
 def OwesAtStanding (s : State) : Prop :=
   ∀ o ∈ s.owed, ∀ t ∈ s.tasks, o.task = t.id → o.place = t.«at»
 
-theorem step_owes_at_standing (s : State) (e : Event) (h : OwesAtStanding s) :
-    OwesAtStanding (step s e).1
+theorem step_owes_at_standing (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup)
+    (h : OwesAtStanding s) : OwesAtStanding (step s e).1
 ```
 
-It must cover every function of `step` that writes a task's place or its owed starts: `moveOn`, `returnWork`,
-`returnInput` and `returnInputs`, `returnMoved` and `returnLacking`, `rejoinAttester`, `endHold`, `applyOnMain`,
-`settleRound`, `enter` and `enterReady`, `owe`, `mootOwed`, `closeOwed` and `leftFrom`. Its walk mirrors `KeepsPast`
-of `DoneKeptWalk.lean`: a relation over a stepping, one lemma per function with the `ok_step` dispatch, then the walk
-over `step`'s events. The three lemmas below discharge its move cases, and `Leaves_owed` its withdrawal step. -/
+and `run_owes_at_standing` at every state a run reaches. It reads the loader's contract of distinct task ids, as each
+step-wide statement of the copy does: without it the statement fails of the copy itself (`needs_distinct_ids` of
+`Faults/OwesAtStanding.lean`, two tasks of one id at one place, one of which a report moves on). Its walk `KeepsOwes`
+mirrors `KeepsPast` of `DoneKeptWalk.lean` (a relation over a stepping, one lemma per function with the `ko_step`
+dispatch, then the walk over `step`'s events) and covers every function of `step`, the ones that write a task's place or
+its owed starts among them: `moveOn`, `returnWork`, `returnInput` and `returnInputs`, `returnMoved` and `returnLacking`,
+`rejoinAttester`, `endHold`, `applyOnMain`, `settleRound`, `enter` and `enterReady`, `owe`, `mootOwed`, `closeOwed` and
+`leftFrom`. The three lemmas below discharge its move cases (`moveOn_fit`, `returnWork_fit`, `KeepsOwes.returned`), and
+`Leaves_owed` its withdrawal step. -/
 
 /-- A move on leaves no start owed to the task at the place it left: `moveOn` enters the next place from
 `Leaves B T.id T.at` (`moveOn_through`), which withdraws every start owed to `T` there. -/
