@@ -18,9 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
+// The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
 // Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
 const (
+	ciCheckRuleSelfDependent   = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"
@@ -32,7 +33,7 @@ const (
 // write (refuseCICheckText), and settlement's repair, over the newest version written before
 // contracts.CIOKEvidenceEnd (reconcileCICheckBlocks), which removes every such ci_check that
 // version did not hold, whoever wrote it, a browser or an API write a release before this one took.
-// It is no rule of the four: a check that carried ci-ok before that instant keeps it, and the
+// It is no rule of the five: a check that carried ci-ok before that instant keeps it, and the
 // results read decides what its runs prove.
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
 
@@ -52,7 +53,7 @@ const CheckWhenBeforeMerge = "before_merge"
 // CheckAttributes is what a check block says of how it is proved: the attributes the rules read
 // and the results write path judges, read as the rules read them: `ci_check`, `ci_repo`, run and
 // negative control with the spaces around them trimmed, as the editor cannot show them, and a
-// blank `when` as the default, before_merge. The four rules of a check CI proves read `ci_check`,
+// blank `when` as the default, before_merge. The five rules of a check CI proves read `ci_check`,
 // run, `when` and negative control (CICheckRuleIn); ciRepoRule validates `ci_repo` independently.
 // Subject and Program are the check's marks, what it reads and the
 // deployed program it reads, trimmed as `ci_check` is; no rule reads them, and the results write
@@ -113,12 +114,15 @@ func carriesCIRepo(check CheckAttributes) bool {
 	return check.CIRepo != ""
 }
 
-// CICheckRule is the first of the three attribute rules check breaks, read as a check carrying
-// `ci_check` (CarriesCICheck), and "" when it breaks none: it carries no run, its `when` is
-// before_merge, and it names its negative control. The fourth rule, that no result is recorded
-// against it, is read from the database (CICheckRuleIn).
+// CICheckRule is the first of the four attribute rules check breaks, read as a check carrying
+// `ci_check` (CarriesCICheck), and "" when it breaks none: its `ci_check` names a run that can
+// prove a check (contracts.SelfDependentCheck), it carries no run, its `when` is before_merge, and
+// it names its negative control. The fifth rule, that no result is recorded against it, is read
+// from the database (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
 	switch {
+	case contracts.SelfDependentCheck(check.CICheck):
+		return ciCheckRuleSelfDependent
 	case check.Run != "":
 		return ciCheckRuleRun
 	case check.When != CheckWhenBeforeMerge:
@@ -144,14 +148,14 @@ func ciRepoRule(check CheckAttributes) string {
 	return ""
 }
 
-// CICheckRuleIn is the first of the four rules check, the check block blockID of the document
+// CICheckRuleIn is the first of the five rules check, the check block blockID of the document
 // artifactID, breaks, read as a check carrying `ci_check` (CarriesCICheck), and "" when it breaks
-// none: the three of CICheckRule, then that no result is recorded against it, read through q
-// (the pool, or the transaction of the write that asks) only when the other three leave that to
+// none: the four of CICheckRule, then that no result is recorded against it, read through q
+// (the pool, or the transaction of the write that asks) only when the other four leave that to
 // decide (ciCheckRecorded). Settlement's repair of what a browser leaves (reconcileCICheckBlocks)
 // and the refusal of a result against a check CI proves come here; a document write's refusal
-// makes the three rules apart, before any check that reads the database (refuseCICheckText), and
-// reads the fourth afterwards (refuseCICheckBlocks).
+// makes the four rules apart, before any check that reads the database (refuseCICheckText), and
+// reads the fifth afterwards (refuseCICheckBlocks).
 func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
@@ -164,7 +168,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 }
 
 // ciCheckRecorded reports whether a result is recorded against the check block blockID of the
-// document artifactID, read through q: the fourth rule of a check CI proves, the one the database
+// document artifactID, read through q: the fifth rule of a check CI proves, the one the database
 // holds.
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
@@ -176,7 +180,7 @@ func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID s
 	return recorded, nil
 }
 
-// ErrInvalidCICheck refuses a write that leaves a check block breaking one of the four rules of a
+// ErrInvalidCICheck refuses a write that leaves a check block breaking one of the five rules of a
 // check carrying `ci_check` (CICheckRuleIn), a write that introduces a `ci_check` naming ci-ok
 // (ciCheckRuleCIOK), or the repository rule of `ci_repo` (ciRepoRule). It names
 // the block, the rule, and the attribute whose rule the block breaks with its value: `ci_check`
@@ -303,7 +307,7 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 // refuseCICheckText refuses a write whose introduced check blocks (introducedCIChecks: those it
 // introduces carrying `ci_check` or `ci_repo`, over the tree before it) hold one that breaks a
 // rule that reads its attributes alone, naming the first such block in document order
-// (ErrInvalidCICheck). Each block is held to the three rules of a check CI proves where it carries
+// (ErrInvalidCICheck). Each block is held to the four rules of a check CI proves where it carries
 // `ci_check` (CICheckRule), then to the refusal of a `ci_check` naming ci-ok that the tree before
 // held not on it (introducesCIOK), then to the repository rule of `ci_repo` (ciRepoRule). It reads
 // nothing but those
@@ -331,7 +335,7 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 }
 
 // refuseCICheckBlocks refuses a write to artifactID whose introduced check blocks
-// (introducedCIChecks) hold one carrying `ci_check` with a recorded result, the fourth rule of a
+// (introducedCIChecks) hold one carrying `ci_check` with a recorded result, the fifth rule of a
 // check CI proves, naming the first such block in document order (ErrInvalidCICheck). A block
 // carrying `ci_repo` alone is no check CI proves, so this reads nothing for it. The other rules
 // were held already, before every check that reads the database (refuseCICheckText). Whether a
@@ -356,7 +360,7 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 // A broken ci_check is removed without deleting valid repository applicability. An invalid
 // repository is removed too. Each repaired block emits block.invalid at the settled version.
 // Recorded results are read only for a ci_check whose attribute rules hold. A ci_check that keeps
-// the four rules and names ci-ok is removed where the document's newest version written before
+// the five rules and names ci-ok is removed where the document's newest version written before
 // contracts.CIOKEvidenceEnd did not hold it on the block (ciOKBaseline, introducesCIOK): a
 // browser's write of one is refused as a document write's is (refuseCICheckText), and a check
 // that carried it before ci-ok stopped proving checks keeps it. The baseline is that version and

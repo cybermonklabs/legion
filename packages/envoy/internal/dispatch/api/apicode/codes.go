@@ -285,13 +285,13 @@ var (
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck is INVALID_CI_CHECK.
 	//
-	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
-	// The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
+	// A document write leaves a check block carrying `ci_check` that breaks one of the five rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
+	// The rules, in the order they are read: `ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate`; `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
 	// and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
 	// A write that leaves a check block carrying an invalid `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
 	// The rule is `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
 	// Valid repository applicability needs no `ci_check`.
-	// A block is held to the three attribute rules of `ci_check` where it carries one, then to the ci-ok rule, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
+	// A block is held to the four attribute rules of `ci_check` where it carries one, then to the ci-ok rule, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
 	// The ci-ok rule is `ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing`: a write may not give a block a `ci_check` naming ci-ok (`ci-ok`, or `ci-ok (<why>)`, `contracts.NamesCIOK`) that the document before the write did not hold on it.
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
