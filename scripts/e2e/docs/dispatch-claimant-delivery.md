@@ -29,13 +29,13 @@ Each item below names an input and its default, then what it means.
 
   a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
 
-- `CLAIMANT_E2E_DISPATCH_PORT` — `19051`
+- `CLAIMANT_E2E_DISPATCH_PORT` — unset: the server serves on a socket [`lib/held-port.py`](lib/held-port.md) opened on a port the kernel chose (`DISPATCH_LISTEN_FD`)
 
-  the server's port; refused when something already answers on it
+  the server's port when set, used as given; refused when something already answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md); a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it
 
-- `CLAIMANT_E2E_ENVOY_PORT` — `19053`
+- `CLAIMANT_E2E_ENVOY_PORT` — unset: the fake Envoy binds port 0 and reports the port it got
 
-  the fake Envoy listener's port; refused the same way
+  the fake Envoy listener's port when set; refused the same way
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`, where the three sessions are registered live and P and C advertise `steer`, a mention's default mode), and the server with NATS on, dev sign-in, an insecure cookie and an agent token minted for the run, in an environment holding nothing else.

@@ -64,9 +64,10 @@ Each item below names an input and its default, then what it means.
 
   where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
 
-- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`19071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`19072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`19073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`19075`)
+- `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 
-  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it, and the four must differ
+  Unset, every stack's server serves on one port a [`lib/held-port.py`](lib/held-port.md) keeper holds for the whole run (`DISPATCH_LISTEN_FD`), so the seed's and each cell's server have the same URL, and each stack's proxy, fake Envoy and fake GitHub bind port 0 and report the port they got ([`lib/report-port.sh`](lib/report-port.md)); `stack.json` names them.
+  Set, a port is used as given, refused when something already answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md); a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it, and the ports given must differ.
 
 ## The processes
 

@@ -29,7 +29,8 @@ Needs:
 
 - the network to GitHub and to the Go and npm registries
 
-- ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and their gRPC ports 28333, 19333, 18888 and 18080, which `weed server` binds at each HTTP port + 10000 when no `-*.port.grpc` is given, and the Go tests' PostgreSQL port
+- ports 15092 to 15099 of `127.0.0.1` free, which the file store binds (S3 and its gRPC port, then the master's, the filer's and the volume server's), and the Go tests' PostgreSQL port.
+  Neither PostgreSQL nor `weed server` can serve on a socket the run holds or report a port 0 bind, so these ports are fixed, belong to this proof alone, and must lie below the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md)): a gVisor pod's range is 16000–65535, and a port inside it can be held by a client socket of the run itself.
 
 - 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
   CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
@@ -57,9 +58,9 @@ Each item below names an input and its default, then what it means.
   `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.listed` (the row count the spec's list step writes and its run step reads), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` (a row a step: its name, its checks, its exit, the exit it wanted, its seconds and its reason) and `summary.md`.
   A directory given here must be empty, so the summary is the run's alone.
 
-- `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `19091`
+- `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `15091`
 
-  the loopback port of the PostgreSQL the Go tests run on, refused when something already answers on it.
+  the loopback port of the PostgreSQL the Go tests run on, refused when something already answers on it, when it is one of the file store's ports, or when it lies inside the machine's ephemeral port range.
 
 ## What it builds
 
@@ -100,7 +101,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 - each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks
 
-- the file store is `weed server` with the `shard` job's command on `127.0.0.1:18333`, waited for with the driver's own `.github/scripts/dispatch-browser-wait-for-store.sh`, called as `dispatch-browser-shard-suite.sh` calls it: under `bash`, the store's pid as its argument, the driver's checkout as `GITHUB_WORKSPACE`, and the endpoint and bucket
+- the file store is `weed server` with the `shard` job's command on this run's ports (`-s3.port=15092` and the other seven flags), waited for with the driver's own `.github/scripts/dispatch-browser-wait-for-store.sh`, called as `dispatch-browser-shard-suite.sh` calls it: under `bash`, the store's pid as its argument, the driver's checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`
 
 - every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale (`LANG`, `LANGUAGE` and `LC_*`), `TMPDIR`, `TZ`, `TERM`, the shell's own `USER`, `LOGNAME`, `SHELL`, `HOSTNAME`, `PWD`, `OLDPWD` and `SHLVL`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy settings (`GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE`), the HTTP proxies (`http_proxy`, `https_proxy` and `no_proxy`, in either case) and `SSL_CERT_FILE` and `SSL_CERT_DIR`, and `HOME` is a directory of the run's own.
   The Go build and module caches, Bun's package cache and Playwright's browsers are the caller's, named by path, so no step reads a configuration file or a credential under the caller's `HOME` (an `.npmrc`, a `.netrc`, a `.config`).
@@ -129,7 +130,7 @@ Each spec runs under its check's profile:
 
 - cache, the verified profile with `DISPATCH_E2E_GITHUB_EVENTS=1`, under which the harness gives both Dispatch processes the stack's own JetStream and starts the listener on it
 
-- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:18333`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
+- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:15092`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
 
 Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
 The steps, by check:
@@ -207,7 +208,7 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 
 - exit 1: the driver is at a merged commit of `main` and a step missed its wanted exit, or the run stopped before its end; the table names each step, and its log under `logs/` holds the whole output
 
-- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool the run needs not on `PATH` (`git`, `go`, `bun`, `node`, `curl`, `wget`, `weed`, `jq`, `timeout`, `localedef` or `sha256sum`), `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a `DISPATCH_GITHUB_VERIFIED_PG_PORT` that is not a port, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that cannot be made or holds files
+- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool the run needs not on `PATH` (`git`, `go`, `bun`, `node`, `curl`, `wget`, `weed`, `jq`, `timeout`, `localedef` or `sha256sum`), `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a `DISPATCH_GITHUB_VERIFIED_PG_PORT` that is not a port or is one of the file store's, a port it binds that lies inside the machine's ephemeral port range, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that cannot be made or holds files
 
 - exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
 
