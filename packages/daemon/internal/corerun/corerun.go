@@ -75,6 +75,12 @@ type TimedSaver[S any] interface {
 	SaveAt(context.Context, pgx.Tx, string, core.Time, S, S) error
 }
 
+// BeforeSaver reads, in tx, what the step's effects need from the core's tables as they stand
+// before Save writes the step: the runner hands it the step's effects right before it saves.
+type BeforeSaver[F any] interface {
+	BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []F) error
+}
+
 // PointSource turns a point a composed core asked for into an event for its composed step, once the
 // runner holds the point's project and issue locks. A point whose obligation has ended answers
 // false: nothing is due.

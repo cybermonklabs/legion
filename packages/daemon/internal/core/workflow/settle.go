@@ -137,7 +137,9 @@ func (st *stepping) settleSignOffs() {
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
 		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.acceptedMove(step.Phase, t, owed)
 	}
 }
 

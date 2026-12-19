@@ -117,7 +117,7 @@ func signOffSequences() []sequence {
 			steps: []step{
 				{NewSettle(300), movedOn, []Effect{
 					{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-						Report: reviewHandoff()}},
+						Report: reviewHandoff(), Accepted: 2}},
 					openStep(6, "LEG-7/a/4/implementer/1", 5),
 					acceptanceEnd(7),
 				}},
@@ -157,7 +157,7 @@ func signOffSequences() []sequence {
 			start:   attestingSigned,
 			steps: []step{{NewSettle(300), attestingMoved, []Effect{
 				{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-					Report: Handoff{Role: Architect}}},
+					Report: Handoff{Role: Architect}, Accepted: 2}},
 				openStep(6, "LEG-7/a/4/implementer/1", 5),
 				acceptanceEnd(7),
 			}}},

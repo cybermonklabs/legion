@@ -243,9 +243,9 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 			return start{}, err
 		}
 	}
-	// A move out of an owner's acceptance carries the accepted step's report (signedOffFrom, from
-	// the place Save's deferred move left, movedFrom).
-	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o, signedOffFrom(on.line, o, movedFrom(ctx, o.Task, o.Place))); err != nil {
+	// A move out of an owner's acceptance carries the accepted step's report: the core names the
+	// place of the step the sign-off accepted on the start it emits (Owe.Accepted).
+	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o, o.Accepted); err != nil {
 		return start{}, err
 	}
 	switch {
@@ -281,7 +281,7 @@ func holdEnd(o workflow.Owe) bool {
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
 // phase of the place it enters again; else the row of o's report (handoffOf), accepted being the
-// place of the step an owner's sign-off accepted (signedOffFrom), 0 for a move that is no sign-off.
+// place of the step an owner's sign-off accepted (Owe.Accepted), 0 for a start that is no sign-off's.
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, accepted int64) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -444,8 +444,8 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
 // the reviewer's row). The report an owner's sign-off carries on, of the step it accepted at
-// accepted (signedOffFrom, 0 for a move that is no sign-off), is that step's row as the record held
-// it before Save wrote the step that made the move (keepAcceptedRows), whether or not its work
+// accepted (Owe.Accepted, 0 for a start that is no sign-off's), is that step's row as the record held
+// it before Save wrote the step that made the move (BeforeSave), whether or not its work
 // stands, as the engine's own sign-off read it before its move (phaseRowOn): the start after the
 // sign-off, the retro among them, shares a role with that step on the default line, so the entry's
 // row Save writes may stand where that row stood. A report the record does not hold is an error.
@@ -483,18 +483,6 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	return found, on.line.phases[place-1], nil
 }
 
-// signedOffFrom is the place of the step an owner's sign-off accepted where o owes the step after
-// the owner's acceptance on l and the move Save left it is the move out of that acceptance (from,
-// the place it left, 0 for no move), no move back and no return of a failed input; else 0. The
-// report a sign-off carries on is that step's (the core's acceptedReport).
-func signedOffFrom(l line, o workflow.Owe, from int64) int64 {
-	if o.MovedBack || o.Failed.Input != "" || o.Place < 3 || from != o.Place-1 || o.Place-1 > int64(len(l.phases)) ||
-		l.phases[o.Place-2] != phase.Accepting {
-		return 0
-	}
-	return o.Place - 2
-}
-
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
 // nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
 // since the acceptance writes no completion. A worker's report always carries its completion.
@@ -511,7 +499,7 @@ func carries(row record.PhaseRow, h workflow.Handoff) bool {
 }
 
 // acceptedRowOf is the row of the step an owner's sign-off of task accepted, as Save found it
-// before its writes (keepAcceptedRows), false where Save kept none.
+// before its writes (BeforeSave), false where it kept none.
 func acceptedRowOf(ctx context.Context, task string) (record.PhaseRow, bool) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -986,19 +974,6 @@ func claimDeferred(ctx context.Context, task string, place int64, release bool) 
 	}
 	delete(q.moves, task)
 	return true
-}
-
-// movedFrom is the core's place the move of task into place that Save left moved it from, 0 where
-// Save left no such move; it takes nothing.
-func movedFrom(ctx context.Context, task string, place int64) int64 {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return 0
-	}
-	if move, ok := q.moves[task]; ok && move.at == place && !move.release {
-		return move.from
-	}
-	return 0
 }
 
 // deferredMove says whether Save left the move or the release of task to a carrier this apply.

@@ -556,6 +556,14 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// Accepted is the place of the step the owner's sign-off accepted, on the start a move out of
+	// the owner's acceptance emits for the step it enters (the owe_task, or the await_agent that
+	// holds it where the agent is busy): the sign-off pass's move (settleSignOffs) and the
+	// attestation settle's move out of an acceptance. It is the place before the acceptance, so 0
+	// where the acceptance is the line's first place, and 0 on every other start (INFRA-6532 S4;
+	// LEGION 2026-12-18 00:59Z and 01:16Z; the copy's acceptedMove). The carrier reads it, so the
+	// engine no longer infers a sign-off from the state's shape.
+	Accepted int64
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

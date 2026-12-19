@@ -29,8 +29,9 @@ func signedMoved() State {
 
 func signedMovedEffects() []Effect {
 	return []Effect{
+		// The sign-off's start names the place of the step it accepted, the reviewer's at 2 (Owe.Accepted, S4).
 		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-			Report: reviewHandoff()}},
+			Report: reviewHandoff(), Accepted: 2}},
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
 		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
 	}

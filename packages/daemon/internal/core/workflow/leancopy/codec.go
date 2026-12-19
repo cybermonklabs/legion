@@ -1035,18 +1035,13 @@ func PutOwe(w *leancodec.Writer, o workflow.Owe) {
 	PutFailedInput(w, o.Failed)
 	w.Bool(o.Resent)
 	w.Bool(o.FromAgentWait)
-	// The copy's Owe.accepted (INFRA-6532 S4, LEGION 2026-12-18 00:59Z), which the Go core does not carry yet: the
-	// CoreDeletions worker adds it (one-decider-s4-for-go.md, "The accepted place"). The wire carries its zero value.
-	w.Int64(0)
+	w.Int64(o.Accepted)
 }
 
 func GetOwe(r *leancodec.Reader) workflow.Owe {
-	o := workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
+	return workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), Entry: r.Int64(), MovedBack: r.Bool(), Report: GetHandoff(r),
-		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
-	// Owe.accepted, which the Go core does not carry yet (INFRA-6532 S4).
-	_ = r.Int64()
-	return o
+		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool(), Accepted: r.Int64()}
 }
 
 func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
@@ -1055,7 +1050,7 @@ func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(o.Phase))), Entry: leancodec.MarkInt64(at+6, o.Entry),
 		MovedBack: leancodec.MarkBool(at+7, o.MovedBack), Report: MarkHandoff(at+8, o.Report),
 		Reason: leancodec.MarkString(at+9, o.Reason), Failed: MarkFailedInput(at+10, o.Failed), Resent: leancodec.MarkBool(at+11, o.Resent),
-		FromAgentWait: leancodec.MarkBool(at+12, o.FromAgentWait)}
+		FromAgentWait: leancodec.MarkBool(at+12, o.FromAgentWait), Accepted: leancodec.MarkInt64(at+13, o.Accepted)}
 }
 
 func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {

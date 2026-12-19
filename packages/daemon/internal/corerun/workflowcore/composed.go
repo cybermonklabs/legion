@@ -152,6 +152,18 @@ func (c composedCore) Save(ctx context.Context, tx pgx.Tx, subject string, was, 
 	return fmt.Errorf("save composed state of %s without the apply time", subject)
 }
 
+// BeforeSave hands the workflow core its part of the composed step's effects before SaveAt saves
+// (Core.BeforeSave).
+func (c composedCore) BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
+	own := make([]workflow.Effect, 0, len(effects))
+	for _, e := range effects {
+		if e.Part == composed.PartWorkflow && e.Issue == subject {
+			own = append(own, e.Workflow)
+		}
+	}
+	return c.Core.BeforeSave(ctx, tx, subject, own)
+}
+
 // SaveAt persists the project table, the issue state, the live projection of each obligation and
 // the cancellation of ended points in the same transaction as the effects.
 func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
