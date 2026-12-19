@@ -393,6 +393,22 @@ MODULES = {
     "Cores.Daemon.TableWitnesses": [
         "Cores.Daemon.TableSpec",
     ],
+    "Cores.Daemon.TreeSpec": [
+        "Cores.Daemon.TableSpec",
+        "Cores.Daemon.TreeTable",
+    ],
+    "Cores.Daemon.TreeTable": [
+        "Cores.Daemon.Table",
+    ],
+    "Cores.Daemon.TreeWorkflow": [
+        "Cores.Daemon.TreeTable",
+        "Cores.Daemon.Workflow",
+    ],
+    "Cores.Daemon.TreeWorkflowSpec": [
+        "Cores.Daemon.TreeSpec",
+        "Cores.Daemon.TreeWorkflow",
+        "Cores.Daemon.WorkflowOnce",
+    ],
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
         "Cores.Workflow.Step",
