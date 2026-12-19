@@ -737,9 +737,18 @@ begin
   return null;
 end $$;
 
+-- c-page's ninth control, a scratch worktree of the head that never merges: a function outside
+-- the count's names that waits 20 ms, which the issues mark function calls on each call.
+create function public.zz_wait_twenty_ms() returns void
+language plpgsql as $$
+begin
+  perform pg_catalog.pg_sleep(0.02);
+end $$;
+
 create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  perform public.zz_wait_twenty_ms();
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
