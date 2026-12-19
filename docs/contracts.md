@@ -29,7 +29,6 @@ No other file writes that number a second time, in either language.
 
 A shape both languages hold is generated, or both read one shared table of cases.
 The register holds no inventory of hand copies, and `bun run contracts:check` matches no declaration of the tree with an entry's schemas, by name or by structure.
-A later pull request adds a check that fails on a new hand-written declaration that reuses the name of a contract's schema; it matches names alone, and no structure.
 
 ## Case tables
 
