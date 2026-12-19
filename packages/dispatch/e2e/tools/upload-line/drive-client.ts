@@ -12,10 +12,10 @@
  *  `UPLOAD_NAME`, under a bearer token read from `--token-file` (none where absent, which the
  *  stand-in takes), acting as the session `--session` where it is given.
  *
- *  It prints one JSON line (`ClientUpload`): the bound, the deadline, each attempt the client
- *  sent and the asks of how much Dispatch has read by status, as the kit's `recordingFetch`
- *  records them, the time the upload took and how it ended, `landed` or `failed` with the
- *  client's error. It exits 0 once it has printed that line, and 2 for a bad command line.
+ *  It prints one JSON line (`ClientUpload`): the deadline, each attempt the client sent and the
+ *  asks of how much Dispatch has read by status, as the kit's `recordingFetch` records them, the
+ *  time the upload took and how it ended, `landed` or `failed` with the client's error. It exits
+ *  0 once it has printed that line, and 2 for a bad command line.
  *  `run-matrix.ts` runs it for each `DispatchClient` case. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -25,6 +25,7 @@ import type * as Bearer from "@legion/envoy-client/bearer";
 import type * as DispatchHttp from "@legion/envoy-client/dispatch-http";
 
 import {
+  type DriverEnd,
   type DriverLine,
   errorText,
   KIT_TREE,
@@ -41,11 +42,10 @@ interface ClientUpload extends DriverLine {
   readonly url: string;
   readonly issue: string;
   readonly size: number;
-  readonly boundMs: number;
   readonly deadlineMs: number;
   readonly startedAt: number;
   readonly endedAt: number;
-  readonly ended: "landed" | "failed";
+  readonly ended: DriverEnd<"DispatchClient">;
 }
 
 interface ClientDrive {
@@ -91,7 +91,6 @@ async function driveClient(drive: ClientDrive): Promise<ClientUpload> {
     url: drive.url,
     issue: drive.issue,
     size: drive.size,
-    boundMs: http.DISPATCH_WRITE_RETRY.silenceMs,
     deadlineMs: drive.deadlineMs,
     startedAt,
     endedAt,

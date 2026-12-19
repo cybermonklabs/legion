@@ -1201,14 +1201,14 @@ export function xhrUpload(
   };
 }
 
-/** Whether `init` goes by `upload`, the client's upload transport, if it has one: a multipart
- *  form does. Only such a request reports its body going up, so only its upload asks Dispatch how
- *  much of the body it has read (`askReceived`). */
-function goesByUpload(
+/** The client's upload transport, `upload`, where `init` goes by it, else undefined: a multipart
+ *  form goes by it. Only such a request reports its body going up, so only its upload asks
+ *  Dispatch how much of the body it has read (`askReceived`). */
+function uploadFor(
   init: RequestInit,
   upload: UploadImplementation | undefined
-): upload is UploadImplementation {
-  return init.body instanceof FormData && upload !== undefined;
+): UploadImplementation | undefined {
+  return init.body instanceof FormData ? upload : undefined;
 }
 
 /** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
@@ -1364,9 +1364,10 @@ export class DispatchApiClient {
     };
     const signal =
       caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key = goesByUpload(init, this.upload)
-      ? new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER)
-      : null;
+    const key =
+      uploadFor(init, this.upload) === undefined
+        ? null
+        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
     const asking =
       key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
     try {
@@ -1400,9 +1401,8 @@ export class DispatchApiClient {
    *  has read (`GET /api/v1/request-keys/{key}/received`) each time the request has not moved for a
    *  quarter of `limit`, one ask at a time, each given that quarter to answer. The browser reports
    *  a piece of an upload as gone up once the connection's buffers take it, and they hold megabytes
-   *  ahead of a slow line (measured in Chromium 156 at 128 KiB/s: the last event said 12 MiB sent
-   *  with 6.9 MiB read by the server), so on such a line the upload's events stop long before
-   *  Dispatch has the body, and only Dispatch can say the bytes still arrive. The first answer is
+   *  ahead of a slow line, so on such a line the upload's events stop long before Dispatch has the
+   *  body, and only Dispatch can say the bytes still arrive. The first answer is
    *  the baseline; each answer larger than the one before is progress, told to `moved` at the
    *  moment the ask before it went out, since Dispatch read the new bytes after it answered that
    *  ask: an upload whose bytes stop reaching Dispatch still fails within `limit` of the last byte
@@ -1507,9 +1507,11 @@ export class DispatchApiClient {
         const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
-        answer = goesByUpload(outgoing, this.upload)
-          ? await this.upload(path, outgoing, progress)
-          : await this.fetchImpl(path, outgoing);
+        const upload = uploadFor(outgoing, this.upload);
+        answer =
+          upload === undefined
+            ? await this.fetchImpl(path, outgoing)
+            : await upload(path, outgoing, progress);
       } catch (error) {
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;

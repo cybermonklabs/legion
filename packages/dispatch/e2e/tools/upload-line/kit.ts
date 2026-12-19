@@ -45,8 +45,8 @@ export interface DriverAttempt {
   readonly ended: string | null;
 }
 
-/** A client's asks of how much of the body Dispatch has read: how many went out, how many were
- *  answered with each status, and how many failed. */
+/** A client's asks of how much of the body Dispatch has read, counted as each settles: how many
+ *  settled, how many were answered with each status, and how many failed. */
 export interface DriverAsks {
   sent: number;
   readonly answered: Record<string, number>;
@@ -65,10 +65,13 @@ export interface DriverLine {
 }
 
 /** How each driver's upload can end. */
-const DRIVER_ENDS: Record<DriverLine["client"], readonly string[]> = {
+const DRIVER_ENDS = {
   DispatchClient: ["landed", "failed"],
   Chromium: ["landed", "unfinished", "driver failed"],
-};
+} as const satisfies Record<DriverLine["client"], readonly string[]>;
+
+/** How the upload of `client`'s driver can end. */
+export type DriverEnd<Client extends DriverLine["client"]> = (typeof DRIVER_ENDS)[Client][number];
 
 /** A record of the kit's while it is being written. */
 export type Mutable<T> = { -readonly [Field in keyof T]: T[Field] };
@@ -201,7 +204,7 @@ export function driverLine(output: string): DriverLine | undefined {
     if (
       (client === "DispatchClient" || client === "Chromium") &&
       typeof ended === "string" &&
-      DRIVER_ENDS[client].includes(ended) &&
+      (DRIVER_ENDS[client] as readonly string[]).includes(ended) &&
       typeof line.ms === "number" &&
       Number.isFinite(line.ms) &&
       (line.error === null || typeof line.error === "string") &&
@@ -279,22 +282,24 @@ const PAGE_BOUND = {
   pattern: /^export const KEYED_SEND_ATTEMPT_MS = ([\d_]+);$/m,
 } as const;
 
-/** The page's silence bound in `tree`, read from its source, since the module is the page's and
- *  loads only in a browser. Throws where the source no longer sets it as `PAGE_BOUND` reads it. */
-export function pageBoundMs(tree: string): number {
-  const file = join(tree, PAGE_BOUND.file);
-  const bound = PAGE_BOUND.pattern.exec(readFileSync(file, "utf8"))?.[1];
-  if (bound === undefined) {
-    throw new Error(`${file} sets no KEYED_SEND_ATTEMPT_MS that ${PAGE_BOUND.pattern} reads`);
-  }
-  return Number(bound.replaceAll("_", ""));
+/** Each client's silence bound in a tree whose clients a run drives. */
+export interface Bounds {
+  readonly page: number;
+  readonly command: number;
 }
 
-/** The `dispatch` command's silence bound in `tree`: `DISPATCH_WRITE_RETRY.silenceMs` of the
+/** Each client's silence bound in `tree`. The page's is read from its source, since the module is
+ *  the page's and loads only in a browser, and throws where the source no longer sets it as
+ *  `PAGE_BOUND` reads it. The `dispatch` command's is `DISPATCH_WRITE_RETRY.silenceMs` of the
  *  tree's own `DispatchClient`, loaded by path, since the tree is the run's to choose. */
-export async function commandBoundMs(tree: string): Promise<number> {
+export async function boundsOf(tree: string): Promise<Bounds> {
+  const file = join(tree, PAGE_BOUND.file);
+  const page = PAGE_BOUND.pattern.exec(readFileSync(file, "utf8"))?.[1];
+  if (page === undefined) {
+    throw new Error(`${file} sets no KEYED_SEND_ATTEMPT_MS that ${PAGE_BOUND.pattern} reads`);
+  }
   const http: typeof DispatchHttp = await import(
     join(tree, "packages/envoy-client/src/dispatch-http.ts")
   );
-  return http.DISPATCH_WRITE_RETRY.silenceMs;
+  return { page: Number(page.replaceAll("_", "")), command: http.DISPATCH_WRITE_RETRY.silenceMs };
 }

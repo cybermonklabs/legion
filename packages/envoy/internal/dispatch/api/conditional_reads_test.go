@@ -34,6 +34,8 @@ var routeCacheControls = map[string]string{
 	// getOpenAPIV2: the build's own document, the same bytes for every caller, which a cache keeps
 	// for five minutes.
 	"GET /api/v2/openapi": "max-age=300",
+	// getRequestKeyReceived: the caller's count of a body still arriving, which changes at each ask.
+	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 }
 
 // routesWithTheirOwnValidator are the six /api/v2 reads that make their own validator: each handler

@@ -119,6 +119,8 @@ func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 			contracts.IdempotencyKeyMax))
 		return
 	}
+	// Both answers are this caller's own and stale at its next ask, so no cache may keep either.
+	w.Header().Set("Cache-Control", "private, no-store")
 	read, length, ok := s.receiving.received(requestKeyLogin(actor, human), key)
 	if !ok {
 		writeError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")

@@ -28,14 +28,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
-  commandBoundMs,
+  type Bounds,
+  boundsOf,
   commitOf,
   cutAgainst,
   type DriverAsks,
   type DriverAttempt,
   driverLine,
   KIT_TREE,
-  pageBoundMs,
   patienceMs,
   wholeArgument,
 } from "./kit";
@@ -179,12 +179,6 @@ function paired(
   });
 }
 
-/** Each client's silence bound in the tree whose clients run. */
-interface Bounds {
-  readonly page: number;
-  readonly client: number;
-}
-
 /** One case's line. */
 interface CaseLine {
   readonly case: string;
@@ -253,7 +247,7 @@ async function runCase(
     stopAfter: upload.stopAfter ?? null,
     route: upload.route,
     patienceMs: patience,
-    boundMs: page ? bounds.page : bounds.client,
+    boundMs: page ? bounds.page : bounds.command,
     kit: { root: KIT_TREE, commit: commitOf(KIT_TREE) },
     tree: { root: tree, commit: commitOf(tree) },
     ended: line?.ended ?? "driver printed no line",
@@ -339,7 +333,7 @@ function readArguments(): { tree: string; cases: readonly UploadCase[] } {
 if (import.meta.main) {
   const { tree, cases } = readArguments();
   console.log(release());
-  const bounds: Bounds = { page: pageBoundMs(tree), client: await commandBoundMs(tree) };
+  const bounds = await boundsOf(tree);
   const issue = recordedIssue();
   let silent = 0;
   for (const upload of cases) {

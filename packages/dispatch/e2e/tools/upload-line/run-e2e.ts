@@ -43,7 +43,8 @@ import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
 import {
-  commandBoundMs,
+  type Bounds,
+  boundsOf,
   commitOf,
   cutAgainst,
   type DriverAsks,
@@ -51,7 +52,6 @@ import {
   driverLine,
   errorText,
   KIT_TREE,
-  pageBoundMs,
   patienceMs,
   type RecordedLine,
   tally,
@@ -155,12 +155,6 @@ function carried(
       forwardedAfterCutMs: after,
     };
   });
-}
-
-/** Each client's silence bound in the tree whose clients run. */
-interface Bounds {
-  readonly command: number;
-  readonly page: number;
 }
 
 /** One upload's line. */
@@ -413,7 +407,7 @@ if (import.meta.main) {
   const missing = Object.entries(inputs)
     .filter(([, input]) => !input.present)
     .map(([name]) => name);
-  const bounds: Bounds = { command: await commandBoundMs(tree), page: pageBoundMs(tree) };
+  const bounds = await boundsOf(tree);
   if (dryRun) {
     const issue = "<issue>";
     const server = "http://127.0.0.1:<server port>";

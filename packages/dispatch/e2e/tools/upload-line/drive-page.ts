@@ -29,12 +29,14 @@ import { parseArgs } from "node:util";
 import { chromium, type Request } from "@playwright/test";
 
 import {
-  type DriverAsks,
   type DriverAttempt,
+  type DriverEnd,
   type DriverLine,
   errorText,
   type Mutable,
   RECEIVED_PATH,
+  type RecordedLine,
+  tally,
   UPLOAD_NAME,
   wholeArgument,
 } from "./kit";
@@ -47,7 +49,7 @@ interface PageUpload extends DriverLine {
   readonly patienceMs: number;
   readonly startedAt: number;
   readonly endedAt: number;
-  readonly ended: "landed" | "unfinished" | "driver failed";
+  readonly ended: DriverEnd<"Chromium">;
 }
 
 interface PageDrive {
@@ -63,9 +65,9 @@ interface PageDrive {
 
 async function drivePage(drive: PageDrive): Promise<PageUpload> {
   const uploadPath = `/api/v1/issues/${drive.issue}/artifacts`;
-  const attempts: Mutable<DriverAttempt>[] = [];
+  const lines: RecordedLine[] = [];
+  let attempts = 0;
   const sent = new Map<Request, Mutable<DriverAttempt>>();
-  const asks: DriverAsks = { sent: 0, answered: {}, failed: 0 };
   const { promise: landed, resolve: land } = Promise.withResolvers<"landed">();
   const asked = (request: Request): boolean =>
     request.method() === "GET" && RECEIVED_PATH.test(new URL(request.url()).pathname);
@@ -89,25 +91,22 @@ async function drivePage(drive: PageDrive): Promise<PageUpload> {
     }
     const page = await context.newPage();
     page.on("request", (request) => {
-      if (asked(request)) {
-        asks.sent += 1;
-        return;
-      }
       if (request.method() !== "POST" || new URL(request.url()).pathname !== uploadPath) return;
+      attempts += 1;
       const attempt: Mutable<DriverAttempt> = {
-        n: attempts.length + 1,
+        n: attempts,
         key: request.headers()["idempotency-key"] ?? null,
         startedAt: Date.now(),
         endedAt: null,
         ended: null,
       };
-      attempts.push(attempt);
+      lines.push(attempt);
       sent.set(request, attempt);
     });
     page.on("response", (response) => {
       const request = response.request();
       if (asked(request)) {
-        asks.answered[response.status()] = (asks.answered[response.status()] ?? 0) + 1;
+        lines.push({ ask: response.status() });
         return;
       }
       const attempt = sent.get(request);
@@ -118,7 +117,7 @@ async function drivePage(drive: PageDrive): Promise<PageUpload> {
     });
     page.on("requestfailed", (request) => {
       if (asked(request)) {
-        asks.failed += 1;
+        lines.push({ ask: "failed" });
         return;
       }
       const attempt = sent.get(request);
@@ -158,8 +157,7 @@ async function drivePage(drive: PageDrive): Promise<PageUpload> {
     ms: endedAt - startedAt,
     ended,
     error,
-    attempts,
-    asks,
+    ...tally(lines),
   };
 }
 
