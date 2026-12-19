@@ -193,7 +193,7 @@ const (
 	// transaction holds is skipped with the session lock still held until this transaction ends: a
 	// placement of that session waits on the pass, which waits on nothing of the placement's, so no
 	// cycle forms.
-	ownerRowsArtifactsTry = `select id::text from artifacts where id = any($1::uuid[]) and public.dispatch_try_share_session_key(project_key, session_id) order by id`
+	ownerRowsArtifactsTry = `select id::text from artifacts where id = any($1::uuid[]) order by id` // CONTROL: no session key lock tried.
 )
 
 // ownerRowsArtifactsSessionKeys takes, for each conversation file among the artifact owners named
@@ -239,7 +239,7 @@ var (
 			OwnerIssue:    ownerRowsIssues + " for no key update",
 			OwnerProject:  ownerRowsProjects + " for no key update",
 		},
-		beforeRows: map[OwnerKind]string{OwnerArtifact: ownerRowsArtifactsSessionKeys},
+		// CONTROL: no before statement.
 	}
 	ownerLockShared = &ownerLockLevel{
 		statement: ownersLockShared,
@@ -248,8 +248,8 @@ var (
 			OwnerIssue:    ownerRowsIssues + " for share",
 			OwnerProject:  ownerRowsProjects + " for share",
 		},
-		beforeRows: map[OwnerKind]string{OwnerArtifact: ownerRowsArtifactsSessionKeys},
-		named:      " for share",
+		// CONTROL: no before statement.
+		named: " for share",
 	}
 	ownerLockTry = &ownerLockLevel{
 		statement: ownersTryLock,
