@@ -65,7 +65,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's five loaders
 // share one, the migration runners' four writers of their version tables share another and the
 // broker's hold store's five writers share a third - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
@@ -76,6 +76,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // every entry in one of the two. That any of them still takes or holds it is read off no entry
 // here.
 var itemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         seedLoaderException,
+		"writeReaderConversations": seedLoaderException,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -597,6 +601,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
 	// Writers that take no owner lock, each by its census entry's own exception.
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         itemRowNoOwnerLock,
+		"writeReaderConversations": itemRowNoOwnerLock,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     itemRowNoOwnerLock,
 		"writeComments": itemRowNoOwnerLock,

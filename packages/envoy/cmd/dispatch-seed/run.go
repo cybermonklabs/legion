@@ -120,6 +120,11 @@ func (r *seedRun) do(ctx context.Context) error {
 	planned := time.Now()
 	r.legion = newLegionPlan(r.sizes)
 	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.inboxReader != "" {
+		if err := r.plan.planInboxReader(r.sizes.inboxReader); err != nil {
+			return err
+		}
+	}
 	if r.sizes.expertPress {
 		r.expertPressDeliveries = r.planDeliveries()
 		required := len(r.plan.asks) + len(r.expertPressDeliveries)
@@ -155,6 +160,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
+		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},

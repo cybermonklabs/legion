@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -275,8 +276,8 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + askScopeJoin + snoozeJoin + `
+	statement := `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + `
+		` + inboxsql.AskReadFrom + askScopeJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -457,12 +458,12 @@ func askV2Ref(row askV2) string {
 // names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
 // named so the static guards read its text where askV2ByID sends it.
 var (
-	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
-		` + askReadFrom + askScopeJoin + `
+	askV2ByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, null::timestamptz
+		` + inboxsql.AskReadFrom + askScopeJoin + `
 		where a.id = $1
 		order by a.id`
-	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
-		` + askReadFrom + askScopeJoin + `
+	askV2MarkedByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, sn.snoozed_until
+		` + inboxsql.AskReadFrom + askScopeJoin + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
 		where a.id = $1
 		order by a.id`
@@ -630,7 +631,7 @@ func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
 		if acrossProjects {
-			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
+			return inboxsql.AskOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
 		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
@@ -705,21 +706,21 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	// snapshot below opens, since the pool gives a caller holding a connection no second one.
 	switch waitingOn := query.WaitingOn; {
 	case waitingOn.None:
-		read.where(askedOfPersonExpression + " is null")
+		read.where(inboxsql.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
 		person, ok := s.actingPerson(w, r)
 		if !ok {
 			return
 		}
-		read.where(askedOfPersonExpression + " = " + read.argument(person.ID))
+		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
 		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		read.where(askedOfPersonExpression + " = " + read.argument(login))
+		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
 		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
@@ -746,9 +747,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
 		// rows of a question map count it below.
 		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+inboxsql.WaitingOnExpression+` = 'human'),
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+inboxsql.WaitingOnExpression+` = 'agent')
+			`+inboxsql.AskReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}

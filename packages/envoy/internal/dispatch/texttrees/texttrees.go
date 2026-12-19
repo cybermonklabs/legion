@@ -209,6 +209,26 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
+// ReadStatement reads the stored tree of each (sum, mode) pair that $2 (bytea[]) and $3
+// (smallint[]) list in step, at the display parser version $1: ReadKeys's one statement, which
+// the Inbox's one read (package inbox) splices in over the texts of its page. OFFSET 0 keeps the
+// scalar-array scan separate from the exact pair match, so PostgreSQL can use a bitmap scan rather
+// than probing the table once per requested key.
+const ReadStatement = `
+		select candidate.sum, candidate.mode, candidate.tree
+		from (
+			select sum, mode, tree
+			from text_trees
+			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+			offset 0
+		) as candidate
+		where exists (
+			select 1
+			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
+			where requested.sum = candidate.sum and requested.mode = candidate.mode
+		)
+	`
+
 // ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
 // distinct (sum, mode) pair at the current display parser version. A key with no matching
 // row is absent from the result, so the caller reads that text for display itself.
@@ -236,22 +256,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL
-	// can use a bitmap scan rather than probing the table once per requested key.
-	rows, err := t.pool.Query(ctx, `
-		select candidate.sum, candidate.mode, candidate.tree
-		from (
-			select sum, mode, tree
-			from text_trees
-			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
-			offset 0
-		) as candidate
-		where exists (
-			select 1
-			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-			where requested.sum = candidate.sum and requested.mode = candidate.mode
-		)
-	`, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
