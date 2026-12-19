@@ -43,6 +43,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,10 +72,11 @@ type privateProjectRig struct {
 	caller *brokerCaller
 }
 
-// newPrivateProjectRig builds the rig on a server built from serving.
-func newPrivateProjectRig(t *testing.T, serving testServerOptions) *privateProjectRig {
+// newPrivateProjectRig builds the rig on a server built from serving, its broker-token verifier
+// built with options (newBrokerTokenRigOn).
+func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
-	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t)}
+	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
 	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Projects = []string{project}

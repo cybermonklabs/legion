@@ -33,10 +33,13 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
+//   - the broker token's kept answer (trackBrokerSocketKept), put on the request outside the
+//     check so the check's copy shares it, as on the live socket;
 //   - the upgrade's time on authentication (timeAuth), outside every layer that resolves the
 //     caller, and observed once they have decided it (seenDocumentSocket);
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
-//     proof is single use;
+//     proof is single use, and the end of the kept answer it left (seedBrokerSocketKept), which
+//     the check reads as the live socket's does (brokerTokenStillLive);
 //   - the store's transaction tracking (trackTransactions);
 //   - the credential rule (refuseDocumentSocketCredential), which reads no room;
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
@@ -48,10 +51,9 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     that admitted the socket still resolves and, once each roomReadInterval, whether it still
 //     reads the project of the socket's room (documentSocketStillResolves). It sits inside the
 //     credential rule and the caller's decision, so the request it copies carries the caller
-//     they decided (documentSocketReaderKey), and inside the broker token's decision, so its
-//     first check starts once the upgrade's verification has returned and never joins the
-//     introspection the upgrade waits on: unlike the live socket, it needs no record of the
-//     verifier's kept answer for that (brokerSocketKept), and carries none;
+//     they decided (documentSocketReaderKey) and the token's kept answer (brokerSocketKept), the
+//     one record both sockets keep: each check of a token wakes at that answer's end and waits
+//     for the broker at most one CredentialCheck past it, as the live socket's does;
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -63,10 +65,11 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.timeAuth(s.decideBrokerToken(
-		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-			s.decideDocumentSocketCaller(s.paceRoomReads(s.whileCallerResolves(s.documentSocketStillResolves,
-				s.seenDocumentSocket(socket)))))))))), s.clock(), s.deps.Logger)
+	decided := s.seedBrokerSocketKept(trackTransactions(s.refuseDocumentSocketCredential(
+		s.refuseUnstorableParameters(documentSocketPattern, s.decideDocumentSocketCaller(s.paceRoomReads(
+			s.whileCallerResolves(s.documentSocketStillResolves, s.seenDocumentSocket(socket))))))))
+	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.trackBrokerSocketKept(
+		s.timeAuth(s.decideBrokerToken(decided)))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides

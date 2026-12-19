@@ -134,15 +134,15 @@ var (
 // therefore stops resolving within ten seconds of revocation: this five-second window plus the
 // five-second introspectTimeout. This bounds token resolution, not when an open socket closes:
 // the end of this window does not itself close a socket. Dispatch checks each socket a broker
-// token opened, a live socket or a document socket, every second (api.Deps.CredentialCheck). The
-// live socket's check at a kept answer's end, and the document socket's first check at or past
-// it, asks the broker again (LiveKeptUntil) and waits at most one check more for its answer. A
+// token opened, a live socket or a document socket, every second (api.Deps.CredentialCheck), and
+// both keep one record of the kept answer's end (api.brokerTokenStillLive): the check at that end
+// asks the broker again (LiveKeptUntil) and waits at most one check more for its answer. A
 // not-live answer closes the socket as a revoke (the live socket 1008, the document socket with
 // no close frame), and no answer by then closes it for a reopen (the live socket 4001, reason
 // "credential expired", the document socket 4412, DOC_ADMISSION_REVOKED), on which its client
-// reopens it at once and the reopened upgrade asks the broker afresh. So the live socket closes
+// reopens it at once and the reopened upgrade asks the broker afresh. So either socket closes
 // within about six seconds of a revoke when the broker answers at once, and at most about 11
-// seconds after it, and the document socket up to one check later.
+// seconds after it.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
