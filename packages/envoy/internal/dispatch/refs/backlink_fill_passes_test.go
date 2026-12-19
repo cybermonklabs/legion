@@ -376,6 +376,7 @@ const backlinkFillRankedLine = "the round ranked its issues"
 // fails, as one whose pass the check ends at the barrier does, fails no test here: the check reads
 // the line. Without the variable it skips.
 func TestTheBacklinkFillChild(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv(backlinkFillChildEnv)
 	if raw == "" {
 		t.Skipf("%s is unset: the checks of the fill across processes run this test in a child of their binary", backlinkFillChildEnv)
