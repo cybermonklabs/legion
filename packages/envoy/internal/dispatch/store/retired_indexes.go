@@ -53,7 +53,7 @@ var retiredIndexes = []retiredIndex{{
 	schema:     "public",
 	table:      "embeddings",
 	name:       "embeddings_cosine",
-	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
+	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
 }}
 
