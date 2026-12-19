@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressPullKept
 import Cores.Workflow.ProgressHeads
+import Cores.Workflow.Rows.EnterExact
 
 /-!
 # The walk of `PullKept` through the copy's functions (INFRA-6532)
@@ -928,6 +929,97 @@ theorem KeepsPQ.passAttested {ti : Nat} (h : KeepsPQ a x ex) : KeepsPQP a ex (pa
   rw [hsh.1] at hid
   exact nmd_congr (h.nmd_getD ti hp hid) rfl hsh.1 (SettleAttest.passRecorded_at x ti)
     (SettleFrame.passRecorded_state x ti) hsh.2.2
+
+end
+
+/-! ### The entry of a task the walk moved (`enter`): its row written afresh -/
+
+theorem stands_bind {α : Type} (x : Id α) (f : α → Id (Row × Bool))
+    (h : ∀ a, (f a).run.2 = true) : (x >>= f).run.2 = true := h x.run
+
+/-- An entry's row stands where a row of its key stands (`enteredRow`: every answer is `kept` or `kept || _`). -/
+theorem enteredRow_stands_of_found {s : State} {t : Task} {step : LineStep}
+    (h : (rowOf s.rows t.id t.«at» step.role).2 = true) : (enteredRow s t step).2 = true := by
+  unfold enteredRow
+  rcases hr : rowOf s.rows t.id t.«at» step.role with ⟨found, kept⟩
+  rw [hr] at h
+  dsimp only at h
+  subst h
+  simp only [↓reduceIte, Id.run_pure]
+  split
+  · rfl
+  · split
+    · simp
+    · apply stands_bind
+      intro a
+      split <;> split <;> simp
+
+/-- `rowsIf` as `enter` and `enterReady` read once unfolded. -/
+theorem rowsIf_ite (X : Stepping) (t : Task) (step : LineStep) :
+    (if (enteredRow X.s t step).2 = true then { X with s.rows := putRow X.s.rows (enteredRow X.s t step).1 } else X) =
+      Rows.EnterExact.rowsIf X t step := rfl
+
+theorem rowsIf_tasks (X : Stepping) (t : Task) (step : LineStep) :
+    (Rows.EnterExact.rowsIf X t step).s.tasks = X.s.tasks := by
+  unfold Rows.EnterExact.rowsIf; split <;> rfl
+
+section
+variable {a x : Stepping} {ex : List String}
+
+/-- The task of an id in a stepping the walk reaches is the one `taskIndex` finds. -/
+theorem KeepsPQ.taskOfId (h : KeepsPQ a x ex) {e : String} {u : Task} (hu : u ∈ x.s.tasks) (hid : u.id = e) :
+    u = x.s.tasks.getD (taskIndex x.s.tasks e).1 default := by
+  have hm : e ∈ x.s.tasks.map (·.id) := hid ▸ List.mem_map_of_mem hu
+  obtain ⟨-, hlt, hget⟩ := Workflow.taskIndex_found hm
+  have hmem : x.s.tasks.getD (taskIndex x.s.tasks e).1 default ∈ x.s.tasks := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt, Option.getD_some]
+    exact List.getElem_mem hlt
+  exact C5Frames.eq_of_ids_nodup h.pn.nodup hu hmem (by rw [hget, hid])
+
+/-- **The row an entry writes** (`rowsIf`, `enteredRow`): the step's row at the entered task's place, afresh, or none
+where none stands; either way the merger's row at a merge step has no completion, so the entered task, every task of
+id `e`, is not `MergerDone`, and the walk has it back. -/
+theorem KeepsPQ.rowsIf {e : String} {T : Task} {step : LineStep} (h : KeepsPQ a x (e :: ex))
+    (hT : ∀ u ∈ x.s.tasks, u.id = e → u = T) (hs : step = (stepAt T T.«at»).1) :
+    KeepsPQ a (Rows.EnterExact.rowsIf x T step) ex := by
+  have hW : KeepsPQ a (Rows.EnterExact.rowsIf x T step) (e :: ex) := by
+    unfold Rows.EnterExact.rowsIf
+    split
+    · exact KeepsPQ.row h rfl rfl rfl fun _ _ hc => absurd (enteredRow_completed _ _ _) hc
+    · exact h
+  refine KeepsPQ.unX hW fun _ u hu hue => ?_
+  rw [rowsIf_tasks] at hu
+  have hTm : T ∈ x.s.tasks := hT u hu hue ▸ hu
+  rw [hT u hu hue]
+  rintro ⟨-, hph, hc⟩
+  obtain ⟨v, hv, hvl⟩ := h.line_of hTm
+  obtain ⟨h1, -, hN⟩ := h.roles v hv
+  have hok : (stepAt T T.«at»).2 = true := by
+    unfold phaseAt stepAt at hph
+    unfold stepAt
+    split
+    · rename_i hc; rw [if_pos hc] at hph; exact absurd hph (by decide)
+    · rfl
+  have hmem : (stepAt T T.«at»).1 ∈ v.line := by
+    rw [hvl]; exact Heads.stepAt_mem (hvl ▸ hN) hok
+  have hrole : step.role = Merger := by
+    rw [hs]; exact (h1 _ hmem (by unfold phaseAt at hph; exact hph)).1
+  change (rowAt (Rows.EnterExact.rowsIf x T step).s.rows T.id T.«at» Merger).completed ≠ 0 at hc
+  rw [← hrole] at hc
+  unfold Rows.EnterExact.rowsIf at hc
+  split at hc
+  · have hk := enteredRow_key x.s T step
+    unfold keyOf at hk
+    simp only [Prod.mk.injEq] at hk
+    obtain ⟨k1, k2, k3⟩ := hk
+    dsimp only at hc
+    rw [← k1, ← k2, ← k3, Heads.rowAt_putRow_self h.sorted] at hc
+    exact hc (enteredRow_completed _ _ _)
+  · rename_i hst
+    refine hc (rowAt_completed_of_not_found ?_)
+    cases hf : (rowOf x.s.rows T.id T.«at» step.role).2
+    · rfl
+    · exact absurd (enteredRow_stands_of_found hf) hst
 
 end
 
