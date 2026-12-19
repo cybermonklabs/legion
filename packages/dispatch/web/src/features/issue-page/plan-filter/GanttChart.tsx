@@ -55,9 +55,10 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * pixels wide (`spanStyle`). A row that draws no planned bar says why in its track, in muted
  * words: "Waits on" and the label of the row it waits on; "Ended" and its end, then "start not
  * recorded", where its end is known and its start is not; "Not run; the issue closed" and the
- * close, where it never ran on a closed issue; or "No estimate". A row carried by a default that
- * ended with no start says nothing there. Each arrow joins the end of the row depended on to the
- * start of the dependent, measured from where the browser laid out the shapes it joins, in the
+ * close, where it never ran on a closed issue; "No time recorded for this task", where a default
+ * that has ended carries it and it has no record of its own; or "No estimate". Each arrow joins
+ * the end of the row depended on to the start of the dependent, measured from where the browser
+ * laid out the shapes it joins, in the
  * page's orange and dashed where the actual times break its order. Each shape stands beside
  * words, since the shapes are hidden from a screen reader and forced colours change their
  * colours: under its facts a row says when its actual bar started and ended in the reader's time
@@ -543,7 +544,7 @@ function CycleRow({
 
 /** What a row that draws no planned bar says in its track (R2): "Waits on" and the label of the
  *  row it waits on; its end and that its start is not recorded; that it never ran and when the
- *  issue closed; or "No estimate". */
+ *  issue closed; that no time is recorded for it; or "No estimate". */
 function Reason({
   bars,
   renderLabel,
@@ -558,6 +559,7 @@ function Reason({
   const { reason } = bars;
   if (reason === undefined) return null;
   if (reason.kind === "no-estimate") return <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>;
+  if (reason.kind === "no-time") return <span {...pageChrome}>{PLAN_WORDS.no_time}</span>;
   if (reason.kind === "no-start") {
     return (
       <>

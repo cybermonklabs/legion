@@ -232,12 +232,14 @@ export interface GanttSpan {
 }
 
 /** Why a row draws no planned bar: an unknown dependency end; its own end with no start, at that
- *  end; a task that never ran on a closed issue, at the close; else no estimate. A row with an
- *  estimate carried by a default that ended with no start has no planned start, and no reason. */
+ *  end; a task that never ran on a closed issue, at the close; a task carried by a default that
+ *  has ended, with no record of its own and no planned start: no time recorded for it; else no
+ *  estimate. */
 export type GanttReason =
   | { readonly kind: "waits"; readonly key: string }
   | { readonly kind: "no-start"; readonly end: number }
   | { readonly kind: "not-run"; readonly closed: number }
+  | { readonly kind: "no-time" }
   | { readonly kind: "no-estimate" };
 
 export interface GanttBars {
@@ -383,7 +385,8 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
       else if (row.closed !== undefined) reason = { closed: row.closed, kind: "not-run" };
       else if (row.end !== undefined && row.start === undefined) {
         reason = { end: row.end, kind: "no-start" };
-      } else if (open || row.estimate === undefined) reason = { kind: "no-estimate" };
+      } else if (row.ended === true && start === undefined) reason = { kind: "no-time" };
+      else if (open || row.estimate === undefined) reason = { kind: "no-estimate" };
     }
     return {
       kind: "row",

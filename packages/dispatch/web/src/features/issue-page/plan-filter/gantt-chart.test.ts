@@ -1983,7 +1983,8 @@ test("an actual bar never ends before it starts: a start after the browser's now
 // start has not is done: it draws no planned bar from now and says it ended with no start, and
 // the task that needs it draws what it draws once the start has landed, its overrun included.
 // Legion's run with only its end ends the tasks it carries, which then plan from nothing: no
-// planned bar from now, and no "Waits on". Legion's run itself says it ended with no start.
+// planned bar from now, and no "Waits on". Legion's run itself says it ended with no start, and
+// each task it carries, with no record of its own, says no time is recorded for it.
 test("a task with an end is done whichever record lands first: no planned bar from now, and the task after it as once both have landed", () => {
   const merge = record("s", "merge", null, clock("18:00"), "passed");
   const endFirst = drawing(sThenU([merge]));
@@ -2014,8 +2015,8 @@ test("a task with an end is done whichever record lands first: no planned bar fr
   );
   expect(drawing(carried)).toEqual({
     [PLAN_WORDS.legion_run]: { end: t("18:30"), reason: "no-start" },
-    "Task a.": {},
-    "Task b.": {},
+    "Task a.": { reason: "no-time" },
+    "Task b.": { reason: "no-time" },
   });
 });
 

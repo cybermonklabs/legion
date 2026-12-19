@@ -2334,12 +2334,14 @@ test("a row's name says when it ran, that it is past its planned end and which r
 // TD6539 N2, as the plan owner ruled. S, a finished task whose end landed at 18:30 and whose
 // start never did, draws no bar and says in its track "Ended" and its end, then that its start is
 // not recorded; its name says its end once. N, a task that never ran on an issue closed at 18:50,
-// draws no bar and says it did not run and when the issue closed.
-test("a finished task with no start says when it ended and that its start is not recorded, and a task that never ran says when the issue closed", () => {
+// draws no bar and says it did not run and when the issue closed. C, a task a default that has
+// ended carries, with no record of its own, draws no bar and says no time is recorded for it.
+test("a finished task with no start says when it ended and that its start is not recorded, a task that never ran says when the issue closed, and a carried task with no record says no time is recorded", () => {
   const view = renderChart(
     [
       { dependsOn: [], end: NOW - 30 * MINUTE, estimate: 60, key: "S", label: "S" },
       { closed: NOW - 10 * MINUTE, dependsOn: [], estimate: 30, key: "N", label: "N" },
+      { dependsOn: [], ended: true, estimate: 30, key: "C", label: "C" },
     ],
     { now: NOW }
   );
@@ -2349,7 +2351,7 @@ test("a finished task with no start says when it ended and that its start is not
     const ended = `${endedAt}${PLAN_WORDS.start_not_recorded}`;
     const notRun = `${PLAN_WORDS.not_run} ${format.format(NOW - 10 * MINUTE)}`;
     expect(
-      ["S", "N"].map((key) => {
+      ["S", "N", "C"].map((key) => {
         const row = chartRow(view, key);
         return [
           row.getAttribute("data-plan-reason"),
@@ -2360,6 +2362,7 @@ test("a finished task with no start says when it ended and that its start is not
     ).toEqual([
       ["no-start", false, ended],
       ["not-run", false, notRun],
+      ["no-time", false, "No time recorded for this task"],
     ]);
     expect(ended).toBe(`Ended ${format.format(NOW - 30 * MINUTE)}; start not recorded`);
     expect(notRun).toBe(`Not run; the issue closed ${format.format(NOW - 10 * MINUTE)}`);
