@@ -142,9 +142,8 @@ type keyedWriteGuard struct {
 	// fenceWalk has the walk follow, beside each route's handler, the work a handler hands the
 	// server's background tracker (detached), the Replay a route's declaration literal names and
 	// the layers routeLayers puts inside the Legion fence's check (fenceInnerLayers): the fence's
-	// guard does, since every
-	// transaction a daemon's write opens must check the fence, where the keyed layer's mark is
-	// spent once the handler's own transactions have committed.
+	// guard does, since every transaction a daemon's write opens must check the fence, where the
+	// keyed layer's mark is spent once the handler's own transactions have committed.
 	fenceWalk bool
 }
 

@@ -225,10 +225,10 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 // it refuses), into the work a handler hands the server's background tracker, which runs on for
 // the same write, into the Replay a route's declaration names, which answers a repeat that passed
 // the first check, and into each layer routeLayers puts inside the fence's check
-// (fenceInnerLayers). It refuses
-// every bare write it reaches, of the shared pool or of any other pool or connection (a batch or a
-// copy whatever it holds), every transaction of another pool, and every transaction of the shared
-// pool begun on a context that is not the request's (fenceContexts), but those fenceGuardStops and
+// (fenceInnerLayers). It refuses every bare write it reaches, of the shared pool or of any other
+// pool or connection (a batch or a copy whatever it holds), every transaction another pool's own
+// Begin, BeginTx or BeginFunc method opens, and every transaction of the shared pool begun on a
+// context that is not the request's (fenceContexts), but those fenceGuardStops and
 // fenceGuardAllowed name with their reasons. It must see each route's handler and the writes
 // behind them, or it would pass by seeing nothing.
 //
@@ -239,8 +239,9 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 //     replayKeptOrRecovered(s, s.replayUpload(...)), the walk reaches replayKeptOrRecovered but not
 //     what replayUpload returns. Such a function is followed only where the called function, or
 //     one it hands the parameter on to, stores it in a struct field (addHanded).
-//   - A variable or a field holds a function written in place, a named one, one a call returns or
-//     one addHanded fills, but a function copied from another variable or field is lost: a call
+//   - A variable or a field holds a function written in place, a named one, one a call returns,
+//     and a field also one addHanded fills, but a function copied from another variable or field
+//     is lost: a call
 //     through, or a call handed, a variable that a field or another variable fills is not followed
 //     (refs' load := registry[kind].load; in f := m.release; run(f) the walk reaches run but not
 //     what f holds); a field written from another field, or from a variable that is no parameter
@@ -252,24 +253,30 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 //     function value, and for an interface method it reads the interface's own parameters, not an
 //     implementation's.
 //   - A function returned more than three calls deep (lockGraph.returnedBy).
-//   - A Replay is walked only where a route's declaration literal names one, so the walk misses a
-//     /api/v1 route file's Replay (keyedReplays, which v1Route sets), the keyed route a row's
-//     KeyedFor picks, and every Reread.
+//   - A Replay is a root of the walk only where a route's declaration literal names one. Through
+//     the keyed layer the walk also reaches route.replay's in-place function (replayRecovered's
+//     closure, not the function handed to it) and what a row's KeyedFor calls (the status
+//     change's keyedRoute). So a Replay function keyedReplays hands replayRecovered for a /api/v1
+//     route file, and the uploads' Replay keyedReplays holds in a variable, are followed only where
+//     a declaration literal names the same function; no Reread is followed, since
+//     keyedRoute.reread is written only from routeRow.Reread.
 //   - For a field, the context rule reads only the writers the walk reached, so an unreached
 //     function that fills it from another context goes unseen.
 //   - The graph's type information holds no type of an expression that is not a name or a
 //     selector, so the context rule cannot tell a context handed as an index, a type assertion, a
 //     dereference or a call through a function value, and such an argument leaves the parameter
 //     counted as the request's, and a pool handed to pgx's BeginFunc or BeginTxFunc in one of
-//     those forms leaves its transaction unchecked (beginsOnSharedPool); and for a call whose callee is no declared function with a body in
-//     the module (another module's, package context's, or any call through a function value, even
-//     one lockGraph.stored resolves), it takes the result to come from the call's first context
-//     argument.
+//     those forms leaves its transaction unchecked (beginsOnSharedPool); and for a call whose
+//     callee is no declared function with a body in the module (another module's, package
+//     context's, or any call through a function value, even one lockGraph.stored resolves), it
+//     takes the result to come from the call's first context argument.
 //   - A root that fenceGuardAllowed does not name, behind an allowed root the context rule finds
 //     first among a field's writers, a call's bodies or a variable's assignments (a request context
 //     gives none and never ends that search).
 //   - A transaction or batch begun through an interface rather than store.Pool or pgx's BeginFunc
 //     and BeginTxFunc.
+//   - pgx's BeginFunc or BeginTxFunc function handed a pool other than store.Pool, which neither
+//     check refuses.
 //   - SQL that neither writeStatement's pattern nor writingCall reads as a write.
 func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
 	t.Parallel()
