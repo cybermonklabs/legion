@@ -19,7 +19,18 @@
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+/* The musl toolchain's Linux UAPI headers are 4.19's, older than openat2 (5.6), so they lack
+ * linux/openat2.h; this is the kernel's struct open_how where no header gives it. */
+#if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
+#else
+#include <linux/types.h>
+struct open_how {
+  __u64 flags;
+  __u64 mode;
+  __u64 resolve;
+};
+#endif
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdio.h>
