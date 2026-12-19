@@ -142,7 +142,7 @@ theorem closeU_ok : CloseOK step 300 midU postU s0 := by
     AvailAct.settleStart y0 300 { task := "a", place := 2, entry := 1, role := Implementer }, by decide +kernel,
       by decide +kernel,
     AvailAct.startRun y1 runA, _, _, EngineWrite.startRun y1 runA (by decide +kernel) (by decide +kernel),
-    by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, trivial⟩
+    by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- **With no acts the release starts `a`**: its wait ends and its start is owed. -/
 theorem no_acts_release :
