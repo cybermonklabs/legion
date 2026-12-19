@@ -159,57 +159,6 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 }
 
-// approveAttestation records the final reviewer evidence before transition can open the sink's
-// gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
-// commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
-func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
-	position := s.walk.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		position = joined
-	}
-	inputs := s.plan.AttestedInputs(s.walk.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return false, err
-	}
-	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
-		return false, nil
-	}
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	var approvals []record.Attestation
-	for _, id := range inputs {
-		input, _ := s.plan.TaskOf(id)
-		head := row.Decision.Head
-		a, read := evidenceOf(evidence, id, task.Task, position)
-		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
-			return false, nil
-		}
-		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
-		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
-			return false, nil
-		}
-		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
-	}
-	for _, a := range approvals {
-		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, evidence []record.Attestation) []string {
 	var failed []string
 	for _, id := range stored.AttestedInputs(task.Task, position) {
@@ -417,54 +366,6 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
 }
 
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	position := task.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		position = joined
-	}
-	inputs := s.plan.AttestedInputs(task.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
-	if len(failed) > 0 && row.Decision != nil {
-		for _, id := range failed {
-			a, _ := evidenceOf(evidence, id, task.Task, position)
-			input, _ := s.plan.TaskOf(id)
-			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
-				return false, nil
-			}
-		}
-		return true, nil
-	}
-	if len(inputs) != 1 || row.Decision == nil {
-		if row.Decision != nil {
-			if err := e.clarifyAttestationFailure(ctx, tx, s, row, inputs); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
-	}
-	input, _ := s.plan.TaskOf(inputs[0])
-	head := row.Decision.Head
-	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
-		return false, nil
-	}
-	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
-		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
-		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
-	return err == nil, err
-}
-
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
 	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
 		if task.JoinedHead != head && task.JoinedInputs[key] != head {
@@ -644,24 +545,4 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	return nil
-}
-
-func (e *Engine) clarifyAttestationFailure(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, inputs []string) error {
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	token, err := entryWorker(s, claim.RoleReviewer, run)
-	if err != nil {
-		return err
-	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, row.Decision.Head)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-clarification", key)
-	if err != nil || !fresh {
-		return err
-	}
-	body := fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. "+
-		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. "+
-		"No input returned because the failure identifies no tasks.", s.walk.Task, row.Decision.Head, inputs)
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
