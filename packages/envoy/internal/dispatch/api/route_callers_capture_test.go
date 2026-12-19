@@ -433,8 +433,8 @@ func callerMounts(t *testing.T) []callerMount {
 }
 
 // callerRuleCheck is what a tree whose routes declare who may call them adds to the test
-// (route_callers_db_test.go), which reads the rule: the rows a decision changed, and passes (b)
-// and (c).
+// (route_callers_db_test.go), which reads the rule: the rows a decision changed, and passes (b),
+// (c) and (d).
 type callerRuleCheck struct {
 	// decided names the decision that changes the base's answer want for kind on mount, and the
 	// answer the decision gives in its place, which it reads off the base's answers alone (want,
@@ -442,7 +442,7 @@ type callerRuleCheck struct {
 	// no decision changes it.
 	decided func(mount callerMount, kind capturedCaller, want callerAnswer, base func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	// judge sends built as kind through the mount's own chain once its answer is held, and
-	// records what passes (b) and (c) find of it; want is the base's answer, or the one a
+	// records what passes (b), (c) and (d) find of it; want is the base's answer, or the one a
 	// decision gave in its place.
 	judge func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
 	// passes is the name of each pass it records failures and counts under.
@@ -609,8 +609,8 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 //     decision gives in its place (callerRuleCheck.decided); a mount or a caller with no row
 //     fails, and so does a row no answer was held to. The mounts no caller is answered below 400
 //     on must be the ones callerUnadmitted names.
-//   - (b) and (c), on a tree whose routes declare who may call them, are route_callers_db_test.go's
-//     (callerRuleChecks).
+//   - (b), (c) and (d), on a tree whose routes declare who may call them, are
+//     route_callers_db_test.go's (callerRuleChecks).
 //
 // With -capture-caller-answers the test writes that table from the answers it gets, and judges no
 // pass but the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it

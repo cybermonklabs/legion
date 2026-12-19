@@ -2,8 +2,8 @@ package api
 
 // route_callers_db_test.go is the part of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit that
 // reads each route's caller rule (route_callers.go), which the base's routes do not declare: the
-// rows of the base's table a decision changes (callerDecided), and passes (b) and (c). Pass (b)
-// holds every 401 and 403 the base gives a caller, and its 409 LOGIN_CHANGED: each is either a
+// rows of the base's table a decision changes (callerDecided), and passes (b), (c) and (d). Pass
+// (b) holds every 401 and 403 the base gives a caller, and its 409 LOGIN_CHANGED: each is either a
 // refusal the router makes before the handler (a credential that does not resolve, the
 // limited-token gate, the login and sign-in checks of a write, the route's caller rule, the
 // project check and the sight gate, holdToSight), which keeps the caller from the handler and
@@ -11,15 +11,18 @@ package api
 // which keeps the caller from the handler where a layer of the router makes it, and which admits
 // the same caller once that value changes, or refuses it in the rule's late part with the handler
 // not run; or a check the handler makes of the server's own state that callerHandlerChecks names,
-// which admits the caller once that state does; or the test fails. Pass (c) holds each refusal the
-// router makes before any layer reads the request to that refusal whatever the request's query,
-// body and path ids.
+// which admits the caller once that state does; or the test fails. Pass (b) reads whether the rule
+// admits a caller, and where it refuses it, off the test's own table of rules (callerRuleTable),
+// never the head's rule. Pass (c) holds each refusal the router makes before any layer reads the
+// request to that refusal whatever the request's query, body and path ids. Pass (d) holds the
+// head's rule to that table on every send whose credential resolves.
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +31,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -36,12 +40,13 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, passes: []string{passGate, passMalformed}}
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
 const (
 	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
+	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
 )
 
 // The decided differences that change a row of the base's table, each named by the comment that
@@ -122,31 +127,293 @@ func (mount callerMount) codeName(code apicode.Code) string {
 	return name
 }
 
-// callerCredential is what the router reads of a caller's credential: whether it resolves, whether
-// it holds the person scope, and whether the mount's rule admits it and, where it does not,
-// refuses it in its late part, as the rule itself answers (callerRuleAdmits).
-type callerCredential struct{ resolves, person, admits, late bool }
+// callerCredential is what the router reads of a caller's credential: whether it resolves and
+// whether it holds the person scope; whether the mount's rule admits it and, where it does not,
+// refuses it in its late part, as the test's own table of rules states (callerRuleTable); and the
+// same two as the head's rule answers them (callerRuleAdmits), which pass (d) holds to the table,
+// or why the head's rule could not be asked (unasked).
+type callerCredential struct {
+	resolves, person, admits, late bool
+	ruleAdmits, ruleLate           bool
+	unasked                        error
+}
 
 // credentialOf is kind's credential on the mount's request as the caller gate resolves it on w
-// (optionalActor), and the mount's rule's own answer of whether it admits that caller, asked of a
-// request of its own with the path's values set and its body unread; a socket's rule is asked as
-// the rule of a route at its pattern.
+// (optionalActor), the table's admission of it, and the head's rule's own answer, asked of a
+// request of its own with the path's values set and, on a route the decoder reads, its query and
+// body decoded, as the chain hands the late part a request (decodeV2Request); a socket's rule is
+// asked as the rule of a route at its pattern.
 func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) callerCredential {
 	t.Helper()
-	actor, human, err := w.served.optionalActor(kind.present(t, w, built.send.rekeyed(), built.target))
-	if err != nil {
+	call, resolves := w.callOf(t, mount, kind, built.send, built.target)
+	if !resolves {
 		return callerCredential{}
 	}
+	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson)}
+	credential.admits, credential.late = call.admission(w, mount)
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
-	for name, value := range mount.pathValues(built.send.target) {
+	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
 	route := mount.route
 	if mount.socket {
 		route = apiRoute{routeRow: routeRow{Method: mount.method, Pattern: mount.pattern, Caller: mount.rule()}}
 	}
-	admits, late := w.served.callerRuleAdmits(route, asked, actor, human)
-	return callerCredential{resolves: true, person: actor.Credential.Holds(model.ScopePerson), admits: admits, late: late}
+	if route.decoded() {
+		decoded, err := decodeV2Request(asked, route)
+		if err != nil {
+			credential.unasked = fmt.Errorf("the route's decoder refuses the request: %w", err)
+			return credential
+		}
+		asked = decoded
+	}
+	credential.ruleAdmits, credential.ruleLate = w.served.callerRuleAdmits(route, asked, call.actor, call.human)
+	return credential
+}
+
+// callOf is what callerRuleTable reads of kind's request send to target on the mount, and false
+// where its credential resolves to nobody (optionalActor).
+func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
+	t.Helper()
+	presented := kind.present(t, w, send.rekeyed(), target)
+	actor, human, err := w.served.optionalActor(presented)
+	if err != nil {
+		return callerCall{}, false
+	}
+	call := callerCall{actor: actor, human: human, path: mount.pathValues(send.target)}
+	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
+		var body struct {
+			Actor *model.Actor `json:"actor"`
+		}
+		raw, err := io.ReadAll(presented.Body)
+		call.json = err == nil && json.Unmarshal(raw, &body) == nil
+		call.supplied = body.Actor
+	}
+	return call, true
+}
+
+// admission is callerRuleTable's answer for the call on the mount, which refuses it early where the
+// table states no rule of the mount's kind (pass (d) names that).
+func (call callerCall) admission(w *callerWorld, mount callerMount) (admits, late bool) {
+	if rule, stated := callerRuleTable[mount.rule().Kind]; stated {
+		return rule(w, mount, call)
+	}
+	return callerRefusesEarly()
+}
+
+// callerAdmission is an answer of callerRuleTable in words.
+func callerAdmission(admits, late bool) string {
+	switch {
+	case admits:
+		return "admits the caller"
+	case late:
+		return "refuses it in its late part"
+	}
+	return "refuses it in its early part"
+}
+
+// callerCall is what callerRuleTable reads of one caller's request: the actor its credential
+// resolves to and whether it is a person at a browser, the writer its JSON body names (nil for
+// none) and whether its body is one JSON object, and the values of the mount's path.
+type callerCall struct {
+	actor    model.Actor
+	human    bool
+	supplied *model.Actor
+	json     bool
+	path     map[string]string
+}
+
+// proves is the session the caller's credential proved, "" for a credential that proves none.
+func (call callerCall) proves() string {
+	if call.actor.Kind != "session" {
+		return ""
+	}
+	return call.actor.ID
+}
+
+// credential is the caller's credential, the zero credential where it carries none.
+func (call callerCall) credential() model.Credential {
+	if call.actor.Credential == nil {
+		return model.Credential{}
+	}
+	return *call.actor.Credential
+}
+
+// holds is whether the caller's credential holds scope.
+func (call callerCall) holds(scope string) bool { return call.actor.Credential.Holds(scope) }
+
+// project is the one project the caller's broker token names, "" for none.
+func (call callerCall) project() string {
+	if call.actor.Project == nil {
+		return ""
+	}
+	return *call.actor.Project
+}
+
+// writer is the session a write of the caller records as its writer, and false where the body's
+// actor is refused: the session a broker token proved, where the body names it or no writer;
+// otherwise the session the body names.
+func (call callerCall) writer() (string, bool) {
+	named := call.supplied != nil && (strings.TrimSpace(call.supplied.ID) != "" || strings.TrimSpace(call.supplied.Kind) != "")
+	if proved := call.proves(); proved != "" {
+		if named && (call.supplied.Kind != "session" || strings.TrimSpace(call.supplied.ID) != proved) {
+			return "", false
+		}
+		return proved, true
+	}
+	if call.supplied == nil || call.supplied.Kind != "session" || strings.TrimSpace(call.supplied.ID) == "" {
+		return "", false
+	}
+	return call.supplied.ID, true
+}
+
+// callerAdmits and callerRefusesEarly and callerRefusesLate are the three answers of
+// callerRuleTable: the rule admits the caller, or refuses it in the early part, before any layer
+// reads the request, or in the late part.
+func callerAdmits() (bool, bool)       { return true, false }
+func callerRefusesEarly() (bool, bool) { return false, false }
+func callerRefusesLate() (bool, bool)  { return false, true }
+
+// callerRuleTable is the test's own statement of each kind's rule: which callers it admits, read
+// off the facts each caller's credential and request carry, and where it refuses the others. The
+// judge reads it, never the head's rule, so a rule that admits a caller the base refused on its
+// credential alone is no excuse for that caller's refusal; pass (d) holds the head's rule to it.
+var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, call callerCall) (admits, late bool){
+	callerNone:          func(*callerWorld, callerMount, callerCall) (bool, bool) { return callerAdmits() },
+	callerSignedIn:      func(*callerWorld, callerMount, callerCall) (bool, bool) { return callerAdmits() },
+	callerPerson:        func(*callerWorld, callerMount, callerCall) (bool, bool) { return callerAdmits() },
+	callerPersonApprove: func(*callerWorld, callerMount, callerCall) (bool, bool) { return callerAdmits() },
+	// A person at a browser is refused a bearer's route, and every other caller a browser's.
+	callerBearer: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		return callerExpect(!call.human, false)
+	},
+	callerBrowser: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		return callerExpect(call.human, false)
+	},
+	// A broker token that proved a session writes into that session alone, and, on a route the
+	// decoder does not read, as that session alone where its JSON body names a writer.
+	callerOwnSession: func(_ *callerWorld, mount callerMount, call callerCall) (bool, bool) {
+		proved := call.proves()
+		switch {
+		case proved != "" && call.path["session_id"] != proved:
+			return callerRefusesEarly()
+		case proved != "" && !mount.route.decoded() && call.json:
+			if _, ok := call.writer(); !ok {
+				return callerRefusesLate()
+			}
+		}
+		return callerAdmits()
+	},
+	callerLegionDaemon:     callerDaemonRule,
+	callerRoleHolderDaemon: callerDaemonRule,
+	// A CI job's results token, which names the run it was minted for.
+	callerResultsToken: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		return callerExpect(call.credential().ResultsOnly && call.credential().CI != nil, true)
+	},
+	// A credential that names an author: a person, an id of a kind that is no session or a session
+	// its credential proved, or a service.
+	callerAuthor: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		recorded := call.actor.Recorded()
+		author := recorded.Owner != nil && *recorded.Owner != "" || recorded.Kind == "user" && recorded.ID != "" ||
+			recorded.ID != "" && (recorded.Kind != "session" || recorded.Proven) || recorded.Service != nil && *recorded.Service != ""
+		return callerExpect(author, false)
+	},
+	callerFollower:            callerPathSessionRule,
+	callerSubscriptionRemover: callerPathSessionRule,
+	// A verified service-account token whose issuer and subject the world's readers list.
+	callerProjectRepositoryReader: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		credential := call.credential()
+		listed := call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
+			slices.Contains(callerProjectRepositoryReaders, ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
+		return callerExpect(listed, false)
+	},
+	// A credential that names a service and no person: a verified service-account token, or an
+	// account entry's broker token that names no project.
+	callerServiceAlone: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		credential := call.credential()
+		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
+			(credential.ServiceAccount || credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0)
+		return callerExpect(service, false)
+	},
+	// A credential that names no one project.
+	callerUnscoped: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		return callerExpect(call.project() == "", false)
+	},
+	// A credential that holds person, or the broker token of the Legion daemon of the path's project.
+	callerProjectController: func(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		key := call.path["key"]
+		daemon := call.proves() == legionDaemonSessionPrefix+key && call.actor.Proven && call.project() == key &&
+			call.holds(model.ScopeLegionStatus)
+		return callerExpect(call.holds(model.ScopePerson) || daemon, true)
+	},
+	// With the issue-create scope on, a credential that holds person or issue-create; every
+	// signed-in caller with it off.
+	callerIssueCreator: func(w *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+		return callerExpect(!w.server.issueCreateScope || call.holds(model.ScopePerson) || call.holds(model.ScopeIssueCreate), false)
+	},
+}
+
+// callerExpect is the rule admitting the caller, or refusing it in its late part where late, else
+// in its early part.
+func callerExpect(admits, late bool) (bool, bool) {
+	switch {
+	case admits:
+		return callerAdmits()
+	case late:
+		return callerRefusesLate()
+	}
+	return callerRefusesEarly()
+}
+
+// callerDaemonRule is the rule of the Legion daemon's writes of an issue: a credential that holds
+// person is refused before anything is read. Every other caller is refused once its body is read
+// unless its writer is a Legion daemon's session it may write as: the daemon of the path's issue's
+// project, which its broker token proved with legion-status or which a credential acting for no
+// person names in its body, or another project's daemon whose own broker token names that project
+// and holds legion-status.
+func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) (bool, bool) {
+	if call.holds(model.ScopePerson) {
+		return callerRefusesEarly()
+	}
+	writer, ok := call.writer()
+	if !ok {
+		return callerRefusesLate()
+	}
+	project, _, _ := strings.Cut(call.path["key"], "-")
+	proved := call.proves()
+	switch {
+	case writer == legionDaemonSessionPrefix+project && proved != "":
+		return callerExpect(writer == proved && call.holds(model.ScopeLegionStatus), true)
+	case writer == legionDaemonSessionPrefix+project:
+		return callerExpect(call.actor.Owner == nil, true)
+	case strings.HasPrefix(writer, legionDaemonSessionPrefix):
+		return callerExpect(proved == writer && call.project() == strings.TrimPrefix(writer, legionDaemonSessionPrefix) &&
+			call.holds(model.ScopeLegionStatus), true)
+	}
+	return callerRefusesLate()
+}
+
+// callerPathSessionRule is the rule of a session's follow and of a subscriber's removal: a person
+// at a browser and a credential that holds person act for any session. Every other caller is
+// refused, once its body is read, a session other than the one the path names; an issue's removal
+// first answers a caller whose credential lists no project of the path's issue that the issue is
+// not found, before the rule judges it. A body whose writer is refused is left to the handler.
+func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) (bool, bool) {
+	if call.human || call.holds(model.ScopePerson) {
+		return callerAdmits()
+	}
+	if key, issue := call.path["key"]; issue && mount.rule().Kind == callerSubscriptionRemover {
+		project, _, _ := strings.Cut(key, "-")
+		if !slices.Contains(call.credential().Projects, project) {
+			return callerRefusesLate()
+		}
+	}
+	writer, ok := call.writer()
+	path := call.path["session_id"]
+	if mount.rule().Kind == callerFollower {
+		path = strings.TrimSpace(path)
+	}
+	return callerExpect(!ok || writer == path, true)
 }
 
 // limitedTokenRefusals is each code the limited-token gate refuses a credential with before the
@@ -195,9 +462,9 @@ func (mount callerMount) routerRefusal(reply callerReply, credential callerCrede
 // refused. A rule refuses a credential that resolves with a 401 only on the document socket, whose
 // service answers so a credential the rule does not admit (gateBrowserCaller); with 403
 // OAUTH_SCOPE_REQUIRED under the challenge of a scope the rule needs; on a route of the caller's own
-// session, with 403 SESSION_SCOPE; and with its own code to a caller it does not admit, which the
-// rule itself answers (callerCredential.admits). Where the rule admits the caller, the same code
-// is a handler's check of a value it reads, not the rule's.
+// session, with 403 SESSION_SCOPE; and with its own code to a caller it does not admit, as the
+// test's table of rules states (callerCredential.admits). Where the rule admits the caller, the
+// same code is a handler's check of a value it reads, not the rule's.
 func (mount callerMount) refusedByRule(reply callerReply, credential callerCredential) (string, bool) {
 	rule := mount.rule()
 	switch {
@@ -261,7 +528,7 @@ var callerValueChecks = []callerValueCheck{
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch rule := mount.rule(); rule.Kind {
 			case callerLegionDaemon, callerRoleHolderDaemon:
-				return rule.refusalIsLate(credential.person)
+				return !credential.person
 			case callerOwnSession:
 				return !mount.route.decoded()
 			}
@@ -432,17 +699,22 @@ func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) 
 }
 
 // moved judges moved, what the request whose value check's vary changed was answered: a 2xx; or,
-// where check.ruleAfter and the rule's late part judges this caller (callerRule.refusalIsLate), the
-// rule's own refusal, which the varied request sent again through the route's own chain must get
-// with the handler not run. It answers that answer in words, or what it wants where it is neither.
-func (v callerVary) moved(t *testing.T, check callerValueCheck, credential callerCredential, moved callerReply) (string, bool) {
+// where check.ruleAfter and the table says the rule refuses the varied request in its late part
+// (callerRuleTable), the rule's own refusal, which the varied request sent again through the
+// route's own chain must get with the handler not run. It answers that answer in words, or what it
+// wants where it is neither.
+func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerReply) (string, bool) {
 	t.Helper()
 	if moved.succeeded() {
 		return "a 2xx", true
 	}
 	rule := v.mount.rule()
 	code := rule.refusalCode()
-	if !check.ruleAfter || code.IsZero() || !rule.refusalIsLate(credential.person) {
+	call, resolves := v.w.callOf(t, v.mount, v.kind, v.sent.send, v.sent.target)
+	if !resolves || !check.ruleAfter || code.IsZero() {
+		return "a 2xx", false
+	}
+	if admits, late := call.admission(v.w, v.mount); admits || !late {
 		return "a 2xx", false
 	}
 	name := v.mount.codeName(code)
@@ -702,19 +974,33 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 // same caller sent the request with that value changed (callerValueCheck.vary) passes, 2xx, or is
 // refused by the rule's late part as callerVary.moved allows. Or it must be a check of the
 // server's own state that callerHandlerChecks names, which the same caller passes, 2xx, on a server
-// whose state it admits (callerHandlerCheck.admit).
+// whose state it admits (callerHandlerCheck.admit). For every send whose credential resolves, the
+// head's rule must admit and refuse the caller as callerRuleTable states (pass (d)).
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
+	rule := mount.rule()
+	where := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
+		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting()}.where()
+	credential := w.credentialOf(t, mount, kind, built)
+	if credential.resolves {
+		stated, head := callerAdmission(credential.admits, credential.late), callerAdmission(credential.ruleAdmits, credential.ruleLate)
+		switch _, inTable := callerRuleTable[rule.Kind]; {
+		case !inTable:
+			run.fail(passRuleTable, "%s: callerRuleTable states no rule of the kind %s", where, rule.Kind)
+		case credential.unasked != nil:
+			run.fail(passRuleTable, "%s: the head's %s rule could not be asked: %v", where, rule.Kind, credential.unasked)
+		case stated != head:
+			run.fail(passRuleTable, "%s: callerRuleTable says the %s rule %s, and the head's rule %s", where, rule.Kind, stated, head)
+		default:
+			run.count(passRuleTable, rule.Kind.String()+" "+stated)
+		}
+	}
 	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
 		want.status == http.StatusConflict && want.code == mount.codeName(apicode.LoginChanged)
 	if !refused {
 		run.count(passGate, "no refusal of a caller, not judged")
 		return
 	}
-	rule := mount.rule()
-	where := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
-		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting()}.where()
-	credential := w.credentialOf(t, mount, kind, built)
 	refusal, early := mount.routerRefusal(want, credential)
 	if refusal == "" {
 		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
@@ -734,7 +1020,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 					where, want, check.check, check.value, vary.sent.unsent)
 				return
 			}
-			answer, moves := vary.moved(t, check, credential, moved)
+			answer, moves := vary.moved(t, check, moved)
 			if !moves {
 				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and sent with that value changed to one it admits it is answered %s, want %s",
 					where, want, check.check, check.value, moved, answer)
