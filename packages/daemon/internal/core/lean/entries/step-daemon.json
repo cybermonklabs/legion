@@ -72,7 +72,9 @@
       "Cores.Acceptance.Daemon.RouteEffectIds",
       "Cores.Acceptance.Daemon.RouteReuseItem",
       "Cores.Acceptance.Daemon.RouteTellAgain",
-      "Cores.Acceptance.Daemon.ControllerUnfaulted"
+      "Cores.Acceptance.Daemon.ControllerUnfaulted",
+      "Cores.Daemon.WorkflowRound",
+      "Cores.Daemon.Faults.RouteRound"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -337,6 +339,51 @@
       "name": "Daemon.workflow_forwards",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_forwards"
+    },
+    {
+      "name": "Daemon.workflow_round_opens",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_workflow_round_opens"
+    },
+    {
+      "name": "Daemon.workflow_round_ends",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_workflow_round_ends"
+    },
+    {
+      "name": "Daemon.workflow_round_report",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_workflow_round_report"
+    },
+    {
+      "name": "Daemon.workflow_round_github",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_workflow_round_github"
+    },
+    {
+      "name": "Daemon.workflow_round_settle",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_workflow_round_settle"
+    },
+    {
+      "name": "Daemon.round_opens_entry",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_round_opens_entry"
+    },
+    {
+      "name": "Daemon.reviewer_gone_told",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_reviewer_gone_told"
+    },
+    {
+      "name": "Daemon.reviewer_answers_in_time",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_reviewer_answers_in_time"
+    },
+    {
+      "name": "Daemon.github_ends_by_moot",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_github_ends_by_moot"
     },
     {
       "name": "Daemon.workflow_deadline_met",
@@ -695,6 +742,46 @@
       "test": "TestLean_open_notice_breaks_workflow_obligation_created",
       "valid": "Daemon.Faults.RouteOpenNotice.open_notice_control",
       "valid_test": "TestLean_open_notice_control"
+    },
+    {
+      "id": "route-drops-round",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_round_opens",
+      "witness": "Daemon.Faults.RouteRound.drop_breaks_workflow_round_opens",
+      "test": "TestLean_drop_round_breaks_workflow_round_opens",
+      "valid": "Daemon.Faults.RouteRound.drop_control",
+      "valid_test": "TestLean_drop_round_control"
+    },
+    {
+      "id": "route-drops-round-created",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.RouteRound.drop_breaks_workflow_obligation_created",
+      "test": "TestLean_drop_round_breaks_workflow_obligation_created",
+      "valid": "Daemon.Faults.RouteRound.drop_control",
+      "valid_test": "TestLean_drop_round_control"
+    },
+    {
+      "id": "route-keeps-answered-round",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_round_ends",
+      "witness": "Daemon.Faults.RouteRound.keep_answered_breaks_workflow_round_ends",
+      "test": "TestLean_keep_answered_breaks_workflow_round_ends",
+      "valid": "Daemon.Faults.RouteRound.keep_answered_control",
+      "valid_test": "TestLean_keep_answered_control"
+    },
+    {
+      "id": "route-passes-round-moot",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_round_ends",
+      "witness": "Daemon.Faults.RouteRound.moot_passed_breaks_workflow_round_ends",
+      "test": "TestLean_round_moot_passed_breaks_workflow_round_ends",
+      "valid": "Daemon.Faults.RouteRound.moot_passed_control",
+      "valid_test": "TestLean_round_moot_passed_control"
     },
     {
       "id": "drop-on-restart",

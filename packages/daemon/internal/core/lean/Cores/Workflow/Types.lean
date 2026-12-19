@@ -651,8 +651,11 @@ def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
-the architect told at its deadline. -/
+nothing, its task running at its review and owed to no one. The composed route opens the round obligation on it (LEGION
+2026-12-19 07:21:25Z; `Daemon.coreEffect`): kind `round`, subject `roundSubject`, episode the effect's id (the task's
+`round`), the start limit, owed by the issue's owner (its architect), whom the table tells at its points; it closes it
+`answered` at the reviewer's next report the route takes, and ends it at the core's round moot. The effect passes on
+to no one: its words to the reviewer are sent by nothing. -/
 def EffectRound : EffectKind := "round"
 
 structure PullRequestKey where
