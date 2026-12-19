@@ -1,16 +1,105 @@
+load("@aspect_bazel_lib//lib:expand_template.bzl", "expand_template")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "built_image_tag", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":servers.bzl", "probe_server")
 
 # The probe runner: each container test of the worker image is a requires-docker
-# tool_harness_test of run.sh over the loader of the image it probes (run.sh says how);
-# postinst-parity.sh is the probe of //packages/daemon/image:postinst_parity_test.
+# tool_harness_test of run.sh over the loader of the image it probes (run.sh says how). The probes
+# of //packages/daemon/image's container tests: each RUN of the image's checks as a file, the
+# checks the image's rebuild adds (31, 32, 33, 70), tar-control.sh, and postinst-parity.sh; and
+# http-server.py, which serves the npm registry of 31-corepack.sh.
 exports_files(
     [
+        "10-tar-gate.sh",
+        "20-base.sh",
+        "30-toolchain.sh",
+        "31-corepack.sh",
+        "32-bytecode.py",
+        "33-gomodcache.sh",
+        "40-webkit.sh",
+        "50-carry.sh",
+        "60-final.sh",
+        "70-ldd.sh",
+        "90-browser-free.py",
+        "http-server.py",
         "postinst-parity.sh",
         "run.sh",
+        "tar-control.sh",
     ],
     visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+_IMAGE = ["//packages/daemon/image:__subpackages__"]
+
+# The registry 31-corepack.sh points corepack at: each corepack tarball at the path npm's registry
+# serves it, and beside it the version's registry document, recorded from registry.npmjs.org
+# (registry/<package>/<version>/document.json), which corepack reads for the tarball's address.
+probe_server(
+    name = "npm_server",
+    files = {
+        "@corepack_pnpm//file": "pnpm/-/{file}",
+        "@corepack_yarn//file": "yarn/-/{file}",
+        "registry/pnpm/11.24.0/document.json": "pnpm/{dir}",
+        "registry/yarn/1.22.22/document.json": "yarn/{dir}",
+    },
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+# The builds 40-webkit.sh's `install webkit` downloads, at the paths Playwright asks its download
+# host for: builds/<browser>/<revision>/<file>.
+probe_server(
+    name = "playwright_server",
+    files = {
+        "@playwright_ffmpeg//file": "builds/ffmpeg/{dir}/{file}",
+        "@playwright_webkit//file": "builds/webkit/{dir}/{file}",
+    },
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _IMAGE,
+)
+
+# The stamped values 60-final.sh holds the image's legion to, from the status the build names
+# (packages/daemon/image/status): the image's links read the same keys.
+expand_template(
+    name = "probe_stamp",
+    out = "stamp.env",
+    stamp_substitutions = {
+        "@CONTRACT_ORDER@": "{{STABLE_IMAGE_CONTRACT_ORDER}}",
+        "@PI_ENVOY_VERSION@": "{{STABLE_PI_ENVOY_VERSION}}",
+        "@PI_LEGION_VERSION@": "{{STABLE_PI_LEGION_VERSION}}",
+        "@REVISION@": "{{STABLE_IMAGE_REVISION}}",
+    },
+    substitutions = {
+        "@CONTRACT_ORDER@": "",
+        "@PI_ENVOY_VERSION@": "",
+        "@PI_LEGION_VERSION@": "",
+        "@REVISION@": "",
+    },
+    target_compatible_with = _LINUX_AMD64,
+    template = [
+        "LEGION_REVISION='@REVISION@'",
+        "LEGION_CONTRACT_ORDER='@CONTRACT_ORDER@'",
+        "PI_LEGION_VERSION='@PI_LEGION_VERSION@'",
+        "PI_ENVOY_VERSION='@PI_ENVOY_VERSION@'",
+    ],
+    visibility = _IMAGE,
+)
+
+# The paths of the package layer, which 70-ldd.sh reads the ELFs of.
+genrule(
+    name = "debs_paths",
+    srcs = ["//packages/daemon/image/apt:debs"],
+    outs = ["debs_paths.txt"],
+    cmd = "$(BSDTAR_BIN) -tf $< | sed -n 's|^\\./|/|p' > $@",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    visibility = _IMAGE,
 )
 
 _LOADER = "//packages/daemon/image/probes/testdata:image_built_load"

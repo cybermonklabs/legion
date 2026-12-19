@@ -1,0 +1,111 @@
+{
+  "bin": {
+    "pn": "bin/pnpm.mjs",
+    "pnx": "bin/pnpx.mjs",
+    "pnpm": "bin/pnpm.mjs",
+    "pnpx": "bin/pnpx.mjs"
+  },
+  "bugs": { "url": "https://github.com/pnpm/pnpm/issues" },
+  "dist": {
+    "shasum": "a042a648b5e519c43c5b2c3ff99901448190cd66",
+    "tarball": "https://registry.npmjs.org/pnpm/-/pnpm-11.24.0.tgz",
+    "fileCount": 455,
+    "integrity": "sha512-vSfjRel23LC+C3oSKCF7BJqBfiGx81XJDb59xGZxiVqLwebQbCRVRQXqk+oLRfSJon7Bv7yN5qlln8oPFvoAAA==",
+    "signatures": [
+      {
+        "sig": "MEYCIQDuw5c2NOdhAdu9ZJfIIseri8PSnDcEf6MxwHctT2iyUgIhAKstAzkw+ddt4k+jCLt53ZsvFuT0I6PFbVDKq9qY4gMH",
+        "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+      }
+    ],
+    "attestations": {
+      "url": "https://registry.npmjs.org/-/npm/v1/attestations/pnpm@11.24.0",
+      "provenance": { "predicateType": "https://slsa.dev/provenance/v1" }
+    },
+    "unpackedSize": 20095957
+  },
+  "jest": { "preset": "@pnpm/jest-config/with-registry", "collectCoverage": false },
+  "main": "bin/pnpm.mjs",
+  "name": "pnpm",
+  "type": "module",
+  "unpkg": "dist/pnpm.mjs",
+  "engines": { "node": ">=22.13" },
+  "exports": { ".": "./package.json" },
+  "funding": "https://opencollective.com/pnpm",
+  "license": "MIT",
+  "scripts": {
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
+    "test": "pn compile && pn .test",
+    ".test": "cross-env NODE_OPTIONS=\"$NODE_OPTIONS --experimental-vm-modules --disable-warning=ExperimentalWarning --disable-warning=DEP0169\" jest",
+    "build": "tsgo --build && rimraf dist bin/nodes && pn bundle && shx cp -r node-gyp-bin dist/node-gyp-bin && shx cp -r node_modules/@pnpm/tabtab/lib/templates dist/templates && shx cp -r node_modules/ps-list/vendor dist/vendor && shx cp pnpmrc dist/pnpmrc",
+    "start": "tsgo --watch",
+    "bundle": "pnx node@runtime:24.6.0 bundle.ts",
+    "compile": "pn lint --fix && pn build",
+    "pretest:e2e": "rimraf node_modules/.bin/pnpm"
+  },
+  "_npmUser": {
+    "name": "GitHub Actions",
+    "email": "npm-oidc-no-reply@github.com",
+    "approver": { "name": "zkochan", "email": "z@kochan.io" },
+    "trustedPublisher": {
+      "id": "github",
+      "oidcConfigId": "oidc:ab8ea4e6-5e14-45ea-9aad-652283679069"
+    }
+  },
+  "homepage": "https://pnpm.io",
+  "keywords": [
+    "pnpm",
+    "pnpm11",
+    "dependencies",
+    "dependency manager",
+    "efficient",
+    "fast",
+    "hardlinks",
+    "install",
+    "installer",
+    "link",
+    "lockfile",
+    "modules",
+    "monorepo",
+    "multi-package",
+    "npm",
+    "package manager",
+    "package.json",
+    "packages",
+    "prune",
+    "rapid",
+    "remove",
+    "shrinkwrap",
+    "symlinks",
+    "uninstall",
+    "workspace"
+  ],
+  "repository": {
+    "url": "git+https://github.com/pnpm/pnpm.git",
+    "type": "git",
+    "directory": "pnpm11/pnpm"
+  },
+  "description": "Fast, disk space efficient package manager",
+  "directories": { "test": "test" },
+  "maintainers": [
+    { "name": "zkochan", "email": "z@kochan.io" },
+    { "name": "pnpmuser", "email": "publish-bot@pnpm.io" }
+  ],
+  "preferGlobal": true,
+  "publishConfig": {
+    "tag": "next-11",
+    "executableFiles": [
+      "./dist/node-gyp-bin/node-gyp",
+      "./dist/node-gyp-bin/node-gyp.cmd",
+      "./dist/node_modules/node-gyp/bin/node-gyp.js",
+      "./dist/node_modules/node-gyp/gyp/gyp_main.py",
+      "./dist/node_modules/node-gyp/gyp/gyp"
+    ]
+  },
+  "_hasShrinkwrap": false,
+  "_npmOperationalInternal": {
+    "tmp": "tmp/pnpm_11.24.0_1787583360792_0.4752400093832436",
+    "host": "s3://npm-registry-packages-npm-production"
+  },
+  "_id": "pnpm@11.24.0",
+  "version": "11.24.0"
+}

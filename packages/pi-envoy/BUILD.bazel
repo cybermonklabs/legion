@@ -278,10 +278,14 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and the worker image's
+# final probe reads it for the version the image's plugin must carry.
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/daemon/image:__pkg__",
+    ],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
