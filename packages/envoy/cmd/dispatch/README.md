@@ -6436,6 +6436,21 @@ A block reference may name an item before it exists, since the citation's text a
 `key-census` compares each document with the key its own columns give, and with its issue's project for an issue's document, and each document table's row with its document's key; a row whose document is gone counts only where it holds no key.
 `document_edit_notices_notify` and `document_search_items_queue` skip an update that changes the key columns alone, so the fill wakes no edit notice sweep and queues no search item.
 
+`events` keys an event by its project in `subject_project`, or, for an event of no project, by its owner in `subject_owner` and the people who read it beside every full member in `subject_parties` (`dispatch_subject_of_event`): the project the event's own columns, its issue or its document give; a conversation file's session's project, else that session; for an event of no owner, the deployment for a write of a priority, a group or a repository's authority, the document a `references.published` names, a direct message's thread for `message.*`, and else the session its payload names.
+An event of `references.published`, `message.*` or `user_agent_state.updated` whose payload names nothing it can read is the deployment's too.
+An event of any other kind of no owner whose payload names no session gets no owner by default: it is left unkeyed, the census counts it, and flip slice 3's check refuses it, until `dispatch_subject_of_event` names its kind.
+The `events` fill keys 500 events a batch in the order of their ids.
+An issue moved to another project takes its events, the copy expiries of those events and its undelivered notes (`issues_rekey_events`), and a document whose `project_key`, `session_id` or `issue_key` changes, as each document of a moved issue does, takes its events and the copy expiries of those events (`artifacts_rekey_events`).
+A session placed in a project, or tied to a person, after events of it or of its conversation files were written takes those events and the copy expiries of those events, as `dispatch_rekey_session_documents` takes the files (`dispatch_rekey_session_events`): a file's events take the file's key, and the session's own events, such as `user_agent_state.updated` (`dispatch_session_subject_of_event`), the session's key.
+A document's events include the `references.published` events that name it in their payload alone, which `events_references_document` indexes for the re-key.
+Every event whose key derives from a session (the session's own event, an event of one of its conversation files, and a `references.published` event that names one) and the copy expiries of each take one advisory lock on the session shared, and the session's placement or tie takes it exclusive, so whichever commits second sees the other.
+A message's events take their message's key, which a session's placement re-keys with the message in slice 6k; until then they keep the key they were written with.
+The census counts an event whose key is not the one its project, its issue, its document (by its `artifact_id`, or by the payload of a `references.published` event) or, for a session's own event, its session gives now, but a message's event only where it holds neither a key nor an owner.
+
+Each batch of the `events` fill writes a new version of every event it keys, and each new version adds an entry to `events_subject_project` and to each other index of `events` whose predicate it meets, until vacuum frees the old one, so the fill can grow `events` and its indexes by up to their size.
+Before the release that adds the fill reaches production, an operator reads the database's free disk and the size of `events` (`select pg_total_relation_size('events')`, and its rows with `select count(*) from events` as the read login), and holds the release until the free space is at least twice that size.
+`envoy-dispatch key-census` refuses a database that has migrations of its own build still to apply, so before the release it runs only from the build production runs, and it counts that build's tables alone.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:
@@ -6465,21 +6480,6 @@ It prints records, not rows derived from them: the reader derives what it shows,
 It exits 0 once every line is written, with a count of each record on stderr;
 2 for a key no project holds and for a usage error, writing nothing;
 and 1 when the database cannot be read.
-
-`events` keys an event by its project in `subject_project`, or, for an event of no project, by its owner in `subject_owner` and the people who read it beside every full member in `subject_parties` (`dispatch_subject_of_event`): the project the event's own columns, its issue or its document give; a conversation file's session's project, else that session; for an event of no owner, the deployment for a write of a priority, a group or a repository's authority, the document a `references.published` names, a direct message's thread for `message.*`, and else the session its payload names.
-An event of `references.published`, `message.*` or `user_agent_state.updated` whose payload names nothing it can read is the deployment's too.
-An event of any other kind of no owner whose payload names no session gets no owner by default: it is left unkeyed, the census counts it, and flip slice 3's check refuses it, until `dispatch_subject_of_event` names its kind.
-The `events` fill keys 500 events a batch in the order of their ids.
-An issue moved to another project takes its events, the copy expiries of those events and its undelivered notes (`issues_rekey_events`), and a document whose `project_key`, `session_id` or `issue_key` changes, as each document of a moved issue does, takes its events and the copy expiries of those events (`artifacts_rekey_events`).
-A session placed in a project, or tied to a person, after events of it or of its conversation files were written takes those events and the copy expiries of those events, as `dispatch_rekey_session_documents` takes the files (`dispatch_rekey_session_events`): a file's events take the file's key, and the session's own events, such as `user_agent_state.updated` (`dispatch_session_subject_of_event`), the session's key.
-A document's events include the `references.published` events that name it in their payload alone, which `events_references_document` indexes for the re-key.
-Every event whose key derives from a session (the session's own event, an event of one of its conversation files, and a `references.published` event that names one) and the copy expiries of each take one advisory lock on the session shared, and the session's placement or tie takes it exclusive, so whichever commits second sees the other.
-A message's events take their message's key, which a session's placement re-keys with the message in slice 6k; until then they keep the key they were written with.
-The census counts an event whose key is not the one its project, its issue, its document (by its `artifact_id`, or by the payload of a `references.published` event) or, for a session's own event, its session gives now, but a message's event only where it holds neither a key nor an owner.
-
-Each batch of the `events` fill writes a new version of every event it keys, and each new version adds an entry to `events_subject_project` and to each other index of `events` whose predicate it meets, until vacuum frees the old one, so the fill can grow `events` and its indexes by up to their size.
-Before the release that adds the fill reaches production, an operator reads the database's free disk and the size of `events` (`select pg_total_relation_size('events')`, and its rows with `select count(*) from events` as the read login), and holds the release until the free space is at least twice that size.
-`envoy-dispatch key-census` refuses a database that has migrations of its own build still to apply, so before the release it runs only from the build production runs, and it counts that build's tables alone.
 
 ### Migration guardrails
 
