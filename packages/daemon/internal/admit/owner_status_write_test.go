@@ -880,8 +880,10 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
-	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "end_session"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
+	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
+		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
+		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
+			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
