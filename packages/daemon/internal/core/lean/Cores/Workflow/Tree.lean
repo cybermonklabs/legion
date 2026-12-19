@@ -197,14 +197,15 @@ def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
-def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
+/-- Go's `holdRetro`: the start of the retro held for the tree's other work, its hold told once. It tells nothing of the
+step the move left (INFRA-8378 R1): `_ended` is read by no rule here. -/
+def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (_ended : Notice) : Stepping := Id.run do
   let mut st := st
   let mut t := { t with state := TaskHeldForChildren }
   let tells := !t.retroHeldTold.contains hold.code
   if tells then
     t := { t with retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) }
   st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := tellEnded st ended
   if tells then
     st := (emit st { (default : Effect) with
       kind := EffectNotice

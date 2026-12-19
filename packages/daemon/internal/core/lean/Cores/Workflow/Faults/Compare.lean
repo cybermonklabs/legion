@@ -201,7 +201,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
   if step.phase == Merging && takesMergeAtMove st.s then
     return takeMerge st t step claim ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
-    return tellEnded st ended
+    return st
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
                                                                     claim, entry, movedBack, given := true } }
@@ -211,7 +211,6 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := false,
     report := carried, reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
-  st := tellEnded st ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
     let effect : Effect := { (default : Effect) with
       kind := EffectTellCloseHolds
@@ -230,13 +229,13 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
     st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role, claim } }
-    return tellEnded st ended
+    return tellOwnerStep st t step
   if agentBusy st.s t step claim then
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
-    return tellEnded st ended
+    return st
   return enterReadyMovedBack st t step claim movedBack carried reason ended false default
 
 def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
@@ -254,7 +253,6 @@ def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Noti
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := tellEnded st ended
   else
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }

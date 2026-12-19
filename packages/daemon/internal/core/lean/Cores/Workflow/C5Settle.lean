@@ -122,11 +122,10 @@ theorem AddsOwes.owe {a x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind =
       subst ho
       exact Or.inr ⟨_, List.mem_cons_self, Or.inl rfl, hr, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem AddsOwes.tellEnded {a x : Stepping} {n : Notice} (h : AddsOwes a x) : AddsOwes a (tellEnded x n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact AddsOwes.emit (by not_run_end) h
-  · exact h
+theorem AddsOwes.tellOwnerStep {a x : Stepping} {t : Task} {step : LineStep} (h : AddsOwes a x) :
+    AddsOwes a (tellOwnerStep x t step) := by
+  unfold Workflow.tellOwnerStep
+  exact AddsOwes.emit (by not_run_end) h
 
 theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : AddsOwes a x) :
     AddsOwes a (mootAgentTask x task by_) := by

@@ -414,16 +414,10 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed
       (by rw [hm']; rfl) (by rw [hm']; rfl)]
     simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    have hte : ∀ x : Stepping, tellEnded x default = x := by
-      intro x
-      unfold tellEnded
-      have : ((default : Notice).kind != "") = false := by decide
-      simp only [this, Bool.false_eq_true, ↓reduceIte]
     have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
         (rememberRunningAgent x u st' c).effects = x.effects ∧
         (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
       intro x u st' c; unfold rememberRunningAgent; split <;> exact ⟨rfl, rfl⟩
-    rw [hte]
     rw [(hre _ t (stepAt t t.«at»).1 e.agentStart.claim).1, (hre _ t (stepAt t t.«at»).1 e.agentStart.claim).2]
     simp only [owedEffects, List.nil_append, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
     exact ⟨_, Or.inr (Or.inl rfl), _, Or.inr (Or.inr rfl), _, Or.inr rfl, by simp [hrole, hphase]⟩

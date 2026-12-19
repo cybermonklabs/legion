@@ -471,8 +471,6 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       o.place == (s.tasks.getD ti default).«at» && o.role == step.role &&
       o.claim == start.claim) = true := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
-  have hte : ∀ x : Stepping, (tellEnded x default).s.owed = x.s.owed := by
-    intro x; unfold tellEnded; split <;> rfl
   have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
       (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
     intro x u st' c; unfold rememberRunningAgent; split <;> rfl
@@ -481,7 +479,7 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   rw [enterReady_agent_owe { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
     start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
   simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hte, hre]
+  rw [hre]
   simp [List.any_append]
 
 /-- The entry a free agent's start makes writes no `await_agent`: it owes the start, it does not hold it. -/

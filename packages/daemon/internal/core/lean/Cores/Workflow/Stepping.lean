@@ -379,15 +379,24 @@ def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdraw
     st := { st with s.owed := kept }
   return st
 
-def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
-  if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2
-  else st
+/-- The owner told the acceptance a move enters: one owner-step notice naming the task, its place, the step's role and
+its phase (`NoticeOwnerStep`), the one start of the acceptance. No move tells the owner that the step it left finished
+(INFRA-8378 R1): the run's end records that step's handoff (`end_step`'s record), and the next role's task carries it. -/
+def tellOwnerStep (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
+  (emit st { (default : Effect) with
+    kind := EffectNotice
+    notice := { (default : Notice) with
+      to := st.s.owner, kind := NoticeOwnerStep, task := t.id, place := t.«at», role := step.role,
+      phase := step.phase } }).2
 
-def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
+/-- The step a move ends and the end of its run. `ended` names the step it left (its task, place, role, phase, summary
+and verdict) for the wait on open children (`awaitChildren`); it has no kind, and no move tells it (INFRA-8378 R1), so
+it reads nothing of the state. -/
+def endingOf (_s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
   let (ending, _) := stepAt t t.«at»
   let ended : Notice := { (default : Notice) with
-    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
-    summary := row.summary, verdict := row.verdict }
+    task := t.id, place := t.«at», role := ending.role, phase := stands, summary := row.summary,
+    verdict := row.verdict }
   let mut endCommit := row.commit
   if stands == Reviewing && row.decision.state != "" then
     endCommit := row.decision.head

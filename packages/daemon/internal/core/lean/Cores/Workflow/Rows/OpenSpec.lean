@@ -176,12 +176,10 @@ theorem opensIn_owe {issue owner : String} (st : Stepping) (o : Owe) (h : OpensI
     ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩,
       fun hk => absurd hk (show EffectOweTask ≠ EffectAwaitAgent by decide)⟩⟩
 
-theorem opensIn_tellEnded {issue owner : String} (st : Stepping) (n : Notice) (h : OpensIn issue owner st) :
-    OpensIn issue owner (tellEnded st n) := by
-  unfold tellEnded
-  split
-  · exact opensIn_emit _ _ (by simp [EffectNotice, EffectOweTask, EffectAwaitAgent]) h
-  · exact h
+theorem opensIn_tellOwnerStep {issue owner : String} (st : Stepping) (t : Task) (step : LineStep)
+    (h : OpensIn issue owner st) : OpensIn issue owner (tellOwnerStep st t step) := by
+  unfold tellOwnerStep
+  exact opensIn_emit _ _ (by simp [EffectNotice, EffectOweTask, EffectAwaitAgent]) h
 
 theorem opensIn_mootOwed {issue owner : String} (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal)
     (h : OpensIn issue owner st) : OpensIn issue owner (mootOwed st m by_) := by
@@ -253,7 +251,7 @@ macro "opens_in" : tactic =>
     | with_reducible refine opensIn_ite ?_ ?_
     | with_reducible refine opensIn_emit _ _ (by simp [EffectNotice, EffectMoot, EffectTakeMerge,
         EffectTellCloseHolds, EffectAwaitChildren, EffectOweTask, EffectAwaitAgent]) ?_
-    | with_reducible refine opensIn_tellEnded _ _ ?_
+    | with_reducible refine opensIn_tellOwnerStep _ _ _ ?_
     | with_reducible refine opensIn_owe _ _ ?_
     | with_reducible refine opensIn_mootOwed _ _ _ ?_
     | with_reducible refine opensIn_mootAgentTask _ _ _ ?_
@@ -288,7 +286,7 @@ theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb
   repeat' split
   all_goals first
     | exact h
-    | exact opensIn_holdRetro _ _ _ _ _ h
+    | exact opensIn_holdRetro _ _ _ _ ended h
     | exact opensIn_awaitChildren _ _ _ _ _ _ h
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
@@ -299,7 +297,7 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
   all_goals
-    refine opensIn_takeMerge _ _ _ _ _ ?_
+    refine opensIn_takeMerge _ _ _ _ ended ?_
     opens_in
 
 /-- Entering a task keeps the issue and its Owner, and keeps every `owe_task` and `await_agent` followed at once
@@ -313,7 +311,7 @@ theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bo
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in
-  refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  refine opensIn_enterReady _ _ _ _ _ _ _ ended _ _ ?_
   opens_in
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by its open as doc.go words it. -/

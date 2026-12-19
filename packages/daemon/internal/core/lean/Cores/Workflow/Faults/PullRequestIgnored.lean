@@ -26,11 +26,11 @@ theorem broken_other (s : State) (e : Event) (hk : ¬ e.kind = EventPullRequest)
 /-- Task `a`'s own pull request event at `h9`, the head of the held pass. -/
 def synced : Event := prEvent "a" "h9" true false
 
-/-- On the same input, the copy moves task `a` from implementing (2) to testing (3) and owes the tester, and `broken`
-leaves the state as it was and emits nothing. -/
+/-- On the same input, the copy moves task `a` from implementing (2) to testing (3), owes the tester and ends the
+implementer's run, telling no notice (INFRA-8378 R1), and `broken` leaves the state as it was and emits nothing. -/
 theorem control :
     (step held synced).1.tasks.map (·.«at») = [3] ∧
-    (step held synced).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    (step held synced).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     broken held synced = (held, []) ∧ step held synced ≠ broken held synced := by
   decide +kernel
 

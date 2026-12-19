@@ -37,16 +37,11 @@ structure Kept (X Y : State) : Prop where
   known : Y.runningAgentsKnown = X.runningAgentsKnown
   arch : Y.ownArchitect = X.ownArchitect
 
-theorem tellEnded_default (st : Stepping) : tellEnded st default = st := by
-  unfold tellEnded
-  have : ((default : Notice).kind != "") = false := by decide
-  simp only [this, Bool.false_eq_true, ↓reduceIte]
-
 theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) :
     ∃ t' : Task, (holdRetro st ti t hold default).s.tasks = st.s.tasks.set ti t' ∧ t'.id = t.id ∧
       t'.state = TaskHeldForChildren ∧ Kept st.s (holdRetro st ti t hold default).s := by
   unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default]
+  simp only [Id.run_bind, Id.run_pure, putTask]
   split
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -105,7 +100,7 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
       (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
   rw [enterReady_agent_take st t step claim mb c reason default failed ht]
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default, emit_eq]
+  simp only [Id.run_bind, Id.run_pure, putTask, emit_eq]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
@@ -121,7 +116,7 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
       (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
       (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_mergedBase st t step claim mb c reason default failed ht hmb, tellEnded_default]
+  rw [enterReady_agent_mergedBase st t step claim mb c reason default failed ht hmb]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A held start's ready entry at any other step: the task stays, it is owed, and its step's agent is put in as
@@ -140,8 +135,7 @@ theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (clai
       (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
       (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_owe st t step claim mb c reason default failed ht hmb, tellEnded_default,
-    rememberRunningAgent_started]
+  rw [enterReady_agent_owe st t step claim mb c reason default failed ht hmb, rememberRunningAgent_started]
   split <;> exact ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl, rfl⟩
 
 /-! ## A wait the release reads -/

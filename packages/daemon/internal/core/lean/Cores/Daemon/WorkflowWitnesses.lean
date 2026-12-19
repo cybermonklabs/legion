@@ -45,13 +45,14 @@ def start0 : WorkflowState := ⟨Table.empty, [issue0]⟩
 
 /-- The start `a`'s implementer report holds for the busy `shared-tester`. -/
 def startRef : ID := ⟨"start", "LEG-7/a/2/tester/agent-wait", 3⟩
-/-- The tester's step the start's work point owes. -/
-def stepRef : ID := ⟨ObligationStep, "LEG-7/a/2/tester/2", 10⟩
+/-- The tester's step the start's work point owes: its `owe_task` is effect 8, the earlier steps telling no notice
+of the steps they left (INFRA-8378 R1; before it, effect 10). -/
+def stepRef : ID := ⟨ObligationStep, "LEG-7/a/2/tester/2", 8⟩
 
 def heldStartPoint : WorkflowEvent :=
   workflowTableEvent (pointEvent (5000 + defaultLimits.workStart) startRef pointWork)
 
-def deliveredStep : WorkflowEvent := workflowCoreEvent Faults.WorkflowStart.issueKey (NewDelivered 905100 10)
+def deliveredStep : WorkflowEvent := workflowCoreEvent Faults.WorkflowStart.issueKey (NewDelivered 905100 8)
 
 def oneRun : List WorkflowEvent :=
   [Faults.WorkflowStart.implemented, Faults.WorkflowStart.testedB, heldStartPoint, deliveredStep]

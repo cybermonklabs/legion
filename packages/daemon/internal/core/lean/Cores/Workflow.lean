@@ -164,6 +164,8 @@ import Cores.Workflow.Faults.MergeMissingWaits
 import Cores.Workflow.OnMainRerun
 import Cores.Workflow.Faults.FinishedOnMainRerun
 import Cores.Workflow.Faults.ApprovalBehindWaits
+import Cores.Workflow.NoPhaseFinished
+import Cores.Workflow.Faults.PhaseFinishedTold
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

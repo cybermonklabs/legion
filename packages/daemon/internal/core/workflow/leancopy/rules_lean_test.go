@@ -2782,3 +2782,57 @@ func TestLean_Faults_FinishedOnMainRerun_refutes_settle_skip(t *testing.T) {
 func TestLean_Faults_FinishedOnMainRerun_refutes_finish_skip(t *testing.T) {
 	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.refutes_finish_skip")
 }
+
+var noPhaseFinished = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoPhaseFinished",
+	"Workflow.step_tells_no_phase_finished",
+	"Workflow.move_tells_no_phase_finished",
+	"Workflow.accepting_tells_one_owner_step",
+	"Workflow.NoPhaseFinished.accepting_coverage")
+
+func TestLean_step_tells_no_phase_finished(t *testing.T) {
+	noPhaseFinished.Check(t, "Workflow.step_tells_no_phase_finished")
+}
+
+func TestLean_move_tells_no_phase_finished(t *testing.T) {
+	noPhaseFinished.Check(t, "Workflow.move_tells_no_phase_finished")
+}
+
+func TestLean_accepting_tells_one_owner_step(t *testing.T) {
+	noPhaseFinished.Check(t, "Workflow.accepting_tells_one_owner_step")
+}
+
+func TestLean_NoPhaseFinished_accepting_coverage(t *testing.T) {
+	noPhaseFinished.Check(t, "Workflow.NoPhaseFinished.accepting_coverage")
+}
+
+var faultsPhaseFinishedTold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PhaseFinishedTold",
+	"Workflow.Faults.PhaseFinishedTold.fires",
+	"Workflow.Faults.PhaseFinishedTold.refutes",
+	"Workflow.Faults.PhaseFinishedTold.refutes_accepting",
+	"Workflow.Faults.PhaseFinishedTold.control",
+	"Workflow.Faults.PhaseFinishedTold.control_accepting",
+	"Workflow.Faults.PhaseFinishedTold.control_here")
+
+func TestLean_Faults_PhaseFinishedTold_fires(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.fires")
+}
+
+func TestLean_Faults_PhaseFinishedTold_refutes(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.refutes")
+}
+
+func TestLean_Faults_PhaseFinishedTold_refutes_accepting(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.refutes_accepting")
+}
+
+func TestLean_Faults_PhaseFinishedTold_control(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.control")
+}
+
+func TestLean_Faults_PhaseFinishedTold_control_accepting(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.control_accepting")
+}
+
+func TestLean_Faults_PhaseFinishedTold_control_here(t *testing.T) {
+	faultsPhaseFinishedTold.Check(t, "Workflow.Faults.PhaseFinishedTold.control_here")
+}

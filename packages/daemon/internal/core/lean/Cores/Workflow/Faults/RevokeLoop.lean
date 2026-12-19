@@ -59,7 +59,7 @@ theorem loop_differs :
     loops doneCase (NewReport 200 failsA) = loopOut ∧ loopOut ≠ step doneCase (NewReport 200 failsA) ∧
     (taskIn loopOut.1 "t").«at» = 1 ∧ (taskIn loopOut.1 "t").wait = "" ∧ (taskIn loopOut.1 "t").pass = 1 ∧
     owedAt loopOut.2 "t" 1 = (true, true) ∧
-    loopOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    loopOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     (loopOut.1.tasks.getD 0 default).id = "a" ∧ (loopOut.1.tasks.getD 0 default).pass = 0 ∧
     (taskIn loopOut.1 "a").state = TaskDone ∧
     (taskIn (step doneCase (NewReport 200 failsA)).1 "a").pass = 1 ∧

@@ -242,9 +242,8 @@ theorem emit_tasks (st : Stepping) (e : Effect) : (emit st e).2.s.tasks = st.s.t
 
 theorem owe_tasks (st : Stepping) (kind : EffectKind) (o : Owe) : (owe st kind o).s.tasks = st.s.tasks := rfl
 
-theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks = st.s.tasks := by
-  unfold tellEnded
-  split <;> rfl
+theorem tellOwnerStep_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    (tellOwnerStep st t step).s.tasks = st.s.tasks := rfl
 
 theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
     (forgetRunningAgent st task).s.tasks = st.s.tasks := by
@@ -302,7 +301,7 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
 `if` it meets on the way. -/
 macro "tasks_kept" : tactic =>
   `(tactic| (repeat' (first
-    | simp only [emit_tasks, tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks,
+    | simp only [emit_tasks, tellOwnerStep_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks,
         mootAgentTask_tasks, closeOwed_tasks, forgetRunningAgent_tasks, rememberHeldRetroAgent_tasks, id_pure,
         id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
     | split)))
@@ -351,7 +350,7 @@ theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : St
     (takeMerge st t step claim ended).s.tasks =
       putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks]
 
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -361,7 +360,7 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
       (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks := by
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks,
-    tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
+    owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
@@ -385,11 +384,11 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   · apply h1.trans
     split
     · apply Frame.of_eq
-      simp only [tellEnded_tasks]
+      simp only [tellOwnerStep_tasks]
     · split
       · split
         all_goals
-          simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
+          simp only [waitAgent_tasks, mootOwed_tasks]
           rw [hself]
           exact Frame.put rfl
       · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)

@@ -61,7 +61,7 @@ theorem held_pass_never_moves :
     Valid (at_ 2) implHeld ∧ HeldImplementation (at_ 2) implHeld ∧
     silentPR (at_ 2) (NewReport 200 implHeld) = step (at_ 2) (NewReport 200 implHeld) ∧
     (held.tasks.map (·.«at»)) = [2] ∧
-    (step held synced).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    (step held synced).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     ((step held synced).1.tasks.map (·.«at»)) = [3] ∧
     silentPR held synced = (held, []) := by
   decide +kernel

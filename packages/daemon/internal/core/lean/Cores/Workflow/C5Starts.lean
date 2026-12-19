@@ -185,11 +185,10 @@ theorem KeepsStarts.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Co
     KeepsStarts a (closeOwed x m outcome) :=
   h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩)
 
-theorem KeepsStarts.tellEnded {a x : Stepping} {n : Notice} (h : KeepsStarts a x) : KeepsStarts a (tellEnded x n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact KeepsStarts.emit h
-  · exact h
+theorem KeepsStarts.tellOwnerStep {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsStarts a x) :
+    KeepsStarts a (tellOwnerStep x t step) := by
+  unfold Workflow.tellOwnerStep
+  exact KeepsStarts.emit h
 
 theorem KeepsStarts.forgetRunningAgent {a x : Stepping} {task : String} (h : KeepsStarts a x) :
     KeepsStarts a (forgetRunningAgent x task) := by

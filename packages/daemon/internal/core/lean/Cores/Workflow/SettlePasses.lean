@@ -45,9 +45,9 @@ def lastStepReport (s : State) (t : Task) : Handoff :=
       summary := row.summary, body := row.report }
   else default
 
-/-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it,
-with no phase-finished notice before it, from `X` to `Y`, whole: the task held for its children, the hold's code
-added to its told codes where they lack it, and then the retro-held notice numbered after `X`'s last effect id;
+/-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it
+(no move tells the step it left, INFRA-8378 R1), from `X` to `Y`, whole: the task held for its children, the hold's
+code added to its told codes where they lack it, and then the retro-held notice numbered after `X`'s last effect id;
 nothing else. A move's hold also updates the running agents (`Entry`); a release does not move the task. -/
 def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   let T := X.s.tasks.getD k default
@@ -63,8 +63,8 @@ def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
 
 /-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
 left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
-phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, MovedAt is the
-event's time, and its place is entered as a move enters it, not moved back, with no reason and no notice of the move,
+notice of the step left (`HoldTold`). Where none does, the task runs again where it stands, MovedAt is the event's
+time, and its place is entered as a move enters it, not moved back, with no reason and no notice of the move,
 carrying the report of its last step. -/
 def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
   (¬ HeldAtRetro (X.s.tasks.getD k default) → Y = X) ∧
@@ -315,16 +315,12 @@ theorem holdRetro_told {X : Stepping} {k : Nat} {hold : RetroHold}
   unfold HoldTold
   dsimp only
   generalize X.s.tasks.getD k default = T at hr ⊢
-  rw [hr, holdRetro_eq, tellEnded_spec]
-  have hl : afterTold (default : Notice) X.s.lastEffect = X.s.lastEffect := by
-    simp [afterTold, default_notice_kind]
-  have he : toldAt (default : Notice) (X.s.lastEffect + 1) = [] := by
-    simp [toldAt, default_notice_kind]
+  rw [hr, holdRetro_eq]
   by_cases hf : (!T.retroHeldTold.contains hold.code) = true
-  · simp only [hf, ↓reduceIte, emit_eq, hl, he, List.append_nil]
+  · simp only [hf, ↓reduceIte, emit_eq, List.append_nil]
     constructor <;> first | trivial | rfl
   · have hf0 : (!T.retroHeldTold.contains hold.code) = false := by simpa using hf
-    simp only [hf0, Bool.false_eq_true, ↓reduceIte, hl, he, List.append_nil]
+    simp only [hf0, Bool.false_eq_true, ↓reduceIte, List.append_nil]
     constructor <;> first | trivial | rfl
 
 /-- The release loop after the tasks before `k`: a chain of releases from `B`, keeping what `Kept` names and every

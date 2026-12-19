@@ -654,9 +654,8 @@ theorem noHold_review {t : Task} (hp : (stepAt t t.«at»).1.phase = Reviewing) 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
 
-theorem rows_tellEnded (st : Stepping) (n : Notice) : (tellEnded st n).s.rows = st.s.rows := by
-  unfold tellEnded
-  split <;> rfl
+theorem rows_tellOwnerStep (st : Stepping) (t : Task) (step : LineStep) :
+    (tellOwnerStep st t step).s.rows = st.s.rows := rfl
 
 theorem rows_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.rows = st.s.rows := by
@@ -686,7 +685,7 @@ theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : 
     generalize hT : st1.s.tasks.getD j default = T at hid1
     split
     · refine RowsOf.of_eq ?_
-      simp only [emit, rows_tellEnded, rows_forget]
+      simp only [emit, rows_forget]
       exact hR
     · have hti : (taskIndex st1.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
         show (taskIndex st1.s.tasks T.id).1 = j
@@ -771,8 +770,7 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       exact ⟨l, hl, _, hf, rfl, rfl⟩
     generalize st1.s.tasks.getD j default = T
     split
-    · exact fin _ (hG.trans ((grows_forgetRunningAgent _ _).trans ((grows_with_tasks _ _).trans
-        (grows_tellEnded _ _))))
+    · exact fin _ (hG.trans ((grows_forgetRunningAgent _ _).trans (grows_with_tasks _ _)))
     · exact fin _ (hG.trans ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _)))
   · dsimp only
     simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
@@ -845,19 +843,19 @@ theorem passAttested_waiting (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length
     · rename_i hch
       exact absurd rfl hch
 
-/-- doc.go lines 551-561, a move on from the stepping `B` of the task at index `i`, its wait left, carrying `c`, telling
-`ended`, its run `w` ended as `workedEnd` says (passed unless `w` names a result), on the plan of the settle's input
-state `s`. Past the last place the task is done, or passed where `s` attests and its line holds no merge (doc.go
-558-559, `doneState`); it leaves the running agents (`leftAgents`, doc.go:114-118); `ended` is told and the run's end
-emitted, numbered one after another from `B`'s last effect id (doc.go:16-18); nothing else changes (`EntryOutput`).
-Else it stands at the next place, which is entered (`Entry`). -/
+/-- doc.go lines 551-561, a move on from the stepping `B` of the task at index `i`, its wait left, carrying `c`, from
+the step `ended`, its run `w` ended as `workedEnd` says (passed unless `w` names a result), on the plan of the settle's
+input state `s`. Past the last place the task is done, or passed where `s` attests and its line holds no merge (doc.go
+558-559, `doneState`); it leaves the running agents (`leftAgents`, doc.go:114-118); the run's end is emitted, numbered
+from `B`'s last effect id (doc.go:16-18), and nothing is told of the step left (INFRA-8378 R1); nothing else changes
+(`EntryOutput`). Else it stands at the next place, which is entered (`Entry`). -/
 def MovesFrom (s : State) (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
     EntryOutput { B.s with tasks := B.s.tasks.set i { T with state := doneState s T } }
-      (afterTold ended B.s.lastEffect) (leftAgents B.s T.id) (B.effects ++ toldAt ended (B.s.lastEffect + 1)) tail
+      B.s.lastEffect (leftAgents B.s T.id) B.effects tail
       s' effs) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
     Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
@@ -888,7 +886,7 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       rw [hsB]
     refine ⟨fun _ => ?_, fun h => absurd hd h⟩
     rw [hD, forgetRunningAgent_left]
-    simp only [emit_eq, tellEnded_spec]
+    simp only [emit_eq]
     exact ⟨rfl, rfl⟩
   · rename_i hd
     have hti : (taskIndex B.s.tasks ({ B.s.tasks.getD j default with
@@ -1319,7 +1317,7 @@ theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
   rw [moveOn_through h]
   dsimp only
   split
-  · simp only [emit_eq, tellEnded_spec, forgetRunningAgent_left]
+  · simp only [emit_eq, forgetRunningAgent_left]
   · simp only [emit_eq]
     exact enter_at _ _ _ _ _ _
 
@@ -1439,7 +1437,7 @@ theorem moveOn_attests (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w :
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · simp only [emit, tellEnded_attests, forgetRunningAgent_attests]; exact hP
+    · simp only [emit, forgetRunningAgent_attests]; exact hP
     · simp only [emit, enter_attests]; exact hP
   · simp only [↓reduceIte]
     split
@@ -1481,8 +1479,9 @@ theorem settleAt_attests (st : Stepping) (j : Nat) : (settleAt st j).s.attests =
 /-- doc.go lines 551-561 for the task `T` at index `k` of `st`, its move read on the stepping `X` its settle reached it
 with: `T` is the task there, its pass is recorded (`passedFrom X k`: where the merge's gate is read, the gate read on
 `X`; then `T`'s wait left; as `AttestFrame` keeps the rest), and from there `T` moves on on `st`'s plan (`MovesFrom`),
-carrying its row's report, the phase-finished notice and its run as the step it left reads them; the settle's effects
-`outEffs` go on from the move's, and its task `outT` is the moved task, or that task made done from passed. -/
+carrying its row's report, the step it left (told to no one, INFRA-8378 R1) and its run as the step it left reads them;
+the settle's effects `outEffs` go on from the move's, and its task `outT` is the moved task, or that task made done from
+passed. -/
 def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default

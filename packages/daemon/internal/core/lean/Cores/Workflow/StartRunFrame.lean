@@ -299,11 +299,10 @@ elab "rf_step" : tactic => do
 
 /-! ## Every function of the step keeps the frame -/
 
-theorem Rf.tellEnded {st : Stepping} {n : Notice} (h : Rf X G st) : Rf X G (tellEnded st n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact rf_emit h
-  · exact h
+theorem Rf.tellOwnerStep {st : Stepping} {t : Task} {step : LineStep} (h : Rf X G st) :
+    Rf X G (tellOwnerStep st t step) := by
+  unfold Workflow.tellOwnerStep
+  exact rf_emit h
 
 theorem Rf.owe {st : Stepping} {k : EffectKind} {o : Owe} (h : Rf X G st) : Rf X G (owe st k o) := by
   ok_unfold [Workflow.owe]

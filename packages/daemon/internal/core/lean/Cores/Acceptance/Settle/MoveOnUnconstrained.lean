@@ -5,7 +5,8 @@ import Cores.Acceptance.Settle.Common
 
 doc.go:658-660: "Any other task that waits for attestation at a step whose work stands moves on, carrying its row's
 report"; doc.go:553-557 (to move on): past the last place the task is done or passed, otherwise it stands at the next
-place, which is entered (owe_task and its open, doc.go:613-614); either way notice (phase-finished) tells Owner. At
+place, which is entered (owe_task and its open, doc.go:613-614); either way the move tells the owner nothing of the
+step it left (INFRA-8378 R1: the phase-finished notice no longer exists), and the run's end_step records it. At
 `e6eeae09` `AttestRule`'s move clause asked only `EndsStep`, and the frame let a task that waited for attestation be
 anything once such an effect named it, so each planted output below met `settle_moves` and `settle_passes`. The pass is
 now the chain of its tasks' steps (`SettleAttest.SettleChain`): a task that moves on leaves its place as `MovesFrom`
@@ -13,11 +14,12 @@ says, and a pass where nothing moves emits only the rounds' tells and reads. Eac
 chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
-place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
+place; the copy moves it to place 2 and emits owe_task, open and end_step, no notice. `stayOut` leaves
 `x` where it stood and `stopOut` holds it at place 9 (no task stops since NoStop, so the planted output that put `x`
-out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with
-their rows completed and both move; `firstOnlyOut` leaves the second waiting. `junkOut` makes `completeCase`'s task
-done, as the rule says, and adds an open the copy never emits. The `*_facts` theorems are the controls.
+out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with their rows completed and
+both move, each emitting only its end_step; `firstOnlyOut` leaves the second waiting. `junkOut` makes
+`completeCase`'s task done, as the rule says, and adds an open the copy never emits. The `*_facts` theorems are the
+controls.
 -/
 
 namespace Workflow.Acceptance.Settle.MoveOnUnconstrained
@@ -40,13 +42,13 @@ def enterCase : Stepping :=
 /-- The end_step the copy emits for `x`. -/
 def copyEnd : List Effect := (settleAttestations enterCase).effects.filter (·.kind == EffectEndStep)
 
-/-- The rule's move clause binds `x`, no gate is read, and the copy enters place 2 with owe_task, open, the
-phase-finished notice and end_step. -/
+/-- The rule's move clause binds `x`, no gate is read, and the copy enters place 2 with exactly owe_task, open and
+end_step: no notice of the step `x` left (INFRA-8378 R1). -/
 theorem enter_facts :
     SettleAttest.MovesOn enterCase.s (enterCase.s.tasks.getD 0 default) ∧
     ¬ GateRead (enterCase.s.tasks.getD 0 default) ∧
     ((settleAttestations enterCase).s.tasks.getD 0 default).«at» = 2 ∧
-    (settleAttestations enterCase).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    (settleAttestations enterCase).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     copyEnd.length = 1 := by
   decide +kernel
 
@@ -91,19 +93,20 @@ def twoCase : Stepping :=
     s.rows := [{ (default : Row) with task := "x", place := 1, role := Implementer, completed := 1 },
                { (default : Row) with task := "y", place := 1, role := Implementer, completed := 1 }] }
 
-/-- The first task moved as the copy moves it; of the second, its end_step only, and it stays waiting. -/
+/-- The first task moved as the copy moves it; of the second, its end_step only, and it stays waiting. Each task's move
+past its last place emits only its end_step (INFRA-8378 R1: no notice of the step it left), so the effects are the
+copy's. -/
 def firstOnlyOut : Stepping :=
   { twoCase with
     s.tasks := [(settleAttestations twoCase).s.tasks.getD 0 default, twoCase.s.tasks.getD 1 default],
-    effects := (settleAttestations twoCase).effects.filter (fun e => e.kind == EffectEndStep || e.notice.task != "y") }
+    effects := (settleAttestations twoCase).effects }
 
 theorem firstOnly_facts :
     SettleAttest.MovesOn twoCase.s (twoCase.s.tasks.getD 1 default) ∧
     ¬ GateRead (twoCase.s.tasks.getD 1 default) ∧
     ((settleAttestations twoCase).s.tasks.getD 1 default).state = TaskPassed ∧
     (firstOnlyOut.s.tasks.getD 1 default).wait = WaitAttestation ∧
-    firstOnlyOut.effects.map (·.kind) = [EffectNotice, EffectEndStep, EffectEndStep] ∧
-    (firstOnlyOut.effects.getD 0 default).notice.task = "x" := by
+    firstOnlyOut.effects.map (fun e => (e.kind, e.step.task)) = [(EffectEndStep, "x"), (EffectEndStep, "y")] := by
   decide +kernel
 
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing: the chain is the copy's

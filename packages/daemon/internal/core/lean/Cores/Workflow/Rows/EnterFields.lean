@@ -28,7 +28,7 @@ theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks, owe_tasks,
+    ↓reduceIte, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks, owe_tasks,
     rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks]
 
 theorem putTask_getD_same {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u := by
@@ -76,11 +76,11 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   split
   · rw [rememberHeldRetroAgent_tasks]; exact hH
   · split
-    · simp only [tellEnded_tasks]; exact hH
+    · simp only [tellOwnerStep_tasks]; exact hH
     · split
       · split
         all_goals
-          simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
+          simp only [waitAgent_tasks, mootOwed_tasks]
           rw [show (taskIndex (st2.s.tasks) (st2.s.tasks.getD k default).id).1 = k from by
             rw [← hi]; exact (taskIndex_getD_self st2.s.tasks t.id)]
           rw [putTask_getD_same hl2]

@@ -120,8 +120,7 @@ def passedAgainOut : State × List Effect := step doneOut.1 (NewReport 400 aPass
 theorem done_again_through_finishAttested :
     (taskIn passedAgainOut.1 "a").state = TaskPassed ∧ (taskIn passedAgainOut.1 "a").passedHead = "a2" ∧
     (taskIn passedAgainOut.1 "t").wait = WaitJoin ∧ (taskIn passedAgainOut.1 "t").joinAttempt = 2 ∧
-    passedAgainOut.2.map (·.kind) =
-      [EffectClose, EffectNotice, EffectEndStep, EffectReadInputs, EffectJoin] ∧
+    passedAgainOut.2.map (·.kind) = [EffectClose, EffectEndStep, EffectReadInputs, EffectJoin] ∧
     doneState doneOut.1 (taskIn doneOut.1 "a") = TaskPassed := by
   decide +kernel
 

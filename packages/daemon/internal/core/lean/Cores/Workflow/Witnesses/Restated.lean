@@ -29,12 +29,13 @@ def holdState : State := { (default : State) with
 def holdStepping : Stepping := { s := holdState, effects := [], «at» := 0 }
 
 /-- The retro hold's reset applies only when no hold applies: a hold that still applies keeps its told
-record, withdraws nothing, and only tells. -/
+record, withdraws nothing, and tells nothing: its hold was told already, and the move tells nothing of the step it
+left, even handed a notice with a kind (INFRA-8378 R1; before it, the one effect was that notice). -/
 theorem live_hold_keeps_record_and_obligations :
     let out := holdsStart holdStepping holdTask false default { (default : Notice) with kind := "phase-finished" }
     out.1 = true ∧
     (out.2.s.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] ∧
-    out.2.s.owed = holdState.owed ∧ out.2.effects.map (·.kind) = [EffectNotice] := by
+    out.2.s.owed = holdState.owed ∧ out.2.effects = [] := by
   decide +kernel
 
 /-! ## A held attesting pass ends its reporting run's step -/

@@ -3018,9 +3018,9 @@
       "test": "TestLean_Rows_Effects_Rows_count_rememberHeld"
     },
     {
-      "name": "Workflow.Rows.count_tellEnded",
+      "name": "Workflow.Rows.count_tellOwnerStep",
       "module": "Cores.Workflow.Rows.Effects",
-      "test": "TestLean_Rows_Effects_Rows_count_tellEnded"
+      "test": "TestLean_Rows_Effects_Rows_count_tellOwnerStep"
     },
     {
       "name": "Workflow.Rows.enter_starts",
@@ -3193,16 +3193,6 @@
       "test": "TestLean_Rows_EnterExact_emit_moot"
     },
     {
-      "name": "Workflow.Rows.EnterExact.endedTail_default",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_endedTail_default"
-    },
-    {
-      "name": "Workflow.Rows.EnterExact.endedTail_length",
-      "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_endedTail_length"
-    },
-    {
       "name": "Workflow.Rows.EnterExact.enterReady_counts",
       "module": "Cores.Workflow.Rows.EnterExact",
       "test": "TestLean_Rows_EnterExact_enterReady_counts"
@@ -3353,9 +3343,9 @@
       "test": "TestLean_Rows_EnterExact_grows_same"
     },
     {
-      "name": "Workflow.Rows.EnterExact.grows_tellEnded",
+      "name": "Workflow.Rows.EnterExact.grows_tellOwnerStep",
       "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_grows_tellEnded"
+      "test": "TestLean_Rows_EnterExact_grows_tellOwnerStep"
     },
     {
       "name": "Workflow.Rows.EnterExact.grows_trans",
@@ -3593,9 +3583,9 @@
       "test": "TestLean_Rows_EnterExact_takeWhile_stop"
     },
     {
-      "name": "Workflow.Rows.EnterExact.tellEnded_shape",
+      "name": "Workflow.Rows.EnterExact.tellOwnerStep_shape",
       "module": "Cores.Workflow.Rows.EnterExact",
-      "test": "TestLean_Rows_EnterExact_tellEnded_shape"
+      "test": "TestLean_Rows_EnterExact_tellOwnerStep_shape"
     },
     {
       "name": "Workflow.Rows.EnterExact.toInt_add_ofNat",
@@ -3868,9 +3858,9 @@
       "test": "TestLean_Rows_Frame_Rows_taskIndex_of_ids"
     },
     {
-      "name": "Workflow.Rows.tellEnded_tasks",
+      "name": "Workflow.Rows.tellOwnerStep_tasks",
       "module": "Cores.Workflow.Rows.Frame",
-      "test": "TestLean_Rows_Frame_Rows_tellEnded_tasks"
+      "test": "TestLean_Rows_Frame_Rows_tellOwnerStep_tasks"
     },
     {
       "name": "Workflow.Rows.waitAgent_tasks",
@@ -4058,9 +4048,9 @@
       "test": "TestLean_Rows_OpenSpec_Rows_opensIn_takeMerge"
     },
     {
-      "name": "Workflow.Rows.opensIn_tellEnded",
+      "name": "Workflow.Rows.opensIn_tellOwnerStep",
       "module": "Cores.Workflow.Rows.OpenSpec",
-      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_tellEnded"
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_tellOwnerStep"
     },
     {
       "name": "Workflow.Rows.opensIn_waitAgent",
@@ -4178,6 +4168,21 @@
       "test": "TestLean_Rows_Return_Rows_targetLoop"
     },
     {
+      "name": "Workflow.Rows.ReturnRule.awaits_awaitChildren",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_awaits_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.childrenHold_forget",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_childrenHold_forget"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.childrenHold_put",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_childrenHold_put"
+    },
+    {
       "name": "Workflow.Rows.ReturnRule.count_ite_emit",
       "module": "Cores.Workflow.Rows.ReturnRule",
       "test": "TestLean_Rows_ReturnRule_count_ite_emit"
@@ -4198,9 +4203,14 @@
       "test": "TestLean_Rows_ReturnRule_count_ite_ge_id"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.holdsStart_told",
+      "name": "Workflow.Rows.ReturnRule.enter_awaits",
       "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_holdsStart_told"
+      "test": "TestLean_Rows_ReturnRule_enter_awaits"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.holdsStart_children",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_holdsStart_children"
     },
     {
       "name": "Workflow.Rows.ReturnRule.mem_emit_of_mem",
@@ -4213,34 +4223,9 @@
       "test": "TestLean_Rows_ReturnRule_mem_emit_self"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.moot_not_told",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_moot_not_told"
-    },
-    {
       "name": "Workflow.Rows.ReturnRule.return_rule",
       "module": "Cores.Workflow.Rows.ReturnRule",
       "test": "TestLean_Rows_ReturnRule_return_rule"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.told_enter",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_told_enter"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.told_enterReady",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_told_enterReady"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.told_takeMerge",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_told_takeMerge"
-    },
-    {
-      "name": "Workflow.Rows.ReturnRule.told_waitAgent",
-      "module": "Cores.Workflow.Rows.ReturnRule",
-      "test": "TestLean_Rows_ReturnRule_told_waitAgent"
     },
     {
       "name": "Workflow.Rows.ReturnRule.working_dest",
@@ -4348,9 +4333,9 @@
       "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_takeMerge"
     },
     {
-      "name": "Workflow.Rows.ReturnRule.opensSince_tellEnded",
+      "name": "Workflow.Rows.ReturnRule.opensSince_tellOwnerStep",
       "module": "Cores.Workflow.Rows.ReturnWhole",
-      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_tellEnded"
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_tellOwnerStep"
     },
     {
       "name": "Workflow.Rows.ReturnRule.opensSince_waitAgent",
@@ -4533,9 +4518,9 @@
       "test": "TestLean_Rows_StartsExact_Rows_opensAfter_takeMerge"
     },
     {
-      "name": "Workflow.Rows.opensAfter_tellEnded",
+      "name": "Workflow.Rows.opensAfter_tellOwnerStep",
       "module": "Cores.Workflow.Rows.StartsExact",
-      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_tellEnded"
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_tellOwnerStep"
     },
     {
       "name": "Workflow.Rows.opensAfter_waitAgent",
@@ -6036,6 +6021,36 @@
       "name": "Workflow.Witnesses.PullHead.readAnswer_guard",
       "module": "Cores.Workflow.Witnesses.PullHead",
       "test": "TestLean_Witnesses_PullHead_readAnswer_guard"
+    },
+    {
+      "name": "Workflow.step_tells_no_phase_finished",
+      "module": "Cores.Workflow.NoPhaseFinished",
+      "test": "TestLean_step_tells_no_phase_finished"
+    },
+    {
+      "name": "Workflow.move_tells_no_phase_finished",
+      "module": "Cores.Workflow.NoPhaseFinished",
+      "test": "TestLean_move_tells_no_phase_finished"
+    },
+    {
+      "name": "Workflow.accepting_tells_one_owner_step",
+      "module": "Cores.Workflow.NoPhaseFinished",
+      "test": "TestLean_accepting_tells_one_owner_step"
+    },
+    {
+      "name": "Workflow.NoPhaseFinished.accepting_coverage",
+      "module": "Cores.Workflow.NoPhaseFinished",
+      "test": "TestLean_NoPhaseFinished_accepting_coverage"
+    },
+    {
+      "name": "Workflow.Faults.PhaseFinishedTold.fires",
+      "module": "Cores.Workflow.Faults.PhaseFinishedTold",
+      "test": "TestLean_Faults_PhaseFinishedTold_fires"
+    },
+    {
+      "name": "Workflow.Faults.PhaseFinishedTold.control_here",
+      "module": "Cores.Workflow.Faults.PhaseFinishedTold",
+      "test": "TestLean_Faults_PhaseFinishedTold_control_here"
     }
   ],
   "faults": [
@@ -7915,6 +7930,26 @@
       "test": "TestLean_Faults_FinishedOnMainRerun_refutes_finish_skip",
       "valid": "Workflow.Faults.FinishedOnMainRerun.controls",
       "valid_test": "TestLean_Faults_FinishedOnMainRerun_controls"
+    },
+    {
+      "id": "phase-finished-told",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PhaseFinishedTold",
+      "refutes": "Workflow.NoPhaseFinished.MoveTellsNoPhaseFinished",
+      "witness": "Workflow.Faults.PhaseFinishedTold.refutes",
+      "test": "TestLean_Faults_PhaseFinishedTold_refutes",
+      "valid": "Workflow.Faults.PhaseFinishedTold.control",
+      "valid_test": "TestLean_Faults_PhaseFinishedTold_control"
+    },
+    {
+      "id": "phase-finished-told-at-acceptance",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PhaseFinishedTold",
+      "refutes": "Workflow.NoPhaseFinished.AcceptingMoveTellsOwnerStep",
+      "witness": "Workflow.Faults.PhaseFinishedTold.refutes_accepting",
+      "test": "TestLean_Faults_PhaseFinishedTold_refutes_accepting",
+      "valid": "Workflow.Faults.PhaseFinishedTold.control_accepting",
+      "valid_test": "TestLean_Faults_PhaseFinishedTold_control_accepting"
     }
   ]
 }

@@ -145,7 +145,7 @@ macro "waitok" : tactic => `(tactic| first
 set_option hygiene false in
 /-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
 macro "waits_close" : tactic => `(tactic| (
-  (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
+  (try simp only [emit_tasks, tellOwnerStep_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
     rememberHeld_tasks, mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
@@ -424,8 +424,9 @@ theorem Waits.frame {a b : Stepping} {j : Nat} (h : Waits s r a.s.tasks) (hF : S
 
 theorem emit_tasks (st : Stepping) (f : Effect) : (emit st f).2.s.tasks = st.s.tasks := rfl
 
-theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks = st.s.tasks :=
-  (SettleFrame.same_tellEnded st n).1
+theorem tellOwnerStep_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    (tellOwnerStep st t step).s.tasks = st.s.tasks :=
+  (SettleFrame.same_tellOwnerStep st t step).1
 
 theorem mootOwed_tasks (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.tasks = st.s.tasks := (SettleFrame.same_mootOwed st m by_).1
@@ -476,7 +477,7 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, remember_tasks,
+  all_goals (try simp only [emit_tasks, mootOwed_tasks, owe_tasks, remember_tasks,
     mootAgentTask_tasks'])
   all_goals first
     | exact h
@@ -493,7 +494,7 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [tellEnded_tasks])
+    all_goals (try simp only [tellOwnerStep_tasks])
     all_goals first
       | with_reducible exact h1
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
@@ -613,7 +614,7 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
   · have hw := hc rfl
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks])
+    all_goals (try simp only [emit_tasks, forget_tasks])
     all_goals first
       | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
          dsimp only [putTask]

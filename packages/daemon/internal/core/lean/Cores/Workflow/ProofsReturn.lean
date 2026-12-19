@@ -247,12 +247,10 @@ theorem WriteShape.emit {st q : Stepping} {k : Nat} {t : Task} (e : Effect) (h :
   obtain ⟨h1, h2, h3, m, h4⟩ := h
   exact ⟨h1, h2, h3, m ++ [{ e with id := q.s.lastEffect + 1 }], by simp [Workflow.emit, h4]⟩
 
-theorem WriteShape.tellEnded {st q : Stepping} {k : Nat} {t : Task} (e : Notice) (h : WriteShape st q k t) :
-    WriteShape st (Workflow.tellEnded q e) k t := by
-  unfold Workflow.tellEnded
-  split
-  · exact h.emit _
-  · exact h
+theorem WriteShape.tellOwnerStep {st q : Stepping} {k : Nat} {t : Task} (u : Task) (step : LineStep)
+    (h : WriteShape st q k t) : WriteShape st (Workflow.tellOwnerStep q u step) k t := by
+  unfold Workflow.tellOwnerStep
+  exact h.emit _
 
 theorem WriteShape.owe {st q : Stepping} {k : Nat} {t : Task} (kind : EffectKind) (o : Owe)
     (h : WriteShape st q k t) : WriteShape st (Workflow.owe q kind o) k t := by
@@ -320,7 +318,7 @@ unfold the updated state at default transparency. -/
 macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | with_reducible exact $base
   | with_reducible apply WriteShape.emit
-  | with_reducible apply WriteShape.tellEnded
+  | with_reducible apply WriteShape.tellOwnerStep
   | with_reducible apply WriteShape.owe
   | with_reducible apply WriteShape.mootOwed
   | with_reducible apply WriteShape.forgetRunningAgent
@@ -468,8 +466,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       · rw [ite_eq_left hbusy]
         dsimp only [Id.run, pure]
         split <;>
-        · apply WriteShape.tellEnded
-          apply WriteShape.waitAgent
+        · apply WriteShape.waitAgent
           write_shape h0
       · rw [ite_eq_right hbusy]
         unfold enterReady
@@ -516,9 +513,8 @@ theorem emit_attests (q : Stepping) (e : Effect) : (emit q e).2.s.attests = q.s.
 theorem owe_attests (q : Stepping) (kind : EffectKind) (o : Owe) : (owe q kind o).s.attests = q.s.attests :=
   rfl
 
-theorem tellEnded_attests (q : Stepping) (ended : Notice) : (tellEnded q ended).s.attests = q.s.attests := by
-  unfold tellEnded
-  split <;> rfl
+theorem tellOwnerStep_attests (q : Stepping) (t : Task) (step : LineStep) :
+    (tellOwnerStep q t step).s.attests = q.s.attests := rfl
 
 theorem mootOwed_attests (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed q m by_).s.attests = q.s.attests := by
@@ -529,7 +525,7 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
-  all_goals simp only [emit_attests, tellEnded_attests]
+  all_goals simp only [emit_attests]
 
 theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
     (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
@@ -538,7 +534,7 @@ theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
   repeat' split
   all_goals first
     | rfl
-    | simp only [Id.run_pure, emit_attests, tellEnded_attests]
+    | simp only [Id.run_pure, emit_attests]
 
 theorem forgetRunningAgent_attests (q : Stepping) (task : String) :
     (forgetRunningAgent q task).s.attests = q.s.attests := by
@@ -572,7 +568,7 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
+  all_goals simp only [Id.run, pure, bind, emit_attests, takeMerge_attests, owe_attests,
     mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
 
 set_option backward.split false in
@@ -588,7 +584,7 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
   · rw [← h]
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
+    all_goals simp only [Id.run, pure, bind, emit_attests, tellOwnerStep_attests, takeMerge_attests, owe_attests,
       mootOwed_attests, waitAgent_attests, enterReady_attests]
   · simp only [↓reduceIte, ite_true]
     rw [rememberHeldRetroAgent_attests]

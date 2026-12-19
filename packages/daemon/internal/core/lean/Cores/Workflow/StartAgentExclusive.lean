@@ -373,16 +373,10 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
       then s.runningAgents else put s.runningAgents (handed s t step start.claim) byTask := by
   intro t m
   have hm' : (step.phase == Merging) = false := by simpa using hm
-  have hte : ∀ x : Stepping, tellEnded x default = x := by
-    intro x
-    unfold tellEnded
-    have : ((default : Notice).kind != "") = false := by decide
-    simp only [this, Bool.false_eq_true, ↓reduceIte]
   unfold AwaitAgentRepeat.owes
   rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
     start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
   simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hte]
   unfold rememberRunningAgent
   dsimp only
   split

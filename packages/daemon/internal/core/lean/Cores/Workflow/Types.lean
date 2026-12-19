@@ -585,7 +585,10 @@ structure PullRequestKey where
   deriving DecidableEq, Repr, Inhabited
 
 
-def NoticePhaseFinished : String := "phase-finished"
+/-- The owner-step notice (the engine's `record.OwnerStepNotice`): the owner told the acceptance a move enters, the one
+start of the acceptance. No move tells the owner that a step finished: the phase-finished notice is gone, and no notice
+replaces it (INFRA-8378 R1, the owner's answer dispatch://INFRA-6726/ask/e95db2bf-fe4e-451c-9135-7de7116a1c90). -/
+def NoticeOwnerStep : String := "owner-step"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
 

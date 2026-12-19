@@ -167,7 +167,7 @@ theorem ready_head {st : Stepping} {t : Task} {c : Handoff} {reason : String} {e
     (hE : EnteredAs st t c reason ended E)
     (hh : ((E ++ rest).head?).any (fun e => e.kind != EffectOweTask && !decide (MootOf st t (stepAt t t.«at»).1 e)) =
       true) : False := by
-  obtain ⟨ms, ot, op, tail, hA, hms, hot, -⟩ := hE.2.2 hnc hnb
+  obtain ⟨ms, ot, op, hA, hms, hot, -⟩ := hE.2.2 hnc hnb
   subst hA
   cases ms with
   | nil =>

@@ -108,9 +108,12 @@ theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttesta
 def noSecondOut : Stepping :=
   { twoCase with
     s.tasks := [(settleAttestations twoCase).s.tasks.getD 0 default, twoCase.s.tasks.getD 1 default],
-    effects := (settleAttestations twoCase).effects.filter (fun e => e.step.task != "y" && e.notice.task != "y") }
+    effects := (settleAttestations twoCase).effects.filter (fun e => e.step.task != "y") }
 
-theorem noSecond_facts : noSecondOut.effects.map (·.kind) = [EffectNotice, EffectEndStep] := by decide +kernel
+/-- Of the copy's effects, the first task's `end_step` only: no move tells a notice of the step it left
+(INFRA-8378 R1). -/
+theorem noSecond_facts : noSecondOut.effects.map (fun e => (e.kind, e.step.task)) = [(EffectEndStep, "x")] := by
+  decide +kernel
 
 theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩

@@ -12,7 +12,7 @@ and leaves its place (`MovesFrom`). Each step of the chain is whole, so the chai
 
 `openGateCase`: `m` waits for attestation at its implementing place, its last step before its merge, its pass
 recorded at `h` and its head proved; it is the issue's one task, so the gate opens and the copy moves `m` to its merge
-(place 2) with owe_task, open, the phase-finished notice and end_step (`gate_facts`, the control).
+(place 2) with owe_task, open and end_step, no notice of the step `m` left (INFRA-8378 R1) (`gate_facts`, the control).
 `identity_is_not_a_settle` states that the identity, which leaves `m` at place 1, fails the pass.
 -/
 
@@ -35,8 +35,7 @@ theorem gate_facts :
     SettleAttest.MovesOn openGateCase.s (openGateCase.s.tasks.getD 0 default) ∧
     GateRead (openGateCase.s.tasks.getD 0 default) ∧
     ((settleAttestations openGateCase).s.tasks.getD 0 default).«at» = 2 ∧
-    (settleAttestations openGateCase).effects.map (·.kind) =
-      [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] := by
+    (settleAttestations openGateCase).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] := by
   decide +kernel
 
 /-- Along any chain from `openGateCase`, the gate opens at `m`'s move and `m` moves on to place 2: the chain is the

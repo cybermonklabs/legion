@@ -141,11 +141,10 @@ theorem KeepsHeads.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Cor
     KeepsHeads a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsHeads.mk h rfl
 
-theorem KeepsHeads.tellEnded {a x : Stepping} {n : Notice} (h : KeepsHeads a x) : KeepsHeads a (tellEnded x n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact KeepsHeads.emit h
-  · exact h
+theorem KeepsHeads.tellOwnerStep {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsHeads a x) :
+    KeepsHeads a (tellOwnerStep x t step) := by
+  unfold Workflow.tellOwnerStep
+  exact KeepsHeads.emit h
 
 theorem KeepsHeads.forgetRunningAgent {a x : Stepping} {task : String} (h : KeepsHeads a x) :
     KeepsHeads a (forgetRunningAgent x task) := by

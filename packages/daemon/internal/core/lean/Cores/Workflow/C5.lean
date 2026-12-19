@@ -728,12 +728,10 @@ theorem okStep_ite {s : State} {e : Event} {A : List Applied} {a b : Id (ForInSt
 theorem ok_emit' {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
     (hq : quietKind f.kind = true) : Ok s e A (emit st f).2 := ok_emit h (quiet_of hq)
 
-theorem Ok.tellEnded {s : State} {e : Event} {A : List Applied} {st : Stepping} {n : Notice} (h : Ok s e A st) :
-    Ok s e A (tellEnded st n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact ok_emit' h rfl
-  · exact h
+theorem Ok.tellOwnerStep {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task} {step : LineStep}
+    (h : Ok s e A st) : Ok s e A (tellOwnerStep st t step) := by
+  unfold Workflow.tellOwnerStep
+  exact ok_emit' h rfl
 
 
 /-- `Ok` of an early return a loop may hold. -/
@@ -2027,49 +2025,36 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
       kind := EffectTakeMerge
       step := { (default : StepRecord) with task := t.id, place := t.«at», role := line.role, claim }
       merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
-  let notice : Effect := { (default : Effect) with kind := EffectNotice, notice := ended }
-  let tail := if ended.kind != "" then
-      [{ notice with id := pre.s.lastEffect + 1 }, { merge with id := pre.s.lastEffect + 1 + 1 }]
-    else [{ merge with id := pre.s.lastEffect + 1 }]
-  have hmerge : TaskWithdrawnBy s e tail t.id Core.EntrySuperseded := by
-    refine ⟨rfl, Or.inr (Or.inl ?_)⟩
-    by_cases hn : ended.kind = ""
-    · exact ⟨{ merge with id := pre.s.lastEffect + 1 }, by simp [tail, hn], rfl, rfl, hent⟩
-    · exact ⟨{ merge with id := pre.s.lastEffect + 1 + 1 }, by simp [tail, hn], rfl, rfl, hent⟩
+  let tail := [{ merge with id := pre.s.lastEffect + 1 }]
+  have hmerge : TaskWithdrawnBy s e tail t.id Core.EntrySuperseded :=
+    ⟨rfl, Or.inr (Or.inl ⟨{ merge with id := pre.s.lastEffect + 1 }, by simp [tail], rfl, rfl, hent⟩)⟩
   refine ok_of_pending (m := m) (by_ := Core.EntrySuperseded) (tail := tail) h hmerge ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    (WaitersFrom.of_eq (by by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn]))
-    (by by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.generation])
-    (by by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.settings])
-  · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.issue]
-  · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.owner]
-  · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.applied]
-  · by_cases hn : ended.kind = "" <;>
-      simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, pre, tail, notice, merge, hn, List.append_assoc]
+    (WaitersFrom.of_eq (by simp [takeMerge, emit_eq, mootOwed_eq]))
+    (by simp [takeMerge, emit_eq, mootOwed_eq, h.generation])
+    (by simp [takeMerge, emit_eq, mootOwed_eq, h.settings])
+  · simp [takeMerge, emit_eq, mootOwed_eq, h.issue]
+  · simp [takeMerge, emit_eq, mootOwed_eq, h.owner]
+  · simp [takeMerge, emit_eq, mootOwed_eq, h.applied]
+  · simp [takeMerge, emit_eq, mootOwed_eq, pre, tail, merge, List.append_assoc]
   · intro o ho
-    by_cases hn : ended.kind = "" <;>
-      simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] at ho <;> exact Or.inl ho.1
-  · by_cases hn : ended.kind = "" <;>
-      simp [tail, notice, merge, hn, Paired, expects, EffectNotice, EffectTakeMerge, EffectOpen, EffectOweTask,
-        EffectOweEntry, EffectAwaitAgent]
+    simp [takeMerge, emit_eq, mootOwed_eq] at ho
+    exact Or.inl ho.1
+  · simp [tail, merge, Paired, expects, EffectTakeMerge, EffectOpen, EffectOweTask, EffectOweEntry, EffectAwaitAgent]
   · intro f hf
-    by_cases hn : ended.kind = "" <;>
-      simp [tail, hn, notice, merge] at hf <;> rcases hf with rfl | rfl <;>
-      simp [EffectNotice, EffectTakeMerge, EffectClose, EffectMoot]
+    simp [tail, merge] at hf
+    subst hf
+    simp [EffectTakeMerge, EffectClose, EffectMoot]
   · intro o _ hmo
     obtain ⟨hid, hp, hr⟩ := hm o hmo
     obtain ⟨original, horig, hid', hphase', hrole'⟩ := C5Frames.linked_merging ht (by rw [hline]; exact hphase)
     refine Or.inl ⟨rfl, Or.inr (Or.inl ⟨⟨?_, original, horig, hid'.trans hid.symm, by rw [hp]; exact hphase',
       by rw [hp, hr, hrole', hline]⟩, by rw [hid, hp]; exact hent⟩)⟩
-    by_cases hn : ended.kind = ""
-    · refine ⟨{ merge with id := pre.s.lastEffect + 1 }, ?_, ?_, ?_, ?_, ?_⟩ <;>
-        simp [tail, hn, merge, ← hid, ← hp, ← hr]
-    · refine ⟨{ merge with id := pre.s.lastEffect + 1 + 1 }, ?_, ?_, ?_, ?_, ?_⟩ <;>
-        simp [tail, hn, merge, ← hid, ← hp, ← hr]
-  · by_cases hn : ended.kind = "" <;>
-      simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] using
-        (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
-          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }))
-  · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.pull]
+    refine ⟨{ merge with id := pre.s.lastEffect + 1 }, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      simp [tail, merge, ← hid, ← hp, ← hr]
+  · simpa [takeMerge, emit_eq, mootOwed_eq] using
+      (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
+        C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }))
+  · simp [takeMerge, emit_eq, mootOwed_eq, h.pull]
 
 theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 
@@ -2279,7 +2264,7 @@ theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Hand
     (holdsStart st t mb c n).2.s.agentWaiters = st.s.agentWaiters := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run]
-  repeat' (first | split | rfl | simp only [emit, tellEnded])
+  repeat' (first | split | rfl | simp only [emit])
 
 theorem rememberHeldRetroAgent_agentWaiters (st : Stepping) (task : String) :
     (rememberHeldRetroAgent st task).s.agentWaiters = st.s.agentWaiters := by
@@ -2294,7 +2279,7 @@ theorem enterReady_agentWaiters (st : Stepping) (t : Task) (step : LineStep) (cl
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
     Workflow.enterReady, Workflow.takeMerge, Workflow.rememberRunningAgent, Bool.not_true, Bool.false_eq_true,
     ↓reduceIte, Id.run]
-  repeat' (first | split | rfl | simp only [emit, tellEnded, owe_eq, mootOwed_eq])
+  repeat' (first | split | rfl | simp only [emit, owe_eq, mootOwed_eq])
 
 set_option maxHeartbeats 2000000 in
 theorem Ok.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {movedBack fromAgent : Bool}
@@ -3635,7 +3620,7 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hguard
     simpa using hguard.1
   split
-  · exact ⟨Ok.holdRetro hb hlink, fun hd =>
+  · exact ⟨Ok.holdRetro (n := default) hb hlink, fun hd =>
       ((SettleFrame.frame_holdRetro b ti _ hold default rfl).1.2.2.1).trans (hbi hd)⟩
   · have hlt : ti < b.s.tasks.length := by
       by_cases hn : ti < b.s.tasks.length
@@ -4703,7 +4688,8 @@ theorem merged_with_owed_counterexample :
 
 theorem merge_take_cause_coverage :
     MergeTakeCause mergedWithOwed (step mergedWithOwed (NewReport 200 planner)).2 (owedAt 2 Merger "m") := by
-  refine ⟨⟨((step mergedWithOwed (NewReport 200 planner)).2.getD 2 default), ?_, ?_, ?_, ?_, ?_⟩,
+  refine ⟨⟨(((step mergedWithOwed (NewReport 200 planner)).2.find? (·.kind == EffectTakeMerge)).getD default),
+    ?_, ?_, ?_, ?_, ?_⟩,
     mergedWithOwed.tasks.getD 0 default, ?_, ?_, ?_, ?_⟩ <;> decide
 
 theorem merge_base_cause_coverage :

@@ -49,11 +49,9 @@ theorem fixed_emit (st : Stepping) (e : Effect) : Fixed st.s (emit st e).2.s := 
 theorem keeps_emit {st : Stepping} (e : Effect) (h : AgentInv st.s) : AgentInv (emit st e).2.s :=
   (fixed_emit st e).keeps h
 
-theorem fixed_tellEnded (st : Stepping) (n : Notice) : Fixed st.s (tellEnded st n).s := by
-  unfold tellEnded
-  split
-  · exact fixed_emit _ _
-  · exact Fixed.refl _
+theorem fixed_tellOwnerStep (st : Stepping) (t : Task) (step : LineStep) : Fixed st.s (tellOwnerStep st t step).s := by
+  unfold tellOwnerStep
+  exact fixed_emit _ _
 
 theorem fixed_tellInputHead (st : Stepping) (input source verdict head : String) :
     Fixed st.s (tellInputHead st input source verdict head).s := by
@@ -584,8 +582,8 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     rw [← hid1] at hB
     generalize hT : st1.s.tasks.getD ti default = T at hB ⊢
     split
-    · exact keeps_emit _ ((fixed_tellEnded _ _).keeps
-        (finish_keeps st1 ti { T with state := doneState st1.s T } hl1 (by rw [hT]) hB (doneState_ne_running _ _)))
+    · exact keeps_emit _
+        (finish_keeps st1 ti { T with state := doneState st1.s T } hl1 (by rw [hT]) hB (doneState_ne_running _ _))
     · exact keeps_emit _ (move_entry_inv st1 ti { T with «at» := T.«at» + 1 } hl1 (by rw [hT]) hB false carried ""
         ended)
   · simp only [↓reduceIte]

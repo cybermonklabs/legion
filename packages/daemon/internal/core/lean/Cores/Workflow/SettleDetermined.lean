@@ -31,10 +31,10 @@ each kernel-checked pair that showed a part free is restated: the old relation a
 output with the one part changed, the two differ in that part, and the new relation refuses the changed one.
 
 - `soloCase` (ProofsSettle.lean) has one task `x` that waits for attestation at its one place, its implementer row
-  completed. The copy moves `x` past that place, passed, and emits its phase-finished notice and the end of its run
-  (`soloOut`, `soloOut_writes`). Each `free_<field>` is such a pair: 27 state fields and the effects (`free_effects`,
-  ids; `free_effects_read`, a read the rule does not ask for) under `OldSettled`, and the time and the six `Kept`
-  state fields under `OldMovesBody` only.
+  completed. The copy moves `x` past that place, passed, and emits the end of its run, telling no one of the step it
+  left (INFRA-8378 R1) (`soloOut`, `soloOut_writes`). Each `free_<field>` is such a pair: 27 state fields and the
+  effects (`free_effects`, ids; `free_effects_read`, a read the rule does not ask for) under `OldSettled`, and the time
+  and the six `Kept` state fields under `OldMovesBody` only.
 - `retroCase` is `soloCase` with a retro after `x`'s one step. The copy enters the retro: it keeps a run of the
   implementer there and owes the task. `free_runs_owed` gives the copy's output and `holdOut`, `x` held for its
   children at the retro with no run kept and nothing owed, both under `OldSettled`. They differ in the tasks, runs,
@@ -115,14 +115,15 @@ theorem settled_refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.
 /-! ## The relation before the restatement -/
 
 /-- `MovesFrom` before the restatement: past the last place it fixed only the output's tasks, runs, rows and owed tasks
-and its effects up to their ids, the task's state read from `B`'s Attests. -/
+and its effects up to their ids, the task's state read from `B`'s Attests. Neither statement tells `ended`: no move tells
+the step it left (INFRA-8378 R1). -/
 def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
     s'.tasks = B.s.tasks.set i { T with state := doneState B.s T } ∧ s'.runs = B.s.runs ∧ s'.rows = B.s.rows ∧
-      s'.owed = B.s.owed ∧ Same effs (B.effects ++ told ended ++ tail)) ∧
+      s'.owed = B.s.owed ∧ Same effs (B.effects ++ tail)) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
     Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
@@ -230,7 +231,7 @@ theorem oldMovesFrom_of {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : 
   refine ⟨?_, rfl, rfl, rfl, ?_⟩
   · show B.s.tasks.set i { B.s.tasks.getD i default with state := doneState s (B.s.tasks.getD i default) } = _
     rw [hD]
-  · simp only [Same, List.map_append, stamped_unId, toldAt_unId]
+  · simp only [Same, List.map_append, stamped_unId]
 
 /-- The whole held move is a held move of the old statement. -/
 theorem oldHeld_of {X Y : Stepping} {k : Nat} (h : HeldMove X k Y) : OldHeldMove X k Y := by
@@ -369,8 +370,8 @@ theorem endsStep_append {s : State} {t : Task} (l : List Effect) {l' : List Effe
 
 /-! ## One task that moves on, under the old relation -/
 
-/-- The phase-finished notice and the run's end of the move of task 0 of `st`, as `MovedStep` and `MovedOn` read them
-on `settleAt st 0`. -/
+/-- The step left (told to no one, INFRA-8378 R1) and the run's end of the move of task 0 of `st`, as `MovedStep` and
+`MovedOn` read them on `settleAt st 0`. -/
 abbrev ending0 (st : Stepping) : Notice × StepRecord :=
   endingOf (settleAt st 0).s (st.s.tasks.getD 0 default)
     (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase
@@ -458,12 +459,12 @@ abbrev soloTask : Task := soloCase.s.tasks.getD 0 default
 /-- The copy's pass of the settle of `soloCase`. -/
 def soloOut : Stepping := settlePass soloCase
 
-/-- What the copy writes: `x` past its one place, passed, its wait left; its phase-finished notice and the end of its
-run, numbered 1 and 2; every other field as the input has it. -/
+/-- What the copy writes: `x` past its one place, passed, its wait left; the end of its run, numbered 1, and no notice
+of the step left (INFRA-8378 R1); every other field as the input has it. -/
 theorem soloOut_writes :
-    soloOut.s = { soloCase.s with tasks := [{ soloTask with wait := "", state := TaskPassed }], lastEffect := 2 } ∧
-      soloOut.«at» = soloCase.«at» ∧ soloOut.effects.map (·.id) = [1, 2] ∧
-      soloOut.effects.map (·.kind) = [EffectNotice, EffectEndStep] := by
+    soloOut.s = { soloCase.s with tasks := [{ soloTask with wait := "", state := TaskPassed }], lastEffect := 1 } ∧
+      soloOut.«at» = soloCase.«at» ∧ soloOut.effects.map (·.id) = [1] ∧
+      soloOut.effects.map (·.kind) = [EffectEndStep] := by
   decide +kernel
 
 /-- The copy's output is in the relation. -/
@@ -488,7 +489,7 @@ def SoloShape (A : Stepping) (b : Bool) (extra : List Effect) : Prop :=
   A.s.runs = soloCase.s.runs ∧ A.s.owed = soloCase.s.owed ∧ A.s.applied = soloCase.s.applied ∧
     A.s.movedAt = soloCase.s.movedAt ∧ A.s.tasks = [soloMoved b] ∧
     (∀ f ∈ extra, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
-    A.effects.map unId = ((settleAt soloCase 0).effects ++ extra ++ told (ending0 soloCase).1 ++
+    A.effects.map unId = ((settleAt soloCase 0).effects ++ extra ++
       [endStepOf (workedEnd (ending0 soloCase).2)]).map unId
 
 instance (A : Stepping) (b : Bool) (extra : List Effect) : Decidable (SoloShape A b extra) := by
@@ -562,8 +563,8 @@ theorem moves_pair {α : Type} {A : Stepping} {b : Bool} {extra : List Effect} (
 Each pair is the copy's output and that output with one field changed, both meeting `OldSettled soloCase` (so
 `OldMovesBody soloCase` too), and the changed one refused by `AttestationsSettled soloCase`. doc.go:662-671 is the
 settle of the attestations, and doc.go:557-561 the move of `x` past its last place. They write only `x`, passed, and
-the phase-finished notice and the end of the run (doc.go:600-605). So each field below is the input's, and the State
-section of doc.go names what each field is. -/
+the end of the run (doc.go:600-605), and tell no one of the step left (INFRA-8378 R1). So each field below is the
+input's, and the State section of doc.go names what each field is. -/
 
 /-- Issue: doc.go:30, the issue's key. The settle writes no key. -/
 theorem free_issue :
@@ -581,7 +582,7 @@ theorem free_tree :
   settled_pair (fun A => A.s.tree) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- Owner: doc.go:31, the claim every notice of the issue's tasks is told to; doc.go:560-561 tell Owner the move. -/
+/-- Owner: doc.go:31, the claim every notice of the issue's tasks is told to. -/
 theorem free_owner :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with owner := "other" }) ∧
       soloOut.s.owner ≠ (soloWith fun s => { s with owner := "other" }).s.owner ∧
@@ -669,7 +670,7 @@ theorem free_rows :
   settled_pair (fun A => A.s.rows) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- LastEffect: doc.go:16-18 and 119, the id of the last effect minted, here the end of the run's 2. -/
+/-- LastEffect: doc.go:16-18 and 119, the id of the last effect minted, here the end of the run's 1. -/
 theorem free_lastEffect :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with lastEffect := 7 }) ∧
       soloOut.s.lastEffect ≠ (soloWith fun s => { s with lastEffect := 7 }).s.lastEffect ∧
@@ -892,15 +893,15 @@ def holdTask : Task :=
   { retroTask with «at» := 2, wait := "", state := TaskHeldForChildren, retroHeldTold := [signOffChildInWorkflow] }
 
 /-- The two outputs differ in the tasks, runs, owed tasks, Beneath, last effect id and effects, and in nothing else:
-the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells
-the retro-held notice after the phase-finished one. -/
+the copy owes the task and opens its wait before the end of the run; the held move tells the retro-held notice before
+it. Neither tells the step it left (INFRA-8378 R1). -/
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
       holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 3 } ∧
+        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 2 } ∧
       retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ holdOut.«at» = retroOut.«at» ∧
-      retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-      holdOut.effects.map (·.kind) = [EffectNotice, EffectNotice, EffectEndStep] := by
+      retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+      holdOut.effects.map (·.kind) = [EffectNotice, EffectEndStep] := by
   decide +kernel
 
 /-- The stepping the held move starts from under the old relation: `settleAt retroCase 0` with `x`'s wait left and

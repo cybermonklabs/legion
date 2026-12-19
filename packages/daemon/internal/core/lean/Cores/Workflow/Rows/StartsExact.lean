@@ -53,8 +53,7 @@ theorem starts_awaitChildren_le (i : String) (st : Stepping) (ti : Nat) (t : Tas
 theorem starts_takeMerge_le (i : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : starts i (takeMerge st t step claim ended) ≤ starts i st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
   kinds
   repeat' split
   all_goals omega
@@ -79,7 +78,7 @@ theorem starts_enterReady_le (i : String) (st : Stepping) (t : Task) (step : Lin
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed,
+      count_ite', count_emit, count_forget, count_remember, count_rememberHeld, starts_mootOwed,
       starts_mootAgentTask, starts_owe, count_mk, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     kinds
     simp only [beq_of_one]
@@ -137,7 +136,7 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
   · simp only [Bool.false_eq_true, ↓reduceIte]
     rw [← hid]
     split
-    · simp only [starts, count_tellEnded, count_mk]
+    · simp only [starts, count_tellOwnerStep, count_mk]
       kinds
       simp only [starts] at hc
       omega
@@ -145,7 +144,6 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
       · simp only [starts]
         split
         all_goals
-          simp only [count_tellEnded]
           try kinds
           refine Nat.le_trans (starts_waitAgent_le i _ u _ _ _) ?_
           simp only [starts_mootOwed]
@@ -279,7 +277,7 @@ theorem wrong_owe (sp : StartSpec) (st : Stepping) (kind : EffectKind) (o : Owe)
 theorem wrong_takeMerge (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : count (wrongStart sp) (takeMerge st t step claim ended) = count (wrongStart sp) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk]
   wrong_kinds
 
 theorem wrong_waitAgent (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
@@ -341,7 +339,7 @@ theorem wrong_enterReady (sp : StartSpec) (st : Stepping) (t : Task) (step : Lin
   unfold nextEntry at he
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_remember, count_mootOwed _ (moot_not_wrong sp), count_mootAgentTask _ (moot_not_wrong sp),
+    count_remember, count_mootOwed _ (moot_not_wrong sp), count_mootAgentTask _ (moot_not_wrong sp),
     wrong_owe, htm, count_mk, Bool.not_false, ↓reduceIte, hmr, hme, har, hae]
   simp only [wrongStart, goodStart, isStart]
   simp only [hp, hro, hc, hph, hrep, hrea, he]
@@ -400,10 +398,8 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     split
     · split
       all_goals
-        simp only [count_tellEnded]
         rw [wrong_waitAgent sp _ u _ _ _ hp hro hc hph rfl e6 e7, count_mootOwed _ (moot_not_wrong sp)]
         simp only [count_mk, hs]
-        wrong_kinds
     · rw [wrong_enterReady sp st2 u _ _ c reason ended default hp hro hc hph e6 e7
         (by unfold nextEntry; rw [e5, hstep, hruns, hentries]; rfl)]
       exact hs
@@ -522,12 +518,10 @@ theorem opensAfter_owe (st : Stepping) (kind : EffectKind) (o : Owe) (h : OpensA
     OpensAfter (owe st kind o).effects :=
   opensAfter_append_open _ _ _ h rfl rfl
 
-theorem opensAfter_tellEnded (st : Stepping) (n : Notice) (h : OpensAfter st.effects) :
-    OpensAfter (tellEnded st n).effects := by
-  unfold tellEnded
-  split
-  · exact opensAfter_emit _ _ (by simp [EffectNotice, EffectOweTask, EffectAwaitAgent]) h
-  · exact h
+theorem opensAfter_tellOwnerStep (st : Stepping) (t : Task) (step : LineStep) (h : OpensAfter st.effects) :
+    OpensAfter (tellOwnerStep st t step).effects := by
+  unfold tellOwnerStep
+  exact opensAfter_emit _ _ (by simp [EffectNotice, EffectOweTask, EffectAwaitAgent]) h
 
 theorem opensAfter_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) (h : OpensAfter st.effects) :
     OpensAfter (mootOwed st m by_).effects := by
@@ -596,7 +590,7 @@ macro "opens" : tactic =>
     | with_reducible refine opensAfter_ite ?_ ?_
     | with_reducible refine opensAfter_emit _ _ (by simp [EffectNotice, EffectMoot, EffectTakeMerge,
         EffectTellCloseHolds, EffectAwaitChildren, EffectOweTask, EffectAwaitAgent]) ?_
-    | with_reducible refine opensAfter_tellEnded _ _ ?_
+    | with_reducible refine opensAfter_tellOwnerStep _ _ _ ?_
     | with_reducible refine opensAfter_owe _ _ _ ?_
     | with_reducible refine opensAfter_mootOwed _ _ _ ?_
     | with_reducible refine opensAfter_mootAgentTask _ _ _ ?_
@@ -630,7 +624,7 @@ theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handof
   repeat' split
   all_goals first
     | exact h
-    | exact opensAfter_holdRetro _ _ _ _ _ h
+    | exact opensAfter_holdRetro _ _ _ _ ended h
     | exact opensAfter_awaitChildren _ _ _ _ _ _ h
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
@@ -640,7 +634,7 @@ theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (clai
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens
   all_goals
-    refine opensAfter_takeMerge _ _ _ _ _ ?_
+    refine opensAfter_takeMerge _ _ _ _ ended ?_
     opens
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by the `open` of its
@@ -654,7 +648,7 @@ theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens
-  refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  refine opensAfter_enterReady _ _ _ _ _ _ _ ended _ _ ?_
   opens
 
 /-- info: 'Workflow.Rows.opensAfter_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/

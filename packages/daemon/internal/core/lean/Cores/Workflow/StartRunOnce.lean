@@ -99,7 +99,7 @@ theorem stray_takeMerge (id : String) (place : Int64) (role : String) (st : Step
     (claim : String) (ended : Notice) :
     count (stray id place role) (takeMerge st t step claim ended) = count (stray id place role) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk]
   stray_kinds
 
 set_option maxHeartbeats 4000000 in
@@ -115,7 +115,7 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_forget, count_remember, count_rememberHeld, hmo, hma,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split

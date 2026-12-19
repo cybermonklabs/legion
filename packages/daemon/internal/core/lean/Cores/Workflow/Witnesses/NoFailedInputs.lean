@@ -45,8 +45,8 @@ theorem own_step_runs_again :
     (taskIn integrationOut.1 "t").«at» = 1 ∧ (taskIn integrationOut.1 "t").state = TaskRunning ∧
     (taskIn integrationOut.1 "t").wait = "" ∧ (taskIn integrationOut.1 "t").pass = 1 ∧
     owedAt integrationOut.2 "t" 1 = (true, true) ∧
-    integrationOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-    (integrationOut.2.getD 3 default).step.result = ResultFailed := by
+    integrationOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (integrationOut.2.getD 2 default).step.result = ResultFailed := by
   decide +kernel
 
 /-- W1's state with the later evidence of `a`. -/

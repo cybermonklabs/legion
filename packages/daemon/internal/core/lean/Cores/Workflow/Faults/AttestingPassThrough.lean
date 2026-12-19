@@ -9,7 +9,8 @@ import Cores.Workflow.Proofs
 
 Clause 16 of `ValidReportAdvances` states the attesting pass the gate lets through: T moves on from a stepping that
 keeps the report's step, as clause 7 states, then the attestations settle, which only append effects (`settle_grows`).
-A move on emits at least the phase-finished notice or the owed task, so a step that emits nothing fails it.
+A move on emits at least the run's `end_step` (`movesOnFrom_ne`), so a step that emits nothing fails it; it no longer
+emits a phase-finished notice (INFRA-8378 R1).
 -/
 
 namespace Workflow.Faults.AttestingPassThrough

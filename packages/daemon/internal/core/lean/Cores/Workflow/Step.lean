@@ -211,17 +211,20 @@ def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :
 def takesMergeAtMove (s : State) : Bool :=
   s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
 
-def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
+/-- Go's `takeMerge`: the merge GitHub already made taken at the move into the merge. It tells the owner nothing
+(INFRA-8378 R1): `_ended`, the step the move left, is read by no rule here. -/
+def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (_ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
-  let mut st := { st with s.mergerOwed := ran && entry.given,
-                          s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
-  st := tellEnded st ended
+  let st := { st with s.mergerOwed := ran && entry.given,
+                      s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
     merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
 
+/-- Go's `enterReady`: the entry raised once the start's holds and agent wait have cleared. It tells the owner nothing
+of the step the move left (INFRA-8378 R1); it hands `ended` to `takeMerge` alone, which reads none of it. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
     Stepping := Id.run do
@@ -238,7 +241,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   if step.phase == Merging && takesMergeAtMove st.s then
     return takeMerge st t step claim ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
-    return tellEnded st ended
+    return st
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
                                                                     claim, entry, movedBack, given := true } }
@@ -248,13 +251,17 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
     reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
-  st := tellEnded st ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
       merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
   return st
 
+/-- Go's `enter`: `t`'s step at the place it stands at starts, where the move holds no start there (`holdsStart`, which
+reads `ended`, the step the move left, for the wait on open children). The owner's acceptance raises no entry and is
+owed no task: its run is kept, and one owner-step notice tells the owner the acceptance, its one start
+(`tellOwnerStep`). No move tells the owner that the step it left finished (INFRA-8378 R1): the next role's owed task
+carries that step's handoff, and the run's `end_step` its record. -/
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
@@ -266,13 +273,13 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
     st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role, claim } }
-    return tellEnded st ended
+    return tellOwnerStep st t step
   if agentBusy st.s t step claim then
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
-    return tellEnded st ended
+    return st
   return enterReady st t step claim movedBack carried reason ended false default
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
@@ -291,7 +298,6 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := tellEnded st ended
   else
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }

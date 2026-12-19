@@ -188,7 +188,7 @@ theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (
     refine calm_set ht (hid.trans hT.symm) hk ha hr (fun o h => by rw [ho] at h; exact h) ?_
     intro _ hl _
     exact absurd (hs ▸ hl.1) heldForChildren_ne_running
-  split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
+  split <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
 
 theorem range_lt {ti n : Nat} (h : ti ∈ List.range' [0:n].start [0:n].size [0:n].step) : ti < n := by
   simp [Std.Legacy.Range.size, List.mem_range'] at h

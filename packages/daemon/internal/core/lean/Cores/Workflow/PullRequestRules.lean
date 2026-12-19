@@ -3,13 +3,14 @@ import Cores.Workflow.CaseRules
 /-!
 # The rule of a pull request event
 
-doc.go:667-674:
+doc.go:667-674, with INFRA-8378 R1 (no move tells the owner that a step finished; the owner's answer
+dispatch://INFRA-6726/ask/e95db2bf-fe4e-451c-9135-7de7116a1c90), which strikes doc.go:671's "telling Owner phase-finished":
 
 > A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes p's, the write
 > its handler made, and T, the task p.Task names, is judged where it stands in implementing and row, the
 > implementer's row at rolePlace(T, implementer), holds a completion (a Commit or a Record): at p's Head equal to
-> row's Commit, T moves on as a report's move does, carrying row's report under the implement word, telling Owner
-> phase-finished and ending row's run, where the tree does not linger and PullRequest lets an implementation move,
+> row's Commit, T moves on as a report's move does, carrying row's report under the implement word, ~~telling Owner
+> phase-finished~~ and ending row's run, where the tree does not linger and PullRequest lets an implementation move,
 > and MovedAt is t; at another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 > Anything else changes nothing more.
 
@@ -21,8 +22,8 @@ functions that meet it agree at every pull request event.
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
 `CaseRules.phaseOf` (doc.go:409-411), rolePlace(T, role) is `CaseRules.rolePlaceOf` (doc.go:414-415), entry, the run of a
 role at a place with the highest Entry, is `CaseRules.runThere` (doc.go:416-417); `CaseRules` proves each equal to the
-copy's `standing`, `rolePlace` and `entryRun`. The phase-finished notice and the end of a run are as doc.go:558-559 and
-doc.go:596-601 name them, and "moves on as a report's move does" is the copy's `moveOn` (To move on, doc.go:555-566).
+copy's `standing`, `rolePlace` and `entryRun`. The end of a run is as doc.go:596-601 names it, and "moves on as a
+report's move does" is the copy's `moveOn` (To move on, doc.go:555-566), which tells no notice of the step it left.
 This module states from doc.go the task a pull request event names, the implementer's row, when T is judged, when a
 pull request lets an implementation move, and each effect the rule names.
 -/
@@ -63,12 +64,13 @@ def carried (row : Row) : Handoff :=
   { word := "implement", version := row.version, role := row.role, session := row.session, head := row.commit,
     verdict := row.verdict, summary := row.summary, body := row.report }
 
-/-- doc.go:671, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
-"its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276). -/
-def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
+/-- The step T left, as the move reads it (`endingOf`): its role, the phase T stood in, and row's Summary and Verdict
+(doc.go:558-559), at T's Task and Place. It has no kind: doc.go:671's "telling Owner phase-finished" is struck
+(INFRA-8378 R1), and the move tells no notice of it. -/
+def endedStep (T : Task) (row : Row) : Notice :=
   { (default : Notice) with
-    to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
-    phase := Implementing, summary := row.summary, verdict := row.verdict }
+    task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, phase := Implementing, summary := row.summary,
+    verdict := row.verdict }
 
 /-- doc.go:671, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
 Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:598-601); entry is the implementer's
@@ -81,11 +83,12 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
     record := row.record, commit := row.commit }
 
 /-- doc.go:670-672: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:555-566) from the state where
-PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. -/
+PullRequest is p's and "MovedAt is t", carrying row's report and ending row's run; it tells no notice of the step T
+left (INFRA-8378 R1). -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
   let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row)
-    (phaseFinished s T row) (rowRun s T row)
+    (endedStep T row) (rowRun s T row)
   (st.s, st.effects)
 
 /-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
@@ -207,11 +210,11 @@ theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w :
 
 theorem endingOf_implementing (s : State) (T : Task) (row : Row) (entry : Run) :
     endingOf s T Implementing row entry =
-      (phaseFinished s T row,
+      (endedStep T row,
         { (default : StepRecord) with
           task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim, entry := entry.entry,
           record := row.record, commit := row.commit }) := by
-  unfold endingOf phaseFinished
+  unfold endingOf endedStep
   simp [Implementing, Reviewing]
 
 theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove pr = true := by
@@ -393,14 +396,16 @@ theorem covers_held_pass :
   decide +kernel
 
 /-- Own, at row's Commit: T is judged, the tree does not linger and the pull request lets an implementation move,
-so the held pass moves on: task `a` moves from implementing (2) to testing (3), the tester is owed with its open,
-Owner is told phase-finished and the implementer's run ends. -/
+so the held pass moves on: task `a` moves from implementing (2) to testing (3), the tester is owed with its open
+(carrying the implementer's report), and the implementer's run ends; no notice is told (INFRA-8378 R1). -/
 theorem covers_held_pass_moves :
     (prEvent "a" "h9" true false).pullRequest.own = true ∧ namedTask held (prEvent "a" "h9" true false).pullRequest = some 0 ∧
     Judged heldTask heldRow ∧ heldRow.commit = (prEvent "a" "h9" true false).pullRequest.pullRequest.head ∧
     held.lingers = false ∧ LetsMove (prEvent "a" "h9" true false).pullRequest.pullRequest ∧
     (step held (prEvent "a" "h9" true false)).2.map (·.kind) =
-      [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+      [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    ((step held (prEvent "a" "h9" true false)).2.getD 0 default).owe.report = carried heldRow ∧
+    ((step held (prEvent "a" "h9" true false)).2.getD 2 default).step.record = heldRow.record ∧
     (step held (prEvent "a" "h9" true false)).1.tasks.map (·.«at») = [3] ∧
     (step held (prEvent "a" "h9" true false)).1.movedAt = 300 := by
   decide +kernel

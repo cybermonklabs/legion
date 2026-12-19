@@ -14,8 +14,9 @@ pass at `h`; the read of `h` stands, and lacks `a` (`lackingRead`) or holds it (
 which the move into the merge reads, is `m`'s own pull request #7 in the state its case names.
 
 - `merged_lacking_moves`: `m`'s pull request merged to main, the read lacking `a`: the gate lets `m` through, and its
-  merge takes the merge already made: `m` is verifying at its merge, the phase-finished notice, `take_merge` of #7 and
-  the end of its step. Before the decision `m` waited there forever (`Faults/MergedGateWaits.lean`).
+  merge takes the merge already made: `m` is verifying at its merge, `take_merge` of #7 and the end of its step, and no
+  notice (INFRA-8378 R1: the move tells no phase-finished). Before the decision `m` waited there forever
+  (`Faults/MergedGateWaits.lean`).
 - `merged_holding_moves`: the same with the read holding `a`: the same answer, as before the decision.
 - `open_lacking_returns`: `m`'s pull request open, the read lacking `a`: the settle returns `m` to its implementation
   step, its count of returns raised, its start owed carrying `h` as the head that failed (LEGION 2026-12-16 22:53Z).
@@ -81,9 +82,9 @@ theorem merged_lacking_moves :
     (mergedLackingOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedLackingOut.1.tasks.getD 1 default).state = TaskVerifying ∧
     (mergedLackingOut.1.tasks.getD 1 default).wait = "" ∧ (mergedLackingOut.1.tasks.getD 1 default).pass = 0 ∧
-    mergedLackingOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
-    (mergedLackingOut.2.getD 1 default).merge.number = 7 ∧ (mergedLackingOut.2.getD 1 default).step.task = "m" ∧
-    (mergedLackingOut.2.getD 1 default).step.place = 2 := by
+    mergedLackingOut.2.map (·.kind) = [EffectTakeMerge, EffectEndStep] ∧
+    (mergedLackingOut.2.getD 0 default).merge.number = 7 ∧ (mergedLackingOut.2.getD 0 default).step.task = "m" ∧
+    (mergedLackingOut.2.getD 0 default).step.place = 2 := by
   decide +kernel
 
 def mergedHoldingOut : State × List Effect := step mergedHolding (NewSettle 100)
@@ -124,7 +125,7 @@ def mergedUnreadOut : State × List Effect :=
 theorem merged_unread_moves :
     (mergedUnreadOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedUnreadOut.1.tasks.getD 1 default).state = TaskVerifying ∧
-    mergedUnreadOut.2.map (·.kind) = [EffectReadInputs, EffectNotice, EffectTakeMerge, EffectEndStep] ∧
+    mergedUnreadOut.2.map (·.kind) = [EffectReadInputs, EffectTakeMerge, EffectEndStep] ∧
     (mergedUnreadOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
   decide +kernel
 

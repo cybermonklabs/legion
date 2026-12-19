@@ -523,6 +523,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.PhaseFinishedTold",
         "Cores.Workflow.Faults.PullMovedStays",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
@@ -573,6 +574,7 @@ MODULES = {
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.NoPhaseFinished",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
@@ -875,6 +877,9 @@ MODULES = {
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.PhaseFinishedTold": [
+        "Cores.Workflow.NoPhaseFinished",
+    ],
     "Cores.Workflow.Faults.PullMovedStays": [
         "Cores.Workflow.Witnesses.PullHead",
     ],
@@ -1050,6 +1055,10 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.NoPhaseFinished": [
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.Rows.EnterExact",
     ],
     "Cores.Workflow.OnMainRerun": [
         "Cores.Workflow.StaleEvidenceRules",

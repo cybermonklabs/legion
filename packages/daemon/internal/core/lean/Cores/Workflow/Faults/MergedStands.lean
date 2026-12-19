@@ -121,14 +121,15 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 
 /-- The copy leaves the merged task `i` as it was and rejoins it where its own pull request is open; today's settle
 rejoins the merged one. The copy's pull request event leaves merged `b` passed with no effect; today's moved it with
-three. The copy's one pass, the settle's first (`settlePass`), leaves the merged `i` as it was too. -/
+two: the retro hold's notice and the end of its step (INFRA-8378 R1: no notice of the step it left, which made three
+before). The copy's one pass, the settle's first (`settlePass`), leaves the merged `i` as it was too. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 1] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleAttestations (staleJoin PullRequestOpen)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     (step (passedBefore PullRequestMerged) prEvent).2 = [] ∧
     ((step (passedBefore PullRequestMerged) prEvent).1.tasks.map (·.state)) = [TaskPassed] ∧
-    todayOut.2.length = 3 ∧ (todayOut.1.tasks.map (·.state)) = [TaskHeldForChildren] ∧
+    todayOut.2.length = 2 ∧ (todayOut.1.tasks.map (·.state)) = [TaskHeldForChildren] ∧
     ((settlePass (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 1] := by
   decide +kernel
 
@@ -143,7 +144,7 @@ theorem refutes_settle :
   rw [controls.2.1, controls.2.2.2.2.2.2.2] at h2
   exact absurd h2 (by decide)
 
-/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
+/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave two. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   intro h
   have h1 := h (passedBefore PullRequestMerged) prEvent rfl

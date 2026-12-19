@@ -138,8 +138,7 @@ theorem stale_entry_beside_entry_zero_taken :
       [(EffectOweEntry, ""), (EffectOpen, ""), (EffectRefuse, "HANDOFF_STALE_ENTRY")] ∧
     EntryZeroCurrent staleBeside (NewReport 200 StaleEntry.late) ∧
     entryRun staleBeside.runs "a" 2 Implementer = (aRun0, true) ∧
-    (step staleBeside (NewReport 200 StaleEntry.late)).2.map (·.kind) =
-      [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    (step staleBeside (NewReport 200 StaleEntry.late)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     (step staleBeside (NewReport 200 StaleEntry.late)).1.tasks.map (·.«at») = [3] := by
   decide +kernel
 

@@ -284,11 +284,10 @@ elab "kept_step" : tactic => do
 
 /-! ## The functions the attestation settle and the release call -/
 
-theorem Kept.tellEnded {st : Stepping} {n : Notice} (h : Kept a st) : Kept a (tellEnded st n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact kept_emit h
-  · exact h
+theorem Kept.tellOwnerStep {st : Stepping} {t : Task} {step : LineStep} (h : Kept a st) :
+    Kept a (tellOwnerStep st t step) := by
+  unfold Workflow.tellOwnerStep
+  exact kept_emit h
 
 theorem Kept.owe {st : Stepping} {k : EffectKind} {o : Owe} (h : Kept a st) : Kept a (owe st k o) := by
   rw [owe_eq]; exact h

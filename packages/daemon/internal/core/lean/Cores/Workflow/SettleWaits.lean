@@ -69,7 +69,7 @@ theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
   split
   · unfold holdRetro
     simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-    split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
+    split <;> simp only [Rows.emit_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
       putTask_getD hkl, ite_self]
   · split
     · unfold awaitChildren
@@ -94,7 +94,7 @@ theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : St
   apply hP
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind, Rows.ite_s_tasks,
-    Rows.ite_id_s_tasks, ite_self, Rows.emit_tasks, Rows.tellEnded_tasks, Rows.owe_tasks,
+    Rows.ite_id_s_tasks, ite_self, Rows.emit_tasks, Rows.owe_tasks,
     Rows.rememberRunningAgent_tasks, Rows.mootOwed_tasks, Rows.mootAgentTask_tasks, Rows.takeMerge_tasks]
   repeat' split
   all_goals first | exact Or.inl rfl | exact Or.inr rfl
@@ -124,11 +124,11 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
   split
   · rw [Rows.rememberHeldRetroAgent_tasks]; exact Or.inl hH
   · split
-    · simp only [Rows.tellEnded_tasks]; exact Or.inl hH
+    · simp only [Rows.tellOwnerStep_tasks]; exact Or.inl hH
     · split
       · split
         all_goals
-          simp only [Rows.tellEnded_tasks, Rows.waitAgent_tasks, Rows.mootOwed_tasks]
+          simp only [Rows.waitAgent_tasks, Rows.mootOwed_tasks]
           rw [hself, putTask_getD hl2]
           exact Or.inr rfl
       · rw [enterReady_wait _ _ _ _ _ _ _ _ _ _ k hself hl2 rfl]
@@ -237,7 +237,7 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     · intro hrun _
       have hl3 : j < (forgetRunningAgent st1 T.id).s.tasks.length := by
         rw [Rows.forgetRunningAgent_tasks]; exact hl1
-      rw [Rows.emit_tasks, Rows.tellEnded_tasks] at hrun
+      rw [Rows.emit_tasks] at hrun
       dsimp only at hrun
       rw [putTask_getD hl3] at hrun
       dsimp only at hrun

@@ -2718,6 +2718,15 @@ def opening : WorkflowState := ⟨Table.empty, [issueAt 1]⟩
 no task stops since 2026-12-15 (dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639). -/
 def rerunning : WorkflowState := ⟨Table.empty, [auditing]⟩
 
+/-- Issue L-7 with task `a` at its planner's step, before the owner's acceptance (the architect's): the
+planner's pass moves `a` into the acceptance, whose one start is the owner-step notice (INFRA-8378
+R1). -/
+def accepting : WorkflowState :=
+  ⟨Table.empty, [{ issueAt 1 with
+    tasks := [{ (default : Task) with
+                id := "a", «at» := 1, state := TaskRunning,
+                line := [stepOf Planning Planner "p" false, stepOf Accepting Architect "o" false] }] }]⟩
+
 /-- Issue L-7 at testing, the implementer's task still owed, which the tester's fail supersedes. -/
 def superseding : WorkflowState := ⟨owedTable, [{ issueAt 3 with owed := [owedImplementer] }]⟩
 
@@ -2799,16 +2808,27 @@ open WorkflowWitness in
 /-- The auditor's fail with no step to return to runs its step again (workflow
 `step_lean_test.go` `n3_failed_report_runs_its_step_again`; `TestStepWorkflow` "a fail with no step
 to return to runs its step again, its new entry's obligation in the table in place of the old",
-`workflow_test.go:207`): the core's answer opens one obligation, the auditor's step, and its notice
-is an effect the step passes on, not an Open; from the empty table the routed step makes that one
-step entry and no other. `one_run_each_kind` (`WorkflowWitnesses.lean`) opens a held start. -/
+`workflow_test.go:207`): the core's answer opens one obligation, the auditor's step; the effects the
+step passes on from it are exactly its `owe_task` and the failed run's `end_step`, and no notice: no
+move tells the owner that the step it left finished (INFRA-8378 R1); from the empty table the routed
+step makes that one step entry and no other. The planner's pass into the owner's acceptance
+(`accepting`) tells a notice, the owner-step notice, the acceptance's one start: the core's answer
+opens nothing, the step passes on exactly that notice and the run's `end_step`, both as effects and
+no table effect, and the table makes no entry, so the notice is passed on and not opened.
+`one_run_each_kind` (`WorkflowWitnesses.lean`) opens a held start. -/
 theorem workflow_opens_no_notice_coverage :
     ((coreAnswer rerunning rerun).filter (·.kind == Workflow.EffectOpen)).map (·.open.kind) =
       [Workflow.ObligationStep] ∧
-    (stepWorkflow defaultLimits rerunning rerun).2.any
-      (fun f => f.part == partWorkflow && f.workflow.kind == Workflow.EffectNotice) = true ∧
+    ((stepWorkflow defaultLimits rerunning rerun).2.filter (·.part == partWorkflow)).map (·.workflow.kind) =
+      [Workflow.EffectOweTask, Workflow.EffectEndStep] ∧
     (stepWorkflow defaultLimits rerunning rerun).1.table.entries.map (·.id.kind) =
-      [Workflow.ObligationStep] := by
+      [Workflow.ObligationStep] ∧
+    (coreAnswer accepting passed).filter (·.kind == Workflow.EffectOpen) = [] ∧
+    (stepWorkflow defaultLimits accepting passed).2.map
+        (fun f => (f.part, f.workflow.kind, f.workflow.notice.kind)) =
+      [(partWorkflow, Workflow.EffectNotice, Workflow.NoticeOwnerStep),
+       (partWorkflow, Workflow.EffectEndStep, "")] ∧
+    (stepWorkflow defaultLimits accepting passed).1.table.entries = [] := by
   decide
 
 open WorkflowWitness in

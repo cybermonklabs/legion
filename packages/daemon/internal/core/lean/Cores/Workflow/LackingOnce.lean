@@ -374,11 +374,10 @@ elab "runs_step" : tactic => do
 
 /-! ## The functions the settle's last pass calls -/
 
-theorem RunsAt.tellEnded {st : Stepping} {n : Notice} (h : RunsAt a st) : RunsAt a (tellEnded st n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact runs_emit h
-  · exact h
+theorem RunsAt.tellOwnerStep {st : Stepping} {t : Task} {step : LineStep} (h : RunsAt a st) :
+    RunsAt a (tellOwnerStep st t step) := by
+  unfold Workflow.tellOwnerStep
+  exact runs_emit h
 
 theorem RunsAt.owe {st : Stepping} {k : EffectKind} {o : Owe} (h : RunsAt a st) : RunsAt a (owe st k o) := by
   rw [owe_eq]; exact h

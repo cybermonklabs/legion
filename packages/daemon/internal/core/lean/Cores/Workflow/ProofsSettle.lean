@@ -247,11 +247,8 @@ theorem frame_of_set {j : Nat} {a c : Stepping} (x : Task) (ht : c.s.tasks = a.s
 
 theorem same_emit (a : Stepping) (e : Effect) : Same a (emit a e).2 := ⟨rfl, rfl, rfl, [_], rfl⟩
 
-theorem same_tellEnded (a : Stepping) (n : Notice) : Same a (tellEnded a n) := by
-  unfold tellEnded
-  split
-  · exact same_emit _ _
-  · exact Same.refl _
+theorem same_tellOwnerStep (a : Stepping) (t : Task) (step : LineStep) : Same a (tellOwnerStep a t step) :=
+  same_emit _ _
 
 theorem same_mootOwed (a : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) : Same a (mootOwed a m by_) := by
   rw [mootOwed_eq]
@@ -305,7 +302,7 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
   generalize entryRun st.s.runs t.id t.«at» line.role = er
   obtain ⟨entry, ran⟩ := er
   dsimp only
-  refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+  refine Frame.same ?_ (same_emit _ _)
   exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
 
 theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
@@ -379,7 +376,7 @@ elab "same_step" : tactic => do
       evalTactic (← `(tactic| exact ⟨rfl, rfl, rfl, [], by simp⟩))
     return
   let tac ← (match n with
-    | some ``Workflow.tellEnded => `(tactic| refine Same.trans ?_ (same_tellEnded _ _))
+    | some ``Workflow.tellOwnerStep => `(tactic| refine Same.trans ?_ (same_tellOwnerStep _ _ _))
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
     | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
@@ -687,12 +684,11 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (holdRetro st ti t hold n) := by
   unfold holdRetro
   dsimp only [Id.run, pure, bind]
-  -- One branch per shape: trying the emit's step on the branch without it unfolds `tellEnded` and `emit`.
+  -- One branch per shape: the hold told (its notice emitted), or told already (nothing emitted).
   split
-  · refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+  · refine Frame.same ?_ (same_emit _ _)
     exact frame_set _ _ _ hid
-  · refine Frame.same ?_ (same_tellEnded _ _)
-    exact frame_set _ _ _ hid
+  · exact frame_set _ _ _ hid
 
 theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
@@ -718,7 +714,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
   dsimp only
   repeat' split
   all_goals first
-    | exact frame_holdRetro _ _ _ _ _ hid
+    | exact frame_holdRetro _ _ _ _ n hid
     | exact frame_awaitChildren _ _ _ _ _ _ hid
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
@@ -775,7 +771,6 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     frame_split
     · frame_split
       all_goals
-        refine Frame.same ?_ (same_tellEnded _ _)
         refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ ?_)
         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
         · simpa only [mootOwed_tasks] using hti'
@@ -830,8 +825,7 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     generalize hT : st1.s.tasks.getD j default = T
     split
     · have hX := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans
-        ((frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT])).same
-          (same_tellEnded _ n))
+        (frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT]))
       exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
     · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
       have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
@@ -950,7 +944,6 @@ theorem enterReady_starts (st : Stepping) (t : Task) (step : LineStep) (claim : 
   simp only [Bool.not_false, ↓reduceIte, hmb, Bool.false_and, Bool.false_eq_true]
   repeat' split
   all_goals
-    refine StartsFrom.grow ?_ (same_tellEnded _ _).2.2.2
     refine StartsFrom.grow ?_ (same_rememberRunningAgent _ _ _ _).2.2.2
     refine owe_starts (?_ : Same st _).2.2.2 _
     repeat' same_step
@@ -999,7 +992,6 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     split
     · repeat' split
       all_goals
-        refine StartsFrom.grow ?_ (same_tellEnded _ _).2.2.2
         refine StartsFrom.pre ?_ (waitAgent_starts _ _ _ _ _)
         refine (?_ : Same st _).2.2.2
         repeat' same_step

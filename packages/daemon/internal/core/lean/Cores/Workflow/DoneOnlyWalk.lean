@@ -183,11 +183,10 @@ theorem KeepsDone.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core
     KeepsDone a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.tellEnded {a x : Stepping} {n : Notice} (h : KeepsDone a x) : KeepsDone a (tellEnded x n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact KeepsDone.emit h
-  · exact h
+theorem KeepsDone.tellOwnerStep {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsDone a x) :
+    KeepsDone a (tellOwnerStep x t step) := by
+  unfold Workflow.tellOwnerStep
+  exact KeepsDone.emit h
 
 theorem KeepsDone.forgetRunningAgent {a x : Stepping} {task : String} (h : KeepsDone a x) :
     KeepsDone a (forgetRunningAgent x task) := by

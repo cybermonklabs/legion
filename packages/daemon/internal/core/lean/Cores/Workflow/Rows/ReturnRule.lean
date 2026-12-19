@@ -9,7 +9,9 @@ import Cores.Workflow.Rows.InputsOf
   implementation before the failed one; else to the failed step itself, which runs again; its count of returns rises
   by one;
 - the destination's start is owed or held (one more start of the task among the effects);
-- the phase-finished notice is told, or the owner is told that the task awaits its children;
+- where the destination's start is held for the task's open children, the owner is told that the task awaits them;
+  no move tells the owner that the failed step finished (INFRA-8378 R1): the case "the phase-finished notice is told"
+  no longer exists, and `NoPhaseFinished` proves it of every step;
 - no other task changes, and the failed run ends failed, naming the destination.
 
 `return_rule` proves it of the copy's `returnWork`.
@@ -34,7 +36,8 @@ def EndsFailed (effects : List Effect) (dest : Int64) : Prop :=
   ∃ e, effects.getLast? = some e ∧ e.kind = EffectEndStep ∧ e.step.result = ResultFailed ∧ e.step.returnedTo = dest
 
 /-- A function shaped as `returnWork`: the stepping, the failed task's index, the step the report names (0 none),
-the report it carries, the move's reason, the phase-finished notice and the run's step record. -/
+the report it carries, the move's reason, the step the failure ended (read by the wait on children) and the run's step
+record. -/
 abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice → StepRecord → Stepping
 
 /-- Place `p` of `T` is a working step: neither the acceptance, the retro nor the merge. -/
@@ -56,8 +59,8 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
     (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
     EndsFailed out.effects T'.«at» ∧
-    (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+    (childrenHold st { T with «at» := T'.«at» } ended.phase = true →
+      ∃ e ∈ out.effects, e.kind = EffectNotice ∧ e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)
 
 /-! ## Effects kept and added -/
 
@@ -67,36 +70,46 @@ theorem mem_emit_self (st : Stepping) (e : Effect) : { e with id := st.s.lastEff
 theorem mem_emit_of_mem {st : Stepping} {x : Effect} (e : Effect) (h : x ∈ st.effects) : x ∈ (emit st e).2.effects := by
   simp [emit, h]
 
-/-! ## The phase-finished notice -/
+/-! ## The owner's word that the task awaits its children -/
 
-/-- The phase-finished notice `n`, or the owner's word that task `id` awaits its children. -/
-def isTold (n : Notice) (id : String) (e : Effect) : Bool :=
-  e.kind == EffectNotice && (e.notice == n || (e.notice.kind == NoticeAwaitingChildren && e.notice.task == id))
+/-- The owner's word that task `id` awaits its children. -/
+def isAwaiting (id : String) (e : Effect) : Bool :=
+  e.kind == EffectNotice && e.notice.kind == NoticeAwaitingChildren && e.notice.task == id
 
-theorem moot_not_told (n : Notice) (id : String) : ∀ e : Effect, e.kind = EffectMoot → isTold n id e = false := by
-  intro e h; simp [isTold, h, EffectMoot, EffectNotice]
+theorem childrenHold_forget (st : Stepping) (task : String) (t : Task) (p : Phase) :
+    childrenHold (forgetRunningAgent st task) t p = childrenHold st t p := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
 
-macro "told_kinds" : tactic =>
-  `(tactic| simp (config := { decide := true }) only [isTold, EffectNotice, EffectMoot, EffectOpen, EffectOweTask,
-    EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
-    EffectPost, EffectTell, String.reduceBEq, count_mk, beq_self_eq_true, Bool.or_true, Bool.true_or, Bool.and_true,
-    Bool.or_false, Bool.false_or, Bool.and_false, Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
-    Nat.add_zero, and_false, false_and, and_true, true_and, ite_self])
+theorem childrenHold_put (st : Stepping) (k : Nat) (u t : Task) (p : Phase) :
+    childrenHold { st with s.tasks := putTask st.s.tasks k u } t p = childrenHold st t p := by
+  simp only [childrenHold, putTask, List.length_set]
 
-theorem told_waitAgent (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
-    (since : Core.Time) : count (isTold n id) st ≤ count (isTold n id) (waitAgent st t step start since) := by
-  have := count_mootAgentTask (isTold n id) (moot_not_told n id) st t.id Core.EntrySuperseded
-  unfold waitAgent
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, count, emit, List.countP_append, List.countP_singleton]
-  simp only [count] at this
-  omega
+/-- A start at a place that is neither the retro nor the merge, where the open children hold it, waits for them. -/
+theorem holdsStart_children (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (hheld : (heldBefore t).2 = false) (hch : childrenHold st t n.phase = true) :
+    holdsStart st t mb c n = (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c n) := by
+  have hro : retroHoldOf st.s t = (default, false) := by
+    unfold retroHoldOf
+    simp [hheld]
+  unfold holdsStart
+  dsimp only [Id.run, pure, bind]
+  rw [hro]
+  simp [hch]
 
-theorem told_takeMerge (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
-    (hn : (n.kind != "") = true) : count (isTold n id) st < count (isTold n id) (takeMerge st t step claim n) := by
-  unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, hn]
-  told_kinds
-  omega
+/-- The wait on open children tells the owner that the task awaits them. -/
+theorem awaits_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    count (isAwaiting t.id) st < count (isAwaiting t.id) (awaitChildren st ti t mb c n) := by
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
+  simp (config := { decide := true }) only [isAwaiting, EffectNotice, EffectAwaitChildren, NoticeAwaitingChildren,
+    String.reduceBEq, beq_self_eq_true, Bool.and_true, Bool.true_and, Bool.false_and, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+  repeat' split
+  all_goals omega
 
 theorem count_ite_emit (p : Effect → Bool) {c : Prop} [Decidable c] (X : Stepping) (E : Effect) :
     count p (if c then (emit X E).2 else X) = count p X + (if c ∧ p { E with id := X.s.lastEffect + 1 } = true then 1 else 0) := by
@@ -118,75 +131,30 @@ theorem count_ite_ge (p : Effect → Bool) {c : Prop} [Decidable c] (X Y : Stepp
 theorem count_ite_ge_id (p : Effect → Bool) {c : Prop} [Decidable c] (X Y : Stepping) (h : count p X ≤ count p Y) :
     count p X ≤ count p (@ite (Id Stepping) c _ Y X) := count_ite_ge p X Y h
 
-set_option maxHeartbeats 2000000 in
-theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
-    (mb : Bool) (c : Handoff) (reason : String) (fromAgent : Bool) (failed : FailedInput) (hn : (n.kind != "") = true) :
-    count (isTold n id) st < count (isTold n id) (enterReady st t step claim mb c reason n fromAgent failed) := by
-  have htm := fun x => told_takeMerge n id x t step claim hn
-  have hmo := fun x m b => count_mootOwed (isTold n id) (moot_not_told n id) x m b
-  have hma := fun x i b => count_mootAgentTask (isTold n id) (moot_not_told n id) x i b
-  cases fromAgent
-  all_goals
-    unfold enterReady
-    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, count_mk, hn,
-      owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    told_kinds
-    repeat' split
-    all_goals first
-      | omega
-      | (refine Nat.lt_of_le_of_lt ?_ (htm _); simp only [hmo, hma, count_mk]; omega)
-      | (first
-          | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge _ _ _ ?_)
-          | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge_id _ _ _ ?_)
-         all_goals
-           simp only [count_emit, count_tellEnded, count_remember, count_mk, hn, owe, hmo, hma]
-           told_kinds
-           omega)
-
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
-    (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
-  unfold holdsStart holdRetro awaitChildren
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  repeat' split
-  all_goals
-    first
-      | (right; exact ⟨rfl, rfl⟩)
-      | (left; refine ⟨rfl, ?_⟩
-         simp only [count_ite, count_ite', count_emit, count_mk, count_tellEnded, hn]
-         told_kinds
-         first | omega | (split <;> omega))
-
-set_option maxHeartbeats 2000000 in
-/-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
-theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c hn
-  rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
-  have hw := fun x a b d e => told_waitAgent n t.id x a b d e
-  have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
-  have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
+/-- Entering `t` at a place that is neither its retro nor its merge, where its open children hold the start there,
+tells the owner that `t` awaits them. -/
+theorem enter_awaits (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging)
+    (hch : childrenHold st t n.phase = true) :
+    count (isAwaiting t.id) st < count (isAwaiting t.id) (enter st t mb c reason n) := by
+  have hheld : (heldBefore t).2 = false := by
+    unfold heldBefore
+    have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
+    have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
+    simp [hr', hm']
+  have hH := holdsStart_children (forgetRunningAgent st t.id) t mb c n hheld
+    (by rw [childrenHold_forget]; exact hch)
+  have hA := awaits_awaitChildren (forgetRunningAgent st t.id)
+    (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1 t mb c n
+  rw [count_forget] at hA
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hs ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at hs ⊢
-  rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
-  · simp only [↓reduceIte, count_rememberHeld]; exact hc
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals
-      first
-        | (simp only [count_tellEnded, count_mk, hn]; told_kinds; omega)
-        | (simp only [count_tellEnded, hn]; told_kinds
-           apply Nat.lt_succ_of_le
-           refine Nat.le_trans ?_ (hw _ _ _ _ _)
-           simp only [hmo]
-           try simp only [count_ite', count_mk]
-           first | omega | (split <;> omega))
-        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm) (hr _ _ _ _ _ _ _ _ _)
+  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c n = p
+  rw [hH] at hp
+  subst hp
+  dsimp only
+  simp only [↓reduceIte, count_rememberHeld]
+  exact hA
 
 /-! ## The theorem -/
 
@@ -296,13 +264,17 @@ theorem return_rule : ReturnRule returnWork := by
   · rw [emit_tasks]
     exact (hfr.2.1 j hj).trans (putTask_getD_ne hj)
   · exact ⟨{ endE with id := E.s.lastEffect + 1 }, by simp [emit], rfl, rfl, hat.symm⟩
-  · intro hn
-    have hn' : (ended.kind != "") = true := by simpa using hn
-    have htold := told_enter ended { st with s.tasks := putTask st.s.tasks ti T2 } T2 true c reason hn'
-    obtain ⟨e, he, hp⟩ := List.countP_pos_iff.mp (Nat.lt_of_le_of_lt (Nat.zero_le _) htold)
+  · intro hch
+    rw [hat] at hch
+    have hch2 : childrenHold { st with s.tasks := putTask st.s.tasks ti T2 } T2 ended.phase = true := by
+      rw [childrenHold_put]
+      exact hch
+    have hlt := enter_awaits { st with s.tasks := putTask st.s.tasks ti T2 } T2 true c reason ended
+      (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2) hch2
+    obtain ⟨e, he, hp⟩ := List.countP_pos_iff.mp (Nat.lt_of_le_of_lt (Nat.zero_le _) hlt)
     refine ⟨e, mem_emit_of_mem _ he, ?_⟩
-    simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
-    exact hp
+    simp only [isAwaiting, Bool.and_eq_true, beq_iff_eq] at hp
+    exact ⟨hp.1.1, hp.1.2, hp.2⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_rule

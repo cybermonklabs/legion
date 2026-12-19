@@ -67,7 +67,6 @@ def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := tellEnded st ended
   else
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
