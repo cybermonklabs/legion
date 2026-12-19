@@ -938,7 +938,17 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
 `CloseAct.readyMove` (`readyWrite`), an `EngineWrite.engineMove` to its first step (place 1, one place on from place 0,
 where no step attests: `readyWrite_engineMove`), running and waiting for nothing, its handoff cleared, its start left to
 the fact but where its first step is a merge whose own pull request merged into another issue's branch; the start of
-its run (`EngineWrite.startRun`, `CloseAct.startRun`) gives it: the task is started, idle, its run open (M3). -/
+its run (`EngineWrite.startRun`, `CloseAct.startRun`) gives it: the task is started, idle, its run open (M3).
+
+**M9's kept case** (`hV`; Main's classification of 2026-12-19, `ClassifyKeptChild`): the engine starts no task while
+the issue stands in verifying. A task that waits at no act there is one a kept request added
+(`EngineWrite.versionKept`), and its move is the judge's change at the controller's next tick
+(`EngineWrite.keptChange`): the controller's tick reaches `statusRepairTick`, `judgeEachOnChecks`
+(`workflow/status_repair.go:234`), `judgeClose` (`workflow/close_wait.go:1529`, `:1538`) and `startChangeIfDue`
+(`close_wait.go:1266`, `workflow/next_change.go:737-777`), whose only tree test is `record.TreeLingers` (`:772`)
+before `StartNextChange` (`:775`). The tick is the timed engine event, so the wait is at most one controller
+interval, and the judge owes no notice. `Witnesses.HeadsRoutes.keptChange_moves` is the release, kernel-checked:
+that change carries the plan, marks the ended change's work unmerged, and the added task's join answers at once. -/
 theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s i)
     (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
@@ -998,8 +1008,8 @@ ready task that joins its needs is the close's `CloseAct.readyJoin` (`EngineWrit
 runs at its first step (place 1), waiting for its join, its handoff cleared; its case is M5 (`NextMove.join`). The
 join's answer and the start of its run (`join_run`) then give the start: the task is started, idle, its run open
 (M3). The engine starts no task while the issue stands in verifying (`hV`): there the change is over, and a task
-waiting at no act is one a kept request added, which the judge's change starts (`EngineWrite.keptChange`, LEGION
-2026-12-19 09:17:15Z). -/
+waiting at no act is one a kept request added, whose move is the judge's change at the controller's next tick
+(`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). -/
 theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool)
     (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →

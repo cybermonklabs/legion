@@ -20,10 +20,13 @@ invariant named:
   no finished task (Go's close is `arrive` then `leave`, one transaction).
 - `endChangeNoMerge_route`: the end of a change whose plan has no merging task leaves no task verifying, and the settle
   reruns; `EngineWrite.endTasks`' last premise (the change holds its merging task) refuses it.
-- `keptRequest_stalls`: the kept request of a version that adds a task over an ended change (the named gap of
-  `EngineWrite.versionChange`, LEGION 2026-12-19 09:17:15Z's rule pending): the engine's start of the added task at
-  the ended generation would leave a join that never answers. The old version over an ended change, which
-  `EngineWrite.versionChange` replaced (LEGION 05:54:34Z), is planted in `Faults/ProgressVersionOverEnded.lean`.
+- `keptRequest_stalls`: the kept request of a version that adds a task over an ended change
+  (`EngineWrite.versionKept`, LEGION 2026-12-19 09:17:15Z): the engine's start of the added task at the ended
+  generation would leave a join that never answers, so the copy refuses it while the issue verifies.
+- `keptChange_moves`: the judge's change at the controller's next tick is that task's move (`EngineWrite.keptChange`,
+  Main's classification of 2026-12-19, `ClassifyKeptChild`), so `keptRequest_stalls` is a refused start, not a stall
+  of the guarantee. The old version over an ended change, which `EngineWrite.versionChange` replaced
+  (LEGION 05:54:34Z), is planted in `Faults/ProgressVersionOverEnded.lean`.
 -/
 
 namespace Workflow
@@ -329,8 +332,9 @@ runs nothing), the version that adds `w` is written and its request kept for the
 `.kept`; `EngineWrite.versionKept`), nothing started. The task it adds waits at no act with every need done, so the
 engine would start it (`ReadyAt`) — and that start leaves a join that never answers (`joinInputs`: `b`, done at `""`,
 is no carried need marked unmerged, since only the change marks them). The copy refuses that start while the issue
-stands in verifying (`EngineWrite.readyJoin`'s and `engineMove`'s premise), and the judge's change starts it instead
-(`keptChange_moves`, LEGION 2026-12-19 09:17:15Z). -/
+stands in verifying (`EngineWrite.readyJoin`'s and `engineMove`'s premise), and the judge's change at the controller's
+next tick starts it instead (`keptChange_moves`, `EngineWrite.keptChange`; Main's classification of 2026-12-19,
+`ClassifyKeptChild`, over LEGION 2026-12-19 09:17:15Z). -/
 theorem keptRequest_stalls :
     Inv keptChild ∧ keptChild.outOfWorkflow = false ∧ keptChild.lingers = false ∧
       VersionRules.take { s := keptChild, inForce := 1, inPlace := false } v2 = .kept keptState ∧

@@ -935,14 +935,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   act until the judge opens the change (`keptChange`). The version keeps every task of the plan in force, and its ids
   are distinct.
 
-  **Named gap** (kind G, the kept child; Main is classifying it, `ClassifyKeptChild`): where the place is a child
-  whose tree runs nothing (`VersionKeptPlace`'s third case), the task this write adds waits at no act and the engine
-  starts it at no single act of the guarantee — M9's start is refused while the issue stands in verifying, and the
-  change the judge opens is the engine's own (`keptChange`). The state is kernel-checked in
-  `Witnesses.HeadsRoutes.keptRequest_stalls` (`keptChild`, `keptState`: `Inv`, in the workflow, the request kept),
-  and `Witnesses.HeadsRoutes.keptChange_moves` is the release that discharges it once Go's event is named: the
-  judge's change marks the carried needs, the added task's join answers and it starts. The gap closes when the
-  classification says which event reaches `startChangeIfDue` for such a child. -/
+  **The kept child's move** (Main's classification of 2026-12-19, `ClassifyKeptChild`; it replaces the named gap this
+  docstring carried): where the place is a child whose tree runs nothing (`VersionKeptPlace`'s third case), the task
+  this write adds waits at no act, and the engine's own start is refused while the issue stands in verifying. Its
+  move is the judge's change at the controller's next tick (`keptChange`): the tick reaches `statusRepairTick`,
+  `judgeEachOnChecks` (`workflow/status_repair.go:234`, the walk `workflow/close_wait.go:1517-1543`), `judgeClose`
+  (`close_wait.go:1538`) and `startChangeIfDue` (`close_wait.go:1266`). The re-admission's doors never reach the
+  judge for a child in verifying: `readmitRequest` records the observation and moves nothing where the request waits
+  (`admit/merged_new_work.go:24-37`), and `reenterStrandedChildren` skips a child that is not at done
+  (`admit/admit.go:5663`, in `:5658-5684`). The state is kernel-checked in `Witnesses.HeadsRoutes.keptRequest_stalls`
+  (`keptChild`, `keptState`: `Inv`, in the workflow, the request kept), and `keptChange_moves` is its release: the
+  judge's change marks the carried needs, the added task's join answers and it starts. -/
   | versionKept (s : State) (v : VersionRules.Version) : s.lingers = false → VersionKeptPlace s →
       VersionRules.verifying s = true →
       (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →
@@ -952,8 +955,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `workflow/next_change.go:737-777`, from `judgeClose` `close_wait.go:1266`, `changeAfterRunEnds` `run_end.go:621` and
   `productionFail` `check.go:792`; `VersionRules.judgeStart`, `VersionRules.kept_starts_as_change`): the plan in force
   carried into the next change, as `versionChange` carries a version's (`VersionRules.openChange`). The judge owes no
-  notice: it runs on the close's own events. The issue stands in verifying, in the workflow, not lingering, with a
-  task of the plan waiting at no act — the kept request — and every other task finished, waiting for nothing. -/
+  notice: it runs on the close's own events. For a kept child the event is the controller's tick (Main's
+  classification of 2026-12-19, `ClassifyKeptChild`): `ControllerTick` reaches `statusRepairTick`,
+  `judgeEachOnChecks` (`workflow/status_repair.go:234`, `close_wait.go:1517-1543`) and `judgeClose` (`:1538`), so the wait
+  is at most one controller interval. The issue stands in verifying, in the workflow, with a task of the plan waiting
+  at no act — the kept request — and every other task finished, waiting for nothing. The tree does not linger
+  (`s.lingers = false`): that is `startChangeIfDue`'s only tree test (`record.TreeLingers` of the issue's tree,
+  `next_change.go:772`, before `StartNextChange` `:775`), and the copy's `lingers` is that same read
+  (`corerun/workflowcore/load.go:71`), not the issue's own `Lingers()`. A kept child under a lingering root is the
+  close's excluded configuration (1), the tree's linger (`Progress.NoHolds`, `Progress.Holds.lingers_cx`). -/
   | keptChange (s : State) : s.lingers = false → s.outOfWorkflow = false → VersionRules.verifying s = true →
       s.tasks.any VersionRules.unstarted = true →
       (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →

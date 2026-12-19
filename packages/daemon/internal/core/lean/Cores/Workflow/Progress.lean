@@ -650,14 +650,12 @@ theorem written_ids (s : State) (v : VersionRules.Version) :
   unfold VersionRules.written
   rw [List.map_map]
   refine List.map_congr_left fun t ht => ?_
-  show (match s.tasks.find? (fun u => u.id == t.id) with
-    | some x => if VersionRules.unstarted x then { x with line := t.line, needs := t.needs } else x
-    | none => _).id = t.id
+  simp only [Function.comp_apply]
   cases hf : s.tasks.find? (fun u => u.id == t.id) with
   | none => rfl
   | some x =>
     have hid : x.id = t.id := by simpa using List.find?_some hf
-    dsimp only
+    simp only []
     split
     · exact hid
     · exact hid
