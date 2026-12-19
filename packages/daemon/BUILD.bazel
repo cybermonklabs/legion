@@ -907,8 +907,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go a test leg installs from it (.github/scripts, scripts).
+# The module's go.mod, which a host go reads (bazel/go/srcs.bzl); `visibility` names its readers.
 # keep
 exports_files(
     ["go.mod"],
@@ -928,15 +927,12 @@ exports_files(
     ],
 )
 
-# The daemon's legion, which the legion release path check
-# (//.github/scripts:check_legion_release_paths), the tests of cmd/legion and internal/leakguard's
-# push-step harness build with a go command (bazel/go:srcs.bzl), and whose packages
-# internal/textcheck's go list part and boundary guard type-check from their source. cmd/legion's
-# tests and the leak guard's push harness link -X flags of their own into the legion they build, so
-# no binary Bazel built serves them; they build it with the declared go in the tree of their
-# declared files (source_tree). The legion release path check lists legion's packages with the
-# declared go in the tree of its declared files (source_tree_git), so these sources must be all of
-# what legion builds from for every release target. Their runs compile none of it as Bazel actions.
+# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
+# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
+# `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# The legion release path check lists legion's packages with the declared go in the tree of its
+# declared files (source_tree_git), so these sources must be all of what legion builds from for
+# every release target.
 # keep
 go_srcs(
     name = "legion_go_srcs",
