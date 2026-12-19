@@ -96,7 +96,7 @@ func openExpertPressClone(t *testing.T, dsn, scale string) *store.Store {
 	}
 
 	ctx := t.Context()
-	database, err := store.Open(ctx, dsn)
+	database, readGate, err := openWithItsHistoryGate(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the expert-press clone: %v", err)
 	}
@@ -122,6 +122,9 @@ func openExpertPressClone(t *testing.T, dsn, scale string) *store.Store {
 		var report strings.Builder
 		versions.Write(&report)
 		t.Fatalf("the clone must already be migrated for this build:\n%s", report.String())
+	}
+	if err := readGate(ctx); err != nil {
+		t.Fatalf("read the expert-press clone's history fills: %v", err)
 	}
 	t.Logf("expert-press clone scale=%s schema_versions=%d", scale, versions.Recorded)
 	return database

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -34,7 +35,7 @@ var seededMemoryIssue string
 var seededMemory = storetest.Built{
 	Key: "cmd/dispatch memory: project MEM and its issue",
 	Build: func(ctx context.Context, databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
+		database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 		if err != nil {
 			return fmt.Errorf("open the seeded memory template: %w", err)
 		}
@@ -163,7 +164,7 @@ var memorySnapshotResults sync.Map
 func memorySnapshot[T any](t *testing.T, key string, from *storetest.Built, build func(*testing.T, *memoryHarness) T) memoryTemplate[T] {
 	t.Helper()
 	return memoryTemplate[T]{built: storetest.Built{Key: key, From: from, Build: func(ctx context.Context, databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
+		database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 		if err != nil {
 			return fmt.Errorf("open the memory snapshot template: %w", err)
 		}

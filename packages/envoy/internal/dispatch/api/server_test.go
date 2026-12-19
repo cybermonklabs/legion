@@ -541,6 +541,28 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	return buildTestServer(t, options, cleanupsOf(t))
 }
 
+// openWithItsHistoryGate opens the database databaseURL names, one no test of this package made (a
+// seed, a corpus or a clone), under the cut decorator with a gate of its own, as cmd/dispatch's boot
+// opens the shared pool. Its history fills are done only where its own progress rows record them
+// done, so readGate reads those rows into the gate (store.Store.ReadHistoryDone), as a booting
+// server's gate does (store.RunHistoryGate), and the entity of a fill still owed reads its payload
+// derivation. A caller that migrates the database calls readGate after the migration.
+func openWithItsHistoryGate(ctx context.Context, databaseURL string) (database *store.Store, readGate func(context.Context) error, err error) {
+	gate := store.NewHistoryGate()
+	database, err = store.Open(ctx, databaseURL, asof.WithCutDecorator(gate))
+	if err != nil {
+		return nil, nil, err
+	}
+	return database, func(ctx context.Context) error {
+		done, err := database.ReadHistoryDone(ctx)
+		if err != nil {
+			return fmt.Errorf("read which history fills the database records done: %w", err)
+		}
+		gate.MarkDone(done)
+		return nil
+	}, nil
+}
+
 func cleanupsOf(t testing.TB) func(func()) {
 	return func(f func()) { testcleanup.Add(t, f) }
 }

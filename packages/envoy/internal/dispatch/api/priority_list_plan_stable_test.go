@@ -61,11 +61,14 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	requests := []planStableRequest{}
 	seed := "not read: " + benchtime.DatabaseURLEnv + " is unset, as CI leaves it, so the two --scale 1 requests are not read"
 	if benchURL := os.Getenv(benchtime.DatabaseURLEnv); benchURL != "" {
-		bench, err := store.Open(context.Background(), benchURL)
+		bench, readGate, err := openWithItsHistoryGate(context.Background(), benchURL)
 		if err != nil {
 			t.Fatalf("open %s: %v", benchtime.DatabaseURLEnv, err)
 		}
 		testcleanup.Add(t, bench.Pool.Close)
+		if err := readGate(context.Background()); err != nil {
+			t.Fatalf("read the history fills of %s: %v", benchtime.DatabaseURLEnv, err)
+		}
 		var project string
 		var issues, open int
 		if err := bench.Pool.QueryRow(context.Background(), `

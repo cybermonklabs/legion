@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -66,7 +65,7 @@ func TestSearchLatencyOnCorpus(t *testing.T) {
 func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
+	database, readGate, err := openWithItsHistoryGate(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
@@ -78,6 +77,9 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	// (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes on the corpus database: %v", err)
+	}
+	if err := readGate(ctx); err != nil {
+		t.Fatalf("read the corpus database's history fills: %v", err)
 	}
 
 	broker := events.NewBroker()
