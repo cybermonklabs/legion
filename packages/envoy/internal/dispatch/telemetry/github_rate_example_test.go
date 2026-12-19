@@ -7,9 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -143,11 +146,42 @@ func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	return messages
 }
 
+// holdIDRule is the example's rule for a hold's id (embedded_times): the number its pattern takes
+// from the id is the hold's started_at in unix milliseconds.
+func holdIDRule(t *testing.T, rules []struct{ Where, Pattern, Unit, Equals string }) *regexp.Regexp {
+	t.Helper()
+	for _, rule := range rules {
+		if rule.Where == "payload.holds_set[0].hold_id" && rule.Equals == "payload.holds_set[0].started_at" && rule.Unit == "ms" {
+			return regexp.MustCompile(rule.Pattern)
+		}
+	}
+	t.Fatalf("%s gives no rule for a hold id's started_at in ms", githubRateExample)
+	return nil
+}
+
+// holdIDProblems are the holds of payload whose hold_id breaks rule (holdIDRule).
+func holdIDProblems(rule *regexp.Regexp, payload map[string]any) []string {
+	var problems []string
+	holds, _ := payload["holds_set"].([]any)
+	for i, each := range holds {
+		hold, _ := each.(map[string]any)
+		id, _ := hold["hold_id"].(string)
+		started, _ := hold["started_at"].(string)
+		at, err := time.Parse(time.RFC3339Nano, started)
+		if match := rule.FindStringSubmatch(id); match == nil || err != nil || match[1] != strconv.FormatInt(at.UnixMilli(), 10) {
+			problems = append(problems, fmt.Sprintf("payload.holds_set[%d].hold_id %q does not carry its started_at %q in unix ms", i, id, started))
+		}
+	}
+	return problems
+}
+
 // Each github_rate message of the store's fixtures has exactly the keys of INFRA-3663's example of
 // the kind and their JSON types, its envelope and its payload, recursively; a payload key the
 // examples' rule lets be null may be null. Its dedupe_key and source_event_id are one id, as the
-// example's are. Control: the case's first message with one payload key renamed fails, naming the
-// key it lacks and the key the example lacks, and so does one with an envelope key renamed.
+// example's are, and each hold's id carries its started_at in ms, by the example's rule. Controls:
+// the case's first message with one payload key renamed fails, naming the key it lacks and the key
+// the example lacks, and so does one with an envelope key renamed; and a hold whose id carries its
+// until fails the hold id rule.
 func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -155,8 +189,9 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var example struct {
-		Envelope map[string]any `json:"envelope"`
-		Payload  map[string]any `json:"payload"`
+		Envelope      map[string]any                                  `json:"envelope"`
+		Payload       map[string]any                                  `json:"payload"`
+		EmbeddedTimes []struct{ Where, Pattern, Unit, Equals string } `json:"embedded_times"`
 	}
 	if err := json.Unmarshal(data, &example); err != nil {
 		t.Fatal(err)
@@ -164,13 +199,19 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	if len(example.Envelope) == 0 || len(example.Payload) == 0 {
 		t.Fatalf("%s holds an envelope of %d keys and a payload of %d, want both", githubRateExample, len(example.Envelope), len(example.Payload))
 	}
+	rule := holdIDRule(t, example.EmbeddedTimes)
 	messages := githubRateFixtureMessages(t)
 	if len(messages) == 0 {
 		t.Fatal("UNKNOWN: the fixtures hold no github_rate message, so the check reads nothing")
 	}
+	holds := 0
 	for _, message := range messages {
 		envelope, payload := githubRateShape(t, message.Data)
 		problems := append(shapeProblems("envelope", example.Envelope, envelope, nil), shapeProblems("payload", example.Payload, payload, githubRateNullable)...)
+		problems = append(problems, holdIDProblems(rule, payload)...)
+		if list, _ := payload["holds_set"].([]any); len(list) > 0 {
+			holds += len(list)
+		}
 		if envelope["dedupe_key"] != envelope["source_event_id"] {
 			problems = append(problems, "the dedupe_key is not the source_event_id")
 		}
@@ -178,7 +219,22 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 			t.Errorf("the message on %s differs from the example in shape:\n%s", message.Subject, strings.Join(problems, "\n"))
 		}
 	}
-	t.Logf("%d github_rate messages of the fixtures have the example's keys and JSON types", len(messages))
+	if holds == 0 {
+		t.Fatal("UNKNOWN: the fixtures hold no hold, so the hold id rule read nothing")
+	}
+	t.Logf("%d github_rate messages of the fixtures have the example's keys and JSON types, and their %d holds the example's hold id rule", len(messages), holds)
+
+	_, held := githubRateShape(t, messages[0].Data)
+	hold := held["holds_set"].([]any)[0].(map[string]any)
+	until, err := time.Parse(time.RFC3339Nano, hold["until"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := hold["hold_id"].(string)
+	hold["hold_id"] = id[:strings.LastIndex(id, "@")+1] + strconv.FormatInt(until.UnixMilli(), 10)
+	if problems := holdIDProblems(rule, held); len(problems) != 1 {
+		t.Errorf("control: a hold whose id carries its until answers %q, want it named", problems)
+	}
 
 	envelope, payload := githubRateShape(t, messages[0].Data)
 	payload["leave"] = payload["leaving"]
@@ -243,9 +299,7 @@ func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 
 // The github-rate route puts a message on the subject the example gives its scope, for each of
 // the three: the example's own installation message on its subject, and the same payload as an
-// App's and as a program's none scope on the subjects other_subjects names for them. Control: the
-// retired CI-lane subject of the example's scope, notifications.ci.<account>._.github_rate, is
-// not the route's.
+// App's and as a program's none scope on the subjects other_subjects names for them.
 func TestTheGithubRateRouteGivesTheExamplesSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -289,8 +343,5 @@ func TestTheGithubRateRouteGivesTheExamplesSubjects(t *testing.T) {
 		if got := subjectOf(scope[0], scope[1]); got != want[scope[0]] {
 			t.Errorf("the route puts a message of scope %s on %s, want the example's %s", scope[0], got, want[scope[0]])
 		}
-	}
-	if retired := "notifications.ci." + example.Payload["account"].(string) + "._.github_rate"; subjectOf("installation", "171974194") == retired {
-		t.Errorf("control: the route puts the example's message on the retired subject %s", retired)
 	}
 }

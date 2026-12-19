@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -161,10 +164,11 @@ const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]
 // another, a unix time as a string or as a number, a space for the T, an empty string, a month
 // that does not exist) holds null and names its field; so do previous_read_at set on seq 1 or null
 // on a later seq, leaving absent, a window's reset and a hold's until out of the form, a status
-// class the intake plan does not name, and a source that is not the program. A time in the form
-// reads to the nanosecond and names nothing, and so does the status class refused, a call the
-// program refused locally under a hold. Each message is the case's first under a seq of its own,
-// built by the github-rate route and inserted as the reader inserts.
+// class the intake plan does not name, a source that is not the program, and a message id that is
+// not the one built from the payload. A time in the form reads to the nanosecond and names
+// nothing, and so does the status class refused, a call the program refused locally under a hold.
+// Each message is the case's first under a seq of its own, built by the github-rate route and
+// inserted as the reader inserts.
 // Control: the view with its time rule read best effort, as a table that took two encodings would
 // read it, stores the unix-seconds string as a time and names nothing, so the check can fail.
 func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
@@ -180,33 +184,34 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	variants := []struct {
 		seq            uint64
 		change         func(payload map[string]any)
-		source         string
+		source, id     string
 		readAt, wanted string
 	}{
-		{1, set("previous_read_at", "2026-12-18T10:00:00Z"), "", inForm, "['previous_read_at']"},
-		{11, set("read_at", "2026-12-18T10:00:30Z"), "", inForm, "[]"},
-		{12, set("read_at", "2026-12-18T10:00:30.123456789Z"), "", "2026-12-18 10:00:30.123456789", "[]"},
-		{13, set("read_at", "2026-12-18T10:00:30.1234567891Z"), "", `\N`, "['read_at']"},
-		{14, set("read_at", "1797588030"), "", `\N`, "['read_at']"},
-		{15, set("read_at", 1797588030), "", `\N`, "['read_at']"},
-		{16, set("read_at", "2026-12-18T10:00:30+00:00"), "", `\N`, "['read_at']"},
-		{17, set("read_at", "2026-12-18T11:00:30+01:00"), "", `\N`, "['read_at']"},
-		{18, set("read_at", "2026-12-18 10:00:30"), "", `\N`, "['read_at']"},
-		{19, set("read_at", ""), "", `\N`, "['read_at']"},
-		{20, set("read_at", "2026-13-18T10:00:30Z"), "", `\N`, "['read_at']"},
-		{21, set("previous_read_at", nil), "", inForm, "['previous_read_at']"},
-		{22, func(payload map[string]any) { delete(payload, "leaving") }, "", inForm, "['leaving']"},
-		{23, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": 14990, "used": 10, "reset": "1797590516"}}), "", inForm, "['windows.reset']"},
+		{1, set("previous_read_at", "2026-12-18T10:00:00Z"), "", "", inForm, "['previous_read_at']"},
+		{11, set("read_at", "2026-12-18T10:00:30Z"), "", "", inForm, "[]"},
+		{12, set("read_at", "2026-12-18T10:00:30.123456789Z"), "", "", "2026-12-18 10:00:30.123456789", "[]"},
+		{13, set("read_at", "2026-12-18T10:00:30.1234567891Z"), "", "", `\N`, "['read_at']"},
+		{14, set("read_at", "1797588030"), "", "", `\N`, "['read_at']"},
+		{15, set("read_at", 1797588030), "", "", `\N`, "['read_at']"},
+		{16, set("read_at", "2026-12-18T10:00:30+00:00"), "", "", `\N`, "['read_at']"},
+		{17, set("read_at", "2026-12-18T11:00:30+01:00"), "", "", `\N`, "['read_at']"},
+		{18, set("read_at", "2026-12-18 10:00:30"), "", "", `\N`, "['read_at']"},
+		{19, set("read_at", ""), "", "", `\N`, "['read_at']"},
+		{20, set("read_at", "2026-13-18T10:00:30Z"), "", "", `\N`, "['read_at']"},
+		{21, set("previous_read_at", nil), "", "", inForm, "['previous_read_at']"},
+		{22, func(payload map[string]any) { delete(payload, "leaving") }, "", "", inForm, "['leaving']"},
+		{23, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": 14990, "used": 10, "reset": "1797590516"}}), "", "", inForm, "['windows.reset']"},
 		{24, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@0", "scope_kind": "installation", "scope_id": "171974194",
-			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "cause": "primary_limit", "detail": ""}}), "", inForm, "['holds_set.until']"},
-		{25, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "200", "count": 1}}}}), "", inForm, "['callers.calls.status_class']"},
-		{26, func(map[string]any) {}, "broker", inForm, "['source']"},
-		{27, set("app_id", "5341305"), "", inForm, "['app_id']"},
-		{28, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": "14990", "used": 10, "reset": "2026-12-18T10:41:56Z"}}), "", inForm, "['windows.remaining']"},
-		{29, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "2xx", "count": "1"}}}}), "", inForm, "['callers.calls.count']"},
-		{30, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@1797588090000", "scope_kind": "installation", "scope_id": "171974194",
-			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "until": "2026-12-18T10:01:30Z", "cause": "primary_limit", "detail": map[string]any{"strikes": 3}}}), "", inForm, "['holds_set.detail']"},
-		{31, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "refused", "count": 2}}}}), "", inForm, "[]"},
+			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "cause": "primary_limit", "detail": ""}}), "", "", inForm, "['holds_set.until']"},
+		{25, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "200", "count": 1}}}}), "", "", inForm, "['callers.calls.status_class']"},
+		{26, func(map[string]any) {}, "broker", "", inForm, "['source']"},
+		{27, set("app_id", "5341305"), "", "", inForm, "['app_id']"},
+		{28, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": "14990", "used": 10, "reset": "2026-12-18T10:41:56Z"}}), "", "", inForm, "['windows.remaining']"},
+		{29, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "2xx", "count": "1"}}}}), "", "", inForm, "['callers.calls.count']"},
+		{30, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@1797588012000", "scope_kind": "installation", "scope_id": "171974194",
+			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "until": "2026-12-18T10:01:30Z", "cause": "primary_limit", "detail": map[string]any{"strikes": 3}}}), "", "", inForm, "['holds_set.detail']"},
+		{31, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "refused", "count": 2}}}}), "", "", inForm, "[]"},
+		{32, func(map[string]any) {}, "", "github-rate.dispatch.wrong.32", inForm, "['message_id']"},
 	}
 	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
 	var want strings.Builder
@@ -225,7 +230,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		messages, err := (telemetrytest.Publish{Route: "github-rate", Payload: data, Source: variant.source}).Messages()
+		messages, err := (telemetrytest.Publish{Route: "github-rate", Payload: data, Source: variant.source, ID: variant.id}).Messages()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,5 +303,90 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		t.Errorf("control: the view read best effort stores the unix-seconds string as %q, want the time %s with nothing malformed, so the check could fail", got, inForm)
 	} else {
 		t.Logf("control: the view read best effort stores the unix-seconds string as the time %s and names nothing malformed", inForm)
+	}
+}
+
+// legion_reader counts no malformed github_rate message of a project not marked public. Two
+// daemons' malformed messages, built from the github-rate case's daemon message with read_at a
+// unix time: one of project PB, marked public, on box-pb, and one of PV, marked private, on box-pv.
+// legion_reader reads box-pb's in events.github_rate_malformed and not box-pv's, and
+// legion_dispatch_reader reads both rows of events.github_rate. Control: the view as the migration
+// holds it with its project rule taken out shows legion_reader box-pv's message too.
+func TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject(t *testing.T) {
+	store := migratedStore(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1}, {Project: "PV", Visibility: model.ProjectPrivate, EventID: 1},
+	}); err != nil {
+		t.Fatalf("mark PB public and PV private: %v", err)
+	}
+	loaded, err := telemetrytest.LoadCase(githubRateCase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var daemon json.RawMessage
+	for _, publish := range loaded.Publishes {
+		if strings.Contains(string(publish.Payload), `"program": "legion-daemon"`) || strings.Contains(string(publish.Payload), `"program":"legion-daemon"`) {
+			daemon = publish.Payload
+			break
+		}
+	}
+	if daemon == nil {
+		t.Fatal("the github-rate case holds no daemon message")
+	}
+	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
+	for _, project := range []string{"PB", "PV"} {
+		var payload map[string]any
+		if err := json.Unmarshal(daemon, &payload); err != nil {
+			t.Fatal(err)
+		}
+		box := "box-" + strings.ToLower(project)
+		payload["project"], payload["deployment"], payload["process"], payload["read_at"] = project, box, box+"/1", "1797588030"
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, err := (telemetrytest.Publish{Route: "github-rate", Payload: data}).Messages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := json.Marshal(map[string]string{"stream": testnatsstream.NotificationsStream, "subject": messages[0].Subject, "body": string(messages[0].Data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert += string(row) + "\n"
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(), insert); err != nil {
+		t.Fatalf("insert the messages as the reader: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT deployment, malformed FROM events.github_rate FINAL ORDER BY deployment"); got != "box-pb\t['read_at']\nbox-pv\t['read_at']" {
+		t.Fatalf("events.github_rate holds (deployment, malformed):\n%s\nwant box-pb's and box-pv's messages, each malformed on read_at", got)
+	}
+	const counts = "SELECT deployment, field, sum(messages) FROM events.github_rate_malformed GROUP BY deployment, field ORDER BY deployment"
+	if got := store.Query(t, telemetrytest.Reader, counts); got != "box-pb\tread_at\t1" {
+		t.Errorf("legion_reader reads in events.github_rate_malformed (deployment, field, messages):\n%s\nwant box-pb's message alone", got)
+	}
+
+	text, err := os.ReadFile(filepath.Join("schema", "20261219034609_github_rate.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, rule = "CREATE VIEW IF NOT EXISTS events.github_rate_malformed", " AND (project_key = '' OR project_key IN (SELECT project_key FROM events.public_projects))"
+	at := strings.Index(string(text), head)
+	if at < 0 {
+		t.Fatalf("the migration holds no %q", head)
+	}
+	view := string(text[at:])
+	view = view[:strings.Index(view, ";\n")]
+	if n := strings.Count(view, rule); n != 1 {
+		t.Fatalf("control: the view's statement holds its project rule %d times, want once:\n%s", n, view)
+	}
+	ruleless := strings.Replace(strings.Replace(view, rule, "", 1), "CREATE VIEW IF NOT EXISTS", "CREATE OR REPLACE VIEW", 1)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), ruleless); err != nil {
+		t.Fatalf("control: the view with its project rule taken out: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.Reader, counts); got != "box-pb\tread_at\t1\nbox-pv\tread_at\t1" {
+		t.Errorf("control: the view with its project rule taken out shows legion_reader\n%s\nwant box-pv's message too, so the check could fail", got)
+	} else {
+		t.Logf("control: with its project rule taken out, events.github_rate_malformed shows legion_reader box-pv's message")
 	}
 }

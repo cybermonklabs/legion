@@ -42,7 +42,9 @@ type Publish struct {
 
 	// listener-publish: the topic, the summary text, the payload (any JSON value, which the route
 	// carries as the envelope's payload string), the dedupe key and the source, as a caller of the
-	// listener's /v1/messages/publish sends them without dispatch_post.
+	// listener's /v1/messages/publish sends them without dispatch_post. github-rate: Payload is the
+	// message's payload, I3 of INFRA-3663's intake plan (section W1-I), and Source, where set, the
+	// envelope's source in place of the payload's program.
 	Topic     string          `json:"topic"`
 	Message   string          `json:"message"`
 	Payload   json.RawMessage `json:"payload"`
@@ -69,9 +71,7 @@ type Publish struct {
 	// (notifications.envoy.github_rate.<scope>.<id>).
 	Subject string `json:"subject"`
 
-	// github-rate: Payload is the message's payload, I3 of INFRA-3663's intake plan (section
-	// W1-I), and ID, where set, the message id in place of the one I3 builds from the payload.
-	// Source, where set, is the envelope's source in place of the payload's program.
+	// github-rate: where set, the message id in place of the one I3 builds from the payload.
 	ID string `json:"id"`
 
 	// Path is the case file the publish was read from (LoadCase).

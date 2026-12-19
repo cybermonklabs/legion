@@ -26,7 +26,7 @@
       {"caller": "webhook_redelivery", "calls": []}
     ],
     "holds_set": [
-      {"hold_id": "installation:171974194@1797588090000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
+      {"hold_id": "installation:171974194@1797588012000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
        "started_at": "2026-12-18T10:00:12Z", "until": "2026-12-18T10:01:30Z", "cause": "primary_limit", "detail": "x-ratelimit-remaining: 0"}
     ]
   }
