@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -392,9 +393,22 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
-		now: time.Now, log: log,
+		now: time.Now, log: log, alerts: noTopicAlerts(t, log),
 	}
 	return runner, sup
+}
+
+// noTopicAlerts is LEGION's alert route with no topic, logging to log: each alert is its alert
+// line (alertline.NoRecipientMessage), as a deployment that names no alert topic writes it. The
+// notice core gives every notice it writes on its issue one alert, so a runner that can reach that
+// move needs a route.
+func noTopicAlerts(t *testing.T, log *slog.Logger) *alertline.Route {
+	t.Helper()
+	route, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
+	if err != nil {
+		t.Fatalf("make the alert route: %v", err)
+	}
+	return route
 }
 
 // releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the

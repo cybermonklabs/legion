@@ -289,11 +289,11 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 
 // A notice refused at its publish is no telling, and its end opens a silence of its own: the real
 // sweep's owner-step is answered, in one row each, 403 publish_denied and 403 capability, which the
-// notice core sends on at once, and 504 receipt_timeout, which it publishes again until Envoy's keep
-// ends. With no controller registered, each goes into the project's outage item, so its row
-// finishes undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of
-// the owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after
-// it queues exactly one owner-step, which is published.
+// notice core writes on its issue at once, and 504 receipt_timeout, which it publishes again while
+// a minute of Envoy's keep is left and writes on its issue at its bound. Each row finishes
+// undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
+// owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
+// queues exactly one owner-step, which is published.
 //
 // The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
 // later pass queues a notice, since the owner's silence keeps the event id of the first telling.
@@ -425,13 +425,17 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-// deliver queues notice, an owner-step of run 1, and runs the outbox once over it, which finishes
-// its row and queues no copy.
+// deliver queues notice, an owner-step of run 1, and runs the outbox over it, which finishes its
+// row; a run more posts the message the notice core wrote it on its issue as, where it moved, and
+// no row is left.
 func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		c.t.Fatalf("run the outbox: %v", err)
+	runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+	for range 2 {
+		if err := runner.RunOnce(context.Background()); err != nil {
+			c.t.Fatalf("run the outbox: %v", err)
+		}
 	}
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
 		c.t.Fatalf("%d rows are left after the owner-step's end, want none", rows)
@@ -442,8 +446,8 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 // written in the transaction that finished it (finish, finishOwnerStep): each row drives the
 // owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
 // and finished half the bound later, which ends at its finish and not at its publish, and each
-// end of a row without a telling, where the notice core sends the notice on to the controller, and
-// with no controller registered into the project's outage item: (a) a holder that refuses the
+// end of a row without a telling, where the notice core writes the notice on its issue with one
+// alert: (a) a holder that refuses the
 // delivery mode; (b) NATS that denies the listener the forward; (c) an architect that will not hold
 // its role again; (d) an issue with no architect; (e) an architect stopped with its finished tree;
 // (f) the listener's refusal of the message itself; and (g) a step that no longer runs, which

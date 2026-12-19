@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -99,14 +98,12 @@ type noticeRun struct {
 
 // How a notice left the core, as noticeRun.Ends records it.
 const (
-	// noticeReached is a session of its recipient that took it.
+	// noticeReached is a session of its recipient, a role, that took it.
 	noticeReached = "reached"
-	// noticeController is a session of the controller that took it.
+	// noticeController is a session of the controller that took a notice addressed to it.
 	noticeController = "controller"
-	// noticeToIssue is an upgrade notice written on its issue with one alert.
+	// noticeToIssue is a notice its recipient could not take, written on its issue with one alert.
 	noticeToIssue = "issue"
-	// noticeToOutage is a notice written into the project's outage item.
-	noticeToOutage = "outage"
 )
 
 // noticeID is the core's id of the notice an outbox row carries.
@@ -122,10 +119,10 @@ func outboxRowOfNotice(id string) (int64, bool) {
 	return row, err == nil
 }
 
-// noticeOutageEffect is the key of a notice's write into the outage item (dispatch.OutageJoin's
-// Effect): its row above 2^40, a range no effect the composed core mints reaches, so the route
-// never takes a notice's write for a replay of an obligation's.
-func noticeOutageEffect(row int64) int64 { return 1<<40 + row }
+// noticeNoArchitect is the recipient of a notice whose architect the record cannot name
+// (errNoticeUnroutable): a role that names no claim, so its holder is none (roleHolder) and the
+// core writes the notice on its issue at once. No agent carries it for the architect.
+var noticeNoArchitect = notice.RoleTarget("")
 
 // noticeJob is what one message row's executor hands the notice core: whom the message is for at
 // its raise, its kind, and how each effect the core asks for it is carried out. What a publish
@@ -212,7 +209,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 		target := job.target
 		if x, held := heldNotice(run.State, id); held {
-			target = x.Target()
+			target = x.To
 		}
 		var events []notice.Event
 		if controller != holderOf(run.State, notice.ControllerTarget) {
@@ -324,10 +321,6 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			if err := r.noticeAlert(ctx, row, job); err != nil {
 				return err
 			}
-		case notice.Outage:
-			if err := r.noticeOutage(ctx, row, id); err != nil {
-				return err
-			}
 		}
 		if outcome != nil && outcome.Kind == notice.Failed {
 			failed = true
@@ -345,12 +338,12 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		// whichever comes first; the row runs again on its backoff in between.
 		due := r.now().UTC().Add(fault.Backoff(row.Attempts))
 		if !x.Awaiting {
-			if end := time.UnixMilli(int64(x.Sent + noticeLimits().Bound(x.Target()))).UTC(); end.Before(due) {
+			if end := time.UnixMilli(int64(x.Sent + noticeLimits().Bound(x.To))).UTC(); end.Before(due) {
 				due = end
 			}
 		}
 		return routineWaiting{err: wait.Until(due, fmt.Sprintf("%s waits for a session of %s to take it, for Envoy's dead letter or receipt of it, or for the end of the core's bound there",
-			job.what, targetName(x.Target())))}
+			job.what, targetName(x.To)))}
 	}
 	if job.ended != nil {
 		if err := job.ended(ctx, run.Ends[id]); err != nil {
@@ -493,20 +486,14 @@ func applyNotice(run *noticeRun, e notice.Event) {
 	next, effects := notice.Step(noticeLimits(), run.State, e)
 	run.State = next
 	run.Owed = append(run.Owed, effects...)
-	left := func(id string, escalated bool) {
+	left := func(id string, toController bool) {
 		how := noticeReached
-		if escalated {
+		if toController {
 			how = noticeController
 		}
 		for _, f := range effects {
-			if f.ID != id {
-				continue
-			}
-			switch f.Kind {
-			case notice.Issue:
+			if f.ID == id && f.Kind == notice.Issue {
 				how = noticeToIssue
-			case notice.Outage:
-				how = noticeToOutage
 			}
 		}
 		if run.Ends == nil {
@@ -516,7 +503,7 @@ func applyNotice(run *noticeRun, e notice.Event) {
 	}
 	for _, x := range before.Notices {
 		if !coreHolds(next, x.ID) {
-			left(x.ID, x.Escalated)
+			left(x.ID, x.To.Controller())
 		}
 	}
 	if e.Kind == notice.EventRaise && !coreHolds(before, e.ID) && !coreHolds(next, e.ID) {
@@ -838,9 +825,12 @@ func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob
 }
 
 // noticeOnIssue queues in tx row's message on its issue as a Dispatch message, which an outbox row
-// of its own posts (record.MessagePost).
+// of its own posts (record.MessagePost). The post names the moved notice (MessagePost.Notice), so
+// Dispatch refusing it for good queues no message-refused notice (finishRefused), which the core
+// would write on the same issue in turn.
 func (r *outbox) noticeOnIssue(ctx context.Context, tx pgx.Tx, row record.OutboxRow, job noticeJob) error {
-	post, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.escalation)}, r.now().UTC())
+	post, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.target, job.escalation),
+		Notice: noticeID(row.ID)}, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("%s: the message on its issue is a row the outbox refuses: %w", job.what, err)
 	}
@@ -848,17 +838,35 @@ func (r *outbox) noticeOnIssue(ctx context.Context, tx pgx.Tx, row record.Outbox
 		return fmt.Errorf("%s: write it on its issue: %w", job.what, err)
 	}
 	pg.OnCommit(ctx, func() {
-		r.log.Info("outbox notice written on its issue: its recipient cannot take it, and the controller gets no copy of an upgrade notice",
+		r.log.Info("outbox notice written on its issue: its recipient cannot take it, and no agent carries it",
 			"row", row.ID, "kind", job.escalation.Kind, "issue", row.Issue)
 	})
 	return nil
 }
 
-// noticeOnIssueText is the Dispatch message an upgrade notice its recipient cannot take is written
-// on its issue as: what it is about, and its words.
-func noticeOnIssueText(issue string, n record.Notice) string {
+// noticeOnIssueMost is the most characters of a notice's words its issue message carries: half of
+// Dispatch's bound on one block of a message (32000 characters, past which it refuses the block for
+// good), so the words stay under the bound however Dispatch counts a character, a code point or a
+// UTF-16 unit, of which a code point is at most two, with the message's first line and its outbox
+// marker in blocks of their own.
+const noticeOnIssueMost = 16_000
+
+// noticeOnIssueText is the Dispatch message a notice its recipient cannot take is written on its
+// issue as: whom it was for - the controller, for a notice addressed to it, else the role the
+// notice names - and what it is about, and its words (alertText), cut at noticeOnIssueMost
+// characters with the notice's whole length named, the whole notice being the outbox row's.
+func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
+	recipient := cmp.Or(string(n.Role), "agent")
+	if to.Controller() {
+		recipient = "controller"
+	}
+	words := alertText(n)
+	if runes := []rune(words); len(runes) > noticeOnIssueMost {
+		words = fmt.Sprintf("%s… (cut: the notice is %d characters, over what one block of a Dispatch message holds)",
+			string(runes[:noticeOnIssueMost]), len(runes))
+	}
 	return fmt.Sprintf("Legion could not give this notice to the %s of %s, so it is written here.\n\n%s: %s",
-		cmp.Or(string(n.Role), "agent"), issue, n.Kind, alertText(n))
+		recipient, issue, n.Kind, words)
 }
 
 // noticeAlert gives the deployment's alert route one alert of row's message, keyed by its row; a
@@ -873,37 +881,4 @@ func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noti
 		return nil
 	}
 	return err
-}
-
-// noticeOutage writes row's notice id into the project's outage item through Dispatch's outage
-// route: into the item the composed core holds open, or, where none is open, into the item after
-// its last.
-func (r *outbox) noticeOutage(ctx context.Context, row record.OutboxRow, id string) error {
-	writer, ok := r.dispatch.(dispatch.OutageWriter)
-	if !ok {
-		return wait.Errorf("the outage write of %s waits for a Dispatch client that writes outages", id)
-	}
-	var open, last int64
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select coalesce((state->'Table'->>'Outage')::bigint, 0), coalesce((state->'Table'->>'LastOutage')::bigint, 0)
-			from core_obligation_tables where core = 'workflow' and project = $1`, r.dispatchProject).Scan(&open, &last)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the project's outage item for %s: %w", id, err)
-	}
-	item := open
-	if item == 0 {
-		item = last + 1
-	}
-	issue, err := writer.OutageJoin(ctx, dispatch.OutageJoin{Project: r.dispatchProject, Item: item, Effect: noticeOutageEffect(row.ID),
-		Kind: "notice", Subject: id, Episode: row.ID, LastError: "no session of its recipient and no controller took the notice of " + row.Issue})
-	if err != nil {
-		return fmt.Errorf("write %s into the project's outage item %d: %w", id, item, err)
-	}
-	r.log.Warn("outbox notice written into the project's outage item: neither its recipient nor the controller can take it",
-		"row", row.ID, "issue", row.Issue, "item", item, "outage_issue", issue)
-	return nil
 }

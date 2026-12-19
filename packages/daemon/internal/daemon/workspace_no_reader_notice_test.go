@@ -23,8 +23,9 @@ import (
 //     while no registered controller holds its role, waits and writes nothing; once the controller
 //     holds it live, it publishes and writes delivered on the controller's record alone;
 //   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
-//     queued, so the architect's row ends undelivered and writes that reason, with no moment, and
-//     no copy of it goes to the controller, whose own row is the controller's word.
+//     queued, so the architect's row is written on its issue with one alert and writes that
+//     outcome, with no moment, and no copy of it goes to the controller, whose own row is the
+//     controller's word.
 //
 // A record of the controller's row on the architect's side, a delivered outcome for a row that
 // ended undelivered, or an outcome for a row that waits fails the case.
@@ -42,7 +43,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 	}{
 		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
 		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
-			architect: "not delivered: its architect legion-legion-legion-1-architect will not hold its role again"},
+			architect: "not delivered: its architect could not take it, so it is written on its issue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -58,7 +59,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			clock := time.Now().UTC().Truncate(time.Microsecond)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-				supervisor: sup, project: "legion", now: func() time.Time { return clock }}
+				supervisor: sup, project: "legion", now: func() time.Time { return clock }, alerts: noTopicAlerts(t, quietLogger())}
 
 			st, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {

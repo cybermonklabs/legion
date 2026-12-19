@@ -23,10 +23,18 @@ import (
 // its last write. A release before this field refuses a row that carries it
 // (DisallowUnknownFields), so a rollback strips it first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue"); Body then posts as it stands.
+//
+// Notice, when set, makes the message the one the notice core writes a moved notice on its issue
+// as (the daemon's noticeOnIssue): the core's id of that notice. Dispatch refusing such a message for
+// good queues no message-refused notice, which the core would write on the same issue in turn; the
+// notice's one alert has gone to the alert route already. A release before this field refuses a row
+// that carries it, so a rollback strips it first (docs/rollbacks/sections, "Rolling back the
+// release whose notice core writes a notice its recipient cannot take on its issue").
 type MessagePost struct {
 	Body        string                  `json:"body"`
 	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
 	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
+	Notice      string                  `json:"notice,omitempty"`
 }
 
 // UndeliveredHookPrompts is what the message on an issue that names its undelivered hook prompts

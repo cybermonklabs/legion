@@ -250,7 +250,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 // its record holds now (reviewerAtRecordedHead).
 func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	if m.stale != "" {
-		return wait.Errorf("%s is no longer owed (%s): it is not published, and reaches the controller at the end of Envoy's keep", m.what, m.stale)
+		return wait.Errorf("%s is no longer owed (%s): it is not published, and is written on its issue at the core's bound", m.what, m.stale)
 	}
 	held := r.supervisedClaim(m.token)
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {

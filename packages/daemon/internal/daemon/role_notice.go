@@ -14,11 +14,12 @@ import (
 // decides (runNotice): a role message, a conflict notice, a phase-ended message, a hook or cap
 // prompt, an update round's ask, a merge-forward message and a merge-queue removal. The core
 // publishes it to the role's topic and asks Envoy to keep it for the role's next session for the
-// part of Envoy's keep left at the role (publishKept, the core's KeepFor), starts a released role, and sends it to the controller when the role
-// cannot take it (a failed or retired claim, a role nobody holds, a suspended claim, an issue out
-// of the workflow, a paused project, a refusal of the publish) and when no session took it within
-// Envoy's keep. No message to a role is dropped, kept by the row for an hour, or left unpublished
-// because it is "not worth a wake".
+// part of Envoy's keep left (publishKept, the core's KeepFor), starts a released role, and writes
+// it on its issue with one alert when the role cannot take it (a failed or retired claim, a role
+// nobody holds, a suspended claim, an issue out of the workflow, a paused project, a refusal of the
+// publish), at Envoy's dead letter of its copy and when no session took it by the core's bound. No
+// agent carries it for the role, the controller included. No message to a role is dropped, kept by
+// the row for an hour, or left unpublished because it is "not worth a wake".
 type roleNotice struct {
 	token claim.Token
 	role  claim.Role
@@ -32,8 +33,8 @@ type roleNotice struct {
 	fields []any
 	// hold is what holds a publish to the role's session at an attempt, nil holding nothing: a wait
 	// leaves the publish owed for the row's next attempt, and a message whose producer's rule no
-	// longer holds is held so, never published, until the core sends it to the controller at the
-	// end of Envoy's keep (no withdraw, the decision of 2026-12-18 on INFRA-3570).
+	// longer holds is held so, never published, until the core writes it on its issue at its bound
+	// (no withdraw, the decision of 2026-12-18 on INFRA-3570).
 	hold func(ctx context.Context) error
 	// publish replaces the plain kept publish where the message's publish is a step of the role's
 	// machine (an update round's ask), asking Envoy to keep it for keep; nil publishes the message
@@ -88,12 +89,8 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 		},
 		escalation: record.Notice{Kind: record.RoleMessageUndeliveredNotice, Role: m.role, Claim: m.token, Reason: m.message},
 		ended: func(ctx context.Context, how string) error {
-			switch how {
-			case noticeController:
-				r.log.Info("outbox message to a role went to the controller: the role could not take it, or no session of it took it within Envoy's keep",
-					append(fields, "what", m.what)...)
-			case noticeToOutage:
-				r.log.Warn("outbox message to a role went into the project's outage item: neither the role nor the controller took it",
+			if how == noticeToIssue {
+				r.log.Info("outbox message to a role written on its issue: the role could not take it, or no session of it took it by the core's bound",
 					append(fields, "what", m.what)...)
 			}
 			if m.ended != nil {

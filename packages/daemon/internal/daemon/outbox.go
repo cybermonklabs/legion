@@ -764,6 +764,17 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.Notice != "" {
+			// The message a moved notice is written on its issue as: its architect's notice of the
+			// refusal would be written on the same issue in turn, since an issue Dispatch refuses
+			// for good is one its architect cannot take either. The notice's one alert has gone to
+			// the alert route already, and is its one word (the decision of 2026-12-19 on INFRA-3570).
+			told = func() {
+				r.log.Error("outbox issue post of a moved notice refused by Dispatch and dropped; its one alert went to the alert route",
+					"row", row.ID, "issue", row.Issue, "notice", value.Notice, "error", kept)
+			}
+			break
+		}
 		notice, err := record.NewOutboxRow(row.Issue, messagePostRefused(row.Issue, value, cause), r.now().UTC())
 		if err != nil {
 			return err
@@ -2679,17 +2690,17 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 }
 
 // notice runs a notice row through the notice core (runNotice, internal/core/notice), which decides
-// where the notice goes: to its architect, to the project's controller, onto its issue with one
-// alert, or into the project's outage item. The architect is the one the owner walk names at the
-// raise (noticeArchitect): a catch-up to the architect of its own issue, whose state it states, and
-// every other notice to the architect that owns its issue. A notice whose architect cannot be
-// resolved from the record (errNoticeUnroutable) is raised to the controller. The core publishes
-// it to that architect's role topic at once and asks Envoy to keep it for the role's next session
-// (noticeKeep); it sends it to the controller at once when the architect cannot take it (a
-// suspended, failed or retired claim, a role nobody holds, a lingering tree, a paused project, a
-// refusal of the publish) and when no session took it within Envoy's keep; and it asks a start of
-// a released architect. An upgrade notice (noticeKindOf) never goes to the controller: where its
-// architect cannot take it, it is written on its issue with one alert.
+// where the notice goes: to its architect, or onto its issue with one alert. The architect is the
+// one the owner walk names at the raise (noticeArchitect): a catch-up to the architect of its own
+// issue, whose state it states, and every other notice to the architect that owns its issue. A
+// notice whose architect cannot be resolved from the record (errNoticeUnroutable) is raised to no
+// role (noticeNoArchitect), so the core writes it on its issue at once. The core publishes it to
+// that architect's role topic at once and asks Envoy to keep it for the role's next session for the
+// keep left (noticeKeepAt); it writes it on its issue with one alert at once when the architect
+// cannot take it (a suspended, failed or retired claim, a role nobody holds, a lingering tree, a
+// paused project, a refusal of the publish), at Envoy's dead letter of its copy, and when no
+// session took it by the core's bound; and it asks a start of a released architect. No other agent
+// carries it, the controller included.
 //
 // What makes a notice no longer owed is read at each attempt (deliverNotice, noticeStale): a row
 // deleted under its lease before it was raised (a catch-up a newer ready dropped, a changes
@@ -2826,9 +2837,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	case errors.Is(err, errNoticeUnroutable):
 		if !raised {
-			r.log.Warn("outbox notice raised to the controller: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+			r.log.Warn("outbox notice raised to no role: it has no architect, so it is written on its issue", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		}
-		return r.runNotice(ctx, row, r.architectNoticeJob(row, payload, notice.ControllerTarget, treeSnapshot{}, nil))
+		return r.runNotice(ctx, row, r.architectNoticeJob(row, payload, noticeNoArchitect, treeSnapshot{}, nil))
 	case err != nil:
 		return err
 	}
@@ -2846,9 +2857,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	job := r.architectNoticeJob(row, payload, notice.RoleTarget(string(architect)), tree, recomposed)
 	if stale {
 		// The core withdraws no notice it raised: a notice no longer owed is not published to its
-		// architect, nor its architect started for it, and reaches the controller at the end of
-		// Envoy's keep.
-		held := wait.Errorf("the %s notice of %s is no longer owed: it is not published, and reaches the controller at the end of Envoy's keep",
+		// architect, nor its architect started for it, and is written on its issue at the core's
+		// bound.
+		held := wait.Errorf("the %s notice of %s is no longer owed: it is not published, and is written on its issue at the core's bound",
 			payload.Kind, row.Issue)
 		job.deliver = func(context.Context, string, time.Duration) (deliveryAnswer, error) { return deliveryAnswer{}, held }
 		job.startHold = func(context.Context) error { return held }
@@ -2977,13 +2988,8 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 		},
 		escalation: payload,
 		ended: func(ctx context.Context, how string) error {
-			switch how {
-			case noticeController:
-				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, and the controller was told")
-			case noticeToIssue:
+			if how == noticeToIssue {
 				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
-			case noticeToOutage:
-				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: neither its architect nor the controller could take it, so it is written into the project's outage item")
 			}
 			return nil
 		},
@@ -3361,12 +3367,14 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 //
 // Every notice of the wake or escalation class goes through the notice core (runNotice): it is
 // published to the controller's role topic once the session that holds the project's controller
-// registration holds that role live (escalate), and Envoy is asked to keep it for that session;
-// while no session takes it, it is published again on the row's backoff, and at the end of Envoy's
-// keep, or at once where no controller is registered or the project is paused, it is written into
-// the project's outage item (noticeOutage). Before each publish the outbox records the notice as it
-// will deliver it for the daemon's project (store.RetainControllerNotice). The rules that decide
-// whether a controller row is written at all stay with their writers.
+// registration holds that role live (escalate), and Envoy is asked to keep it for that session for
+// the keep left; while no session takes it, it is published again on the row's backoff while a
+// minute of the keep is left, and at Envoy's dead letter of its copy, at the core's bound, or at
+// once where no controller is registered, the project is paused or the controller refuses it, it
+// is written on its issue with one alert (noticeOnIssue, noticeAlert). Before each publish the
+// outbox records the notice as it will deliver it for the daemon's project
+// (store.RetainControllerNotice). The rules that decide whether a controller row is written at all
+// stay with their writers.
 //
 // A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route: published there,
 // keyed by its row, so the deployment's alert sink posts it once, and never to the controller, nor
@@ -3432,7 +3440,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 				return r.noReaderNoticeEnded(ctx, row, told, store.NoReaderController, store.NoReaderDelivered)
 			}
 			return r.noReaderNoticeEnded(ctx, row, told, store.NoReaderController,
-				"not delivered: no controller took it, so it is written into the project's outage item")
+				"not delivered: no controller took it, so it is written on its issue")
 		},
 		wakeMark: row.HeldByPause,
 	})
