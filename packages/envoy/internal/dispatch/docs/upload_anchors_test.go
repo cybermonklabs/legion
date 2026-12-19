@@ -1076,7 +1076,7 @@ func insertUploadRow(t *testing.T, service *Service, table, insert, id string, a
 	if err != nil {
 		t.Fatalf("begin the insert of the %s row %s: %v", table, id, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, insert, id, encoded); err != nil {
 		t.Fatalf("insert the %s row %s: %v", table, id, err)
 	}
