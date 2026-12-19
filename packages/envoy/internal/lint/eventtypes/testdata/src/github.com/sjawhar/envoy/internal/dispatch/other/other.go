@@ -48,3 +48,27 @@ var Fallback string
 func FromFallback() model.Event {
 	return model.Event{Type: Fallback}
 }
+
+// Prefixed joins its parameter into an event's type: a package that calls it would be checked
+// against the value unjoined, so the rule reports the parameter.
+func Prefixed(kind string) model.Event {
+	return model.Event{Type: "other." + kind}
+}
+
+func prefixedHere() model.Event {
+	return Prefixed("listed")
+}
+
+// Tagged's exported field Tag is joined into an event's type, so the rule reports it.
+type Tagged struct {
+	Tag string
+}
+
+// FromTagged gives an event a type joined from the Tag a Tagged holds.
+func FromTagged(t Tagged) model.Event {
+	return model.Event{Type: "other." + t.Tag}
+}
+
+func taggedHere() model.Event {
+	return FromTagged(Tagged{Tag: "listed"})
+}

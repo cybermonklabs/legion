@@ -113,6 +113,9 @@ type tracer struct {
 	// into is the root being followed.
 	roots []root
 	into  token.Pos
+	// joining counts the concatenations being followed: a value reached beneath one is joined to
+	// another string before it becomes an event's type.
+	joining int
 	// found and faults are what following the roots found.
 	found  []Write
 	faults []Fault
@@ -569,8 +572,10 @@ func (tr *tracer) constant(expr ast.Expr) (string, bool) {
 // and pass, so it is a fault.
 func (tr *tracer) followConcatenation(e *ast.BinaryExpr, into *traced) {
 	var head, tail traced
+	tr.joining++
 	tr.follow(located{expr: e.X}, &head)
 	tr.follow(located{expr: e.Y}, &tail)
+	tr.joining--
 	into.faults = append(into.faults, head.faults...)
 	into.faults = append(into.faults, tail.faults...)
 	for side, found := range map[ast.Expr]*traced{e.X: &head, e.Y: &tail} {
@@ -613,11 +618,15 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 		return true
 	case shared:
 		if variable.Exported() {
-			if _, held := tr.sinkVars[variable]; !held {
-				tr.sinkVars[variable] = tr.into
-			}
-			if _, held := tr.unstored[variable]; !held && len(stored) == 0 {
-				tr.unstored[variable] = at
+			if tr.joining == 0 {
+				if _, held := tr.sinkVars[variable]; !held {
+					tr.sinkVars[variable] = tr.into
+				}
+				if _, held := tr.unstored[variable]; !held && len(stored) == 0 {
+					tr.unstored[variable] = at
+				}
+			} else {
+				into.fault(at, describe(variable)+", which a concatenation joins into an event's type: a package that stores in it would be checked against the value unjoined")
 			}
 		} else if len(stored) == 0 {
 			into.fault(at, describe(variable)+", which the package stores no value in")
@@ -671,11 +680,15 @@ func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) 
 		}
 	}
 	if !method && fn.Exported() {
-		if _, held := tr.sinkParams[fn]; !held {
-			tr.sinkParams[fn] = map[int]token.Pos{}
-		}
-		if _, held := tr.sinkParams[fn][place.index]; !held {
-			tr.sinkParams[fn][place.index] = tr.into
+		if tr.joining > 0 {
+			into.fault(at, "a parameter of the exported "+name+", which a concatenation joins into an event's type: a package that calls it would be checked against the value unjoined")
+		} else {
+			if _, held := tr.sinkParams[fn]; !held {
+				tr.sinkParams[fn] = map[int]token.Pos{}
+			}
+			if _, held := tr.sinkParams[fn][place.index]; !held {
+				tr.sinkParams[fn][place.index] = tr.into
+			}
 		}
 	} else if len(calls) == 0 && !tr.asValues[fn] && !fn.Exported() {
 		into.fault(at, "a parameter of "+name+", which no call of the package reaches")

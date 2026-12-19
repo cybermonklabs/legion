@@ -41,10 +41,13 @@
 // slice; a range over a variable an element write changes (v[i] = x) or over an exported
 // package-level variable; one of several values of an assignment; a compound assignment; a
 // concatenation onto a value that holds no string the rule finds (another event's type, or its
-// own value reached again through a cycle of variables or of calls, as in t = t + ".x"); a call
-// that passes a slice to a variadic parameter, or another call's several results. Follow the new
-// shape here, or set the type from a constant. The rule does not see a value written through a
-// pointer (a row's Scan into &v), which is no store; no writer on the tree sets a type that way.
+// own value reached again through a cycle of variables or of calls, as in t = t + ".x"); a
+// parameter of an exported function, or an exported field or variable, that a concatenation joins
+// into a type, since a package that calls or stores there would be checked against the value
+// unjoined; a call that passes a slice to a variadic parameter, or another call's several results.
+// Follow the new shape here, or set the type from a constant. The rule does not see a value
+// written through a pointer (a row's Scan into &v), which is no store; no writer on the tree sets
+// a type that way.
 // Where a call of the package also reaches a method, the rule follows the calls it indexes and no
 // other: it does not see a call through a method value of an interface method (f := i.m; f(x)),
 // nor a call through an interface of a method of a generic type whose signature names the type's

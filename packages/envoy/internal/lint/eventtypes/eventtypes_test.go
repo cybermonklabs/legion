@@ -36,7 +36,8 @@ var testWriters = []Writer{
 // changes, a range over an exported package-level variable, a receiver the body assigns, and a
 // range over such a receiver, and a concatenation onto another event's type or onto its own value
 // through a cycle; and (other.go) an exported field and an exported variable no package stores a
-// value in, where an exported field api stores in is not reported.
+// value in, where an exported field api stores in is not reported, and an exported function's
+// parameter and an exported field a concatenation joins into a type.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
@@ -87,6 +88,8 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		shapes+"93: "+wrote+`"planted.range" (from internal/dispatch/api/shapes.go:92:`,
 		"cmd/dispatch: internal/dispatch/other/other.go:41: "+cannot+"the field Kind, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:41:",
 		"cmd/dispatch: internal/dispatch/other/other.go:49: "+cannot+"the variable Fallback, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:49:",
+		"cmd/dispatch: internal/dispatch/other/other.go:55: "+cannot+"a parameter of the exported other.Prefixed, which a concatenation joins into an event's type: a package that calls it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:55:",
+		"cmd/dispatch: internal/dispatch/other/other.go:69: "+cannot+"the field Tag, which a concatenation joins into an event's type: a package that stores in it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:69:",
 	)
 }
 
