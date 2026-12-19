@@ -353,7 +353,9 @@ attestation and each revocable failed input goes back to its last implementation
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). -/
+by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
+need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
+told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -366,7 +368,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   if failed.length == 0 then
     return (false, st)
   st := waitAttestation st ti
-  for id in failed do
+  for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   st := returnInputs st failed { (default : FailedInput) with
@@ -484,13 +486,18 @@ def settlePass (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
-    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A passed attester whose own
-    -- evidence for an input it reads is stale rejoins too, so its attesting step runs again (`ownEvidenceStale`,
-    -- LEGION 2026-12-18 07:39Z).
-    if !implements t && !onMain t && ready &&
+    -- A stale join rejoins an attester whose own work is on main too, as main's engine does
+    -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
+    -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). So does a
+    -- passed attester whose own evidence for an input it reads is stale, so its attesting step runs again
+    -- (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z), on main or not, as the rerun of a done attester (20:55Z; Main's
+    -- decision for the merge of the two, INFRA-6532). The clause takes only a task that implements nothing
+    -- (`!implements t`, in both cases), so the rejoin is `MergedNeverBack`'s one move back. A first start is a start,
+    -- not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step (`«at» = 0`) waits
+    -- for the engine's start (`workflow.startReady`), and this clause leaves it.
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -593,7 +600,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -762,7 +769,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -997,19 +1004,31 @@ to main (it stands as on main and holds no task, or as merged at the merge's gat
 attestation at the merge's gate, `t` implements nothing, and it cannot be read (`unreadable`; LEGION's decisions of
 2026-12-17 08:05Z for a passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run
 in the generation no read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose
-run lets the read be asked) or its own pull request moved after its pass (`pullMovedAfterPass`; LEGION's decision of
-2026-12-18 08:34Z on #10082), or it waits at the merge's gate and the read of its own head stands and lacks an
-attestation head the gate needs (`gateReadLacksHead`; LEGION's decision of 2026-12-18 19:40Z on #10082: the new join
-brings in the head, as the lacking-input return does for a task that implements). INFRA-3570. -/
+run lets the read be asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at
+cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at its gate too) or its own pull request moved
+after its pass (`pullMovedAfterPass`; LEGION's decision of 2026-12-18 08:34Z on #10082), or it waits at the merge's
+gate and the read of its own head stands for the inputs it needs now and lacks an attestation head the gate needs
+(`gateReadLacksHead`; LEGION's decision of 2026-12-18 19:40Z on #10082: the new join brings in the head, as the
+lacking-input return does for a task that implements). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && (unreadable s t || pullMovedAfterPass t || gateReadLacksHead s t)
 
-/-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
-task `u` the stepping holds of its id. -/
-def lackingWhy (t u : Task) : FailedInput :=
-  { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
+/-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
+its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
+22fa0ba1). Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
+contain (`lackingInputs`), which the start names for its implementer to merge; where no read can serve it
+(`unreadable`), its passed head, marked as having no run in this generation (`unread`); else its own pull request
+moved after its pass (`pullMovedAfterPass`, LEGION 2026-12-18 08:34Z): its passed head, as the one that failed. -/
+def lackingWhy (s : State) (t u : Task) : FailedInput :=
+  if readLacksInput s t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead,
+                                   lacking := lackingInputs s t }
+  else if unreadable s t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
+  else
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
@@ -1027,7 +1046,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st

@@ -323,7 +323,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -992,7 +992,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- Clause 7: the report passes its phase. -/
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ letsImplementationMove s.pullRequest = true ∧
+  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
@@ -1574,7 +1574,7 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
     afterTaken s t r = readStep s t r (rateStep s t r
       (if (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
         tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) r.commit s.pullRequest
-      else if letsImplementationMove s.pullRequest = true then
+      else if appliesImplementation s.pullRequest = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
@@ -3432,8 +3432,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   refine stays_of hv ha hret ?_
   by_cases hI : Case.stands s r = Implementing
   · rw [roundOf_nil (by rw [hI]; decide)]
-    have hlm : letsImplementationMove s.pullRequest = false := by
-      cases h : letsImplementationMove s.pullRequest
+    have hlm : appliesImplementation s.pullRequest = false := by
+      cases h : appliesImplementation s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
     have hg : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
@@ -4566,7 +4566,10 @@ theorem finishAttested_frame (st : Stepping) : AttestFrame st (finishAttested st
 
 theorem mergeAttested_frame (st : Stepping) (ti : Nat) : AttestFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
+  dsimp only
+  split
+  · exact finishAttested_frame st
+  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
 
 theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.length = a.s.tasks.length := by
   have := congrArg List.length h.2.2.2.2.1
@@ -4685,7 +4688,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)
@@ -4727,7 +4730,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return k t changed
@@ -4878,7 +4881,10 @@ theorem finishRounds_held : ∀ (fuel : Nat) (st : Stepping), HeldFrame st (fini
 
 theorem mergeAttested_held (st : Stepping) (ti : Nat) : HeldFrame st (mergeAttested st ti).2 := by
   rw [SettleAttest.mergeAttested_reads]
-  exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
+  dsimp only
+  split
+  · exact finishRounds_held _ st
+  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
 
 /-- `b`'s state is `a`'s but for its tasks, its told messages, its running agents, its last effect id and its owed
 tasks (the attestation wait withdraws the starts still owed at the held task's place). -/
@@ -5047,9 +5053,12 @@ theorem finishAttested_tasks (st : Stepping) : DoneEvery st.s.tasks (finishAttes
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (mergeAttested st ti).2.s.tasks := by
   rw [SettleAttest.mergeAttested_reads]
-  show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
-  rw [queueAttestationRead_tasks]
-  exact finishAttested_tasks st
+  dsimp only
+  split
+  · exact finishAttested_tasks st
+  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+    rw [queueAttestationRead_tasks]
+    exact finishAttested_tasks st
 
 /-! ### What a step function does to the tasks: one index, and tasks made done -/
 
@@ -6299,7 +6308,7 @@ theorem gateLets_copy {s : State} {t : Core.Time} {r : Report} :
 reviewer approves whose attestation of its inputs holds. -/
 def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ letsImplementationMove s.pullRequest = true ∧
+  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   Case.stands s r = Reviewing ∧
@@ -6775,10 +6784,10 @@ theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   rw [fo, fi, fm]
   rfl
 
-/-- A valid report on an attesting plan that moves nothing: an implementation no pull request lets move, a test or
-step with neither verdict, a review round still open, or a phase with no move. -/
+/-- A valid report on an attesting plan that moves nothing: an implementation held while its pull request can still
+change, a test or step with neither verdict, a review round still open, or a phase with no move. -/
 def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
-  Case.stands s r = Implementing ∧ letsImplementationMove s.pullRequest = false ∧
+  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = false ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
@@ -7160,9 +7169,10 @@ def InputReturns (t : Task) (row : Row) (carried : Handoff) :
 
 /-- The inputs return (doc.go "To return"): `T` waits for its attestation at its place, each failed input that is
 revocable is back at its last implementing place, every other task as it was. In order: `T` waits, withdrawing the
-starts still owed at its place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), the tasks that need a failed input are told
-its failed head, each failed input is returned (`InputReturns`), and the run `T` left ends unless `T` already waited
-for attestation; then the attestations settle. -/
+starts still owed at its place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), the tasks that need a failed input whose work
+is not on main are told its failed head (an input on main is told to nobody: main's `returnable`,
+`workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1), each failed input is returned
+(`InputReturns`), and the run `T` left ends unless `T` already waited for attestation; then the attestations settle. -/
 def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   let B := failBase s t r
@@ -7183,7 +7193,7 @@ def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : Stat
         tasks := B.s.tasks.set i { T with wait := WaitAttestation }, told, runningAgents := ra, lastEffect := last,
         owed := O }) ∧
       (∃ moots tells, F.effects = B.effects ++ moots ++ tells ∧ WithdrawsAt T B.s.owed F.s.owed moots ∧
-        ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failed,
+        ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failed, onMain (taskOf F.s.tasks id).1 = false ∧
         f.tell.why = inputHeadWords id B.s.issue "failed" (evidenceOf B.s.evidence id T.id T.«at»).1.readHead
           (evidenceOf B.s.evidence id T.id T.«at»).1.sourceHead f.tell.task) ∧
       InputReturns T row (carried s t r) failed F R ∧
@@ -7464,12 +7474,12 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     katt himp hin hf
   dsimp only at htrace
   let T := (failBase s t r).s.tasks.getD (Case.index s r) default
-  let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (failedOf (failBase s t r) (Case.index s r))
+  let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨⟨ra, LW, OW, hWs⟩, ⟨moots, hWe, hWw⟩, hWa⟩ := waitAttestation_state (failBase s t r) (Case.index s r)
   obtain ⟨⟨told, LF, hFs⟩, hFa⟩ := failedTells_state (waitAttestation (failBase s t r) (Case.index s r)) T
-    (failedOf (failBase s t r) (Case.index s r))
+    (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨-, -, hiss, -, -, hev, tells, htells, htk⟩ := returnAttested_tells
-    (waitAttestation (failBase s t r) (Case.index s r)) T (failedOf (failBase s t r) (Case.index s r))
+    (waitAttestation (failBase s t r) (Case.index s r)) T (toldFor (failBase s t r) (Case.index s r))
   obtain ⟨hwi, hwev, -⟩ := waitAttestation_fields (failBase s t r) (Case.index s r)
   have hFo : F.s.owed = (waitAttestation (failBase s t r) (Case.index s r)).s.owed := by
     show (failedTells _ _ _).s.owed = _
@@ -7490,7 +7500,11 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     exact hWw
   · intro f hfm
     obtain ⟨hk, id, hid, hw⟩ := htk f hfm
-    exact ⟨hk, id, hid, by rw [hw, hwi, hwev]⟩
+    obtain ⟨hidf, hom⟩ := List.mem_filter.mp hid
+    refine ⟨hk, id, hidf, ?_, by rw [hw, hwi, hwev]⟩
+    show onMain (taskOf (failedTells _ _ _).s.tasks id).1 = false
+    rw [hFs]
+    simpa using hom
   · rw [htrace]
     exact hR
   · rw [hmoves, hL, hYS]
@@ -8004,8 +8018,8 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
   by_cases hR : Case.stands s r = Retro
   · exact absurd (Or.inr (Or.inl hR)) hnp
   by_cases hI : Case.stands s r = Implementing
-  · have hlm : letsImplementationMove s.pullRequest = false := by
-      cases h : letsImplementationMove s.pullRequest
+  · have hlm : appliesImplementation s.pullRequest = false := by
+      cases h : appliesImplementation s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
     exact Or.inl ⟨hI, hlm, fun hh => hnh ⟨hI, hh⟩⟩
@@ -8497,12 +8511,15 @@ theorem valid_report_advances_coverage_9 :
     HeldImplementation (at_ 2) { implementer with gitHubUnread := true, commit := "h9" } := by
   decide
 
-/-- A valid report that moves nothing: a test with no verdict. An implementation no pull request lets move is refused
-HANDOFF_NO_PULL_REQUEST (LEGION 2026-12-17 23:07Z: taken, it would move nothing and tell no one). -/
+/-- A valid report that moves nothing: an implementation with no pull request known yet, held as on main (LEGION
+2026-12-18 09:36Z), and a test with no verdict. An implementation whose own pull request is closed without merging is
+refused HANDOFF_NO_PULL_REQUEST, and the copy answers with that one refusal. -/
 theorem valid_report_advances_coverage_9b :
-    (AttestRefused { at_ 2 with pullRequest := default } implementer ∧
-      ((step { at_ 2 with pullRequest := default } (NewReport 200 implementer)).2.map fun f => f.refuse.code) =
-        ["HANDOFF_NO_PULL_REQUEST"]) ∧
+    (Valid { at_ 2 with pullRequest := default } implementer ∧
+      Still { at_ 2 with pullRequest := default } 200 implementer) ∧
+    (AttestRefused { at_ 2 with pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } } implementer ∧
+      ((step { at_ 2 with pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        (NewReport 200 implementer)).2.map fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
     (Valid (at_ 3) (tester "") ∧ Still (at_ 3) 200 (tester "")) := by
   decide
 
@@ -8646,13 +8663,17 @@ theorem valid_report_advances_coverage_17 :
       HeldImplementation { at_ 2 with attests := true } { implementer with gitHubUnread := true, commit := "h9" }) := by
   decide +kernel
 
-/-- Clauses 19 and 20 on an attesting plan: a tester's report with no verdict moves nothing; a reviewer's approval of
-other code is stuck. An implementation no pull request lets move is refused HANDOFF_NO_PULL_REQUEST (LEGION
-2026-12-17 23:07Z). -/
+/-- Clauses 19 and 20 on an attesting plan: an implementation with no pull request known yet is held (LEGION
+2026-12-18 09:36Z) and a tester's report with no verdict moves nothing; a reviewer's approval of other code is stuck.
+An implementation whose own pull request is closed without merging is refused HANDOFF_NO_PULL_REQUEST. -/
 theorem valid_report_advances_coverage_19 :
-    (AttestRefused { at_ 2 with attests := true, pullRequest := default } implementer ∧
-      ((step { at_ 2 with attests := true, pullRequest := default } (NewReport 200 implementer)).2.map
-        fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
+    (Valid { at_ 2 with attests := true, pullRequest := default } implementer ∧
+      ¬ LateReviewed { at_ 2 with attests := true, pullRequest := default } implementer ∧
+      StillAttest { at_ 2 with attests := true, pullRequest := default } 200 implementer) ∧
+    (AttestRefused { at_ 2 with attests := true, pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        implementer ∧
+      ((step { at_ 2 with attests := true, pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
+        (NewReport 200 implementer)).2.map fun f => f.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"]) ∧
     (Valid { at_ 3 with attests := true } (tester "") ∧ ¬ LateReviewed { at_ 3 with attests := true } (tester "") ∧
       StillAttest { at_ 3 with attests := true } 200 (tester "")) ∧
     (Valid { reviewing { approved with head := "h1" } with attests := true } reviewer ∧
@@ -9781,10 +9802,11 @@ variable (s : State) (t : Core.Time) (r : Report)
 /-- Clauses 7 and 8: taken, and current. -/
 def Valid : Prop := Taken s r ∧ Current s r
 
-/-- Rule 17, the phases that move on (doc.go:534-541), and the review round approved (doc.go:744-746). -/
+/-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
+merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
 def Passing : Prop :=
   stands s r = Planning ∨ stands s r = Retro ∨
-  stands s r = Implementing ∧ letsImplementationMove s.pullRequest = true ∧
+  stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved

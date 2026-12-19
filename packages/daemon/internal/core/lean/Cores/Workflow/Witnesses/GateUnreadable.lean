@@ -26,7 +26,7 @@ The close of a fact is the core's `Settle`, the engine's acts, then `AgentAvaila
 
 namespace Workflow.Witnesses.GateUnreadable
 
-open Workflow Workflow.SettleAttest Workflow.GateUnreadRules
+open Workflow Workflow.SettleAttest Workflow.UnreadRules Workflow.GateUnreadRules
 
 /-- A test that attests nothing. -/
 def testPlain : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }

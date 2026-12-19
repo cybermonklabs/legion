@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -78,15 +77,15 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // destination cannot select the restart's pull request. A deferred first start resolves after
 // its wait without adding an own-pull-request line to its text.
 //
-// It is the one place a phase worker's step starts, and an agent does one step at a time: where
-// the step's agent does a step of another task, or a step of another task has waited for it since
-// earlier, the step waits for its agent instead (agentBusyFor), and nothing of it starts: no entry
-// is raised, no start is counted, no start is queued and no record of the step is written. The
-// workflow core holds the one wait for that agent (awaitAgent): the task stands at the step, and
-// its row keeps begun whole (record.Store.KeepWaitedStart) with the core's wait's mark, so the start
-// after the wait, which the core makes once the agent is free (its agent_available, at the settle
-// of a fact, StartWaitedStep), raises the entry and sends the work this start kept. A start waiting
-// for its join queues that join first.
+// It is the one place a phase worker's step starts, and an agent does one step at a time. The workflow
+// core alone decides whether the step's agent is busy (INFRA-3570 S2): every start the core did not
+// owe is handed to it (handOff, given at the fact's settle through CoreEvents.Start), and nothing of
+// it starts here. The core owes the start at once where its agent is free (an owe_task its carrier,
+// StartWaitedStep, makes), holds it on its one wait for the agent where it is busy (the task stands
+// at the step, and its row keeps begun whole with the wait's mark, keepStart), or answers nothing. A
+// start the core owed (its owe_task's obligation, startMarks.owedEffect) is not judged again: it
+// ends the wait its row records and any start of it this fact still holds for the core, and starts.
+// A start waiting for its join queues that join first.
 // The merge never waits for an agent, so its sign-off mark is never lost in this queue.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
@@ -147,26 +146,21 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
-	waited := s.walk.Wait == record.StepWaitAgent
 	if begun.AgentWaitEffect > 0 {
-		return e.awaitAgent(ctx, tx, s, begun)
+		return e.keepStart(ctx, tx, s, begun)
 	}
-	waits, err := e.agentBusyFor(ctx, tx, &s, role, marks.owedEffect != 0)
-	if err != nil {
-		return err
+	if marks.owedEffect == 0 {
+		return e.handOff(ctx, s, role, begun, marks, pull)
 	}
-	if !waited {
-		for _, step := range s.stepsToStart() {
-			if step.join == "" {
-				continue
-			}
-			if err := e.clearHandoff(ctx, tx, step.issue, step.walk, step.walk.endingRole(step.walk.placePhase())); err != nil {
-				return err
-			}
+	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
+	if s.walk.Wait != record.StepWaitNone {
+		if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitNone, nil); err != nil {
+			return err
 		}
-	}
-	if waits {
-		return e.awaitAgent(ctx, tx, s, begun)
+		s.walk.Wait, s.walk.WaitSince = record.StepWaitNone, nil
+		if s.issue.Running, err = e.running(ctx, tx, s); err != nil {
+			return err
+		}
 	}
 	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
 		return err
@@ -242,66 +236,6 @@ func stepAgentsOf(w Walk, place record.TaskPlace, role claim.Role) (stepAgents, 
 	return agents, ok && agents.claim != ""
 }
 
-// placedAgents is the agents of the step at place, one step at the place of a task.
-type placedAgents struct {
-	place  record.TaskPlace
-	agents stepAgents
-}
-
-// stands says whether step, a running step of the task, is the step at a's place: its own place
-// (record.RunningStep.At), or the task's place where the running step names no place of its own.
-func (a placedAgents) stands(step record.RunningStep) bool {
-	if step.At != (record.TaskPlace{}) {
-		return step.At == a.place
-	}
-	return step.Place == a.place
-}
-
-// stepAgentsOfPlace is the agents of each step at the place of w's task: the step at w.Place
-// (stepAgentsAt), and, where the task stands at a join (Walk.joinAt), each later step of it at its
-// own place with its own role (record.PlaceRoleAt), in place order, since the steps of a join wait
-// for their agents as one. A step whose agent reserves nothing (stepAgentsOf's false) is left out.
-func stepAgentsOfPlace(w Walk) []placedAgents {
-	var all []placedAgents
-	if agents, ok := stepAgentsAt(w); ok {
-		all = append(all, placedAgents{place: w.Place, agents: agents})
-	}
-	if places := w.joinAt(w.Place); len(places) > 1 {
-		for _, at := range places[1:] {
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: at}
-			if agents, ok := stepAgentsOf(w, place, record.PlaceRoleAt(w.Steps, place)); ok {
-				all = append(all, placedAgents{place: place, agents: agents})
-			}
-		}
-	}
-	return all
-}
-
-// stepAgentsForStart leaves out joined steps whose reports are already held. They are not being
-// started again, so their agents cannot hold a stale step's retry in another task.
-func stepAgentsForStart(s TaskScope) []placedAgents {
-	agents := stepAgentsOfPlace(s.walk)
-	if !s.walk.joins() || s.plan == nil {
-		return agents
-	}
-	task, ok := s.plan.TaskOf(s.walk.Task)
-	if !ok {
-		return agents
-	}
-	return slices.DeleteFunc(agents, func(agent placedAgents) bool {
-		return slices.Contains(task.JoinReported, agent.place.Position)
-	})
-}
-
-// placedNames is the name of the agent of each of agents (stepAgents.name), as an error names them.
-func placedNames(agents []placedAgents) []claim.Agent {
-	names := make([]claim.Agent, len(agents))
-	for i, placed := range agents {
-		names[i] = placed.agents.name()
-	}
-	return names
-}
-
 // holds says whether step reserves either the same claim or the same nonempty plan name.
 func (a stepAgents) holds(step record.RunningStep) bool {
 	return step.RunsAsAgent == a.claim || a.planned != "" && step.Agent == a.planned
@@ -313,22 +247,6 @@ func (a stepAgents) name() claim.Agent {
 		return a.planned
 	}
 	return a.claim
-}
-
-// agentBusyIn is the step of running, the issue's running steps, that holds agents busy for a step
-// of task, and whether there is one: a step either of the agents works for another task
-// (stepAgents.holds), whose own start issue's wait on its open children does not hold
-// (record.StartHeldByChildren, on issue and plan). A step whose start that wait holds has no start
-// under way, so it holds its agent for no other step. It is the one busy rule of a step's agent that
-// the engine's start reads (agentBusyFor); the core's own agent model reads its RunningAgents.
-func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agents stepAgents, task string) (record.RunningStep, bool) {
-	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
-		return agents.holds(step) && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
-	})
-	if at < 0 {
-		return record.RunningStep{}, false
-	}
-	return running[at], true
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.
@@ -494,16 +412,18 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	waits, err := e.agentBusyFor(ctx, tx, &s, role, false)
-	if err != nil {
-		return false, err
+	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
+	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
+	if role == claim.RoleArchitect {
+		// The member's own architect at accepting is no step's worker the core starts: the core
+		// hands no architect's start back, and the promotion brings that architect back with the
+		// member's claims (CHECK's S2 promotion note). A promotion of it is made as it was before
+		// INFRA-3570 S2: its resume task on the entry it raises (enter, started).
+		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
+		if err != nil {
+			return false, err
+		}
+		return false, e.started(ctx, tx, s, role, sent, entry, marks)
 	}
-	if waits {
-		return false, e.awaitAgent(ctx, tx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission})
-	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
-	if err != nil {
-		return false, err
-	}
-	return false, e.started(ctx, tx, s, role, sent, entry, startMarks{resumeTask: true, roundNamed: true, readmission: readmission})
+	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }

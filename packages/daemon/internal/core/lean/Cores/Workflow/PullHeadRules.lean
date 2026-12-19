@@ -131,11 +131,12 @@ theorem movedRejoins_iff (s : State) (t : Task) (hok : (stepAt t (firstAttesting
     · simp [ha, hl, hp, hm, hi, hr, hw, hg]
 
 /-- **The companion of `SettlePasses.returnsLacking_read`**, which reads a task whose own pull request did not move
-after its pass: for a task whose own current head is read, whose join is current and that reads no implementation
-input, the pass's return case is exactly the decided return case and its rejoin case exactly the decided rejoin case,
-whether or not its pull request moved. With `pullMovedAfterPass t = false` both are false, as `returnsLacking_read`
-says; with it true, `moved_returns` and `moved_attester_rejoins` say what the pass does. -/
-theorem moved_read_cases {s : State} {t : Task} (hc : ownHeadCovered t = true) (hj : joinedCurrent s.tasks t = true)
+after its pass: for a task a read of whose own head stands for the inputs it needs now (`readStands`, main's
+`ReadStands`, #9982), whose join is current and that reads no implementation input, the pass's return case is exactly
+the decided return case and its rejoin case exactly the decided rejoin case, whether or not its pull request moved.
+With `pullMovedAfterPass t = false` both are false, as `returnsLacking_read` says; with it true, `moved_returns` and
+`moved_attester_rejoins` say what the pass does. -/
+theorem moved_read_cases {s : State} {t : Task} (hc : readStands s t = true) (hj : joinedCurrent s.tasks t = true)
     (hi : implementationInputs s.tasks t = []) :
     returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by
   have hl : readLacksInput s t = false := by

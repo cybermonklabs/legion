@@ -80,11 +80,12 @@ def widenedSettleAttestations (st : Stepping) : Stepping := widenedRounds (st.s.
 
 def testStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true }
 
-/-- `a` implements and passed again at `h1`, its own head read. -/
+/-- `a` implements and passed again at `h1`, its own head read, having compared the inputs it needs now, none (main's
+`read:a` digest, #9982). -/
 def inputAgain : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }] }
+    joinedInputs := [{ key := "head:a", head := "h1" }], readComparedKnown := true }
 
 /-- `b`, `a`'s tester, done; its join holds `a` at `h0`. -/
 def doneTester : Task :=

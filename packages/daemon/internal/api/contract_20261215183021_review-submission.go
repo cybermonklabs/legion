@@ -17,7 +17,7 @@ import (
 // task's own pull request, or on the one `pullRequest` names where the issue links it and the task
 // works the issue's links, or where a review assignment of the issue records it, and records the
 // review's id beside the claim, the claim's session, that head and the claim's entry
-// (record.SubmittedReview, migration `20261215183024_submitted_reviews`, which is no part of this
+// (record.SubmittedReview, migration `20261217002201_submitted_reviews`, which is no part of this
 // number). A retry recovers an exact, uniquely owned review. After an unknown create outcome,
 // including a 5xx, no new review is posted for two minutes while the retry finds no match.
 // After that bound it lists again and posts only if no match exists. This is a best-effort policy,

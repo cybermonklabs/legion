@@ -83,8 +83,9 @@ def oldSettleAttestations (st : Stepping) : Stepping := oldRounds (st.s.tasks.le
 
 /-- The rule over a settle of the attestations `p` (`StaleEvidence.settle_rejoins_stale`): the settle asks the join of
 every attester of its input that implements nothing, that holds stale own evidence for an input it reads, and whose
-first attesting place is on its line, where either its own work is not on main and it passed or waits for its
-attestation where its work stands and its join is ready on the state the rerun of the done attesters leaves (LEGION
+first attesting place is on its line, where either its own work is not on main and it passed past its first step
+(LEGION 15:28Z) or waits for its attestation where its work stands and its join is ready on the state the rerun of the
+done attesters leaves (LEGION
 15:08Z (b)), or it is done, its join is ready, and its issue is in the workflow with no task verifying (LEGION 08:34Z,
 15:08Z (a); on main or not, LEGION 20:55Z (a)). -/
 def RejoinsStale (p : Stepping → Stepping) : Prop :=
@@ -94,7 +95,8 @@ def RejoinsStale (p : Stepping → Stepping) : Prop :=
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       ((onMain (st.s.tasks.getD j default) = false ∧ JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
-          ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
+          ((st.s.tasks.getD j default).state = TaskPassed ∧ (st.s.tasks.getD j default).«at» ≠ 0 ∨
+            WaitsSettled st.s (st.s.tasks.getD j default))) ∨
         ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
           st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
       ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
@@ -113,11 +115,13 @@ def reviewStep : LineStep :=
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
 
-/-- `a`: implements, passed at `a1`, its own pull request open at `a1`: not on main. -/
+/-- `a`: implements, passed at `a1`, its own pull request open at `a1`: not on main. The read of its head compared the
+inputs it needs now, none (main's `read:a` digest, #9982). -/
 def aTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
-    joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1" }
+    joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestOpen, pullHead := "a1",
+    readComparedKnown := true }
 
 /-- `c`: implements nothing, needs `a`, reviews (attesting) then merges; its join took `a1` into `c1`, its own pull
 request #12 open at `c1`. -/
@@ -348,12 +352,14 @@ def waiting : State :=
     linked := [], openRuns := [] }
 
 /-- The finished form (ProgressProof's `r4`, `failFinished`, row 8's state): `a`'s own pull request merged to main, so
-`a` stands on main; `c` waits at its gate with the fail of `a` at `a1`, the read of its own head answered. -/
+`a` stands on main; `c` waits at its gate with the fail of `a` at `a1`, the read of its own head answered, having
+compared `a` at `a1` (main's `read:c` digest, #9982). -/
 def finished : State :=
   { waiting with
     tasks := [{ aTask with pass := 1, pullState := PullRequestMerged },
               { cTask with wait := WaitAttestation,
-                           joinedInputs := [{ key := "a", head := "a1" }, { key := "head:c", head := "c1" }] }] }
+                           joinedInputs := [{ key := "a", head := "a1" }, { key := "head:c", head := "c1" }],
+                           readCompared := [{ key := "a", head := "a1" }], readComparedKnown := true }] }
 
 def at300 (s : State) : Stepping := { s, effects := [], «at» := 300 }
 

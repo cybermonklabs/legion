@@ -48,7 +48,7 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 		}
 		return next, emitted
 	}
-	return workflowcore.ScriptedRunner(r.pool, r.adapter(), step).WithClock(r.clock)
+	return workflowcore.ScriptedRunner(r.facts, r.adapter(), step).WithClock(r.clock)
 }
 
 // opens is the Open the core emits right after owing o (stepping.owe): o's step obligation, under
@@ -244,19 +244,25 @@ func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 }
 
 // An owed task carries the move's reason into the task its start gives, and the return of a failed
-// input the attesting step's report as its reason; the start of each waits for the move's end.
+// input the attesting step's report as its reason; the start of each waits for the move's end. The
+// settle's last pass returns a task whose own head's read lacks an input, or that cannot be read
+// (returnLacking), carrying no report: its start reads no row and names the task's own head.
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
 	for _, tc := range []struct {
 		name   string
+		report workflow.Handoff
 		failed workflow.FailedInput
 		reason string
 		says   string
+		not    string
 	}{
-		{name: "a move's reason", reason: "fix the parser", says: "fix the parser"},
-		{name: "a failed input", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "b", Head: "h0"},
+		{name: "a move's reason", report: planned, reason: "fix the parser", says: "fix the parser"},
+		{name: "a failed input", report: planned, failed: workflow.FailedInput{Task: "default", Place: 1, Input: "b", Head: "h0"},
 			says: "task default step 1 failed input b at h0: "},
+		{name: "a return that carries no report", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h0"},
+			says: "task default step 1 failed its own head h0", not: "failed input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -267,14 +273,14 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			s := r.load(workflow.NewRestart(0))
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-				Report: planned, Reason: tc.reason, Failed: tc.failed}
+				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
 			r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
 				workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 				workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 					Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
 			starts := r.starts()
-			if len(starts) != 1 || !strings.Contains(starts[0].Task, tc.says) {
-				t.Fatalf("the outbox holds the starts %+v, want the implementer's saying %q", starts, tc.says)
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, tc.says) || tc.not != "" && strings.Contains(starts[0].Task, tc.not) {
+				t.Fatalf("the outbox holds the starts %+v, want the implementer's saying %q and not %q", starts, tc.says, tc.not)
 			}
 		})
 	}

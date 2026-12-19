@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -3613,7 +3614,13 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if got.Pending != nil || len(conn.Prompts()) != prompts {
 		t.Fatalf("after its phase ended the implementer holds %+v and was prompted %d more times, want no task", got.Pending, len(conn.Prompts())-prompts)
 	}
-	if remaining := outboxRows(t, pool); remaining != 0 {
+	// The completion opens the next step's obligations, whose core_point rows this hand-built outbox,
+	// with no core runner, keeps; the start row is the one this test is about.
+	var remaining int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind <> 'core_point' and "+notStateRows).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
 		t.Fatalf("outbox rows left = %d, want the start written for the left phase finished, not retried", remaining)
 	}
 }
@@ -4412,7 +4419,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 // the claim token of it, as every claim and runtime key is.
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return openTreeTx(context.Background(), tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
@@ -4542,11 +4549,11 @@ func (h *outboxFactHandler) facts() []intake.Fact {
 
 type outboxTokens struct{}
 
-func (outboxTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (outboxTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "outbox-token", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t outboxTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (t outboxTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "outbox-token-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -4632,7 +4639,7 @@ func servesLegion(repo ghrepo.Repository) bool {
 }
 
 func legionDirs(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-	return appauth.GitHubDirs(servesLegion, ghrepo.Renames{}, legionInstalled, nil, roles, repo)
+	return appauth.GitHubDirs(servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, roles, repo)
 }
 
 type outboxSpecs struct{}

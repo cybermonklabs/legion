@@ -22,14 +22,15 @@ func publishes(r core.Rules, subject string) bool {
 	return matches(r.Allow) && !matches(r.Deny)
 }
 
-// Check l5 of dispatch://INFRA-3589: only Dispatch's NATS user may publish directly on Dispatch's
-// lane, and only the user of the listener that receives GitHub's webhook may publish directly on
-// GitHub's lane. The Legion daemon trusts an event on either lane as its source's. The grants are
+// Only Dispatch's NATS user may publish directly on Dispatch's lane, and only the user of the
+// listener that receives GitHub's webhook may publish directly on GitHub's lane and on the CI lane,
+// which Dispatch's set also keeps open (natsgrant.Dispatch says why). The Legion daemon trusts an
+// event on Dispatch's lane or GitHub's as its source's. The grants are
 // natsgrant's: this test reads them through core's wrapper, as a hub renders them, and
 // natsgrant's own TestOnlyDispatchMayPublishItsLane holds the same rows over natsgrant. A session
-// on a shared host user can still have a message stored under either lane, by a stream update that
-// adds a subject transform, until the host's sessions connect through the auth service
-// (dispatch://INFRA-840); this test checks the deny alone. Every other set built on the listener
+// on a shared host user can still have a message stored under each lane, by a stream update that
+// adds a subject transform or a republish, until the host's sessions connect through the auth
+// service; this test checks the deny alone. Every other set built on the listener
 // grant still publishes the rest of notifications.>, a role lane among them. Dispatch's user may
 // not publish the listener's resume lane, which only a listener holding the session consumers'
 // calls writes; it still publishes the kept lane and the wake topic, as the outbox and the
@@ -43,6 +44,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		machine  = "example-host-a"
 		dispatch = "notifications.dispatch.issue.X"
 		github   = "notifications.github.X"
+		ci       = "notifications.ci.acme.widgets.workflow_job"
 		role     = "notifications.role.X"
 		resume   = "notifications.envoy.resume.X"
 		kept     = "notifications.envoy.kept.role.X"
@@ -76,6 +78,11 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerPermissions may publish the kept lane", core.ListenerPermissions, kept, true},
 		{"ListenerHostPermissions may publish the resume lane", core.ListenerHostPermissions, resume, true},
 		{"ListenerHostPermissions may publish the kept lane", core.ListenerHostPermissions, kept, true},
+		{"ListenerPermissions may not publish the CI lane", core.ListenerPermissions, ci, false},
+		{"ListenerHostPermissions may not publish the CI lane", core.ListenerHostPermissions, ci, false},
+		{"HostPermissions may not publish the CI lane", core.HostPermissions, ci, false},
+		{"DispatchPermissions may publish the CI lane, which its set keeps open", core.DispatchPermissions, ci, true},
+		{"the webhook listener's grant may publish the CI lane", webhookListenerGrant, ci, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -49,10 +49,12 @@ def testStep : LineStep :=
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
 
-/-- `w` implements, passed at `hw`; the read of its own head stands; its own pull request open at `hw`. -/
+/-- `w` implements, passed at `hw`; the read of its own head stands, having compared the inputs it needs now (none); its
+own pull request open at `hw`. -/
 def wTask : Task := { (default : Task) with
   id := "w", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "hw", joinedHead := "hw",
-  joinedInputs := [{ key := "head:w", head := "hw" }], pullState := PullRequestOpen, pullHead := "hw" }
+  joinedInputs := [{ key := "head:w", head := "hw" }], pullState := PullRequestOpen, pullHead := "hw",
+  readComparedKnown := true }
 
 /-- A tester of `w`: needs `w`, runs its test at place 1, its join at `j` holding `w` at `hw`. -/
 def tester (id j : String) : Task := { (default : Task) with
@@ -89,10 +91,13 @@ def testerReport (id : String) (entry : Int64) (commit : String) : Report :=
 
 /-- The engine's answer of the read of task `i`'s own head `own` (`EngineWrite.readAnswer` on the progress branch): its
 joined inputs, in key order, are its own head read and its join's input `w`; no `attestation:` key, its head holding no
-sibling's commit. -/
+sibling's commit. Beside it the engine writes the digest of the inputs the read compared (main's `read:<task>`,
+cybermonklabs/legion#9982 at 22fa0ba1), which the loader reads back as `readCompared`: the inputs `t` needs now
+(`readInputs`). -/
 def readAnswer (s : State) (i : Nat) (own : String) : State :=
   let t := s.tasks.getD i default
-  let t' := { t with joinedInputs := [{ key := "head:" ++ t.id, head := own }, { key := "w", head := "hw" }] }
+  let t' := { t with joinedInputs := [{ key := "head:" ++ t.id, head := own }, { key := "w", head := "hw" }],
+                     readCompared := (readInputs s t).1, readComparedKnown := true }
   { s with tasks := s.tasks.set i t' }
 
 /-- Fact 1: `t`'s report at `rt`, then its close. -/
@@ -143,19 +148,26 @@ def vDone : Task := { (default : Task) with
 
 /-- `t` tests `w`, implements nothing, and passed; its join holds `w` at `hw` and its own head, and no
 `attestation:w:v:1`. -/
-def tD : Task := { (default : Task) with
+def tD0 : Task := { (default : Task) with
   id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }] }
 
-/-- The sheet's `sD`: `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/
-def sD : State := { (default : State) with
-  attests := true, tasks := [wDone, vDone, tD], runningAgentsKnown := true,
+/-- The sheet's `sD` as the sheet wrote it: `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/
+def sD0 : State := { (default : State) with
+  attests := true, tasks := [wDone, vDone, tD0], runningAgentsKnown := true,
   evidence := [{ (default : Attestation) with
                   task := "w", attester := "t", position := 1, entry := 1, sourceHead := "hw", readHead := "rt",
                   verdict := VerdictPass },
                { (default : Attestation) with
                   task := "w", attester := "v", position := 1, entry := 2, sourceHead := "hw", readHead := "r",
                   verdict := VerdictPass }] }
+
+/-- `t` with the read of its head standing: the engine wrote, beside its answer, the digest of the inputs the read
+compared (main's `read:t`, cybermonklabs/legion#9982 at 22fa0ba1), the inputs `t` needs now. -/
+def tD : Task := { tD0 with readCompared := (readInputs sD0 tD0).1, readComparedKnown := true }
+
+/-- The sheet's `sD`, `t`'s read standing. -/
+def sD : State := { sD0 with tasks := [wDone, vDone, tD] }
 
 /-- **The sheet's state has a next move.** The close of `sD` makes `t` done, which the copy at e35f4e35 left passed:
 its fence of e35f4e35 is false (its head does not hold `v`'s read head `r`). -/

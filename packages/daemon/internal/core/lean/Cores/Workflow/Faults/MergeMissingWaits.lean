@@ -139,13 +139,19 @@ def answer : List Input := [{ key := "head:t", head := "h" }]
 /-- The engine's write of the task at `i` (ProgressProof's `Fact.withTask`, `Fact.lean:95` on `infra-6532/progress-g2`). -/
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
+/-- The engine's write of the read's answer, with the digest of the inputs the read compared (main's `read:t`,
+cybermonklabs/legion#9982 at 22fa0ba1), the inputs `t` needs now (`readInputs`). -/
 def readOf (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) answer }
+  withTask s 2 { (s.tasks.getD 2 default) with
+    joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) answer,
+    readCompared := (readInputs s (s.tasks.getD 2 default)).1, readComparedKnown := true }
 
 /-- The answer that holds every head the join expects. -/
 def full : List Input := [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" }]
 def readFull (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) full }
+  withTask s 2 { (s.tasks.getD 2 default) with
+    joinedInputs := PullHeadRules.answered (s.tasks.getD 2 default) full,
+    readCompared := (readInputs s (s.tasks.getD 2 default)).1, readComparedKnown := true }
 
 /-- The engine's guard (`workflow/attestation.go:531-542`): the join expects `attestation:w:v:1` at `r`; the guard
 takes the answer without it and the answer with it. -/
@@ -168,7 +174,7 @@ theorem route_before :
       (r2before.tasks.getD 2 default).«at» = 1 ∧ ownHeadCovered (r2before.tasks.getD 2 default) = true ∧
       headOf (r2before.tasks.getD 2 default).joinedInputs "attestation:w:v:1" = "" ∧
       containsAttestationHeads r2before (r2before.tasks.getD 2 default) = false ∧
-      passedHeadCurrent (r2before.tasks.getD 2 default) = true ∧
+      passedHeadCurrent r2before (r2before.tasks.getD 2 default) = true ∧
       joinedCurrent r2before.tasks (r2before.tasks.getD 2 default) = true ∧
       taskAttested r2before "t" = true ∧ attesterCovered r2before (r2before.tasks.getD 2 default) = true ∧
       LackGateAttesterCase r2before (r2before.tasks.getD 2 default) ∧ closeBefore r2before 400 = r2before := by

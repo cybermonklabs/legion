@@ -41,26 +41,42 @@ func settle(s State, at core.Time) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the
-// tree does not linger, t's own head's read stands and lacks an input (readLacksInput), its own pull
-// request did not merge (it would stand as on main, standsOnMain), and t passed, or t merges and
-// waits for attestation at the merge's gate, which has not merged it (LEGION's decisions of
-// 2026-12-16 22:36Z and 22:53Z, INFRA-3570).
+// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
+// does not linger, t's own pull request did not merge to main (it would stand as on main,
+// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
+// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
+// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
+// input (readLacksInput, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it implements and
+// cannot be read, no run of it at its place standing in the current generation (unreadable, LEGION's
+// decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570.
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && readLacksInput(s, t) && !onMainByOwnPullRequest(t) &&
-		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t))
+	return s.Attests && !s.Lingers && !onMainByOwnPullRequest(t) &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
+		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
+}
+
+// rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
+// its own step runs again): the plan attests, the tree does not linger, t's own pull request did not
+// merge to main (it stands as on main and holds no task), t passed, implements nothing, and cannot be
+// read (unreadable; LEGION's decision of 2026-12-17 08:05Z). INFRA-3570.
+func rejoinsUnread(s State, t Task) bool {
+	return s.Attests && !s.Lingers && !onMainByOwnPullRequest(t) && t.State == TaskPassed && !implements(t) &&
+		unreadable(s, t)
 }
 
 // returnLacking is the settle's last pass: each task of the state the pass begins with that the pass
 // returns (returnsLacking) goes back to its last implementation step (returnInput): it runs again, its
-// Pass raised, and its start is owed or held carrying its own head as the one that failed, so its
-// implementer brings the input in; a task that merges reaches the merge's gate again only through a
-// read of its new head. A task whose own pull request merged stays: it stands as on main and holds
-// no task.
+// Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
+// the one that failed, so its implementer brings the input in, or makes the head the current
+// generation can read; a task that merges reaches the merge's gate again only through a read of its
+// new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
+// rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
+// merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
+// gate.
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes.
+// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
 func (st *stepping) returnLacking() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -68,15 +84,15 @@ func (st *stepping) returnLacking() {
 	s0 := st.s
 	for _, t := range s0.Tasks {
 		ii, ok := taskIndex(st.s.Tasks, t.ID)
-		if !ok || !returnsLacking(s0, t) {
+		if !ok {
 			continue
 		}
 		u := st.s.Tasks[ii]
-		place := lastImplementation(u)
-		if place == 0 {
-			continue
+		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
+			st.returnInput(ii, place, FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead}, Handoff{})
+		} else if rejoinsUnread(s0, t) {
+			st.rejoinAttester(ii)
 		}
-		st.returnInput(ii, place, FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead}, Handoff{})
 	}
 }
 

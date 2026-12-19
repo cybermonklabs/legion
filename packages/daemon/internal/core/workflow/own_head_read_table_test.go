@@ -53,10 +53,13 @@ func effectKindsOf(effects []Effect) []EffectKind {
 
 func TestOwnHeadReadTable(t *testing.T) {
 	t.Parallel()
+	// m's pull request merged into another issue's branch, which is no merge of its work (the spec's
+	// R24 at v105): a task whose own pull request merged to main stands as merged at the gate instead
+	// (TestMergedGateTable).
 	gateMerged := State{Attests: true,
 		Tasks: []Task{
 			{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, PassedHead: "h", JoinedHead: "h",
-				PullState: PullRequestMerged, PullHead: "h", Line: ownHeadMergeLine()},
+				PullState: PullRequestMerged, PullHead: "h", PullMergedIntoIssueBase: true, Line: ownHeadMergeLine()},
 			{ID: "o", Line: ownHeadReadStep, At: 1, State: TaskDone},
 		},
 		Rows: []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1}},

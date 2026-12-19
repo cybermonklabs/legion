@@ -72,7 +72,7 @@ theorem gate_frame (st : Stepping) (ti : Nat)
       AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
     (mergeAttested st ti).2 =
       (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
-  refine ⟨?_, mergeAttested_reads st ti⟩
+  refine ⟨?_, by rw [mergeAttested_reads]; simp only [hm, Bool.false_eq_true, ↓reduceIte]⟩
   rw [gate_iff]
   unfold GateOpensAt GateOpen
   rw [hm]

@@ -9,9 +9,10 @@ import (
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
 // one-call-completion (20261215183019): the 24 entries main held below reviewer-own-clone
-// (20261130013039) at cef0916a, the floor's entry before it, and the entries from that one up to
-// the one-call entry's base, 7504f085 on infra-3570/train-batch. Every new entry takes the UTC second its script ran
-// (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
+// (20261130013039) at cef0916a, the floor's entry before it, the entries from that one up to
+// the one-call entry's base, 7504f085 on infra-3570/train-batch, and state-read-credential
+// (20261130025255), which main merged at 8e607bde. Every new entry takes the UTC second its script
+// ran (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
 // raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
 // floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
@@ -40,6 +41,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
 	20261130013039, // reviewer-own-clone
+	20261130025255, // state-read-credential (main's, merged at 8e607bde)
 	20261130060630, // controller-notice-read
 	20261130065724, // architect-escalation
 	20261130090804, // stall-stopped

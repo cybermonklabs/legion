@@ -44,7 +44,7 @@ theorem fence_kept {s : State} {t : Task} (h : (implements t || merges t) = true
 /-- Every part of a task's completion but the attestation-head fence. -/
 def CompleteButFence (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
-    attesterCovered s t = true ∧ passedHeadCurrent t = true
+    attesterCovered s t = true ∧ passedHeadCurrent s t = true
 
 instance (s : State) (t : Task) : Decidable (CompleteButFence s t) := by unfold CompleteButFence; infer_instance
 

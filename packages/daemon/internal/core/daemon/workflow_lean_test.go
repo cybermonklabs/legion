@@ -148,9 +148,8 @@ func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 // of a carried notice and of a table restart among them. On a stream of its own, so those draws stay
 // as they were, it draws what the runner loads of a busy agent's held start and of the runs the
 // record holds open (wfGen.agentWaits), and the core events of both: the engine's hand-off of a
-// start its busy agent holds, the agent's word that it may be free, the withdrawal of a generation's
-// waits at a run end, a backlog move or a project pause, and the settles after a fact and before a
-// start (wfGen.agentEvent).
+// start its busy agent holds, the agent's word that it may be free, and the settles after a fact
+// and before a start (wfGen.agentEvent).
 
 var (
 	wfIssueKeys = []string{"LEG-7", "LEG-8", "LEG-9"}
@@ -352,9 +351,8 @@ func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
 // agentEvent draws on the stream a, after one in four events, a core event of an issue's held starts
 // and open runs: the engine's hand-off of the start of a task's step it found the agent busy for,
 // now and then at a place the task does not stand at; the agent's word after a run ends or a task
-// changes, now and then of an earlier generation; the withdrawal of a held start's generation by a
-// run end, a backlog move or a project pause; the settle after a fact; and the settle before a start
-// of a task, most often at the place it stands at.
+// changes, now and then of an earlier generation; the settle after a fact; and the settle before a
+// start of a task, most often at the place it stands at.
 func (g *wfGen) agentEvent() (daemon.WorkflowEvent, bool) {
 	a := g.a
 	if a.IntN(4) != 0 {
@@ -380,13 +378,6 @@ func (g *wfGen) agentEvent() (daemon.WorkflowEvent, bool) {
 			generation--
 		}
 		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewAgentAvailable(g.at, generation)), true
-	case k < 8:
-		generation := is.Generation
-		if len(is.AgentWaiters) > 0 {
-			generation = is.AgentWaiters[a.IntN(len(is.AgentWaiters))].Generation
-		}
-		by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause}[a.IntN(3)]
-		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewAgentWaitsWithdrawn(g.at, generation, by)), true
 	case k < 9:
 		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewSettle(g.at)), true
 	}

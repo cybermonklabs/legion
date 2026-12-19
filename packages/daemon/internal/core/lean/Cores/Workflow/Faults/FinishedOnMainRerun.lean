@@ -105,7 +105,7 @@ def finishPassSkip (st : Stepping) : Stepping := Id.run do
       continue
     st := queueAttestationRead st round t
     if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttestedSkip round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent t then
+        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default

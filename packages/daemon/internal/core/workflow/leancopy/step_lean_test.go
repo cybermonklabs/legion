@@ -1,3 +1,5 @@
+//go:build leancopy
+
 package leancopy_test
 
 import (
@@ -28,11 +30,20 @@ const (
 	stepSeedCount        = 1024
 )
 
+// requireLean stops a test that compares with the Lean copy where no copy is linked. This file
+// builds only with the tag leancopy, so an untagged binary holds no such test and reports none;
+// where the run expects the copy (leanlink.Expected: the tag, or entry-test.sh's
+// LEGION_LEAN_EXPECTED) and none is linked, the binary was built without cgo or without its entry's
+// archive, and the test fails rather than report a comparison it never ran.
 func requireLean(tb testing.TB) {
 	tb.Helper()
-	if !leanlink.Available {
-		tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	if leanlink.Available {
+		return
 	}
+	if leanlink.Expected() {
+		tb.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
 // goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
@@ -751,8 +762,7 @@ func withRunningAgents(s workflow.State) workflow.State {
 }
 
 // agentEvent draws, after an event, the runner's word on an agent: one a waiter waits for comes free,
-// a waiter's start reaches its work point, or a generation's waits are withdrawn; some at a stale
-// generation or by a withdrawal the core refuses.
+// or a waiter's start reaches its work point; some at a stale generation.
 func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
 	waiting := len(g.s.AgentWaiters) > 0
 	if waiting && r.IntN(3) == 0 || !waiting && r.IntN(12) != 0 {
@@ -771,12 +781,9 @@ func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
 			episode++
 		}
 		return workflow.NewWorkPoint(g.at, "start", subject, episode), true
-	case k < 9:
+	default:
 		return workflow.NewAgentAvailable(g.at, generation), true
 	}
-	// EntrySuperseded withdraws no generation's waits (agentWaitsWithdrawn), so the core ignores it.
-	by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause, core.EntrySuperseded}[r.IntN(4)]
-	return workflow.NewAgentWaitsWithdrawn(g.at, generation, by), true
 }
 
 func (g *stepGen) pick(words ...string) string { return words[g.r.IntN(len(words))] }
@@ -1196,6 +1203,10 @@ func (g *stepGen) linked() {
 			pr.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
 			g.holdingMergeState(&pr)
 		}
+		// The second linked pull request of a seed is a draft where open, so the comparison holds both
+		// sides to the round's rule for a linked draft without drawing again from r (a draw here moves
+		// every later value of the seed).
+		pr.Draft = pr.State == workflow.PullRequestOpen && i == 1
 		g.s.Linked = append(g.s.Linked, pr)
 	}
 }
@@ -2182,8 +2193,8 @@ var stepRules = []string{
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
-	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
-	"open start", "close started", "moot project_pause", "agent available of a ready waiter",
+	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
+	"open start", "close started", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
@@ -2908,6 +2919,11 @@ func stepCases() []stepCase {
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
+	// The same linked request for changes on a draft: the round leaves the draft out (mergesInRound),
+	// so the approval of the own pull request moves the task on to its retro.
+	draftRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
@@ -3109,14 +3125,29 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "review_linked_draft_left_out",
+			start:  draftRejects,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if s, owed := states[0], effects[0][0].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
+					s.Tasks[0].Pass != draftRejects.Tasks[0].Pass {
+					t.Fatalf("the round with a linked draft owed %+v and left a at %d, Pass %d; want the retro owed at place 5, not moved back, Pass unchanged",
+						owed, s.Tasks[0].At, s.Tasks[0].Pass)
+				}
+			},
+		},
+		{
 			name:   "techread_defers_stuck_notice",
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectReadMergeState)
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
+					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
 				}
 			},
 		},
@@ -3254,6 +3285,186 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION 2026-12-17 04:13Z, the copy's Witnesses/MergedGate.lean merged_lacking_moves: the same, m's own
+			// pull request merged to main, as the issue's: m stands as merged at the gate, and its merge takes the
+			// merge already made: m is verifying at its merge.
+			name:   "merged_gate_lacking_moves",
+			start:  gateMergedHead(false, true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate whose read lacks an input", effects[0], workflow.EffectNotice,
+					workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it verifying at its merge, 2", m.State, m.At)
+				}
+			},
+		},
+		{
+			// The spec's R24 at v105, the copy's issue_base_lacking_returns: m's pull request merged into another
+			// issue's branch, which is no merge of its work: the settle returns m as merge_gate_lacking_returns.
+			name:   "issue_base_gate_lacking_returns",
+			start:  gateMergedHead(true, true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate merged into another issue's branch", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 {
+					t.Fatalf("the settle left m %s at %d, Pass %d; want it returned to 1 at Pass 1", m.State, m.At, m.Pass)
+				}
+			},
+		},
+		{
+			// The copy's Faults/MergedGateUnloaded.lean unloaded_owes_merger: as merged_gate_lacking_moves with no
+			// pull request of the issue in the state (the loader's contract broken): its merge is owed to the merger.
+			name:   "merged_gate_unloaded_owes_merger",
+			start:  gateMergedHead(false, false),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate with no pull request loaded", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it running at its merge, 2", m.State, m.At)
+				}
+			},
+		},
+		{
+			// Main's #9982 rule 7b (22fa0ba1, workflow/attestation.go:867-871, read through onMain), the copy's
+			// Witnesses/MergedGate.lean merged_unread_moves: m at its merge's gate, its own pull request #7 merged
+			// to main and loaded as the issue's, no read of its head h, a done: the gate asks no read of merged
+			// work, and m stands as merged: verifying at its merge. A Go that asks the read at the gate
+			// (attest.go mergeAttested before 7b) answers read_attestations first.
+			name:   "merged_gate_no_read_moves",
+			start:  gateMergedUnread(false),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate with no read of its head", effects[0], workflow.EffectNotice,
+					workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it verifying at its merge, 2", m.State, m.At)
+				}
+			},
+		},
+		{
+			// Rule 7b, the copy's Witnesses/Main9982.lean merged_gate_asks_no_read: the same with o running, so the
+			// gate stays shut: no read of m's merged head is asked, and nothing moves.
+			name:   "merged_gate_shut_asks_no_read",
+			start:  gateMergedUnread(true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a shut merged gate with no read of its head", effects[0])
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Wait != workflow.WaitAttestation {
+					t.Fatalf("the settle left m %s at %d waiting %q; want it waiting for attestation at 1", m.State, m.At, m.Wait)
+				}
+			},
+		},
+		{
+			// LEGION's decision with CHECK of 2026-12-18 15:28Z (INFRA-3570), the copy's Faults/FirstStartRejoin.lean
+			// waits: a first start is a start, not a return. a passed with its head ha; d needs a, attests it, and
+			// waits before its first step. The settle's first rejoin clause leaves d (t.At != 0, attest.go:967-969),
+			// so d stays at place 0 for the engine's start (workflow.startReady), at Pass 0, and no join names it.
+			// A Go without the guard (3e5132c7) rejoins d at its testing place with Pass 1.
+			name:   "first_start_not_rejoined",
+			start:  firstStartWaits(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if d := states[0].Tasks[1]; d.At != 0 || d.State != workflow.TaskRunning || d.Wait != "" || d.Pass != 0 {
+					t.Fatalf("the settle left d %s at %d waiting %q with Pass %d; want it running at 0, waiting for nothing, Pass 0",
+						d.State, d.At, d.Wait, d.Pass)
+				}
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin && e.Join.Task == "d" {
+						t.Fatalf("the settle asked a join of d (attempt %d, reason %q); want none", e.Join.Attempt, e.Join.Reason)
+					}
+				}
+			},
+		},
+		{
+			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
+			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
+			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at
+			// Pass 0, its join holding a at head-a, its own pull request merged to main. The settle's stale-join rejoin
+			// takes b, as main's engine does (workflow/attestation.go:672-677 at 689380f4): running at its test,
+			// waiting for its join at attempt 2, Pass 1, its pull request merged and passed head kept. A Go whose
+			// rejoin skips a task on main (!onMain(t), core/workflow/attest.go) leaves b passed at Pass 0.
+			name:   "on_main_stale_join_rejoins",
+			start:  onMainStaleJoin(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				b := states[0].Tasks[1]
+				if b.At != 1 || b.State != workflow.TaskRunning || b.Wait != workflow.WaitJoin || b.Pass != 1 ||
+					b.JoinAttempt != 2 || b.PullState != workflow.PullRequestMerged || b.PassedHead != "head-b" {
+					t.Errorf("the settle left b %s at %d waiting %q, Pass %d, attempt %d, pull request %q, passed head %q; "+
+						"want it running at 1, waiting for its join, Pass 1, attempt 2, merged, head-b",
+						b.State, b.At, b.Wait, b.Pass, b.JoinAttempt, b.PullState, b.PassedHead)
+				}
+				asked := false
+				for _, e := range effects[0] {
+					asked = asked || e.Kind == workflow.EffectJoin && e.Join.Task == "b" && e.Join.Attempt == 2
+				}
+				if !asked {
+					t.Errorf("the settle asked no join of b at attempt 2")
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
+			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
+			// carried it): its read can never be asked, so the settle returns c to its implementation step.
+			name:   "unread_no_run_returns",
+			start:  noRunHead(workflow.PullRequestOpen),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a passed task with no run in the generation", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Pass != 1 {
+					t.Fatalf("the settle left c %s at %d, Pass %d; want it returned to 1 at Pass 1", c.State, c.At, c.Pass)
+				}
+			},
+		},
+		{
+			// The copy's merged_no_run_stands: the same, c's pull request merged to main: c stands as on main,
+			// neither returned nor done, and nothing is emitted.
+			name:   "unread_merged_no_run_stands",
+			start:  noRunHead(workflow.PullRequestMerged),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged passed task with no run in the generation", effects[0])
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed || c.Pass != 0 {
+					t.Fatalf("the settle left c %s at Pass %d; want it passed, not returned", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-17 08:05Z, the copy's gate_no_run_returns: m merges and waits at the merge's gate, its
+			// pull request open, no read of its head and no run of m: the gate stays shut and the settle returns m.
+			name:   "unread_gate_no_run_returns",
+			start:  gateNoRunHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate with no run in the generation", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 || m.Wait != "" {
+					t.Fatalf("the settle left m %s at %d, Pass %d, wait %q; want it returned to 1 at Pass 1", m.State, m.At,
+						m.Pass, m.Wait)
+				}
+			},
+		},
+		{
+			// LEGION 08:05Z, the copy's attester_no_run_rejoins: t implements nothing, passed, no read of its head
+			// and no run of t: the settle rejoins t, its join asked at attempt 1.
+			name:   "unread_attester_no_run_rejoins",
+			start:  attesterNoRunHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a passed attester with no run in the generation", effects[0], workflow.EffectJoin)
+				if a := states[0].Tasks[1]; a.State != workflow.TaskRunning || a.Wait != workflow.WaitJoin || a.Pass != 1 ||
+					a.JoinAttempt != 1 {
+					t.Fatalf("the settle left t %s, wait %q, Pass %d, attempt %d; want it rejoined at attempt 1", a.State,
+						a.Wait, a.Pass, a.JoinAttempt)
+				}
+			},
+		},
 	}
 }
 
@@ -3351,6 +3562,105 @@ func gateLackingHead() workflow.State {
 	}
 }
 
+// gateMergedHead is gateLackingHead with m's own pull request #7 merged, into another issue's branch
+// where intoBase, and, where loaded, as the issue's pull request.
+func gateMergedHead(intoBase, loaded bool) workflow.State {
+	s := gateLackingHead()
+	s.Issue, s.Generation, s.Owner = "L-1", 1, "arch"
+	s.Tasks[1].PullState, s.Tasks[1].PullMergedIntoIssueBase = workflow.PullRequestMerged, intoBase
+	s.Rows[0].Commit = "h"
+	if loaded {
+		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
+			MergedIntoIssueBase: intoBase}
+	}
+	return s
+}
+
+// gateMergedUnread is gateMergedHead(false, true) with no read of m's head h, and, where shut, a task o
+// that implements and runs, so the gate stays shut: Witnesses/MergedGate.lean's and Main9982.lean's fixture.
+func gateMergedUnread(shut bool) workflow.State {
+	s := gateMergedHead(false, true)
+	s.Tasks[1].JoinedInputs = nil
+	if shut {
+		impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
+	}
+	return s
+}
+
+// firstStartWaits is Faults/FirstStartRejoin.lean's firstStartCase "ha": on a plan that attests, a implements and
+// passed at ha; d needs a, attests it (its one step tests), and waits before its first step.
+func firstStartWaits() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "ia", Implements: true}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}
+	return workflow.State{
+		Issue: "L-13", Generation: 3, Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "a", At: 1, State: workflow.TaskPassed, PassedHead: "ha", Line: []workflow.LineStep{impl}},
+			{ID: "d", State: workflow.TaskRunning, Needs: []string{"a"}, Line: []workflow.LineStep{test}},
+		},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Commit: "ha",
+			Verdict: workflow.VerdictPass, Completed: 50}},
+		LastEffect: 10,
+	}
+}
+
+// onMainStaleJoin is Faults/OnMainStaleJoinSkips.lean's classState, ClassifyB's state at the settle after a's pass
+// at head-a1: a implements and passed again at head-a1, its own head read; b tests a, passed at Pass 0, its join
+// holding a at head-a and its evidence a pass of a at head-a, its own pull request merged to main.
+func onMainStaleJoin() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl-a", Implements: true,
+		Type: workflow.TypeImplementation}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "test-b", Attests: true,
+		Type: workflow.TypeTesting}
+	return workflow.State{
+		Issue: "LEG-7", Tree: "LEG-1", Generation: 1, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, Pass: 1, PassedHead: "head-a1",
+				JoinedHead: "head-a1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "head-a1"}},
+				PullState: workflow.PullRequestOpen, PullHead: "head-a1"},
+			{ID: "b", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed, Needs: []string{"a"},
+				PassedHead: "head-b", JoinedHead: "head-b", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}},
+				JoinAttempt: 1, PullState: workflow.PullRequestMerged, PullHead: "head-b"},
+		},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "b", Position: 1, Entry: 1, SourceHead: "head-a",
+			ReadHead: "head-b", Verdict: workflow.VerdictPass, Report: "test-b-report"}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "impl-a", Entry: 2, Given: true},
+			{Task: "b", Place: 1, Role: workflow.Tester, Claim: "test-b", Entry: 1, Given: true}},
+	}
+}
+
+// noRunHead is mergedUnreadHead with c's pull request in state pull and no run of c: the plan
+// carried into a generation that holds none.
+func noRunHead(pull string) workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1].PullState = pull
+	s.Runs = nil
+	return s
+}
+
+// gateNoRunHead is gateLackingHead with no read of m's head and no run of m: the plan carried into a
+// generation that holds none.
+func gateNoRunHead() workflow.State {
+	s := gateLackingHead()
+	s.Tasks[1].JoinedInputs = nil
+	s.Runs = nil
+	return s
+}
+
+// attesterNoRunHead: a is done at head-a; t implements nothing, attests at its one place, needs a, and
+// passed at head-t with its join's input a@head-a, no read of head-t and no run of t.
+func attesterNoRunHead() workflow.State {
+	s := mergedUnreadHead()
+	s.Tasks[1] = workflow.Task{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester,
+		Claim: "tester", Attests: true}}, At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "head-t",
+		JoinedHead: "head-t", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}}}
+	s.Runs = nil
+	return s
+}
+
 func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {
 	var states []workflow.State
 	var effects [][]workflow.Effect
@@ -3426,10 +3736,6 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 				Start: workflow.Owe{Task: "b", Place: 1, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Phase: workflow.Reviewing}})
 			s.LastEffect = 11
 		}, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
-		{"run_end", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.RunEnd), []workflow.EffectKind{workflow.EffectMoot}, core.RunEnd},
-		{"backlog", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.Backlog), []workflow.EffectKind{workflow.EffectMoot}, core.Backlog},
-		{"pause", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.ProjectPause), []workflow.EffectKind{workflow.EffectMoot}, core.ProjectPause},
-		{"invalid_withdrawal", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.EntrySuperseded), nil, ""},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

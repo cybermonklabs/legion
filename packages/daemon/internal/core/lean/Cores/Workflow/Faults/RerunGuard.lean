@@ -141,7 +141,7 @@ def plainTest : LineStep := { (default : LineStep) with phase := Testing, role :
 /-- P1's shape (DoneReaders, rows 9-11): `m`, first in the list, merges and waits at its gate, its test row a pass, its
 join current (it holds `a` at `h1` and `b` at `hb`) and its own head read; `a` implements and stands passed on main at
 `h1` (its own pull request merged); `a`'s tester `b`, off main, is done with a pass of `a` at `h0`. -/
-def gateOnDone : State :=
+def gateOnDone0 : State :=
   { (default : State) with
     attests := true, runningAgentsKnown := true, movedAt := 100,
     tasks := [
@@ -156,8 +156,16 @@ def gateOnDone : State :=
       record := "rec-m", version := 1 }],
     evidence := [oldPass] }
 
+/-- `s` with the read of `m`'s own head standing: the engine wrote the digest of the inputs the read compared, the
+inputs `m` needs now on `s` (main's `read:m`, #9982). -/
+def withRead (s : State) : State :=
+  { s with tasks := s.tasks.set 0 { s.tasks.getD 0 default with
+      readCompared := (readInputs s (s.tasks.getD 0 default)).1, readComparedKnown := true } }
+
+def gateOnDone : State := withRead gateOnDone0
+
 /-- The control: `b`'s evidence a pass of `a` at `h1`, so the rerun takes nothing. -/
-def gateOnCurrent : State := { gateOnDone with evidence := [{ oldPass with sourceHead := "h1" }] }
+def gateOnCurrent : State := withRead { gateOnDone0 with evidence := [{ oldPass with sourceHead := "h1" }] }
 
 theorem facts_order :
     (gateOnDone.tasks.map (·.id)).Nodup ∧ gateOnDone.attests = true ∧ gateOnDone.lingers = false ∧

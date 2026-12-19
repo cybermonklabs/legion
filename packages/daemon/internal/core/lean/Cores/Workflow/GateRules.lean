@@ -32,10 +32,11 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
 attester of it and of each input they co-read covered its inputs, its join holds the head at which each input was
-attested by an attester that does not read it, and its own head is current. -/
+attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
+now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
-    attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent t = true
+    attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
 
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
@@ -162,11 +163,13 @@ def RoundsWrite (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length +
 /-- doc.go:569-574, the merge's gate read on `X` for the task at index `k`: "before it is read, each task whose
 attestation is complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations),
 once in a step". The rounds, then the ancestry read `k`'s attestation waits for, wherever the gate is read, whatever
-the other tasks. LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested`
-asks the read so (`mergeAttested_reads`). -/
+the other tasks, but for a task whose work is on main (`onMain`), of which no read is asked: no read of its head can send
+merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
+LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested` asks the read so
+(`mergeAttested_reads`). -/
 def gateRead (X : Stepping) (k : Nat) : Stepping :=
   let R := roundsWritten (X.s.tasks.length + 1) X
-  queueAttestationRead R R.s (R.s.tasks.getD k default)
+  if onMain (R.s.tasks.getD k default) then R else queueAttestationRead R R.s (R.s.tasks.getD k default)
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
 gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
@@ -187,9 +190,9 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && !onMain t && ready &&
+  if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+      (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -255,14 +258,20 @@ def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
 
-/-- doc.go lines 654-657: a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z: a stale join does not rejoin a merged task), its join ready, passed or running with no wait and an
-unblocked join, and its join no longer current, or, where it passed, its own evidence for an input it reads stale
-(`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
+/-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready, passed or running with
+no wait and an unblocked join, and its join no longer current, or, where it passed, its own evidence for an input it
+reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z), whether or not its own work is on main: main's engine
+rejoins such a task whose own pull request merged (`workflow/attestation.go:672-677` at 3161ca6b), and the rejoin sends
+none of its merged work back (LEGION 2026-12-18 20:16Z, which replaced the skip of 2026-12-17 22:52Z for this rejoin;
+`MergedNeverBack.lean`). The stale-evidence case reads no on-main fact either, as the rerun of a done attester
+(20:55Z; Main's decision for the merge of the two, INFRA-6532). Both cases take only a task that implements nothing
+(`implements t = false`), so the rejoin is `MergedNeverBack`'s one move back (`RejoinedNotBack`). A task before its
+first step waits for its needs: its first start is the engine's (`workflow.startReady`), not a rejoin (LEGION's
+decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMain t = false ∧ JoinReady s t ∧
+  implements t = false ∧ JoinReady s t ∧
     (joinedCurrent s.tasks t = false ∨ t.state = TaskPassed ∧ ownEvidenceStale s t = true) ∧
-    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false)
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
 stands, its join ready. -/
@@ -345,10 +354,11 @@ def readOf (s : State) (t : Task) : ReadInputs :=
   { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
 
 /-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done, no
-read of its own current head stands (`ownHeadCovered`: a merged pull request is none, cybermonklabs/legion#9982; a head
-is read once), and its step has run. -/
+read of its own current head stands for the inputs it needs now (`readStands`: a merged pull request is none,
+cybermonklabs/legion#9982; a head is read once for the inputs it compared, and again once they change, main's
+`ReadStands` at 22fa0ba1), and its step has run. -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 
@@ -415,14 +425,27 @@ theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
+/-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`),
+else `queueAttestationRead`. It changes no task, and at most the last effect id of the state. -/
+theorem gateQueue_state (F : Stepping) (t : Task) :
+    (if onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
+      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by
+  by_cases hm : onMain t = true
+  · rw [if_pos hm]
+    exact Or.inl rfl
+  · rw [if_neg hm]
+    exact queue_state F F.s t
+
 /-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
 done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
 stepping is the rounds (`finishAttested`), then `T`'s ancestry read (`queueAttestationRead`), whatever the other
 tasks: a gate that another task keeps shut asks the read too. LEGION ruled on 2026-12-15 (22:33Z) that the code
-follows doc.go here. -/
+follows doc.go here. A task whose work is on main (`onMain`) is asked no read at its gate: the gate's stepping is the
+rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1). -/
 theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
-      (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
+      (let F := finishAttested st; let t := F.s.tasks.getD ti default;
+        if onMain t then F else queueAttestationRead F F.s t) := by
   unfold mergeAttested
   simp only [Id.run_bind]
   generalize finishAttested st = F
@@ -466,7 +489,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
         have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
         exact this hne
-      have hconj : ∀ q : State, ((passedHeadCurrent t && inputsDone q.tasks t &&
+      have hconj : ∀ q : State, ((passedHeadCurrent q t && inputsDone q.tasks t &&
           joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t) = true ↔
           AttestationComplete q t) := by
         intro q

@@ -469,7 +469,10 @@ theorem mergeAttested_fixed (st : Stepping) (ti : Nat) :
       (mergeAttested st ti).2.s.owed = st.s.owed := by
   have h : GateFrame st (mergeAttested st ti).2 := by
     rw [SettleAttest.mergeAttested_reads]
-    exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
+    dsimp only
+    split
+    · exact finishRounds_gate _ st
+    · exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
   obtain ⟨tasks, told, L, e⟩ := h
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl⟩
@@ -674,7 +677,7 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   by_cases hf : failedFor st ti = []
   · rw [hA.2.2 ha himp hin hf]; exact h
   rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop]
-  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s := by
+  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s := by
     unfold failedTells
     refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
     intro _ _ q hq

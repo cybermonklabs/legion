@@ -46,7 +46,7 @@ def passBefore (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsBefore s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsBefore s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st

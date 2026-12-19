@@ -378,7 +378,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         exact ⟨hr, h0⟩
       have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
           returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-            (lackingWhy (st.s.tasks.getD n default) (X n)) default := by
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default := by
         unfold lackingStep
         simp only [hguard, ↓reduceIte]
         rw [← returnInput_moved, hlt]
@@ -386,13 +386,13 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         rw [hkk, hxn]
       rw [hstepEq]
       obtain ⟨hlen', hothers, hkey, hstl, hge, hent⟩ := returnInput_spec x (st.s.tasks.getD n default).id
-        (lastImplementation (X n)) (lackingWhy (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
+        (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       rw [hxn] at hkey hent
       have hkeyR : Returned (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-          (lackingWhy (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := hkey
+          (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := hkey
       generalize returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-        (lackingWhy (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hkeyR hstl hge hent ⊢
+        (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hkeyR hstl hge hent ⊢
       have hyx : ∀ j, j ≠ n → y.s.tasks.getD j default = x.s.tasks.getD j default := hothers
       have hcy := contract_congr hcx hlen' fun j hj => by
         by_cases hjn : j = n

@@ -122,11 +122,13 @@ def attesterMoved : State :=
 /-! ## The merge task at its gate after a push with an approval of the new head -/
 
 /-- `m` = [review, merge] needs `d` and waits at its review for the merge's gate, joined at `h1` (the read of its own
-head `h1` stands, and `d` at `hd`); its own pull request is open at `head`. -/
+head `h1` stands, having compared `d` at `hd`, main's `read:m` digest, #9982); its own pull request is open at
+`head`. -/
 def gateTask (head : String) : Task :=
   { (default : Task) with
     id := "m", line := [reviewPlain, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
     needs := ["d"], joinedHead := "h1", joinedInputs := [{ key := "d", head := "hd" }, { key := "head:m", head := "h1" }],
+    readCompared := [{ key := "d", head := "hd" }], readComparedKnown := true,
     pullState := PullRequestOpen, pullHead := head }
 
 /-- `m`'s reviewer row, completed at `h1`, with an approval of `head` (a person's, `person`). -/

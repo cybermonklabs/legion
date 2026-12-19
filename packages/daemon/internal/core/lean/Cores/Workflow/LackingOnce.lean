@@ -658,14 +658,57 @@ theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.t
   unfold containsAttestationHeads
   rw [heldAttestationHeads_low ht he t]
 
+theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+    (he : sb.evidence = sa.evidence) (t : Task) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
+  unfold neededAttestationHeads
+  rw [implementationInputs_low ht t, he]
+  simp only [reads_low ht]
+  congr 3
+  funext x r
+  obtain ⟨hok, hv⟩ := ht.taskOf x.task
+  generalize Workflow.taskOf sb.tasks x.task = p at hok hv
+  generalize Workflow.taskOf sa.tasks x.task = q at hok hv
+  obtain ⟨u, ok⟩ := p
+  obtain ⟨v, ok'⟩ := q
+  dsimp only at hok hv ⊢
+  subst hok
+  rcases hv with hv | hv
+  · rw [hv]
+  · rw [hv.2.2.2.1]
+
+/-- A read's inputs are ready exactly where the join is. -/
+theorem readInputs_ready (s : State) (t : Task) : (readInputs s t).2 = (joinInputs s.tasks t).2 := by
+  unfold readInputs
+  generalize joinInputs s.tasks t = p
+  obtain ⟨i, r⟩ := p
+  cases r <;> simp
+
+theorem readStands_ready {s : State} {t : Task} (h : readStands s t = true) : (readInputs s t).2 = true := by
+  unfold readStands at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.1.1
+
+theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+    (hr : (joinInputs sb.tasks t).2 = true) : readInputs sb t = readInputs sa t := by
+  unfold readInputs
+  rw [joinInputs_low ht t hr, neededAttestationHeads_low ht he t]
+
+/-- Where the read's inputs are ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`. -/
+theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+    (hr : (readInputs sb t).2 = true) : readStands sb t = readStands sa t := by
+  have hjr : (joinInputs sb.tasks t).2 = true := by rw [← readInputs_ready]; exact hr
+  unfold readStands
+  rw [readInputs_low ht he t hjr]
+
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
   unfold readLacksInput at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
-  refine ⟨⟨⟨⟨h1, inputsDone_low ht t h2⟩, ?_⟩, h4⟩, ?_⟩
-  · rw [← joinInputs_low ht t h3]; exact h3
-  · rw [← joinedCurrent_low ht t h3, ← containsAttestationHeads_low ht he t]; exact h5
+  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h5⟩ := h
+  have hr : (joinInputs sb.tasks t).2 = true := by rw [← readInputs_ready]; exact readStands_ready h3
+  refine ⟨⟨⟨h1, inputsDone_low ht t h2⟩, ?_⟩, ?_⟩
+  · rw [← readStands_low ht he t (readStands_ready h3)]; exact h3
+  · rw [← joinedCurrent_low ht t hr, ← containsAttestationHeads_low ht he t]; exact h5
 
 /-- A merge task at its gate whose read lacks an attestation head on `sb` lacks it on `sa` (LEGION 2026-12-18 19:40Z):
 the needs, the join and the attestation heads read the other tasks only through what a lowered task keeps. -/
@@ -674,8 +717,8 @@ theorem gateReadLacksHead_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (
   unfold gateReadLacksHead at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
   obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
-  refine ⟨⟨⟨⟨⟨h1, h2⟩, inputsDone_low ht t h3⟩, ?_⟩, h5⟩, ?_⟩
-  · rw [← joinInputs_low ht t h4]; exact h4
+  refine ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, inputsDone_low ht t h4⟩, ?_⟩, ?_⟩
+  · rw [← readStands_low ht he t (readStands_ready h5)]; exact h5
   · rw [← containsAttestationHeads_low ht he t]; exact h6
 
 /-- A run of the task's id at its place stands exactly where some run names that task and place. -/
@@ -708,13 +751,15 @@ theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
         simp [hx]
       · simp
 
-theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (hr : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place)
     (t : Task) (h : unreadable sb t = true) : unreadable sa t = true := by
   unfold unreadable at h ⊢
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h ⊢
-  obtain ⟨⟨h1, h2⟩, h3⟩ := h
-  refine ⟨⟨inputsDone_low ht t h1, h2⟩, ?_⟩
+  obtain ⟨⟨⟨h1, h1'⟩, h2⟩, h3⟩ := h
+  have hjr : (joinInputs sb.tasks t).2 = true := by rw [← readInputs_ready]; exact h1'
+  refine ⟨⟨⟨inputsDone_low ht t h1, by rw [← readInputs_low ht he t hjr]; exact h1'⟩, ?_⟩, ?_⟩
+  · rw [← readStands_low ht he t h1']; exact h2
   rw [latestRunAt_ran] at h3 ⊢
   rw [List.any_eq_false] at h3 ⊢
   intro r hrm hm
@@ -743,7 +788,7 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   refine ⟨hA, ?_⟩
   rcases hE with (hE | ⟨hi, hu⟩) | hm
   · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence t hE))
-  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.runs t hu⟩)
+  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩)
   · exact Or.inr hm
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
@@ -755,7 +800,7 @@ theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoi
   obtain ⟨hA, hu⟩ := hl
   refine ⟨hA, ?_⟩
   rcases hu with (hu | hm) | hg
-  · exact Or.inl (Or.inl (unreadable_low h.tasks h.runs t hu))
+  · exact Or.inl (Or.inl (unreadable_low h.tasks h.evidence h.runs t hu))
   · exact Or.inl (Or.inr hm)
   · exact Or.inr (gateReadLacksHead_low h.tasks h.evidence t hg)
 

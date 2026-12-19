@@ -171,26 +171,29 @@ theorem route_to_fact4 :
       beforeReport4.tasks.getD 1 default = r3.tasks.getD 1 default := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- **Fact 4's report moves `m` on and takes its merge**: `t` passes at `h1`, and the report's settle reaches `m`, on
-main, waiting at its review with its work standing: no rejoin takes it (`!onMain`), its review step passes, its gate
-opens on main (`mergeAttested`), and its move into its merge takes the merge already made: `m` is verifying at its
-merge and `take_merge` names #12. -/
+/-- **Fact 4's report is refused on the combined copy** (it took `m`'s merge on `infra-6532/main-gate` 2fb471c5): fact 3
+merged the issue's own pull request #12 at `hm`, and LEGION's ruling of 2026-12-18 15:40Z refuses an implementer's
+hand-off on the issue's pull request merged at another head (`implementsOnSettledPullRequest`, 409
+`HANDOFF_NO_PULL_REQUEST`): `t` still runs at its implementation, its passed head `h0`, and `m`, on main, still waits for
+attestation at its review. With the issue's pull request left open (only `m`'s own merged), the report passes `t` at
+`h1`, and the settle's stale-join rejoin (LEGION 2026-12-18 20:16Z) rejoins `m`, on main, its join holding `t` at `h0`,
+rather than moving it to its merge (`scratch/MergeG2/MGEval.lean` on `infra-6532/progress-b`). -/
 theorem fact4_takes_merge :
-    (report4.1.tasks.getD 1 default).state = TaskVerifying ∧ (report4.1.tasks.getD 1 default).«at» = 2 ∧
-      report4.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12) = true ∧
-      (report4.1.tasks.getD 0 default).state = TaskPassed ∧ (report4.1.tasks.getD 0 default).passedHead = "h1" := by
+    report4.2.map (·.kind) = [EffectRefuse] ∧ (report4.2.headD default).refuse.code = "HANDOFF_NO_PULL_REQUEST" ∧
+      (report4.1.tasks.getD 0 default).state = TaskRunning ∧ (report4.1.tasks.getD 1 default).wait = WaitAttestation ∧
+      onMain (report4.1.tasks.getD 1 default) = true := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- **The route ends with `m` merged and `t@h1` on no merged head.** `m` is verifying, its merge taken; `t` passed at
-`h1`, its own head read, not done; `m`'s join holds `t` at `h0`; the close is a fixpoint of the workflow core; and the
-close's fact read off the state is `t@h1` alone. -/
+/-- **The route's end on the combined copy.** `m`, on main, waits for attestation at its review, its join holding `t` at
+`h0`; `t` runs at its implementation, passed at `h0` and its head read at `h1`; the close is a fixpoint of the workflow
+core; no passed head is unmerged (`t` is not passed). -/
 theorem route_ends_merged :
-    (r5.tasks.getD 1 default).state = TaskVerifying ∧ onMain (r5.tasks.getD 1 default) = true ∧
-      (r5.tasks.getD 0 default).state = TaskPassed ∧ (r5.tasks.getD 0 default).passedHead = "h1" ∧
-      ownHeadCovered (r5.tasks.getD 0 default) = true ∧ onMain (r5.tasks.getD 0 default) = false ∧
+    (r5.tasks.getD 1 default).state = TaskRunning ∧ (r5.tasks.getD 1 default).wait = WaitAttestation ∧
+      onMain (r5.tasks.getD 1 default) = true ∧
+      (r5.tasks.getD 0 default).state = TaskRunning ∧ (r5.tasks.getD 0 default).passedHead = "h0" ∧
       headOf (r5.tasks.getD 1 default).joinedInputs "t" = "h0" ∧
-      closeFact r5 600 = r5 ∧ unmergedHeads r5 = [("t", "h1")] := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      closeFact r5 600 = r5 ∧ unmergedHeads r5 = [] := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-! ## The Go table (`core/workflow/main_gate_table_test.go`, `TestMainGateTable`), field for field -/
 

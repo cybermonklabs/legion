@@ -14,11 +14,13 @@ and runs the task's step again, whose run lets the gate's read be asked. The dec
 2026-12-17 06:33Z and 08:05Z (`UnreadRules.lean`): a task at its gate that implements is returned, and a passed task
 that implements nothing is rejoined.
 
-- `gate_attester_unread_rejoins`: over every stepping whose tasks keep the rows' contract, a task in
-  `UnreadGateAttesterCase` (`Unread`, running and waiting for attestation, merging, implementing nothing, its first
-  attesting place on its line) is rejoined by the settle's last pass: back at its first attesting place, running,
-  waiting for the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`).
-  `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee.
+- `gate_attester_unread_joins`: over every stepping whose tasks keep the rows' contract, a task in
+  `UnreadRules.UnreadGateAttesterCase` (`Unread`, running and waiting for attestation, merging, implementing nothing,
+  its first attesting place on its line), which the settle's last pass rejoins
+  (`UnreadRules.gate_attester_unread_rejoins`: back at its first attesting place, its Pass and JoinAttempt raised,
+  `RejoinsIn`), runs and waits for its join, the next move M5 of the progress guarantee. Main's merged #9982
+  (22fa0ba1, `workflow/attestation.go:774`, `:800-804`) holds the same rule; the copy states it once, in
+  `UnreadRules.lean`.
 - `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is the case of 2026-12-17 08:05Z
   (`passedRejoins`), the decided one (`gateRejoins`), a task whose own pull request moved after its pass
   (`UnreadRules.movedRejoins`, the same decision on `PullMovedAfterPass`, `PullHeadRules.moved_attester_rejoins`), or a
@@ -39,29 +41,6 @@ open Rows LackingRules UnreadRules
 set_option linter.unusedSimpArgs false
 
 /-! ## The case and its statement -/
-
-/-- LEGION's case of 2026-12-18 08:34Z: `t` is `Unread`, runs and waits for attestation at its merge's gate, merges,
-implements nothing, and its first attesting place is on its line (the place `rejoinAttester` sends it back to). -/
-def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
-  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
-    (stepAt t (firstAttesting t)).2 = true
-
-instance (s : State) (t : Task) : Decidable (UnreadGateAttesterCase s t) := by
-  unfold UnreadGateAttesterCase; infer_instance
-
-/-- The copy's pass rejoins each task of the decided case. -/
-theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
-    rejoinsUnread s t = true := by
-  obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
-  have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, hm⟩ := hU
-  unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
-
-/-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
-merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
-theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
 
 /-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
 theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
@@ -119,7 +98,7 @@ theorem rejoin_cases_disjoint (s : State) (t : Task) : (passedRejoins s t && gat
 /-- One pass of the loop of the settle's last pass before the decision (`passedRejoinPass`). -/
 def passedRejoinStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy t (lackingTask p t))
+    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
   else if passedRejoins s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -133,7 +112,7 @@ def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if passedRejoins s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
@@ -182,10 +161,6 @@ theorem merged_stays (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st
     simp
   exact ((returnLacking_spec st hc).2.1 j hj).2.2 hr hu
 
-/--
-info: 'Workflow.GateUnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_attester_unread_rejoins
 /--
 info: 'Workflow.GateUnreadRules.gate_attester_unread_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

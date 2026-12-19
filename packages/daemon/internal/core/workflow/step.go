@@ -22,8 +22,6 @@ func Step(s State, e Event) (State, []Effect) {
 		return pullRequestEvent(s, e.At, e.PullRequest)
 	case EventAgentAvailable:
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
-	case EventAgentWaitsWithdrawn:
-		return agentWaitsWithdrawn(s, e.At, e.AgentGeneration, e.AgentWithdrawal)
 	case EventAwaitAgent:
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:
@@ -139,13 +137,15 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			step, _ := stepAt(t, entry.Place)
-			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
-			if owes(s.Owed, r.Claim, entry) {
-				owe.Resent = true
-				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
-			} else {
-				st.owe(EffectOweEntry, owe)
+			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
+				step, _ := stepAt(t, entry.Place)
+				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+				if owes(s.Owed, r.Claim, entry) {
+					owe.Resent = true
+					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+				} else {
+					st.owe(EffectOweEntry, owe)
+				}
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
 		}
@@ -455,15 +455,16 @@ const EffectTellCloseHolds EffectKind = "tell_close_holds"
 // Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
 const EffectAwaitAgent EffectKind = "await_agent"
 
-// agentBusy says whether the step of t at its place waits for its agent rather than starts (the
-// engine's waitForAgent): the step's claim works the step of another task, running there with no
-// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt).
-func agentBusy(s State, t Task, step LineStep, claim string) bool {
+// agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
+// starts (the engine's waitForAgent): a claim of it works the step of another task, running there
+// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
+// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
+// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
+// pull request that turns joins back on gives this read the join's steps first.
+func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
 	}
-	identity := agentOfStep(step, claim)
 	if agentRunning(s, t.ID, identity) {
 		return true
 	}
@@ -484,6 +485,18 @@ func agentBusy(s State, t Task, step LineStep, claim string) bool {
 		}
 	}
 	return false
+}
+
+// agentBusy is the busy read of a move's own entry, under the agents the line gives the step: enter
+// forgets the task's running agent before it asks, so no stored claim of its own stands to read.
+func agentBusy(s State, t Task, step LineStep, claim string) bool {
+	return agentBusyUnder(s, t, step, claim, agentOfStep(step, claim))
+}
+
+// startBusy is the busy read of a start the engine hands the core, under the agent that start runs as
+// (startIdentity).
+func startBusy(s State, t Task, step LineStep, claim string) bool {
+	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
@@ -872,6 +885,14 @@ func scopeTask(s State, r Report) string {
 		}
 	}
 	return ""
+}
+
+// runsFreeAt reports whether the task id runs at place and waits for nothing: the one case where a
+// report behind its role's entry sends that entry again (rule 8c). A task in any wait gets the
+// refusal alone, and the release of its wait owes a fresh entry.
+func runsFreeAt(tasks []Task, id string, place int64) bool {
+	i, ok := taskIndex(tasks, id)
+	return ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {

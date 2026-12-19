@@ -29,8 +29,7 @@
 # still copied for upload.
 #
 # The BEP names every file Bazel materialized, after execution or test-result reuse alike.
-# Prefer the shared action's retained first invocation when a daily run overwrites live testlogs.
-# Never borrow a previous lane's RUNNER_TEMP files or a fresh comparison's live output.
+# Never borrow a previous lane's RUNNER_TEMP files.
 # The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
 # setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 set -euo pipefail
@@ -45,20 +44,15 @@ bep=$3
 [[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
 [ "$lane" = full ] || { echo "::error::invalid browser lane: $lane (the nightly's legs run the full lane only)" >&2; exit 1; }
 targets="$(dirname "$bep")/targets.txt"
-retained="$(dirname "$bep")/testlogs"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
 # collect <label> <identity>: copy one group target's outputs, as the head says. Returns 1 on any
 # failure, having copied what it could.
 collect() {
   local label=$1 identity=$2 shape results shard status files failed=0
-  local name uri log relative source testdir destination required
+  local name uri relative source destination required
   if [ ! -s "$bep" ]; then
     echo "::error::$label ($identity): no Bazel result file at $bep" >&2
-    return 1
-  fi
-  if [ -d "$(dirname "$bep")/daily" ] && [ ! -d "$retained" ]; then
-    echo "::error::$label ($identity): daily comparison has no retained first-invocation test outputs" >&2
     return 1
   fi
   if ! shape=$(jq -rs --arg label "$label" '
@@ -83,16 +77,14 @@ collect() {
     return 1
   fi
   if ! files=$(jq -rs --arg label "$label" '
-    .[] | select(.id.testResult.label == $label) | .testResult.testActionOutput as $outputs |
-    ([$outputs[]? | select(.name == "test.log")] |
-      if length > 1 then error("ambiguous test.log for " + $label) else .[0].uri // "" end) as $log |
-    $outputs[]? | select(.name | startswith("test.outputs/")) |
-    [.name, .uri, $log] | @tsv' "$bep"); then
+    .[] | select(.id.testResult.label == $label) | .testResult.testActionOutput[]? |
+    select(.name | startswith("test.outputs/")) |
+    [.name, .uri] | @tsv' "$bep"); then
     echo "::error::$label ($identity): could not read its cached test outputs from $bep" >&2
     return 1
   fi
 
-  while IFS=$'\t' read -r name uri log; do
+  while IFS=$'\t' read -r name uri; do
     [ -n "$name" ] || continue
     relative=${name#test.outputs/}
     case "/$relative/" in
@@ -123,18 +115,6 @@ collect() {
     # Bazel percent-encodes a file URI's path, such as a space in an attachment name.
     if [[ $source == *%* ]]; then
       source=$(python3 -c 'import sys, urllib.parse; sys.stdout.buffer.write(urllib.parse.unquote_to_bytes(sys.argv[1]))' "$source")
-    fi
-    if [ -d "$retained" ]; then
-      # The shared action snapshots this invocation before its daily fresh run can overwrite
-      # Bazel's live testlogs. Every output is relative to this result's own test.log directory.
-      if [[ $log != file://*/testlogs/*/test.log ]]; then
-        echo "::error::$label ($identity): no retained testlogs mapping for $log" >&2
-        failed=1
-        continue
-      fi
-      testdir=${log#*/testlogs/}
-      testdir=${testdir%/test.log}
-      source="$retained/$testdir/$name"
     fi
     if [[ $uri != file:///* ]] || [ ! -f "$source" ]; then
       echo "::error::$label ($identity): Bazel did not materialize $name at $source" >&2

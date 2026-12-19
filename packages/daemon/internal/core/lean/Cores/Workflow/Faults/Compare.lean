@@ -156,7 +156,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -350,7 +350,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     let (_, ready) := joinInputs settled.tasks t
     if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -391,7 +391,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -545,7 +545,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOnMovedBack st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then

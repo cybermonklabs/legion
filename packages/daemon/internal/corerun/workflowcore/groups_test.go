@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -157,8 +158,8 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	moved := record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"}
 	r.seedPullRequest(moved)
 	core := r.adapter()
-	events := workflowcore.NewEvents(workflowcore.Runner(r.pool, core).WithClock(r.clock), core)
-	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
 		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
 			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
 				State: record.PullRequestOpen}, true, true, r.clock.Now())
@@ -207,8 +208,9 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 }
 
 // What the step reads of the plan is the record's: the roles it defines, each task's needs and
-// join, the owner's retro, and the state and head of each task's own pull request; and an issue
-// whose status is out of the workflow reads as out of it.
+// join, the owner's retro, and the state and head of each task's own pull request and whether it
+// merged into another issue's branch; and an issue whose status is out of the workflow reads as out
+// of it.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -227,8 +229,10 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
 	if !reflect.DeepEqual(task.Needs, []string{"b"}) || !task.JoinBlocked || task.OwnersRetro || task.PullState != workflow.PullRequestOpen || task.PullHead != "h4" ||
-		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) {
-		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward", task)
+		!reflect.DeepEqual(task.PullMergeForward, workflow.MergeForward{Head: "h4", Base: "b2", Role: "implementer", Phase: workflow.Reviewing}) ||
+		!task.PullMergedIntoIssueBase {
+		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
+			"merged into another issue's base", task)
 	}
 	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow || !reflect.DeepEqual(s.PlanRoles, []string{"prober"}) {
 		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v and the plan's roles %v; want both and [prober]",

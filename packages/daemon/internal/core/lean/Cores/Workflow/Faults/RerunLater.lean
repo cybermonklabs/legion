@@ -87,7 +87,8 @@ theorem rerun_once :
 def plainTest' : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
 
 /-- `laterState` with `a` and `c` on main by their own pull requests, and a merge `m` after `c`, at its gate with its join
-current and the head `c`'s attestation was read at in its read. -/
+current and the head `c`'s attestation was read at in its read, which compared the inputs `m` needs (main's `read:m`
+digest, #9982). -/
 def gateLater : State :=
   { laterState with
     tasks := [
@@ -97,7 +98,9 @@ def gateLater : State :=
         id := "m", line := [plainTest', mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
         needs := ["k"], joinedHead := "hm",
         joinedInputs := [{ key := "a", head := "h1" }, { key := "attestation:a:c:1", head := "hc" },
-          { key := "head:m", head := "hm" }, { key := "k", head := "hk" }] },
+          { key := "head:m", head := "hm" }, { key := "k", head := "hk" }],
+        readCompared := [{ key := "a", head := "h1" }, { key := "attestation:a:c:1", head := "hc" },
+          { key := "k", head := "hk" }], readComparedKnown := true },
       laterState.tasks.getD 2 default],
     rows := laterState.rows ++ [{ (default : Row) with
       task := "m", place := 1, role := Tester, claim := "t", commit := "hm", completed := 200, verdict := VerdictPass,

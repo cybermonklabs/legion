@@ -279,7 +279,7 @@ theorem attestationOf_pass (s : State) (t : Task) (row : Row) (entry : Run) (r :
   by_cases h1 : ownOnMainFailure t row r = true
   · rw [ite_eq_left h1]; intro hc; simp at hc
   rw [ite_eq_right h1]
-  by_cases h2 : implementsWithNoPullRequest s t = true
+  by_cases h2 : implementsOnSettledPullRequest s t r = true
   · rw [ite_eq_left h2]; intro hc; simp at hc
   rw [ite_eq_right h2]
   rcases heq : attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
@@ -293,7 +293,7 @@ theorem attestationOf_pass (s : State) (t : Task) (row : Row) (entry : Run) (r :
   by_cases h4 : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved) = true
   · rw [ite_eq_left h4]; intro hc; simp at hc
   rw [ite_eq_right h4]
-  by_cases h5 : onMainFailure s failed = true
+  by_cases h5 : (!false && onMainFailure s failed) = true
   · rw [ite_eq_left h5]; intro hc; simp at hc
   rw [ite_eq_right h5]
   have h6 : ¬ (((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements) = true) := by
@@ -887,7 +887,7 @@ theorem namedCode_of_pass (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   by_cases h1 : true = true ∧ AttestRules.OwnOnMain t row r
   · rw [ite_eq_left h1] at hc; simp at hc
   rw [ite_eq_right h1] at hc
-  by_cases h2 : true = true ∧ standing t = Implementing ∧ ¬ AttestRules.LetsMove s.pullRequest
+  by_cases h2 : true = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r
   · rw [ite_eq_left h2] at hc; simp at hc
   rw [ite_eq_right h2] at hc
   have h3 : ¬ ¬ (true = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) := fun h => h ⟨rfl, hat, hsp⟩

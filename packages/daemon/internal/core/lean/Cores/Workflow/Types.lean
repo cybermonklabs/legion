@@ -136,6 +136,8 @@ structure ReviewDecision where
 structure PullRequest where
   state : String
   head : String
+  /-- GitHub's draft flag, `record.PullRequest.Draft`: a linked draft merges in no review round (`mergesInRound`). -/
+  draft : Bool
   repo : String
   number : Int64
   task : String
@@ -226,6 +228,17 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
+  (`readComparedKnown`). Main's engine (cybermonklabs/legion#9982, 22fa0ba1) writes beside a read's answer the key
+  `read:<task>`, the digest of the inputs that read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the
+  heads at which its inputs were attested, `record/attestations.go:152-188`), and a read stands only while that digest
+  names the inputs the task needs now (`record.StoredPlan.ReadStands`). The record keeps only the digest, so the loader
+  reads it back: where the record's `read:<task>` is the digest of the task's `ReadInputs` at load, it sets these to
+  those inputs and `readComparedKnown`; otherwise to none and not known. The copy compares them with the inputs the
+  task needs at each point of the step (`readStands`, `Attest.lean`). -/
+  readCompared : List Input := []
+  /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
+  readComparedKnown : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -303,6 +316,13 @@ structure FailedInput where
   head : String
   reviewHead : String
   reviewBody : String
+  /-- Where the settle returns a task whose own head's read lacks inputs: each input the read compared that the head
+  does not contain, in key order (main's `lackingInputs`, `workflow/attestation.go:830-840`). The runner names them in
+  the start, as main does ("inputs not contained: key=head", `:789-791`). -/
+  lacking : List Input := []
+  /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
+  `workflow/attestation.go:806-808`). -/
+  unread : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Owe where

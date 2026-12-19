@@ -72,14 +72,16 @@ theorem ownEvidenceStale_iff (s : State) (t : Task) : ownEvidenceStale s t = tru
 /-! ## (i) -/
 
 /-- One pass of the settle rejoins every attester that implements nothing, whose own work is not on main, whose join is
-ready, that passed or waits for its attestation where its work stands (`WaitsSettled`), and that holds stale own
+ready, that passed past its first step (a task before it waits for the engine's start, LEGION's decision with CHECK,
+2026-12-18 15:28Z) or waits for its attestation where its work stands (`WaitsSettled`), and that holds stale own
 evidence for an input it reads (`HoldsStaleEvidence`), at its first attesting place, its join asked (`AsksJoin`). -/
 theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
       JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∧ (st.s.tasks.getD j default).«at» ≠ 0 ∨
+        WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
@@ -90,8 +92,8 @@ theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   have hA := hR j hj
   unfold AttestRule at hA
   refine hA.2.1 ?_ hok
-  rcases hs with hp | hw
-  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨hp, hst'⟩, Or.inl hp⟩
+  rcases hs with ⟨hp, h0⟩ | hw
+  · exact Or.inl ⟨hi, hjr, Or.inr ⟨hp, hst'⟩, Or.inl hp, h0⟩
   · exact Or.inr ⟨hi, hmn, hw.ready, Or.inr (Or.inr (Or.inr hst'))⟩
 
 /-- The rerun of the done attesters rejoins every done attester `rerunsDone` takes (LEGION 2026-12-18 08:34Z, under
@@ -165,8 +167,9 @@ theorem settle_asks_of_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup
 /-- **(i)** The whole settle of the attestations asks the join of every attester of its input that implements nothing,
 whose own work is not on main, that holds stale own evidence for an input it reads, and whose first attesting place is
 on its line, where either
-- it passed or waits for its attestation where its work stands, and its join is ready on the state the first pass's
-  rerun leaves (the pass's `settlePass` reads that state, LEGION 2026-12-18 15:08Z (b)); or
+- it passed past its first step (LEGION's decision with CHECK, 2026-12-18 15:28Z: a task before its first step waits
+  for the engine's start) or waits for its attestation where its work stands, and its join is ready on the state the
+  first pass's rerun leaves (the pass's `settlePass` reads that state, LEGION 2026-12-18 15:08Z (b)); or
 - it is done, its join is ready, its issue is in the workflow and no task of it verifies (the rerun of the done
   attesters, LEGION 08:34Z and 15:08Z (a)), whether or not its own work is on main (LEGION 20:55Z, (a)).
 Where the join of a passed or waiting attester was ready on the settle's input but is not after the rerun,
@@ -178,7 +181,8 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       ((onMain (st.s.tasks.getD j default) = false ∧ JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
-          ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
+          ((st.s.tasks.getD j default).state = TaskPassed ∧ (st.s.tasks.getD j default).«at» ≠ 0 ∨
+            WaitsSettled st.s (st.s.tasks.getD j default))) ∨
         ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
           st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
       ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m := by
@@ -197,10 +201,10 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       · exfalso
         have := ((RerunDone.rerunsDone_iff _ _).mp hr).1
         rcases hs with hp | hw
-        · rw [hp] at this; exact absurd this (by decide)
+        · rw [hp.1] at this; exact absurd this (by decide)
         · rw [hw.1] at this; exact absurd this (by decide)
     obtain ⟨m2, hm2, hP⟩ := pass_rejoins_stale (rerunDone st) hNr har hlr
-    have hs' : (st.s.tasks.getD j default).state = TaskPassed ∨
+    have hs' : (st.s.tasks.getD j default).state = TaskPassed ∧ (st.s.tasks.getD j default).«at» ≠ 0 ∨
         WaitsSettled (rerunDone st).s (st.s.tasks.getD j default) := by
       rcases hs with hp | hw
       · exact Or.inl hp
@@ -219,7 +223,7 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
     · show (settlePass (rerunDone st)).s.tasks.getD j default ≠ _
       rw [hP'.1]
       intro h
-      exact rejoined_not_settled h.symm (hs.imp id fun hw => hw)
+      exact rejoined_not_settled h.symm (hs.imp (·.1) id)
     · show (settlePass (rerunDone st)).effects = _
       rw [hm2, hm1, List.append_assoc]
     · obtain ⟨f, hf, hf'⟩ := hP'.2
@@ -261,80 +265,17 @@ theorem joinInputs_congr {a b : List Task} (h : RejoinLe a b) (t : Task)
   intro id hid r
   rw [hids id hid]
 
-/-- The walk of `implementationInputs` finds only tasks that implement. -/
-theorem visitInputs_found (tasks : List Task) : ∀ (fuel : Nat) (id : String) (acc : List String × List String),
-    (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
-    ∀ x ∈ (visitInputs tasks fuel id acc).2, implements (taskOf tasks x).1 = true
-  | 0, _, _, h => h
-  | fuel + 1, id, (seen, found), h => by
-    have key : ∀ (l : List String) (acc : List String × List String),
-        (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
-        ∀ x ∈ (l.foldl (fun acc need => visitInputs tasks fuel need acc) acc).2,
-          implements (taskOf tasks x).1 = true := by
-      intro l
-      induction l with
-      | nil => intro acc h; exact h
-      | cons a l ih => intro acc h; exact ih _ (visitInputs_found tasks fuel a acc h)
-    unfold visitInputs
-    split
-    · exact h
-    · generalize hT : taskOf tasks id = p
-      obtain ⟨u, ok⟩ := p
-      dsimp only
-      split
-      · exact h
-      · split
-        · rename_i hu
-          intro x hx
-          rw [List.mem_append, List.mem_singleton] at hx
-          rcases hx with hx | rfl
-          · exact h x hx
-          · rw [hT]; exact hu
-        · exact key _ _ h
-
-/-- An implementation input of a task implements. -/
-theorem mem_implementationInputs_implements {tasks : List Task} {t : Task} {id : String}
-    (h : id ∈ implementationInputs tasks t) : implements (taskOf tasks id).1 = true := by
-  unfold implementationInputs at h
-  simp only [Id.run_pure, Id.run_bind] at h
-  generalize hA : (forIn (m := Id) t.needs (([] : List String), ([] : List String)) fun need s =>
-    pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need s))).run = acc at h
-  have hacc : ∀ x ∈ acc.2, implements (taskOf tasks x).1 = true := by
-    rw [← hA]
-    refine forIn_invariant _ _ _ (fun (a : List String × List String) => ∀ x ∈ a.2,
-      implements (taskOf tasks x).1 = true) (fun x hx => by simp at hx) ?_
-    intro need a ha
-    exact visitInputs_found tasks _ need a ha
-  have key : ∀ (l : List Task) (init : List String), (∀ x ∈ init, x ∈ acc.2) →
-      ∀ x ∈ (forIn (m := Id) l init fun u s =>
-        if acc.2.contains u.id = true then pure (ForInStep.yield (s ++ [u.id])) else pure (ForInStep.yield s)).run,
-        x ∈ acc.2 := by
-    intro l init hi
-    refine forIn_invariant _ _ _ (fun (l : List String) => ∀ x ∈ l, x ∈ acc.2) hi ?_
-    intro u l hl
-    split
-    · rename_i hc
-      intro x hx
-      change x ∈ l ++ [u.id] at hx
-      rw [List.mem_append, List.mem_singleton] at hx
-      rcases hx with hx | rfl
-      · exact hl x hx
-      · simpa using hc
-    · exact hl
-  exact hacc id (key tasks [] (fun x hx => by simp at hx) id h)
-
-/-- **The companion of `settle_rejoins_stale`**: the case it leaves out. An attester of the settle's input that
-implements nothing, is not on main, passed or waits for its attestation, holds stale own evidence, and whose join is
-ready on the input but not after the first pass's rerun: some need of it is a done tester that the same pass reruns
-(LEGION 2026-12-18 15:08Z (b)), and the settle's result holds that need running and waiting for its join (a next move);
-the attester's join is not ready there, so the settle leaves it waiting on that need. Once the need passes again and the
-attester's join is ready after the rerun, `settle_rejoins_stale` asks its join while its evidence is stale. With
-`settle_rejoins_stale` this is the old statement on its old domain plus LEGION's (b); `Faults/RerunNeed.lean` runs the
-case. -/
+/-- **The companion of `settle_rejoins_stale`**: the case it leaves out. A task of the settle's input (an attester
+that implements nothing and is not on main, passed or waiting for its attestation, holding stale own evidence, as
+`settle_rejoins_stale` reads it; or any other, as `OnMainRejoin.rejoin_waits_on_rerun_need` reads a task on main whose
+join went stale), whose join is ready on the input but not after the first pass's rerun: some need of it is a done
+tester that the same pass reruns (LEGION 2026-12-18 15:08Z (b)), and the settle's result holds that need running and
+waiting for its join (a next move); the task's join is not ready there, so the settle leaves it waiting on that need.
+Once the need passes again and the task's join is ready after the rerun, `settle_rejoins_stale` asks its join while its
+evidence is stale. With `settle_rejoins_stale` this is the old statement on its old domain plus LEGION's (b);
+`Faults/RerunNeed.lean` runs the case. The task's state is no hypothesis: the proof reads only its join. -/
 theorem settle_waits_on_rerun_need (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j : Nat) (_hj : j < st.s.tasks.length)
-    (_hs : (st.s.tasks.getD j default).state = TaskPassed ∨
-      (st.s.tasks.getD j default).state = TaskRunning ∧ (st.s.tasks.getD j default).wait = WaitAttestation)
     (hr : JoinReady st.s (st.s.tasks.getD j default))
     (hnr : ¬ JoinReady (rerunDone st).s (st.s.tasks.getD j default)) :
     ∃ n, n < st.s.tasks.length ∧
@@ -420,14 +361,16 @@ theorem settle_waits_on_rerun_need (st : Stepping) (hN : (st.s.tasks.map (·.id)
       exact Bool.noConfusion this
 
 /-- **(i)** After the settle of the attestations no attester that implements nothing, whose own work is not on main,
-whose join is ready, and that passed or waits for its attestation where its work stands holds stale own evidence for
-an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint_parts`), and the pass would rejoin it. -/
+whose join is ready, and that passed past its first step or waits for its attestation where its work stands holds
+stale own evidence for an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint_parts`), and
+the pass would rejoin it. -/
 theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j : Nat) (hj : j < (settleAttestations st).s.tasks.length)
     (hi : implements ((settleAttestations st).s.tasks.getD j default) = false)
     (hmn : onMain ((settleAttestations st).s.tasks.getD j default) = false)
     (hjr : JoinReady (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
-    (hs : ((settleAttestations st).s.tasks.getD j default).state = TaskPassed ∨
+    (hs : ((settleAttestations st).s.tasks.getD j default).state = TaskPassed ∧
+        ((settleAttestations st).s.tasks.getD j default).«at» ≠ 0 ∨
       WaitsSettled (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hok : (stepAt ((settleAttestations st).s.tasks.getD j default)
       (firstAttesting ((settleAttestations st).s.tasks.getD j default))).2 = true) :
@@ -439,7 +382,7 @@ theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
   obtain ⟨_, -, hR⟩ := pass_rejoins_stale (settleAttestations st) hNA (hgA.1.trans ha) (hgA.2.trans hlin)
   have h1 := (hR j hj hi hmn hjr hs hst hok).1
   rw [(settle_fixpoint_parts st hN).2] at h1
-  exact rejoined_not_settled h1 hs
+  exact rejoined_not_settled h1 (hs.imp (·.1) id)
 
 /-- **(i), done attesters**: after the settle no done attester that implements nothing, whose join is ready and whose
 first attesting place is on its line holds stale own evidence while its issue is in the workflow and no task of it

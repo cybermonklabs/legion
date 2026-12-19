@@ -116,6 +116,9 @@ type RoleEntry struct {
 type PullRequest struct {
 	State string
 	Head  string
+	// Draft is GitHub's draft flag (record.PullRequest.Draft): a linked draft merges in no review
+	// round (mergesInRound).
+	Draft bool
 
 	Repo                string
 	Number              int64
@@ -229,17 +232,21 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities. The record also lists held steps;
-// ChildrenHeld marks the distinct children-wait case that does not reserve an agent.
+// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
+// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
+// does not reserve an agent.
 type AgentOccupant struct {
 	Task         string
+	Place        int64
 	Agent        string
 	ClaimAgent   string
 	ChildrenHeld bool
 }
 
-// AgentWaiter includes legacy waiters (Episode 0), because they retain their place in the queue.
-// The slice is sorted by Since and then Task. Start is kept for a core-owned wait until it ends.
+// AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
+// loader gives no waiter of Episode 0, since the record writes and clears a wait row and its start
+// obligation together (INFRA-3570 S2, the copy's input contract), though the step still reads one as
+// a wait it does not own. The slice is sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
 	Generation   int64
 	Task         string
@@ -281,8 +288,7 @@ const (
 	// no other pass of a settle.
 	EventSettleStart EventKind = "settle_start"
 
-	EventAgentAvailable      EventKind = "agent_available"
-	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
+	EventAgentAvailable EventKind = "agent_available"
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
@@ -298,7 +304,6 @@ type Event struct {
 	PullRequest PullRequestEvent
 
 	AgentGeneration int64
-	AgentWithdrawal core.Withdrawal
 	AgentStart      Owe
 
 	Starting StartPlace
@@ -402,11 +407,6 @@ func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
 }
 
-// NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
-func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
-	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
-}
-
 // NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy
 // for: its Claim, Role, Task, Place and Phase, MovedBack, the Report it carries, its Reason and the
 // input it is Failed for, as an await_agent's Owe names them.
@@ -450,6 +450,14 @@ const (
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
+
+// EffectRound asks for the obligation of a review round the reviewer's completion left moving
+// nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
+// entry, and Message.Body is what the obligation's work point tells the reviewer later. It sends
+// nothing at once: the composed route opens the obligation on it (kind round), and the architect is
+// told at its deadline only where no taken report of that task by that role, nor a join, owe or wait
+// of the task, closed it first.
+const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 

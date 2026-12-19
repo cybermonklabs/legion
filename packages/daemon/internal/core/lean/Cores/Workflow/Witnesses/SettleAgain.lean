@@ -69,11 +69,13 @@ def passes : Event := NewPullRequest 4 {
   task := "w", own := true, tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
-/-- `t` implements and passed, its join current at `u`'s and `w`'s passed heads, its own head read. -/
+/-- `t` implements and passed, its join current at `u`'s and `w`'s passed heads, its own head read: the read compared
+`u` at `hu` and `w` at `hw` (main's `read:t` digest, #9982). -/
 def tA : Task := { (default : Task) with
   id := "t", line := [implStep], «at» := 1, state := TaskPassed, needs := ["u"],
   passedHead := "h", joinedHead := "h",
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }, { key := "w", head := "hw" }] }
+  joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }, { key := "w", head := "hw" }],
+  readCompared := [{ key := "u", head := "hu" }, { key := "w", head := "hw" }], readComparedKnown := true }
 
 /-- `t` a tester that implements nothing, passed; `u`'s join answered at `hj`. -/
 def tB : Task := { tA with line := [testStep] }
@@ -104,10 +106,11 @@ def wC : Stepping := settled (step (pre "hu" tC [tRow] [tFails]) passes).1
 
 /-! ## HoldsRemoval's -/
 
-/-- `a` waits for its attestation at its only step, its row completed at `h1`, the read of its head standing. -/
+/-- `a` waits for its attestation at its only step, its row completed at `h1`, the read of its head standing: it
+compared the inputs `a` needs now, none (main's `read:a` digest, #9982). -/
 def a0 : Task := { (default : Task) with
   id := "a", line := [implStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, passedHead := "h1",
-  joinedHead := "h1", joinedInputs := [{ key := "head:a", head := "h1" }] }
+  joinedHead := "h1", joinedInputs := [{ key := "head:a", head := "h1" }], readComparedKnown := true }
 
 def aRun : Run := { (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true }
 

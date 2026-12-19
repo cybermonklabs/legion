@@ -15,8 +15,9 @@ implements, needs `a`, and passed at `head-c`, its pass carrying `a@head-a` to `
 the plan copies `c` with its place and joined head into a new generation, which holds no run of `c` (`noRun`).
 
 - `no_run_returns`: `c`'s pull request open, no read of `head-c`, no run of `c`: the settle returns `c` to its
-  implementation step, running, its count of returns raised, its start owed carrying `head-c` as the head that failed.
-  Before the decision the settle left the state as it was (`Faults/UnreadWaits.lean`).
+  implementation step, running, its count of returns raised, its start owed carrying `head-c` as the head that failed,
+  marked as having no run in this generation (`unread`, main's start words at 22fa0ba1). Before the decision the settle
+  left the state as it was (`Faults/UnreadWaits.lean`).
 - `run_complete_read_finishes`: a run of `c` in the current generation and a read of `head-c` that found `a`: `c` is
   done and nothing is emitted, as before the decision.
 - `merged_no_run_stands`: `c`'s pull request merged to main, no read, no run: `c` stands as on main, neither returned
@@ -25,7 +26,8 @@ the plan copies `c` with its place and joined head into a new generation, which 
   the settle leaves `c` as it was, as before the decision; it returns once `a` is done.
 - `gate_no_run_returns` (08:05Z): `m` merges, needs `a`, waits for attestation at its merge's gate, its pull request
   open at `h`, no read of `h` and no run of `m`: the gate stays shut and the settle returns `m` to its implementation
-  step, its start owed carrying `h`. Before the decision it waited there forever (`Faults/GateUnreadWaits.lean`).
+  step, its start owed carrying `h`, marked as having no run. Before the decision it waited there forever
+  (`Faults/GateUnreadWaits.lean`).
 - `gate_run_unread_is_read`: the same with `m`'s run in the current generation: the read of `h` is asked and `m` waits
   at the gate, as before the decision.
 - `attester_no_run_rejoins` (08:05Z): `t` implements nothing, attests at its one place, needs `a`, passed at `head-t`
@@ -43,6 +45,11 @@ open Workflow Workflow.Witnesses.OwnHeadRead
 /-- #9982's state, `c`'s pull request in state `pull`, carried into a generation that holds no run of `c`. -/
 def noRun (pull : String) : State := { withC carried pull with runs := [] }
 
+/-- What the return of a task no read can serve carries: `c`'s passed head, and that its step has no run in this
+generation. -/
+def cUnreadFailed : FailedInput :=
+  { (default : FailedInput) with task := "c", place := 1, input := "c", head := "head-c", unread := true }
+
 def noRunOut : State × List Effect := step (noRun PullRequestOpen) (NewSettle 100)
 
 theorem no_run_returns :
@@ -50,7 +57,7 @@ theorem no_run_returns :
     (noRunOut.1.tasks.getD 1 default).pass = 1 ∧ (noRunOut.1.tasks.getD 1 default).wait = "" ∧
     noRunOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (noRunOut.2.getD 0 default).owe.task = "c" ∧
     (noRunOut.2.getD 0 default).owe.place = 1 ∧ (noRunOut.2.getD 0 default).owe.movedBack = true ∧
-    (noRunOut.2.getD 0 default).owe.failed = cFailed := by
+    (noRunOut.2.getD 0 default).owe.failed = cUnreadFailed := by
   decide +kernel
 
 def completeOut : State × List Effect := step (withC holding PullRequestOpen) (NewSettle 100)
@@ -89,7 +96,7 @@ theorem gate_no_run_returns :
     gateNoRunOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (gateNoRunOut.2.getD 0 default).owe.task = "m" ∧
     (gateNoRunOut.2.getD 0 default).owe.movedBack = true ∧
     (gateNoRunOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h" } := by
+      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", unread := true } := by
   decide +kernel
 
 def gateRunOut : State × List Effect := step { gateNoRun with runs := gateLacking.runs } (NewSettle 100)

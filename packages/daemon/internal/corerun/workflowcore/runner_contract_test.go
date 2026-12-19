@@ -235,9 +235,11 @@ func refusedForATime(r *rig, report workflow.Report, f *runnerFault) error {
 // obligation as advanced, n after the report that opened it. The store refuses its commit once,
 // which keeps the obligation, its kept effect and its queued start, spends no key and queues
 // nothing; the retry r later applies the report once and ends the obligation, and the report again
-// is answered as that apply. f.change is the runner's.
+// is answered as that apply. The task's pull request stands open, since an implementer's completion
+// that no pull request lets move is refused (HANDOFF_NO_PULL_REQUEST). f.change is the runner's.
 func refusedReport(r *rig, report workflow.Report, f *runnerFault) error {
 	id, at := opened(r, report)
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	runner := r.built(f, r.clock, rigProject)
 	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: r.owedClaim(core.EffectID(id.Episode)),
 		Role: "implementer", Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2",
@@ -514,11 +516,11 @@ func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *ru
 // built afresh as a daemon started again builds it.
 func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDaemon {
 	if f == nil || f.change == nil {
-		return r.daemonOf(workflowcore.Runner(r.pool, r.adapter()), project, clock)
+		return r.daemonOf(workflowcore.Runner(r.facts, r.adapter()), project, clock)
 	}
 	c := &changedCore{ComposedCore: workflowcore.Composed(r.adapter())}
 	f.change(r, c)
-	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.pool, c, c), project, clock)
+	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c, c), project, clock)
 }
 
 // changedCore is the production runner's adapter (workflowcore.Composed) with what a control

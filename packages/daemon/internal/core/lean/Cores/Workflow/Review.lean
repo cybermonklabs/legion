@@ -192,6 +192,10 @@ def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option
                                     reason := setAsideWords d.head pr }
   return default
 
+/-- `workflow.mergesInRound`, the engine's rule (`workflow/review.go`, `mergesInRound`): a linked draft merges in no
+round, and the task's own pull request merges in its round, draft or not (LEGION, 2026-12-17 23:05Z). -/
+def mergesInRound (pr : PullRequest) (own : Bool) : Bool := !pr.draft || own
+
 def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
   if standing t != Reviewing then
     return default
@@ -203,7 +207,7 @@ def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round 
     return r
   let mut i := 0
   for other in s.linked do
-    if other.state != PullRequestOpen then
+    if other.state != PullRequestOpen || !mergesInRound other false then
       i := i + 1
       continue
     let o := { pullRound «at» row other.decision (some other) false with other := i + 1 }

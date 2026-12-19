@@ -40,7 +40,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- The copy's `passAttested` with `todayGate`. -/
@@ -161,9 +161,15 @@ theorem rule : MovesOnMain settleAttestations := fun st hN ha hl => MainGate.set
 
 /-! ## `mainGate` planted -/
 
-/-- `mainGate`'s configuration on the route: its end state with `m` as it stood before fact 4's report, on main,
-waiting for attestation at its review. -/
-def stuck : State := withTask r5 1 (r3.tasks.getD 1 default)
+/-- `mainGate`'s configuration on the route: its end state with `t` passed at `h1`, its own head read, having compared
+the inputs it needs now, none (main's `read:t` digest, #9982), as fact 4's report and fact 5 left it on
+`infra-6532/main-gate` (on the combined copy that report is refused, `MainGateRoute.fact4_takes_merge`), and `m` as it
+stood before fact 4's report, on main, waiting for attestation at its review. -/
+def stuck : State :=
+  withTask (withTask r5 0 { (r5.tasks.getD 0 default) with
+    state := TaskPassed, passedHead := "h1", joinedHead := "h1", joinedInputs := [{ key := "head:t", head := "h1" }],
+    readCompared := [], readComparedKnown := true })
+    1 (r3.tasks.getD 1 default)
 
 def stuckStep : Stepping := { s := stuck, effects := [], «at» := 600 }
 

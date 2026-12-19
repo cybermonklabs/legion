@@ -279,21 +279,21 @@ def readOf (s : State) (t : Task) : ReadInputs :=
   { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
 
 /-- The read of `t`'s head on `s` is asked in `effects` where it is due: its needs done, no read of its own head
-standing, a run of it at its place. -/
+standing for the inputs it needs now (`readStands`, main's `ReadStands`, #9982), a run of it at its place. -/
 def ReadAsked (effects : List Effect) (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true → ownHeadCovered t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
+  inputsDone s.tasks t = true → readStands s t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
     effects.any (fun e => e.kind == EffectReadInputs && e.inputs == readOf s t) = true
 
 theorem queue_noop {st : Stepping} {s : State} {t : Task} (h : ReadAsked st.effects s t) :
     queueAttestationRead st s t = st := by
   unfold queueAttestationRead
-  by_cases h1 : (!inputsDone s.tasks t || ownHeadCovered t) = true
+  by_cases h1 : (!inputsDone s.tasks t || readStands s t) = true
   · rw [if_pos h1]
   · rw [if_neg h1]
     have hd : inputsDone s.tasks t = true := by
       cases hh : inputsDone s.tasks t <;> simp_all
-    have ho : ownHeadCovered t = false := by
-      cases hh : ownHeadCovered t <;> simp_all
+    have ho : readStands s t = false := by
+      cases hh : readStands s t <;> simp_all
     dsimp only
     by_cases h2 : (latestRunAt s.runs t.id t.«at»).2 = true
     · have ha := h hd ho h2
@@ -324,11 +324,18 @@ theorem queue_asks (st : Stepping) (s : State) (t : Task) : ReadAsked (queueAtte
   · assumption
   · simp [emit]
 
+/-- A read stands on states that agree on their tasks and evidence. -/
+theorem readStands_congr {s s' : State} {t : Task} (ht : s'.tasks = s.tasks) (he : s'.evidence = s.evidence) :
+    readStands s' t = readStands s t := by
+  unfold readStands readInputs neededAttestationHeads
+  rw [ht, he]
+
 theorem ReadAsked.mono {e e' : List Effect} {s s' : State} {t : Task} (h : ReadAsked e s t) (he : ∃ l, e' = e ++ l)
-    (hr : s'.runs = s.runs) (hd : inputsDone s'.tasks t = true → inputsDone s.tasks t = true) : ReadAsked e' s' t := by
+    (hr : s'.runs = s.runs) (hd : inputsDone s'.tasks t = true → inputsDone s.tasks t = true)
+    (hs : inputsDone s'.tasks t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
   intro h1 h2 h3
   rw [hr] at h3
-  have := h (hd h1) h2 h3
+  have := h (hd h1) (hs h1 h2) h3
   obtain ⟨l, rfl⟩ := he
   unfold readOf
   rw [hr]
@@ -571,7 +578,7 @@ theorem roundReads_marks (s : State) (Y : Stepping) :
       exact ⟨hb, fun hp => absurd hp (by simpa using hc), fun _ h => h⟩
     · have hq := told3_queue b s t
       exact ⟨hb.trans hq, fun _ => queue_asks b s t, fun c hc hp =>
-        (hc hp).mono hq.2.2 rfl id⟩
+        (hc hp).mono hq.2.2 rfl id (fun _ h => h)⟩
 
 /-- Where `b` is `a` but for told messages and effects, `b` is finished where `a` is. -/
 theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Finished b := by
@@ -581,6 +588,7 @@ theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Fini
     exact TellsIn.congr (h.2.1 t ht hi hp x hx h1 h2 h4) h3.tasks h3.runs h3.issue h3.generation h3.2.1
   · rw [h3.tasks] at ht
     exact (h.2.2 t ht hp).mono h3.2.2 h3.runs (by rw [h3.tasks]; exact id)
+      (fun _ h => by rw [← readStands_congr h3.tasks h3.evidence]; exact h)
 
 /-- A round that makes no task done leaves a finished state. -/
 theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.tasks = X.s.tasks) :
@@ -599,6 +607,7 @@ theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.
     exact TellsIn.congr (hT t ht hi hp a ha h1 h2 h4) hXP.tasks hXP.runs hXP.issue hXP.generation hP.2.1
   · rw [hXP.tasks] at ht
     exact (hR t ht hp).mono ⟨[], by simp⟩ hXP.runs (by rw [hXP.tasks]; exact id)
+      (fun _ h => by rw [← readStands_congr hXP.tasks hXP.evidence]; exact h)
 
 theorem doneCount_le (ts : List Task) : doneCount ts ≤ ts.length := List.length_filter_le _ _
 
@@ -761,7 +770,13 @@ theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.
   · obtain ⟨i, hi', hv⟩ := hR.mem ht
     rcases hv with rfl | ⟨-, -, rfl⟩
     · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨_, List.append_assoc _ _ _⟩ rfl
-        (inputsDone_rej hR.le _)
+        (inputsDone_rej hR.le _) (fun hd' h' => by
+          rw [← readStands_rej_done hrej (fun j hne => by
+            by_cases hjk : j = k
+            · subst hjk; exact hi
+            · exact absurd (by simp [rejoinedFrom, List.getD_eq_getElem?_getD,
+                List.getElem?_set_ne (Ne.symm hjk)]) hne) _ hd']
+          exact h')
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
 
 /-! ## A pass that moves no task on -/
@@ -822,7 +837,7 @@ theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
     (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
   rcases hr with hr | hr
-  · rcases hr.2.2.2.1 with hc | ⟨-, hs⟩
+  · rcases hr.2.2.1 with hc | ⟨-, hs⟩
     · exact finishAttested_keeps x hk hc
     · exact finishAttested_keeps_stale x hk hs
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1.1]; decide)
@@ -833,7 +848,7 @@ theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.
 
 theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) := by
   rintro (h | h)
-  · rcases h.2.2.2.2 with hp | ⟨-, hw, -⟩
+  · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
   · rcases h.2.2.2 with hu | hr
@@ -873,7 +888,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
       have hd : isDone (c.s.tasks.getD k default) = false := by
         rw [hck, hFT]
         rcases hr with hr | hr
-        · rcases hr.2.2.2.2 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
+        · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
         · unfold isDone; rw [hr.2.2.1.1]; decide
       refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
         hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
@@ -902,6 +917,15 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         unfold gateRead
         dsimp only
         rw [rounds_finished hF, hT]
+        have hon : onMain (x.s.tasks.getD k default) = false := by
+          cases hmn : onMain (x.s.tasks.getD k default)
+          · rfl
+          · exfalso
+            apply hno
+            unfold GateOpensAt
+            rw [← hc, finish_finished hF, hT]
+            exact Or.inl hmn
+        simp only [hon, Bool.false_eq_true, ↓reduceIte]
         have h3 := told3_queue c c.s (x.s.tasks.getD k default)
         apply waitAttestation_waiting
         rw [h3.tasks, hT]
@@ -959,6 +983,25 @@ theorem keeps_rej {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x 
   ⟨rejoinLe_claim hc hy, hy.2.2.2.attests.trans hc.2.2.2.attests.symm,
     hy.2.2.2.evidence.trans hc.2.2.2.evidence.symm⟩
 
+/-- Each task the pass rejoined after `c` implements nothing: the rule's clauses take only such a task. -/
+theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
+    ∀ i, y.s.tasks.getD i default ≠ c.s.tasks.getD i default → implements (c.s.tasks.getD i default) = false := by
+  intro i hne
+  by_cases hi : i < x.s.tasks.length
+  · rw [hc.2.1 i hi, hy.2.1 i hi, if_pos hi] at *
+    by_cases hik : i < k
+    · rw [if_pos hik] at hne ⊢; exact absurd rfl hne
+    · rw [if_neg hik] at hne ⊢
+      unfold after at hne
+      split at hne
+      · rename_i hr
+        rw [rule_finish hi hr.1]
+        rcases hr.1 with h | h
+        · exact h.1
+        · exact h.1
+      · exact absurd rfl hne
+  · exact absurd (by rw [getD_out (by rw [hy.1]; omega), getD_out (by rw [hc.1]; omega)]) hne
+
 /-- The pass's readers read a task the pass leaves as `x` holds it alike on its output and on `x`. -/
 theorem joinInputs_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
     (hr : (joinInputs y.s.tasks t).2 = true) : joinInputs y.s.tasks t = joinInputs x.s.tasks t := by
@@ -990,8 +1033,8 @@ theorem stale_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
 
 theorem idle_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsIdle y.s t) :
     RejoinsIdle x.s t :=
-  ⟨h.1, h.2.1, ready_back hy h.2.2.1,
-    by rw [← joinedCurrent_back hy t h.2.2.1, ← stale_back hy t]; exact h.2.2.2.1, h.2.2.2.2⟩
+  ⟨h.1, ready_back hy h.2.1,
+    by rw [← joinedCurrent_back hy t h.2.1, ← stale_back hy t]; exact h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
 
 theorem settled_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : WaitsSettled y.s t) :
     WaitsSettled x.s t := by
@@ -1058,7 +1101,7 @@ theorem reenters_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Ta
 theorem no_rule_rejoined {s : State} {t : Task} (h : RejoinsIdle s (Rejoined t) ∨ RejoinsWaiting s (Rejoined t)) :
     False := by
   rcases h with h | h
-  · rcases h.2.2.2.2 with hp | ⟨-, hw, -⟩
+  · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · exact absurd (show WaitJoin = "" from hw) (by decide)
   · exact absurd (show WaitJoin = WaitAttestation from h.2.2.1.2.1) (by decide)
@@ -1105,7 +1148,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         · exact hnr ⟨Or.inr (waiting_back hQy hr), hok⟩
       · rw [hTF] at hr
         rcases hr with hr | hr
-        · rcases hr.2.2.2.2 with hp | ⟨hp, -⟩
+        · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩
           · exact absurd (show TaskDone = TaskPassed from hp) (by decide)
           · exact absurd (show TaskDone = TaskRunning from hp) (by decide)
         · exact absurd (show TaskDone = TaskRunning from hr.2.2.1.1) (by decide)
@@ -1138,13 +1181,17 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
       have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
       rw [← hq] at h1
       refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
+        (fun hd h => by
+          rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
       rw [hY]
       exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
     have hgate : gateRead y k = y := by
       unfold gateRead
       dsimp only
       rw [rounds_finished hyF, hU]
-      exact queue_noop hasked
+      split
+      · rfl
+      · exact queue_noop hasked
     show MovedStep y k y y
     unfold MovedStep
     dsimp only

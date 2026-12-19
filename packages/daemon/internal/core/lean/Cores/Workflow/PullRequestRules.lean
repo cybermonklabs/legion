@@ -54,6 +54,12 @@ def LetsMove (pr : PullRequest) : Prop :=
 
 instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; infer_instance
 
+/-- LEGION's ruling of 2026-12-18 15:40Z, which doc.go:670-672 does not hold yet: a held completion is held only while
+its pull request can still change, so at its own head a pull request merged into any branch applies it too. -/
+def Applies (pr : PullRequest) : Prop := LetsMove pr ∨ pr.state = PullRequestMerged
+
+instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer_instance
+
 /-- doc.go:667-668: "PullRequest becomes p's, the write its handler made". -/
 def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest := p.pullRequest }
 
@@ -120,8 +126,8 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       if StandsOnMain T then (recorded s p, [])
       else if Judged T row then
         if row.commit = p.pullRequest.head then
-          -- "where the tree does not linger and PullRequest lets an implementation move"
-          if s.lingers = false ∧ LetsMove p.pullRequest then moved s t p ti T row
+          -- "where the tree does not linger and PullRequest lets an implementation move", or is merged (LEGION 15:40Z)
+          if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
           else (recorded s p, [])
         -- "at another head, where p.Tells and PullRequest is open"
         else if p.tells = true ∧ p.pullRequest.state = PullRequestOpen then
@@ -218,6 +224,11 @@ theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove
   unfold LetsMove letsImplementationMove
   simp
 
+theorem applies_iff (pr : PullRequest) : Applies pr ↔ appliesImplementation pr = true := by
+  unfold Applies appliesImplementation
+  rw [letsMove_iff]
+  simp
+
 theorem default_commit : (default : Row).commit = "" := rfl
 theorem default_record : (default : Row).record = "" := rfl
 
@@ -280,9 +291,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
             · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
               rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
               simp only [hh', ↓reduceIte]
-              by_cases hm : s.lingers = false ∧ LetsMove p.pullRequest
-              · have hm' : (!s.lingers && letsImplementationMove p.pullRequest) = true := by
-                  rw [letsMove_iff] at hm; simp [hm.1, hm.2]
+              by_cases hm : s.lingers = false ∧ Applies p.pullRequest
+              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = true := by
+                  rw [applies_iff] at hm; simp [hm.1, hm.2]
                 rw [ite_eq_left_of_eq_true _ _ (eq_true hm)]
                 simp only [hm', ↓reduceIte]
                 unfold moved
@@ -292,9 +303,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                   rw [endingOf_implementing]; rfl, moveOn_passed _ _ _ _ _ (by rw [endingOf_implementing]; rfl),
                   endingOf_implementing]
                 rfl
-              · have hm' : (!s.lingers && letsImplementationMove p.pullRequest) = false := by
-                  rw [letsMove_iff] at hm
-                  cases hl : s.lingers <;> cases hlm : letsImplementationMove p.pullRequest <;> simp_all
+              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
+                  rw [applies_iff] at hm
+                  cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
                 rw [ite_eq_right_of_eq_false _ _ (eq_false hm)]
                 simp only [hm', Bool.false_eq_true, ↓reduceIte]
                 rfl
@@ -398,7 +409,7 @@ Owner is told phase-finished and the implementer's run ends. -/
 theorem covers_held_pass_moves :
     (prEvent "a" "h9" true false).pullRequest.own = true ∧ namedTask held (prEvent "a" "h9" true false).pullRequest = some 0 ∧
     Judged heldTask heldRow ∧ heldRow.commit = (prEvent "a" "h9" true false).pullRequest.pullRequest.head ∧
-    held.lingers = false ∧ LetsMove (prEvent "a" "h9" true false).pullRequest.pullRequest ∧
+    held.lingers = false ∧ Applies (prEvent "a" "h9" true false).pullRequest.pullRequest ∧
     (step held (prEvent "a" "h9" true false)).2.map (·.kind) =
       [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
     (step held (prEvent "a" "h9" true false)).1.tasks.map (·.«at») = [3] ∧
