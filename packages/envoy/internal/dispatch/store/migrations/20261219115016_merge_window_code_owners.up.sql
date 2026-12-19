@@ -1,4 +1,4 @@
--- 20261217222839_merge_window_code_owners.up.sql
+-- 20261219115016_merge_window_code_owners.up.sql
 --
 -- What the merge window reads of the reviews a pull request's base requires.
 --
