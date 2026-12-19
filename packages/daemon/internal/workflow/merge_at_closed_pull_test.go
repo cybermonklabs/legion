@@ -1,0 +1,184 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// M merges and waits at its merge's gate for X; X's report moves M into its merge, the outbox runs
+// its merger's start, and the merger calls handoff_complete at the head of M's own pull request #45,
+// as its role does before it merges (prompts/roles/merger.md, step 2): M stands at its merge, its
+// merger's row completed, its run open. Then GitHub's close of #45 arrives.
+//
+//   - A close made before the run began (ProgressProof's fact_mergeAtClosedPull,
+//     infra-6532/progress-b's scratch/FactNext/MergeAtClosedPull.md): a person closed #45 on GitHub
+//     before this run started, the daemon missed that event, and a new generation's clear kept the
+//     row, which is open (record/store_generation.go:236-248). The run starting after the close is
+//     seeded: the issue's run starts at stepClock and the close is dated an hour before. The late
+//     close clears the row as a change of an earlier run (earlierRunChange,
+//     record.Store.ClearEarlierRunPullRequest).
+//   - A timely close: the close is dated after the run's start, and the daemon sees it then.
+//
+// Either way M must have a next move after the close: the architect told (a notice), a merger
+// start queued, the merger's row completion cleared so its turn is owed again, or M moved off its
+// merge.
+func TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		closeAt time.Duration
+		cleared bool
+	}{
+		{name: "a close made before the run began, seen late", closeAt: -time.Hour, cleared: true},
+		{name: "a timely close", closeAt: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := closedPullMergeTask(t)
+			deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
+			own := f.pulls["m"]
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
+			report := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "m", "")
+			report.Claim, report.Entry, report.Commit = run.Claim, run.Entry.Entry, own.HeadSHA
+			report.HandoffRecord, report.HandoffVersion = "", 0
+			report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
+			mustTake(t, "M's merger's handoff_complete", apply("merger-report", report))
+			if !closedPullMergerCompleted(t, f.pool, f.issue.Key) {
+				t.Fatalf("M's merger's row is not completed after its handoff_complete")
+			}
+			startsBefore := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
+			outboxBefore := closedPullOutboxTop(t, f.pool, f.issue.Key)
+			made := stepClock.Add(tc.closeAt)
+			mustTake(t, "the close of M's own pull request", apply("closed-45", intake.PullRequestClosed{Repo: own.Repo, Number: own.Number,
+				HeadSHA: own.HeadSHA, UpdatedAt: made, ClosedAt: made}))
+			_, held := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]
+			if held == tc.cleared {
+				t.Fatalf("after the close the record holds #%d %t; want %t", own.Number, held, !tc.cleared)
+			}
+			m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
+			at := issueAt(t, f.pool, f.issue.Key)
+			completed := closedPullMergerCompleted(t, f.pool, f.issue.Key)
+			starts := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")) - startsBefore
+			rows := closedPullOutboxSince(t, f.pool, f.issue.Key, outboxBefore)
+			notices := 0
+			for _, row := range rows {
+				if row.kind == string(record.OutboxKindNotice) {
+					notices++
+				}
+				t.Logf("outbox row queued by the close: %s %.300s", row.kind, row.payload)
+			}
+			t.Logf("after the close: #%d held %t; issue in %s; M = state %s, place %+v, wait %q; merger row completed %t; merger starts queued %d; notices %d",
+				own.Number, held, at, m.State, m.Place, m.StepWait, completed, starts, notices)
+			if m.State == record.TaskRunning && m.Place.Kind == record.PlaceMerge && m.StepWait == record.StepWaitNone &&
+				completed && starts == 0 && notices == 0 {
+				t.Fatalf("M stands at its merge with its merger's row completed and nothing owed: no notice, no merger start, no turn (#%d held %t)",
+					own.Number, held)
+			}
+		})
+	}
+}
+
+// closedPullMergeTask is M in its merge with its merger's start queued: M merges and waits at its
+// merge's gate for X, its owner's sign-off standing, and X's implementer report moves it in.
+func closedPullMergeTask(t *testing.T) *attestationFixture {
+	t.Helper()
+	f := newAttestationFixture(t,
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"x"},
+			state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, store := t.Context(), f.engine.store
+		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "x", "head-x"); err != nil {
+			return err
+		}
+		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "x", "head-x", map[string]string{
+			record.HeadReadKey("x"): "head-x", record.ReadInputsKey("x"): record.ReadInputsDigest(map[string]string{})}); err != nil {
+			return err
+		}
+		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "m", "head-m"); err != nil {
+			return err
+		}
+		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "m", "head-m", map[string]string{"x": "head-x",
+			record.HeadReadKey("m"): "head-m", record.ReadInputsKey("m"): record.ReadInputsDigest(map[string]string{"x": "head-x"})}); err != nil {
+			return err
+		}
+		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: "acceptance", StepTask: "m", StepPlace: 2,
+			HandoffCommit: "head-m", HandoffRecord: "owner-m", HandoffVersion: 1, Verdict: "pass", CompletedAt: stepClock}); err != nil {
+			return err
+		}
+		stored, err := store.Plan(ctx, tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		row, _ := stored.TaskOf("m")
+		if err := record.NewStore().MarkSignedOff(ctx, tx, row.ID, stepPlace(2), stepClock); err != nil {
+			return err
+		}
+		since := stepClock
+		return store.SetStepWait(ctx, tx, f.issue.Key, 1, "m", record.StepWaitAttestation, &since)
+	})
+	mustTake(t, "X's implementation", f.complete("x", claim.RoleImplementer, "impl-x", "", "x-report"))
+	if at := issueAt(t, f.pool, f.issue.Key); len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")) != 1 {
+		t.Fatalf("after X's report the issue stands in %s with %d merger starts of M; want one",
+			at, len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")))
+	}
+	return f
+}
+
+// closedPullMergerCompleted says whether the merger's phases row of task m on key is completed.
+func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) bool {
+	t.Helper()
+	var completed bool
+	if err := pool.QueryRow(context.Background(), `select coalesce(bool_or(completed_at is not null), false) from phases
+		where issue = $1 and role = $2 and step_task = 'm'`, key, string(claim.RoleMerger)).Scan(&completed); err != nil {
+		t.Fatalf("read the merger's row of %s: %v", key, err)
+	}
+	return completed
+}
+
+// closedPullOutboxTop is the id of key's newest outbox row, 0 for none.
+func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
+	t.Helper()
+	var top int64
+	if err := pool.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox where issue = $1", key).Scan(&top); err != nil {
+		t.Fatalf("read the newest outbox row of %s: %v", key, err)
+	}
+	return top
+}
+
+type closedPullOutboxRow struct{ kind, payload string }
+
+// closedPullOutboxSince is each outbox row of key queued after the row of id since, oldest first,
+// state rows left out.
+func closedPullOutboxSince(t *testing.T, pool *pgxpool.Pool, key string, since int64) []closedPullOutboxRow {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "select kind, payload::text from outbox where issue = $1 and id > $2 order by id", key, since)
+	if err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closedPullOutboxRow, error) {
+		var r closedPullOutboxRow
+		return r, row.Scan(&r.kind, &r.payload)
+	})
+	if err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", key, err)
+	}
+	var kept []closedPullOutboxRow
+	for _, row := range got {
+		if !strings.HasPrefix(row.kind, "state") {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
