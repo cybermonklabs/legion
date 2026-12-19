@@ -32,34 +32,37 @@ const teardownEndChildEnv = "STORETEST_TEARDOWN_END_CHILD"
 // its tests (testdb.TeardownDeadline).
 const teardownEndChildTimeout = 60 * time.Second
 
-// teardownEndTemplate is the line in which the child names the template it made, so this row can
-// drop it whatever the child's Run did with it.
-var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_[0-9a-f]+)`)
+// teardownEndTemplate is the line in which the child names the template it made, whose run is the
+// child's: the row drops the child's databases, and only those, whatever the child's Run did.
+var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispatch_template_run_[0-9a-f]{16}_[0-9a-f]{16})`)
 
 // teardownEndBound is the line in which the child's Run names a database whose drop was still
 // waiting at the teardown's bound, with Run's own record of when that bound came: how long after
 // the child's tests began (awaitDrops).
 var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still waiting at the teardown's bound, (\S+) after the tests began`)
 
-// TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered is Tester5486's finding at f358579ae6 on
-// cybermonklabs/legion#5189, made a row: a drop whose statement the server never answers held Run,
-// and with it the test binary, until cmd/go's kill ("ran too long", naming no drop and no
-// database), or for ever under -timeout 0. The child, under -timeout 60s, opens a store cloned from
-// a template of its own (OpenFrom) through a relay that lets every login through and holds back
-// each drop's statement (holdDrops): the clone's drop, which its test's cleanup starts, and the
-// template's, which Run starts once the tests return. Run must then end at its bound,
-// testdb.TeardownGrace past the child's -timeout, with a line naming each of the two databases,
-// and exit with its tests' code. When the bound came is Run's own record, the time its lines say
-// it came after the child's tests began, not a span this row measures. A Run whose wait for the
-// drops has no bound never ends: this row's wait for the child, on the shared wait's context,
-// gives up where every shared wait of the binary does, kills the child and fails by name. A Run
-// that starts the template's drop only after the clones' drops have ended never sends it once a
-// clone's drop reaches the bound, and leaves the template unnamed: the relay then holds no
-// template's drop, and the row fails by name (review 6067498217 at 5d0efe15a1). The row fails,
-// too, where Run's lines say its bound came before TeardownGrace past the child's -timeout. It
-// drops the child's databases itself, on the server directly. The child skips, and this row on its
-// skip, where its OpenFrom failed on a wait its connect end bounds that ran out (pastEndWait), too
-// slow for the row to say anything.
+// TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered: a drop whose statement the server never
+// answers held Run, and with it the test binary, until cmd/go's kill ("ran too long", naming no
+// drop and no database), or for ever under -timeout 0. The child, under -timeout 60s, opens a
+// store cloned from a template of its own (OpenFrom) through a relay that lets every login through
+// and holds back each drop's statement (holdDrops): the clone's drop, which its test's cleanup
+// starts, and the template's, which Run starts once the tests return. Run must then end at its
+// bound, testdb.TeardownGrace past the child's -timeout, with a line naming each of the two
+// databases, and exit with its tests' code. When the bound came is Run's own record, the time its
+// lines say it came after the child's tests began, not a span this row measures. A Run whose wait
+// for the drops has no bound never ends: this row's wait for the child, on the shared wait's
+// context, gives up where every shared wait of the binary does, kills the child and fails by name.
+// A Run that starts the template's drop only after the clones' drops have ended never sends it
+// once a clone's drop reaches the bound, and leaves the template unnamed: the relay then holds no
+// template's drop, and the row fails by name. The row fails, too, where Run's lines say its bound
+// came before TeardownGrace past the child's -timeout. The child skips, and this row on its skip,
+// where its OpenFrom failed on a wait its connect end bounds that ran out (pastEndWait), too slow
+// for the row to say anything.
+//
+// Once the child has ended, any binary's sweep may drop the databases it left. The row drops them
+// itself, on the server directly, passing over each that is already gone (dropDatabases), and
+// reads only the child's: the drops of the child's run that the relay held, and the template the
+// child names, never another statement the relay held.
 //
 // It waits about 90 s, to the child's bound, and only on its child, so it runs beside this
 // package's other rows that only wait on a child (t.Parallel), which Go starts once the package's
@@ -82,22 +85,10 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	relay := holdDrops(t, upstream)
 	server := shared.server
 	server.Host = relay.address()
+	direct := openPostgresConn(t)
 	var output bytes.Buffer
-	// The child's databases, which no drop of its reached the server for: each whose drop the
-	// relay held, and the template it names, dropped here once the row ends, before the relay's
-	// own close.
-	testcleanup.Add(t, func() {
-		left := map[string]bool{}
-		for _, statement := range relay.heldStatements() {
-			left[strings.TrimPrefix(statement, "drop database ")] = true
-		}
-		if match := teardownEndTemplate.FindStringSubmatch(output.String()); match != nil {
-			left[match[1]] = true
-		}
-		for name := range left {
-			dropDatabase(name)
-		}
-	})
+	var left []string
+	testcleanup.Add(t, func() { dropDatabases(t, direct, left...) })
 
 	bound := teardownEndChildTimeout + testdb.TeardownGrace
 	ctx := testwait.Context(t)
@@ -120,15 +111,25 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	if !strings.Contains(output.String(), "--- PASS: TestTheTeardownEndsAtItsBoundChild (") {
 		t.Fatalf("the child's row did not pass, so it made no database to drop:\n%s", &output)
 	}
+	match := teardownEndTemplate.FindStringSubmatch(output.String())
+	if match == nil {
+		t.Fatalf("the child named no template it made:\n%s", &output)
+	}
+	run := runOf(t, match[1])
+	left = append(left, match[1])
 	var clones, templateDrops []string
 	for _, statement := range relay.heldStatements() {
-		switch name := strings.TrimPrefix(statement, "drop database "); {
-		case strings.HasPrefix(name, "dispatch_test_"):
+		name, ok := strings.CutPrefix(statement, "drop database ")
+		if found := runName.FindStringSubmatch(name); !ok || found == nil || found[1] != run {
+			continue
+		}
+		if strings.HasPrefix(name, "dispatch_test_") {
 			clones = append(clones, name)
-		case strings.HasPrefix(name, "dispatch_template_"):
+		} else {
 			templateDrops = append(templateDrops, name)
 		}
 	}
+	left = append(left, clones...)
 	if len(clones) == 0 {
 		t.Fatalf("the relay held no clone's drop, so nothing kept the child's teardown waiting and this run proves nothing:\n%s", &output)
 	}
@@ -202,32 +203,31 @@ func plainServerAddress(server url.URL) (string, string) {
 // and it sends the server nothing more of that connection, which stays open both ways. So a drop's
 // login is answered, and its statement never reaches the server.
 type dropRelay struct {
-	listener net.Listener
-	mu       sync.Mutex
+	*statementRelay
+	mu sync.Mutex
 	// statements are the statements the relay held, and at when it held each.
 	statements []string
 	at         []time.Time
-	// conns are the connections the relay made or took, each closed at close; closed says close
-	// has run.
-	conns  []net.Conn
-	closed bool
 }
 
 // holdDrops starts a dropRelay to upstream on a loopback listener (testport.ListenLoopback), and
 // closes it and every connection it made when t ends.
 func holdDrops(t *testing.T, upstream string) *dropRelay {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the relay: %v", err)
-	}
-	relay := &dropRelay{listener: listener}
-	go relay.serve(upstream)
+	relay := &dropRelay{}
+	relay.statementRelay = startStatementRelay(t, upstream, "the relay", func(statement string) bool {
+		if !strings.HasPrefix(statement, "drop database ") {
+			return false
+		}
+		relay.mu.Lock()
+		relay.statements = append(relay.statements, statement)
+		relay.at = append(relay.at, time.Now())
+		relay.mu.Unlock()
+		return true
+	})
 	testcleanup.Add(t, relay.close)
 	return relay
 }
-
-func (r *dropRelay) address() string { return r.listener.Addr().String() }
 
 // holds says each statement the relay held and when, in the order it held them.
 func (r *dropRelay) holds() []string {
@@ -247,8 +247,32 @@ func (r *dropRelay) heldStatements() []string {
 	return slices.Clone(r.statements)
 }
 
+// statementRelay forwards PostgreSQL wire messages, asking statement about each simple-protocol
+// query. A true answer holds that message and stops reading the client without closing either
+// connection; a false answer forwards it. The callback may block before answering.
+type statementRelay struct {
+	listener  net.Listener
+	statement func(string) bool
+	mu        sync.Mutex
+	conns     []net.Conn
+	closed    bool
+}
+
+func startStatementRelay(t *testing.T, upstream, what string, statement func(string) bool) *statementRelay {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for %s: %v", what, err)
+	}
+	r := &statementRelay{listener: listener, statement: statement}
+	go r.serve(upstream)
+	return r
+}
+
+func (r *statementRelay) address() string { return r.listener.Addr().String() }
+
 // track keeps conn for close, and answers false, closing conn, once the relay is closed.
-func (r *dropRelay) track(conn net.Conn) bool {
+func (r *statementRelay) track(conn net.Conn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -259,7 +283,7 @@ func (r *dropRelay) track(conn net.Conn) bool {
 	return true
 }
 
-func (r *dropRelay) close() {
+func (r *statementRelay) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
@@ -269,7 +293,7 @@ func (r *dropRelay) close() {
 	}
 }
 
-func (r *dropRelay) serve(upstream string) {
+func (r *statementRelay) serve(upstream string) {
 	for {
 		client, err := r.listener.Accept()
 		if err != nil {
@@ -280,8 +304,8 @@ func (r *dropRelay) serve(upstream string) {
 }
 
 // relay carries one client connection to upstream: the server's bytes back as they come, and the
-// client's messages on (pass) until it sends a drop.
-func (r *dropRelay) relay(client net.Conn, upstream string) {
+// client's messages on (pass) until the callback holds one.
+func (r *statementRelay) relay(client net.Conn, upstream string) {
 	if !r.track(client) {
 		return
 	}
@@ -304,8 +328,8 @@ func (r *dropRelay) relay(client net.Conn, upstream string) {
 
 // pass sends the server each message the client sends: the startup message, which has no type
 // byte, then typed messages (a type byte and a length that counts itself). It answers true, leaving
-// both connections open, once it has held a drop, and false once the client's side has ended.
-func (r *dropRelay) pass(client *bufio.Reader, server net.Conn) bool {
+// both connections open, once the callback holds a statement, and false once the client's side ends.
+func (r *statementRelay) pass(client *bufio.Reader, server net.Conn) bool {
 	length, startup, err := readMessage(client)
 	if err != nil {
 		return false
@@ -322,11 +346,7 @@ func (r *dropRelay) pass(client *bufio.Reader, server net.Conn) bool {
 		if err != nil {
 			return false
 		}
-		if statement := string(bytes.TrimRight(body, "\x00")); kind == 'Q' && strings.HasPrefix(statement, "drop database ") {
-			r.mu.Lock()
-			r.statements = append(r.statements, statement)
-			r.at = append(r.at, time.Now())
-			r.mu.Unlock()
+		if kind == 'Q' && r.statement(string(bytes.TrimRight(body, "\x00"))) {
 			return true
 		}
 		if _, err := server.Write(append(append([]byte{kind}, length[:]...), body...)); err != nil {
