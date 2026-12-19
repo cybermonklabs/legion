@@ -529,3 +529,117 @@ func TestAReportUnderAKeyThisStoreNeverKeptQueuesNothingAndSaysSoAtDebug(t *test
 			key, logged.String())
 	}
 }
+
+// reportingPublisher is a listener whose forward of each publish fails, and whose report of that
+// failure reaches the daemon (rehold) before its answer to the publish does: the report goes over
+// core NATS while the publish still waits for its answer. reported is what rehold returned for
+// each report.
+type reportingPublisher struct {
+	holderPublisher
+	t        *testing.T
+	runner   *outbox
+	reported []error
+}
+
+func (p *reportingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	report := laneReport{"evt-before-the-answer", "delivery_failed", topic, message, unmarked(payload), key, "ses_live"}
+	p.reported = append(p.reported, p.runner.rehold(ctx, report.envelope(p.t)))
+	return p.holderPublisher.Publish(ctx, topic, message, payload, key)
+}
+
+// A listener's report of a failed forward can reach the daemon while the publish it reports still
+// waits for its answer. The key is kept before the publish (deliverNotice), so that report finds
+// it kept, and the notice is queued again.
+func TestAReportThatComesBeforeItsPublishAnswersIsHeldAgain(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	publisher := &reportingPublisher{t: t}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+	publisher.runner = runner
+	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
+	key := rowKey(t, pool, row.ID)
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("publish the notice: %v", err)
+	}
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].key != key || len(publisher.reported) != 1 {
+		t.Fatalf("UNKNOWN: published %+v with %d reports; want the notice once under %s and its one report, so the order tests nothing",
+			delivered, len(publisher.reported), key)
+	}
+	if err := publisher.reported[0]; err != nil {
+		t.Fatalf("rehold the report that came before its publish answered: %v", err)
+	}
+	want := fmt.Sprintf(`LEGION-2 {"kind": "pr-blocked", "role": "architect", "reason": "review_round_cap", "resends": 1, "resend_of": %d}`, row.ID)
+	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
+		t.Fatalf("the report under %s that came before its publish answered queued %v; want the row and its copy %s: the key is kept before the publish",
+			key, got, want)
+	}
+}
+
+// A report under a key this store never published queues nothing, and so does a report under a
+// key kept longer ago than the 72 hours a key is kept (store.PublishedControllerNoticeRetention),
+// here 72 hours and a second: the next keep's prune deletes that key. A key kept 71 hours and 59
+// minutes ago still reads as kept.
+func TestAReportOfAKeyNeverKeptOrKeptPast72HoursQueuesNothingAndThePruneDeletesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	publisher := &holderPublisher{}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
+	id := noticeRowID(t, pool)
+	key := rowKey(t, pool, id)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("publish the notice: %v", err)
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].key != key {
+		t.Fatalf("UNKNOWN: published %+v; want the notice once under %s, so no report tests anything", delivered, key)
+	}
+	sent := delivered[0]
+	report := func(eventID, key string) {
+		t.Helper()
+		if err := runner.rehold(ctx, laneReport{eventID, "delivery_failed", sent.topic, sent.message, sent.payload, key, "ses_live"}.envelope(t)); err != nil {
+			t.Fatalf("rehold the report under %s: %v", key, err)
+		}
+	}
+	backdate := func(key string, age time.Duration) {
+		t.Helper()
+		moved, err := pool.Exec(ctx, `update processed_events set processed_at = now() - make_interval(secs => $2)
+			where source = 'outbox-notice-published' and event_id = $1`, key, age.Seconds())
+		if err != nil || moved.RowsAffected() != 1 {
+			t.Fatalf("UNKNOWN: moved %d kept keys %s back (%v); want the one key %s, so its age tests nothing", moved.RowsAffected(), age, err, key)
+		}
+	}
+	never := "legion-outbox:999:1797681534774051"
+	report("evt-never", never)
+	if got := queuedNotices(t, pool); len(got) != 0 {
+		t.Fatalf("a report under %s, a key this store never published, queued %v; want nothing", never, got)
+	}
+	backdate(key, 72*time.Hour+time.Second)
+	report("evt-expired", key)
+	if got := queuedNotices(t, pool); len(got) != 0 {
+		t.Fatalf("a report under %s, kept 72 hours and a second before it, queued %v; want nothing", key, got)
+	}
+	next := "legion-outbox:1000:1797681534774051"
+	if err := store.KeepPublishedNoticeKey(ctx, pool, next); err != nil {
+		t.Fatalf("keep the next key %s: %v", next, err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'outbox-notice-published' and event_id = $1`, key).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the next keep's prune left %d of the key %s kept 72 hours and a second ago (%v); want it deleted", left, key, err)
+	}
+	backdate(next, 71*time.Hour+59*time.Minute)
+	if kept, err := store.PublishedNoticeKeyKept(ctx, pool, next); err != nil || !kept {
+		t.Fatalf("the key %s kept 71 hours and 59 minutes ago reads kept=%t (%v); want kept", next, kept, err)
+	}
+}
