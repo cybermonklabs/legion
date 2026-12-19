@@ -10,6 +10,7 @@ import {
 } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -64,7 +65,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";
-import { LABELS_MEASURE } from "./IssuePropertiesRow";
+import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
@@ -3994,21 +3995,58 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 
 type LabelGridDrive = "stub" | "depth";
 
+/** What one drive draws its labels in, and what puts back what drawing it changed. */
+interface LabelsMount {
+  readonly view: RenderResult;
+  readonly restore: () => void;
+}
+
 /**
- * One state of the grid: the header drawn with `labels` at `before` px of room, read, then the
- * room changed to `after` and the frames after it read. Every drive renders under `client`, which
- * the row's drives share and which each drive empties as it ends. A client of its own for each
- * drive gave the row a write store for each of its thousands of drives (`writesOf`), and the
- * preload clears every store after the row (`setup.ts`), each clear an IndexedDB transaction of
- * its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one after another, a turn of
- * the event loop or more each, and until the last has ended every connection that closed queues
- * its close again on each turn, reading every transaction the database has run: thousands of
- * turns, each slower than the one before, after the row. Under `--rerun-each` the next run's
- * drives waited out their frames behind them, and the database keeps every transaction, so each
- * run's wait was longer than the last.
+ * The whole header with `labels`, under `client`, which the drives that share it empty as each
+ * ends. A client of its own for each drive gave the row a write store for each drive
+ * (`writesOf`), and the preload clears every store after the row (`setup.ts`), each clear an
+ * IndexedDB transaction of its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one
+ * after another, a turn of the event loop or more each, and until the last has ended every
+ * connection that closed queues its close again on each turn, reading every transaction the
+ * database has run: with thousands of drives, thousands of turns, each slower than the one before,
+ * after the row. Under `--rerun-each` the next run's drives waited out their frames behind them,
+ * and the database keeps every transaction, so each run's wait was longer than the last.
+ */
+function headerWithLabels(client: QueryClient, labels: readonly string[]): LabelsMount {
+  const nextIssue = { ...issue, labels: [...labels] };
+  const restoreHeader = stubHeader(nextIssue);
+  client.setQueryData(["issue", "CORE-1"], nextIssue);
+  const view = renderHeader("/issues/CORE-1", client);
+  return {
+    view,
+    restore: () => {
+      client.clear();
+      restoreHeader();
+    },
+  };
+}
+
+/**
+ * The label line alone: `HeaderLabels` in a bare line with the header line's test id, which
+ * `labelsLaidOut` lays out. Its fit reads only its box, the line around it, its observer and the
+ * frames, so the grid's drives mount this rather than the whole header: a whole header for each
+ * of the grid's thousands of drives took most of the row's time.
+ */
+function lineWithLabels(labels: readonly string[]): LabelsMount {
+  const view = render(
+    <div data-testid="issue-state-actions">
+      <HeaderLabels labels={labels} onOpenAll={() => {}} />
+    </div>
+  );
+  return { view, restore: () => {} };
+}
+
+/**
+ * One state of the grid: `mount` draws `labels` at `before` px of room, the line is read, then the
+ * room changes to `after` and the frames after it are read.
  */
 async function driveLabelGrid(
-  client: QueryClient,
+  mount: (labels: readonly string[]) => LabelsMount,
   drive: LabelGridDrive,
   labels: readonly string[],
   before: number,
@@ -4020,10 +4058,7 @@ async function driveLabelGrid(
   const sizes = installLabelResizeObserver(drive === "depth");
   const room = { width: before, narrowWhenDrawn: before === after ? narrowWhenDrawn : 0 };
   const layout = layOutLabels(room);
-  const nextIssue = { ...issue, labels: [...labels] };
-  const restore = stubHeader(nextIssue);
-  client.setQueryData(["issue", "CORE-1"], nextIssue);
-  const view = renderHeader("/issues/CORE-1", client);
+  const { view, restore } = mount(labels);
   try {
     const box = view.getByTestId("issue-header-labels");
     const line = () => labelGridLine(room.width, box, room.narrowWhenDrawn);
@@ -4065,7 +4100,6 @@ async function driveLabelGrid(
   } finally {
     view.unmount();
     view.container.remove();
-    client.clear();
     restore();
     layout.restore();
     sizes.restore();
@@ -4080,7 +4114,6 @@ function labelGridBrief(line: LabelGridLine): string {
 }
 
 async function labelGrid(
-  client: QueryClient,
   drive: LabelGridDrive,
   sets: Record<string, readonly string[]>,
   narrowWhenDrawn = 0
@@ -4101,7 +4134,8 @@ async function labelGrid(
     for (const room of rooms) {
       freshFits.set(
         room,
-        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
+        (await driveLabelGrid(lineWithLabels, drive, labels, room, room, true, narrowWhenDrawn))
+          .settled
       );
     }
     for (const before of rooms) {
@@ -4110,7 +4144,15 @@ async function labelGrid(
         for (const ownMove of ownMoves) {
           states += 1;
           const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
+            await driveLabelGrid(
+              lineWithLabels,
+              drive,
+              labels,
+              before,
+              after,
+              ownMove,
+              narrowWhenDrawn
+            );
           const fail = (kind: string) => {
             kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
             const variant = ownMove ? "" : " (no own-move notification)";
@@ -4153,15 +4195,15 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid(client: QueryClient) {
+async function expectLabelGrid() {
   const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
   const wide = { wide: WIDE_FIRST_LABELS };
   const failures: string[] = [];
   for (const drive of ["stub", "depth"] as const) {
     const grids = [
-      await labelGrid(client, drive, sets),
-      await labelGrid(client, drive, wide),
-      await labelGrid(client, drive, { ...sets, ...wide }, 40),
+      await labelGrid(drive, sets),
+      await labelGrid(drive, wide),
+      await labelGrid(drive, { ...sets, ...wide }, 40),
     ];
     let states = 0;
     let failureCount = 0;
@@ -4184,10 +4226,12 @@ async function expectLabelGrid(client: QueryClient) {
   ).toBe(0);
 }
 
-async function expectWideMovedBox(client: QueryClient) {
+/** The moved box's drives draw the whole header, under one client that each empties as it ends. */
+async function expectWideMovedBox() {
+  const client = headerClient();
   for (const width of [30, 45, 60]) {
     const { read, settled, afterReading, final } = await driveLabelGrid(
-      client,
+      (labels) => headerWithLabels(client, labels),
       "depth",
       WIDE_FIRST_LABELS,
       width,
@@ -4213,10 +4257,10 @@ async function expectWideMovedBox(client: QueryClient) {
 }
 
 // The row drives the grid of the label line (`expectLabelGrid`): 3,744 states, each a render of
-// the header and its frames, which take longer than the guard of `test:web`, the command that runs
-// it. So the row keeps a guard of its own, and gives it to its waits (`useRowGuard`): its
-// `findByTestId` then ends a margin before this guard, naming what it waited for, rather than at
-// `test:web`'s.
+// the label line and its frames, which together take longer than the guard of `test:web`, the
+// command that runs it, on a loaded machine. So the row keeps a guard of its own, and gives it to
+// its waits (`useRowGuard`): its `findByTestId` then ends a margin before this guard, naming what
+// it waited for, rather than at `test:web`'s.
 const LABEL_GRID_ROW_GUARD_MS = 300_000;
 
 async function expectLabelsFitAfterInFrameChange() {
@@ -4445,11 +4489,8 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  // One client for every drive of the grid, which each drive empties as it ends
-  // (`driveLabelGrid` says why).
-  const gridClient = headerClient();
-  await expectWideMovedBox(gridClient);
-  await expectLabelGrid(gridClient);
+  await expectWideMovedBox();
+  await expectLabelGrid();
 }
 
 test(

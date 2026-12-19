@@ -385,7 +385,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * The count includes every chip removed, and no reading follows. This ends the chain when only
  * the drawn fit narrows the box, as when it brings in a classic scrollbar.
  */
-function HeaderLabels({
+export function HeaderLabels({
   labels,
   onOpenAll,
 }: {
