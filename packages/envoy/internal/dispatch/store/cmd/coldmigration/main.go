@@ -5,10 +5,10 @@
 //
 // Why it is measured, and where: the bound is 20 s on CI's runner.
 // The store's tests build their templates from one cold migration (storetest's Open, and the store
-// package's own templates) in test-arm64 on ubuntu-24.04-arm, under -race, so each of those runs
-// pays the migration's time before the tests that need the schema start. So CI times it there:
-// the package's test coldmigration_test calls the command's run in its race-built test binary,
-// in test-arm64 on ubuntu-24.04-arm, alone in its leg, against a PostgreSQL server of its own.
+// package's own templates) under -race, so each of their runs pays the migration's time before the
+// tests that need the schema start. So CI times it where they run: the package's test
+// coldmigration_test calls the command's run in its race-built test binary, in test-arm64 on
+// ubuntu-24.04-arm, alone in its leg, against a PostgreSQL server of its own.
 //
 // It prints two lines on stdout: the count of migrations, the time and the bound, then
 // "cold migration: ok" or "cold migration: OVER THE BOUND: <seconds> s is above <bound>". It exits

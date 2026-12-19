@@ -19,8 +19,9 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // build information, the count of migrations, the time and the bound, so a reader of the log can
 // tell whether the time counts without a second run.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
-	// The store's tests build their templates from one cold migration on this runner class, and
-	// each module's Go tests have 60 s on CI's runner.
+	// Each module's Go tests aim at 60 s on CI's runner, and the store's tests build their
+	// templates from one cold migration on this runner class: a migration over a third of that
+	// leaves them less than 40 s.
 	const bound = 20 * time.Second
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
