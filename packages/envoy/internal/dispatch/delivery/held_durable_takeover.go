@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // consumerInfo is the request for the durable's state, on the context call.
@@ -39,6 +40,26 @@ func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, er
 // ends the take-over, so attempt releases the lease before its next lookup waits for a reconnect.
 func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
 	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
+}
+
+// missingDurableStart is where a take-over creates a durable that does not exist: the start the
+// hold's token records (d.recorded), or, where it records none, the mark the holders' renewals
+// carried into the hold's row (duty.HoldMark), the sequence after the last ack floor a holder read
+// of the durable: a durable lost while its holder could not record the start, or lost with no
+// holder at all, is created again there, and redelivers what was acknowledged since that mark
+// rather than skipping what was published since the loss. No mark, as on a deployment whose
+// durable was never bound, is 0, which createStart takes as the stream's next message. A failed
+// read of the mark reports known false, and the take-over creates nothing until a try reads it.
+func (d *heldDurable) missingDurableStart(ctx context.Context) (start uint64, known bool) {
+	if d.recorded.start != 0 {
+		return d.recorded.start, true
+	}
+	mark, err := duty.HoldMark(ctx, d.leases, intakeHoldName(d.name))
+	if err != nil {
+		d.tuning.log.Error("dispatch delivery: read where the holders last read the NATS consumer's ack floor", "name", d.name, "error", err)
+		return 0, false
+	}
+	return uint64(max(mark, 0)), true
 }
 
 // takeOver makes the durable deliver to this intake, under the hold and the durable's consumer
@@ -92,7 +113,11 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		if !read {
 			return
 		}
-		plan = createStart(d.recorded.start, ends)
+		start, known := d.missingDurableStart(ctx)
+		if !known {
+			return
+		}
+		plan = createStart(start, ends)
 		create = startingAt(wanted, plan.start)
 	case err != nil:
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)
@@ -333,7 +358,8 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
-	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
+	d.recorded, d.subject = bound, config.DeliverSubject
+	d.resumeFrom(resumeAt)
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", config.FilterSubject}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
 	if d.bound != nil {

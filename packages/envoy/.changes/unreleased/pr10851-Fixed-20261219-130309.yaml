@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Dispatch delivery or Legion state intake that finds its durable gone while it cannot record
+  where to resume, or whose durable is deleted while no process holds it, now creates the durable
+  again near its last ack floor, not after the stream's last message, so the messages between are
+  delivered (some acknowledged ones a second time). The intake tries the record again until it lands
+  or the hold is lost, each renewal carries the resume point into the hold's row, and a merge-group
+  message replayed from the stream no longer reopens a decided event. The release adds two nullable
+  columns (duty_holds.mark, merge_group_cancel_events.stream_seq).
+time: 2026-12-19T13:03:09Z
+custom:
+    Issue: pr10851

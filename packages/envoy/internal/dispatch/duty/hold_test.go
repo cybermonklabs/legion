@@ -673,6 +673,68 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), standby)
 }
 
+// A hold's mark (Hold.SetMark) reaches its row with the hold's next renewal, and stays there for the
+// next holder to read (duty.HoldMark): a lapse keeps it, a take of the lapsed row keeps it, and a
+// renewal of a holder that has set no mark leaves it. The first hold renews on a fake clock the test
+// moves to its first renewal; the second hold's fake clock is moved to its renewal too.
+func TestAHoldsMarkReachesItsRowWithItsRenewalAndOutlivesTheHold(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	ctx := context.Background()
+	mark := func(db duty.Holds) int64 {
+		t.Helper()
+		value, err := duty.HoldMark(ctx, db, holdName)
+		if err != nil {
+			t.Fatalf("read the hold's mark: %v", err)
+		}
+		return value
+	}
+	if got := mark(database.Pool); got != 0 {
+		t.Fatalf("the mark of a name no row holds = %d, want 0", got)
+	}
+	firstClock := clocktest.New(tickDue)
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: firstClock}
+	first := mustTakeHold(t, database.Pool, uuid.New(), opts)
+	first.SetMark(42)
+	if got := mark(database.Pool); got != 0 {
+		t.Fatalf("the mark before the hold renewed = %d, want 0: SetMark writes nothing itself", got)
+	}
+	firstClock.AwaitArmedAt(t, "the first hold's first renewal", tickDue.Add(opts.Renew))
+	firstClock.Set(tickDue.Add(opts.Renew))
+	testwait.Until(t, "the first hold's renewal to carry its mark into the row", func() (int64, bool) {
+		got := mark(database.Pool)
+		return got, got == 42
+	})
+	if err := first.Lapse(ctx); err != nil {
+		t.Fatalf("lapse the first hold: %v", err)
+	}
+	if got := mark(database.Pool); got != 42 {
+		t.Fatalf("the mark after the lapse = %d, want 42", got)
+	}
+
+	secondClock := clocktest.New(tickDue)
+	next := opts
+	next.Clock = secondClock
+	mustTakeHold(t, second.Pool, uuid.New(), next)
+	if got := mark(database.Pool); got != 42 {
+		t.Fatalf("the mark after another holder took the lapsed row = %d, want 42", got)
+	}
+	var renewedAt time.Time
+	if err := database.Pool.QueryRow(ctx, `select expires_at from duty_holds where name = $1`, holdName).Scan(&renewedAt); err != nil {
+		t.Fatalf("read the row's expiry: %v", err)
+	}
+	secondClock.AwaitArmedAt(t, "the second hold's first renewal", tickDue.Add(next.Renew))
+	secondClock.Set(tickDue.Add(next.Renew))
+	testwait.Until(t, "the second hold's first renewal to land", func() (time.Time, bool) {
+		_, _, expiresAt := holdRow(t, database.Pool)
+		return expiresAt, expiresAt.After(renewedAt)
+	})
+	if got := mark(database.Pool); got != 42 {
+		t.Fatalf("the mark after a renewal of a holder that set none = %d, want 42", got)
+	}
+}
+
 // A renewal whose transaction began before the lapse, and whose statement reads the row only after
 // the lapse has committed, renews nothing either: the renewal reads the row's expiry against the
 // moment it reads the row (clock_timestamp()), not against its transaction's start (now()), which
@@ -705,7 +767,7 @@ func TestARenewalWhoseTransactionBeganBeforeALapseLeavesTheNameFree(t *testing.T
 	if !lapsedAt.After(began) {
 		t.Fatalf("control: the lapse stamped %s, not after the renewal's transaction began at %s", lapsedAt, began)
 	}
-	tag, err := renewal.Exec(ctx, duty.RenewHold, holdName, holder, opts.TTL.Seconds())
+	tag, err := renewal.Exec(ctx, duty.RenewHold, holdName, holder, opts.TTL.Seconds(), int64(0))
 	if err != nil {
 		t.Fatalf("the renewal begun before the lapse: %v", err)
 	}

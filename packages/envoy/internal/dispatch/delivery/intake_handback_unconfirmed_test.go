@@ -244,12 +244,14 @@ func closedChannel(ch <-chan struct{}) bool {
 	}
 }
 
-// holdReleased reports whether the delivery durable's hold has no row at all: its holder released
-// it, which deletes the row (duty.Hold.Release), where a lapse keeps it with its token.
+// holdReleased reports whether the delivery durable's hold has no live row: its holder freed it,
+// which the intake's stop does by a lapse that keeps the row with its token and mark
+// (heldDurable.releaseHold, duty.Hold.Lapse). The rigs that read it keep the row live a day ahead
+// (keepHoldRowLive), so no span of the wall clock lapses it first.
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var gone bool
-	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
+	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1 and expires_at > now())",
 		intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&gone); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}

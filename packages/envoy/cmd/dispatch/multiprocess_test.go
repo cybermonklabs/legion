@@ -3067,14 +3067,16 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
 	}
+	// The stop lapses each hold (delivery.heldDurable.releaseHold), which keeps the row with its
+	// token for the next holder, so a row the stopped process left is one still live.
 	for _, durable := range deliveryDurables {
 		var left int
 		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select count(*) from duty_holds where name = $1 and token = $2`, "delivery-intake-"+durable, subjects[durable]).Scan(&left); err != nil {
+			`select count(*) from duty_holds where name = $1 and token = $2 and expires_at > now()`, "delivery-intake-"+durable, subjects[durable]).Scan(&left); err != nil {
 			t.Fatalf("read the hold of %s: %v", durable, err)
 		}
 		if left != 0 {
-			t.Errorf("the stopped process left its hold of %s in place, naming its deliver subject %s", durable, subjects[durable])
+			t.Errorf("the stopped process left its hold of %s live, naming its deliver subject %s", durable, subjects[durable])
 		}
 	}
 	// One bind interval (delivery.durableBindInterval, 2 s) and a margin, not the hold's 15 s TTL.

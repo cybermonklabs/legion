@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,8 +85,9 @@ const (
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
 	// database runs after the row lapsed, by Lapse or at its TTL, finds no row and leaves the name
-	// free.
-	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3)
+	// free. It carries the holder's mark ($4, SetMark) into the row, and leaves the row's mark as
+	// it stands where the holder has set none (0).
+	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3), mark = coalesce(nullif($4, 0), mark)
 		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// setHoldToken writes the token and its write id ($5) only while the row is this holder's and
 	// records the id of a write $4 names (SetToken): a statement the hold gave up on that the
@@ -165,6 +167,10 @@ type Hold struct {
 	tokenMu    sync.Mutex
 	write      uuid.UUID
 	unanswered []uuid.UUID
+
+	// mark is the number the holder last gave SetMark, 0 for none, which each renewal carries into
+	// the row.
+	mark atomic.Int64
 }
 
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
@@ -314,6 +320,27 @@ func HoldToken(ctx context.Context, db Holds, name string) (token string, remain
 	return token, time.Duration(micros) * time.Microsecond, nil
 }
 
+// HoldMark reads the mark name's row records (Hold.SetMark): the number its holder last gave, which
+// a renewal carried in and which outlives the hold, through its lapse and the next take, until a
+// holder that sets one renews the row. A row with no mark, and no row, answer 0.
+func HoldMark(ctx context.Context, db Holds, name string) (int64, error) {
+	var mark int64
+	err := db.QueryRow(ctx, `select coalesce(mark, 0) from duty_holds where name = $1`, name).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read hold %q mark: %w", name, err)
+	}
+	return mark, nil
+}
+
+// SetMark records mark as the number this hold's next renewal carries into its row (HoldMark), for
+// the holder after this one to read. It writes nothing itself, so it costs no statement of its own:
+// the renewal already writes the row every Renew. A mark of 0 or less is none, and a renewal that
+// carries none leaves the row's mark as it stands.
+func (h *Hold) SetMark(mark int64) { h.mark.Store(mark) }
+
 // renew renews the hold every Renew until ctx ends or the hold is lost. Each renewal waits at most
 // Renew for its answer, and the renewals tick on a clock.Ticker on the hold's clock, whose next
 // tick is armed once this renewal is done. The send time is read before the statement leaves,
@@ -333,7 +360,7 @@ func (h *Hold) renew(ctx context.Context) {
 		}
 		sent := renewals.Took()
 		bounded, cancel := h.opts.Clock.WithTimeout(ctx, h.opts.Renew)
-		tag, err := h.db.Exec(bounded, renewHold, h.name, h.holder, h.opts.TTL.Seconds())
+		tag, err := h.db.Exec(bounded, renewHold, h.name, h.holder, h.opts.TTL.Seconds(), max(h.mark.Load(), 0))
 		cancel()
 		switch {
 		case err != nil:

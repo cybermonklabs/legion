@@ -186,6 +186,8 @@ go_test(
         "intake_hold_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
+        "intake_lost_durable_floor_test.go",
+        "intake_lost_durable_retry_test.go",
         "intake_lost_durable_test.go",
         "intake_merge_group_cancel_test.go",
         "intake_push_test.go",

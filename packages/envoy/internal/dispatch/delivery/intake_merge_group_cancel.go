@@ -18,6 +18,21 @@ import (
 // recordMergeGroupCancel could not record, which deliver hands back to NATS for redelivery.
 var errMergeGroupNotRecorded = errors.New("the merge group event was not recorded for the merge-group cancel")
 
+type streamSeqKey struct{}
+
+// withStreamSeq is ctx carrying seq, the stream sequence of the NATS message deliver handles, for
+// the merge-group record (recordMergeGroupCancel): a stream replay hands the intake a message under
+// the sequence it had, so the record can tell it from a redelivery (cancel.Delivery.StreamSeq).
+func withStreamSeq(ctx context.Context, seq uint64) context.Context {
+	return context.WithValue(ctx, streamSeqKey{}, seq)
+}
+
+// streamSeqOf is the stream sequence withStreamSeq put in ctx, 0 for none.
+func streamSeqOf(ctx context.Context) uint64 {
+	seq, _ := ctx.Value(streamSeqKey{}).(uint64)
+	return seq
+}
+
 // recordMergeGroupCancel records a merge group event of a repository the merge-group cancel's
 // entries name (cancels, DISPATCH_MERGE_GROUP_CANCELS), once for each workflow they name for it
 // (cancel.RecordEvent), under the envelope's dedupe key and with its source_event_id, GitHub's
@@ -59,7 +74,7 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 		recorded, err := cancel.RecordEvent(ctx, in.pool, cancel.Delivery{
 			Key: envelope.DedupeKey, GUID: envelope.SourceEventID, Repo: entry.Repo, Workflow: entry.Workflow, Action: action,
 			HeadRef: headRef, HeadSHA: headSHA, BaseRef: payload["base_ref"], BaseSHA: payload["base_sha"],
-			Reason: payload["reason"], IssuedAt: time.UnixMilli(envelope.IssuedAt),
+			Reason: payload["reason"], IssuedAt: time.UnixMilli(envelope.IssuedAt), StreamSeq: streamSeqOf(ctx),
 		}, receivedAt)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errMergeGroupNotRecorded, err)

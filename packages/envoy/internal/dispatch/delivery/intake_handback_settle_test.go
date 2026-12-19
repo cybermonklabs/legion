@@ -56,9 +56,10 @@ import (
 // holders' do (startHolderAndStandby): it renews nothing, so the row keeps the hold's row live on the
 // database's clock as the renewals would (keepHoldRowLive), and a release that waits for a flush to
 // confirm the hand-back flushes again only where the row moves that clock a tick on (moveTicks,
-// finalizeHandBacks), until the hold's row is gone (holdReleased). The negative controls: the code
-// before the seal, where the hand-back was counted after beforeHandBackPublish, and a stop that does
-// not seal, each fail the second subtest with the standby's consumer delivering the message twice.
+// finalizeHandBacks), until the holder has freed the hold (holdReleased). The negative controls:
+// the code before the seal, where the hand-back was counted after beforeHandBackPublish, and a stop
+// that does not seal, each fail the second subtest with the standby's consumer delivering the
+// message twice.
 func TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver(t *testing.T) {
 	t.Parallel()
 	t.Run("a callback's hand-back that lands before the stop's context ends", func(t *testing.T) {

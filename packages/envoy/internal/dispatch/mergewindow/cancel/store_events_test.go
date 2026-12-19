@@ -127,6 +127,56 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	}
 }
 
+// A stream replay hands the intake a message it has handled before, and a GitHub redelivery reaches
+// the stream as a new message: the delivery's stream sequence (Delivery.StreamSeq) tells them apart.
+// A message at or below the greatest sequence the event has recorded leaves a decided event as it
+// stands; one above it opens a failed or handed-off event again, as before. A delivery that names no
+// sequence reopens as before too.
+func TestAReplayedMergeGroupMessageLeavesADecidedEventAndARedeliveryReopensIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	d := delivery("guid-replay")
+	d.StreamSeq = 10
+	if got := record(t, pool, d, at(0)); got != cancel.EventInserted {
+		t.Fatalf("the first delivery = %s, want inserted", got)
+	}
+	fail := func(now int) int64 {
+		t.Helper()
+		claimed := claim(t, pool, at(now))
+		if err := cancel.Decide(ctx, pool, claimed.ID, claimed.Owner, at(now+1), cancel.OutcomeFailed); err != nil {
+			t.Fatal(err)
+		}
+		return claimed.ID
+	}
+	id := fail(1)
+	carried := func(seq uint64) cancel.Delivery {
+		again := d
+		again.StreamSeq = seq
+		return again
+	}
+	for _, seq := range []uint64{10, 9} {
+		if got := record(t, pool, carried(seq), at(5)); got != cancel.EventUnchanged {
+			t.Fatalf("a replay of stream sequence %d of the failed event = %s, want unchanged", seq, got)
+		}
+		if outcome := decision(t, pool, id); outcome != string(cancel.OutcomeFailed) {
+			t.Fatalf("the failed event after a replay of stream sequence %d is %q, want still failed", seq, outcome)
+		}
+	}
+	if got := record(t, pool, carried(20), at(10)); got != cancel.EventReopened {
+		t.Fatalf("a redelivery at stream sequence 20 of the failed event = %s, want reopened", got)
+	}
+	if got := record(t, pool, carried(30), at(11)); got != cancel.EventUnchanged {
+		t.Fatalf("a redelivery at stream sequence 30 of the open event = %s, want unchanged", got)
+	}
+	fail(12)
+	if got := record(t, pool, carried(30), at(15)); got != cancel.EventUnchanged {
+		t.Fatalf("a replay of stream sequence 30, which reached the event while it was open, = %s, want unchanged", got)
+	}
+	if got := record(t, pool, carried(0), at(16)); got != cancel.EventReopened {
+		t.Fatalf("a delivery that names no stream sequence of the failed event = %s, want reopened", got)
+	}
+}
+
 // The due events are the open events whose next due time has come, held or not, in the order they
 // fell due; the next due time is the earliest time an open event can be claimed. A pass persists
 // when its event is next due and its reads, and a read the event holds already is kept.

@@ -1,0 +1,20 @@
+-- mark is a number a hold's holder records with the hold for the holder after it to read
+-- (duty.Hold.SetMark, duty.HoldMark): each renewal writes the holder's latest one, and the row keeps
+-- it through a lapse and the next take. A delivery intake marks the stream sequence after its
+-- durable's last ack floor, so a holder that finds the durable gone and no start recorded in the
+-- token creates it again there rather than after the stream's last message. Null is no mark, as
+-- every row written before this column has, and a renewal that carries none leaves it as it stands.
+--
+-- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
+-- duty_holds only for the catalog write. The release before this one names its columns in every
+-- statement on the table, so it neither reads nor writes mark, which is what a rolling update
+-- requires of a migration (cmd/dispatch/README.md, "Database migrations").
+--
+-- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
+-- that carries it serving, the column goes with
+--   alter table duty_holds drop column mark;
+--   delete from schema_migrations where version = 20261219063911;
+-- which loses the marks: a holder that then finds its durable gone with no start recorded creates
+-- it after the stream's last message, as before. With the version row deleted, the next boot of a
+-- release that carries this migration adds the column again, empty.
+alter table duty_holds add column mark bigint;
