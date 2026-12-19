@@ -247,13 +247,17 @@ func forgetLife(conn *nats.Conn) {
 
 // A call made while its connection is down, which nothing tells from a call the drop cut off, is
 // waited for beside the life it took before its send (watchedBy): it answers nats.go's refusal of
-// its send when that refusal comes first, and the loss when that life ends first. The drain holds
-// nats.go's report of the drop (reportTaken), so the call takes the life the drop ended while it is
-// still current, as a call does in the drain's lag after a drop. The row's call stands in for the
-// send and answers nats.go's refusal of a send while it reconnects when the row lets it. The row
-// lets the stand-in answer, or lets the drain end the life, only once the call's watch has been
-// read (watchRead), so in both cases the watch reads the connection reconnecting with that life
-// current. Neither answer waits for the reconnect, which the hold refuses until the row ends.
+// its send when that refusal comes first, and the loss when that life ends first. The call is made
+// once the drain has taken nats.go's report of the drop, so it takes the life that came after the
+// drop, as a call in the drain's lag after a drop does once the drain has taken that report
+// (followedLife, connLife.settled). The row's client waits an hour before it dials again
+// (WithReconnectWait), so no report of a reconnect attempt comes while the row runs and the
+// connection stays reconnecting. The row's call stands in for the send and answers nats.go's
+// refusal of a send while it reconnects when the row lets it; the life ends first when the row
+// ends it, as the drain's take of a later report that ends a life does (connLife.end). The row lets
+// the stand-in answer, or ends the life, only once the call's watch has been read (watchRead), so
+// in both cases the watch reads the connection reconnecting with that life current. Neither answer
+// waits for the reconnect.
 //
 // The control for the life that ends first is a watch that follows nothing when it reads the
 // connection reconnecting while the life is current: the call is left to its own bound, and the
@@ -274,7 +278,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(time.Hour),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -290,17 +294,12 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			reported := make(chan struct{})
-			report := sync.OnceFunc(func() { close(reported) })
-			release := make(chan struct{})
-			endLife := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(endLife)
-			held := func() { report(); <-release }
-			lifeOf(conn).reportTaken.Store(&held)
+			life := lifeOf(conn)
+			dropped := life.current()
 			hold.Cut()
-			testwait.Receive(t, "the drain to take nats.go's report of the drop", reported)
-			if life := followedLife(conn); life == nil || !lifeCurrent(life) || !connecting(conn) {
-				t.Fatal("the connection does not read reconnecting with the life the drop ended still current: the row proves nothing")
+			testwait.Receive(t, "the drain to end the life at nats.go's report of the drop", dropped)
+			if !lifeCurrent(life.current()) || !connecting(conn) {
+				t.Fatal("the connection does not read reconnecting with the life after the drop current: the row proves nothing")
 			}
 			refuse := make(chan struct{})
 			started := make(chan struct{})
@@ -318,7 +317,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			testwait.Receive(t, "the call's watch to be read", watched)
 			var err2 error
 			if row.lifeFirst {
-				endLife()
+				life.end(nats.RECONNECTING)
 				err2 = testwait.Receive(t, "the call whose life ended before its refusal", answers)
 				close(refuse)
 				if !errors.Is(err2, ErrRequestLostWithConnection) {
@@ -327,7 +326,6 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			} else {
 				close(refuse)
 				err2 = testwait.Receive(t, "the call refused before its life ended", answers)
-				endLife()
 				if !errors.Is(err2, nats.ErrReconnectBufExceeded) || errors.Is(err2, ErrRequestLostWithConnection) {
 					t.Fatalf("the call refused before its life ended answered %v, want nats.go's refusal and not the loss", err2)
 				}
