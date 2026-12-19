@@ -19,62 +19,134 @@ type Refusal struct {
 	Code      Code
 }
 
-// The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
-// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
-// version a Define body names (POST /api/v2/definitions's version) that its document does not
-// have, which the version routes answer the same way.
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
 var (
-	IssueMissing             = Condition{"issue missing"}
-	ProjectMissing           = Condition{"project missing"}
-	DocumentMissing          = Condition{"document missing"}
-	AskMissing               = Condition{"ask missing"}
-	CommentMissing           = Condition{"comment missing"}
-	MessageMissing           = Condition{"message missing"}
-	HandoffMissing           = Condition{"handoff missing"}
-	BroadcastMissing         = Condition{"broadcast missing"}
-	PriorityMissing          = Condition{"priority missing"}
-	ResultMissing            = Condition{"result missing"}
-	AgentTokenMissing        = Condition{"agent token missing"}
-	SessionGroupMissing      = Condition{"session group missing"}
-	NearCopyCheckMissing     = Condition{"near-copy check missing"}
-	GoingRequestMissing      = Condition{"going request missing"}
-	BlockMissing             = Condition{"block missing"}
-	VersionMissing           = Condition{"version missing"}
-	DeliveryMissing          = Condition{"delivery missing"}
-	CredentialRequestMissing = Condition{"credential request missing"}
-	CredentialGrantMissing   = Condition{"credential grant missing"}
-	MachineLoginMissing      = Condition{"machine login missing"}
-	SigninMissing            = Condition{"sign-in missing"}
-	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message.
-	ThreadMissing = Condition{"thread missing"}
-	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
-	// its /experiment) that no record holds, under a write that does not name the run's identity:
-	// the first write of a run makes its record, so only a write that cannot make it meets a
-	// missing step.
-	StepMissing = Condition{"step missing"}
 	// ArchitectureSourceMissing is a repository a route names as one of a project's architecture
 	// sources (the {owner}/{repo} of DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo},
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	AskMissing = Condition{"ask missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	BroadcastMissing = Condition{"broadcast missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	ResultMissing = Condition{"result missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	SessionGroupMissing = Condition{"session group missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
-	// SearchRecordMissing is the {id} of a search record (POST
-	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
-	// search's record is not stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+)
+
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist. VersionMissing is also the version a Define body names (POST
+// /api/v2/definitions's version) that its document does not have, which the version routes
+// answer the same way.
+var (
+	DocumentMissing = Condition{"document missing"}
+	BlockMissing    = Condition{"block missing"}
+	VersionMissing  = Condition{"version missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	GoingRequestMissing = Condition{"going request missing"}
+)
+
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist.
+var (
+	AgentTokenMissing        = Condition{"agent token missing"}
+	CredentialRequestMissing = Condition{"credential request missing"}
+	CredentialGrantMissing   = Condition{"credential grant missing"}
+	MachineLoginMissing      = Condition{"machine login missing"}
+	SigninMissing            = Condition{"sign-in missing"}
+)
+
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist.
+var (
+	IssueMissing         = Condition{"issue missing"}
+	NearCopyCheckMissing = Condition{"near-copy check missing"}
+)
+
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist.
+var (
+	HandoffMissing = Condition{"handoff missing"}
+	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
+	// its /experiment) that no record holds, under a write that does not name the run's identity:
+	// the first write of a run makes its record, so only a write that cannot make it meets a
+	// missing step.
+	StepMissing = Condition{"step missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
 )
 
+// The objects a v2 path names, each missing: the path names a row Dispatch stores, and that row
+// does not exist.
+var (
+	CommentMissing  = Condition{"comment missing"}
+	MessageMissing  = Condition{"message missing"}
+	DeliveryMissing = Condition{"delivery missing"}
+	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
+	// that names no thread's root: no ask, no root comment and no root message.
+	ThreadMissing = Condition{"thread missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	PriorityMissing = Condition{"priority missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	ProjectMissing = Condition{"project missing"}
+)
+
+// The object a v2 path names, missing: the path names a row Dispatch stores, and that row does
+// not exist.
+var (
+	// SearchRecordMissing is the {id} of a search record (POST
+	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
+	// search's record is not stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = Condition{"search record missing"}
+)
+
 // The conditions of a path value written in no form the object it names takes.
 var (
-	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
-	// positive integer, the form of a GitHub run id.
-	RunIDMalformed = Condition{"run id malformed"}
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -84,6 +156,13 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+)
+
+// The condition of a path value written in no form the object it names takes.
+var (
+	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
+	// positive integer, the form of a GitHub run id.
+	RunIDMalformed = Condition{"run id malformed"}
 )
 
 // The conditions of a request's headers.
@@ -122,6 +201,10 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+)
+
+// The conditions of what the object a request's path names is, where the route serves another.
+var (
 	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
 	// followers, which an ask's thread has none of: the ask's are its own.
 	CommentInAskThread = Condition{"comment in an ask's thread"}
@@ -133,12 +216,17 @@ var (
 
 // The conditions of the state the object a request's path names stands in.
 var (
-	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
-	MapWalkTooLarge = Condition{"issue map walk too large"}
-	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
-	OwnerIssueClosed = Condition{"issue closed"}
-	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
-	PostWithdrawn = Condition{"post deleted"}
+	// SessionNotSubscribed is the unsubscription of a session that holds no topic of the owner.
+	SessionNotSubscribed = Condition{"session not subscribed"}
+	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
+	TopicNotRemovable = Condition{"topic not removable"}
+	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
+	// request acts as, from a credential that does not hold the person scope.
+	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+)
+
+// The conditions of the state the object a request's path names stands in.
+var (
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
 	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = Condition{"document deleted"}
@@ -171,43 +259,43 @@ var (
 	// ReviewedVersionMoved is a review naming the version its caller read, where the review would
 	// record another.
 	ReviewedVersionMoved = Condition{"reviewed version moved"}
-	// SessionNotSubscribed is the unsubscription of a session that holds no topic of the owner.
-	SessionNotSubscribed = Condition{"session not subscribed"}
-	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
-	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+)
+
+// The conditions of the state the object a request's path names stands in.
+var (
+	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+	MapWalkTooLarge = Condition{"issue map walk too large"}
+	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
+	OwnerIssueClosed = Condition{"issue closed"}
+)
+
+// The condition of the state the object a request's path names stands in.
+var (
+	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
+	PostWithdrawn = Condition{"post deleted"}
 )
 
 // The conditions of a request body's members.
 var (
-	// ValuePastBound is a request value longer, or holding more items, than its bound.
-	ValuePastBound = Condition{"value past its bound"}
-	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
-	// twice, or naming a waiting key that is not a key of its line.
-	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
-	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
-	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
-	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
-	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
-	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
-	// given outside their form (replyQuoteRefusal).
-	CommentInvalid = Condition{"comment input invalid"}
-	// MentionInvalid is a comment's mentions, a delivery mode, or a mention target the write
-	// refuses, or a mention reply's blank body.
-	MentionInvalid = Condition{"mentions invalid"}
-	// AskIDShort is a comment's ask_id that is no full ask id.
-	AskIDShort = Condition{"ask id not a full id"}
-	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a
-	// document of another owner.
-	AnchorInvalid = Condition{"anchor invalid"}
-	// TurnWithoutAsk is a comment's turn on a comment that answers no ask.
-	TurnWithoutAsk = Condition{"turn without an ask"}
 	// AskKindRefused is an ask's kind that is not question.
 	AskKindRefused = Condition{"ask kind refused"}
 	// AskInvalid is an ask's question, options or urgency the write refuses.
 	AskInvalid = Condition{"ask input invalid"}
+	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
+	SnoozeInvalid = Condition{"snooze invalid"}
+)
+
+// The condition of a request body's members.
+var (
+	// BroadcastInputInvalid is a broadcast's delivery mode or sessions the write refuses.
+	BroadcastInputInvalid = Condition{"broadcast input invalid"}
+)
+
+// The conditions of a request body's members.
+var (
+	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a
+	// document of another owner.
+	AnchorInvalid = Condition{"anchor invalid"}
 	// UploadInvalid is an upload with no name, no file or a content type that does not parse, or
 	// a new name or key past its bound.
 	UploadInvalid = Condition{"upload invalid"}
@@ -238,6 +326,62 @@ var (
 	// PreconditionMalformed is a precondition: one naming blocks
 	// on an upload, or one on an upload stored as a file.
 	PreconditionMalformed = Condition{"precondition malformed"}
+)
+
+// The conditions of a request body's members.
+var (
+	// AgentTokenNameBlank is a personal token's name given blank.
+	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
+	// scope the deployment does not know or the caller does not hold.
+	TokenScopesInvalid = Condition{"token scopes invalid"}
+)
+
+// The condition of a request body's members.
+var (
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
+)
+
+// The conditions of a request body's members.
+var (
+	// HandoffInputInvalid is a handoff's phase that is no lowercase slug, or a body that is not one
+	// JSON object as a string.
+	HandoffInputInvalid = Condition{"handoff input invalid"}
+	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
+	// a session that is no session id, a session or a claim named twice, a claim that is no claim
+	// token of the issue, works_step with no claim, or a role named twice where the route folds to
+	// one session per role.
+	RoleHoldersInvalid = Condition{"role holders invalid"}
+)
+
+// The conditions of a request body's members.
+var (
+	// ValuePastBound is a request value longer, or holding more items, than its bound.
+	ValuePastBound = Condition{"value past its bound"}
+	// MarkKindUnknown is a mark's kind that is none a mark has.
+	MarkKindUnknown = Condition{"mark kind unknown"}
+	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
+	MarkStateInvalid = Condition{"mark state invalid"}
+)
+
+// The conditions of a request body's members.
+var (
+	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
+	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
+	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
+	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
+	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
+	// given outside their form (replyQuoteRefusal).
+	CommentInvalid = Condition{"comment input invalid"}
+	// MentionInvalid is a comment's mentions, a delivery mode, or a mention target the write
+	// refuses, or a mention reply's blank body.
+	MentionInvalid = Condition{"mentions invalid"}
+	// AskIDShort is a comment's ask_id that is no full ask id.
+	AskIDShort = Condition{"ask id not a full id"}
+	// TurnWithoutAsk is a comment's turn on a comment that answers no ask.
+	TurnWithoutAsk = Condition{"turn without an ask"}
 	// SuggestionActionInvalid is an accept of an unanchored suggestion, or an accept or a reject of
 	// a comment that holds no suggestion.
 	SuggestionActionInvalid = Condition{"suggestion action invalid"}
@@ -247,40 +391,47 @@ var (
 	// MessageInputRefused is a message's target, delivery mode or in_reply_to the write refuses,
 	// or a delivery reply's blank body.
 	MessageInputRefused = Condition{"message target or delivery refused"}
-	// BroadcastInputInvalid is a broadcast's delivery mode or sessions the write refuses.
-	BroadcastInputInvalid = Condition{"broadcast input invalid"}
-	// HandoffInputInvalid is a handoff's phase that is no lowercase slug, or a body that is not one
-	// JSON object as a string.
-	HandoffInputInvalid = Condition{"handoff input invalid"}
-	// AgentTokenNameBlank is a personal token's name given blank.
-	AgentTokenNameBlank = Condition{"agent token name blank"}
-	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
-	TokenScopesInvalid = Condition{"token scopes invalid"}
-	// MarkKindUnknown is a mark's kind that is none a mark has.
-	MarkKindUnknown = Condition{"mark kind unknown"}
-	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
-	MarkStateInvalid = Condition{"mark state invalid"}
-	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
-	SnoozeInvalid = Condition{"snooze invalid"}
-	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
-	// a session that is no session id, a session or a claim named twice, a claim that is no claim
-	// token of the issue, works_step with no claim, or a role named twice where the route folds to
-	// one session per role.
-	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
-// The conditions of who the caller is, where the route takes only some callers.
+// The condition of who the caller is, where the route takes only some callers.
+var (
+	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
+	// the form that names no slug, read by a credential that does not hold the person scope.
+	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
+)
+
+// The conditions of a deploy a request records, and of a list of deploys.
+var (
+	// DeployInputInvalid is a deploy's repository, program, commit or deployed_at that the record
+	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
+	// currentDeploysIn).
+	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
+	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
+	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
+	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
+)
+
+// The condition of who the caller is, where the route takes only some callers.
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor or its session parameter, a
 	// session other than the one its credential proved.
 	ActingSessionMismatch = Condition{"acting session other than the one the credential proved"}
-	// ReplyNotTheRecipient is a delivery reply from a cookie caller, from a session the attempt is
-	// not for, or naming neither or both of body and error.
-	ReplyNotTheRecipient = Condition{"reply from a caller that may not answer the attempt"}
-	// AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt
-	// is not for.
-	AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"}
+)
+
+// The conditions of who the caller is, where the route takes only some callers.
+var (
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, or holding issue-create but not person and naming a project
+	// other than the create's, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
+	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
+	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
+	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
+)
+
+// The conditions of who the caller is, where the route takes only some callers.
+var (
 	// HandoffFromCookie is a handoff a cookie caller writes.
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
@@ -292,24 +443,16 @@ var (
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
-	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
-	// neither person nor issue-create, or holding issue-create but not person and naming a project
-	// other than the create's, independent of the actor the request body names.
-	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
-	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
-	// the form that names no slug, read by a credential that does not hold the person scope.
-	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
-	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
-	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
-	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
-	// DeployInputInvalid is a deploy's repository, program, commit or deployed_at that the record
-	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
-	// currentDeploysIn).
-	DeployInputInvalid = Condition{"deploy input invalid"}
-	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
-	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
-	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
-	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
+)
+
+// The conditions of who the caller is, where the route takes only some callers.
+var (
+	// ReplyNotTheRecipient is a delivery reply from a cookie caller, from a session the attempt is
+	// not for, or naming neither or both of body and error.
+	ReplyNotTheRecipient = Condition{"reply from a caller that may not answer the attempt"}
+	// AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt
+	// is not for.
+	AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
@@ -344,6 +487,16 @@ var (
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
 	QuoteAmbiguous = Condition{"quote ambiguous"}
+)
+
+// The condition of a write another write changed the ground under.
+var (
+	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
+	MarkStateMoved = Condition{"mark state moved"}
+)
+
+// The conditions of a write another write changed the ground under.
+var (
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
 	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
@@ -354,58 +507,109 @@ var (
 	// SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already
 	// accepted or rejected.
 	SuggestionDecided = Condition{"suggestion already decided"}
-	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
-	MarkStateMoved = Condition{"mark state moved"}
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
 )
 
-// The conditions of what a request names that nothing holds, or that names more than one thing.
+// The conditions of what a request names that nothing holds.
 var (
-	// CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
-	CorrectionOfDirectMessage = Condition{"correction of a direct message"}
-	// BroadcastReachesNobody is a broadcast none of whose sessions can take it.
-	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
-	// ReferenceNodeMissing is a reference read of a node nothing holds.
-	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
-	// owed, one no node of a decision or a reading the store holds answers for.
-	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
-	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
-	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
 	QuestionSourceWithoutDocument = Condition{"question source on no document"}
+	// SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
+	SessionNotFollowing = Condition{"session not following"}
+	// AskBlockMissing is an answer, a resolution, a decline or a reword of a block ask whose block
+	// its document no longer holds, which settlement has not retracted the ask for yet.
+	AskBlockMissing = Condition{"ask block missing"}
+)
+
+// The condition of what a request names that nothing holds.
+var (
+	// BroadcastReachesNobody is a broadcast none of whose sessions can take it.
+	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
+)
+
+// The conditions of what a request names that nothing holds, or that names more than one thing.
+var (
 	// CheckMissing is a result's check that names no check block of the issue's Verification
 	// document or of an ancestor's.
 	CheckMissing = Condition{"check missing"}
 	// CheckRefAmbiguous is a result's check named by a block id that is not unique among them.
 	CheckRefAmbiguous = Condition{"check reference ambiguous"}
-	// IssueRefAmbiguous is an issue reference that names more than one issue.
-	IssueRefAmbiguous = Condition{"issue reference ambiguous"}
 	// ResultCommitUnheld is a result's commit that no repository it may be of holds.
 	ResultCommitUnheld = Condition{"result commit held by no repository"}
-	// GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport
-	// failure.
-	GitHubReadFailed = Condition{"github read failed"}
-	// SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
-	SessionNotFollowing = Condition{"session not following"}
+)
+
+// The conditions of what a request names that nothing holds.
+var (
 	// TargetMissing is a quote, a heading or a block that an edit or an anchor names and the
 	// document does not hold, or a quote a reply names that its block does not hold at the
 	// occurrence it names.
 	TargetMissing = Condition{"target missing"}
-	// AskBlockMissing is an answer, a resolution, a decline or a reword of a block ask whose block
-	// its document no longer holds, which settlement has not retracted the ask for yet.
-	AskBlockMissing = Condition{"ask block missing"}
 	// AnchorMarkMissing is an anchor's mark_id that its document does not hold when the wait for
 	// it ends.
 	AnchorMarkMissing = Condition{"anchor mark missing"}
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
 	// issue the write is on.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
+)
+
+// The condition of a read of GitHub a request needs.
+var (
+	// GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport
+	// failure.
+	GitHubReadFailed = Condition{"github read failed"}
+)
+
+// The conditions of what a request names that nothing holds.
+var (
+	// ReferenceNodeMissing is a reference read of a node nothing holds.
+	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
+	// owed, one no node of a decision or a reading the store holds answers for.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
+)
+
+// The condition of what a request names that names more than one thing.
+var (
+	// IssueRefAmbiguous is an issue reference that names more than one issue.
+	IssueRefAmbiguous = Condition{"issue reference ambiguous"}
+)
+
+// The condition of what a request names that names more than one thing.
+var (
+	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
+	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
+)
+
+// The conditions of what a request names that nothing holds, or that names more than one thing.
+var (
+	// CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
+	CorrectionOfDirectMessage = Condition{"correction of a direct message"}
 	// SuggestionMarkGone is an accept or a reject of a suggestion whose mark is no longer in its
 	// document.
 	SuggestionMarkGone = Condition{"suggestion mark gone"}
+)
+
+// The conditions of what a write puts into a document, or of the document it writes into.
+var (
+	// AskBlockRefused is an ask block a write puts into a document that does not read as an ask,
+	// or a write that changes or drops the block of an open ask.
+	AskBlockRefused = Condition{"ask block refused"}
+	// AskBlockUnrepresentable is a reword of an ask that its block in the document cannot carry as
+	// written.
+	AskBlockUnrepresentable = Condition{"ask block unrepresentable"}
+)
+
+// The conditions of what a write puts into a document, or of the document it writes into.
+var (
+	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
+	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
+	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
+	CICheckRuleBroken = Condition{"ci check rule broken"}
+	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
+	// branches attribute names no branch or a name git does not take as a branch name.
+	CheckBranchesInvalid = Condition{"check branches invalid"}
 )
 
 // The conditions of what a write puts into a document, or of the document it writes into.
@@ -414,25 +618,9 @@ var (
 	// repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a
 	// block pointer it introduces that names a block the pointer may not name.
 	MarkdownRefused = Condition{"markdown refused"}
-	// AskBlockRefused is an ask block a write puts into a document that does not read as an ask,
-	// or a write that changes or drops the block of an open ask.
-	AskBlockRefused = Condition{"ask block refused"}
-	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
-	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
-	CICheckRuleBroken = Condition{"ci check rule broken"}
-	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
-	// branches attribute names no branch or a name git does not take as a branch name.
-	CheckBranchesInvalid = Condition{"check branches invalid"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
 	DocumentPastSizeBound = Condition{"document past its size bound"}
-	// AskBlockUnrepresentable is a reword of an ask that its block in the document cannot carry as
-	// written.
-	AskBlockUnrepresentable = Condition{"ask block unrepresentable"}
-	// AcceptRefused is an accept of a suggestion whose replacement the document cannot hold where
-	// the suggestion stands.
-	AcceptRefused = Condition{"accept refused"}
 	// QuoteSpansBlocks is an edit's quote whose match runs past one textblock.
 	QuoteSpansBlocks = Condition{"quote spans blocks"}
 	// TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
@@ -454,6 +642,37 @@ var (
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
+// The condition of what a write puts into a document, or of the document it writes into.
+var (
+	// AcceptRefused is an accept of a suggestion whose replacement the document cannot hold where
+	// the suggestion stands.
+	AcceptRefused = Condition{"accept refused"}
+)
+
+// The condition of a member of an issue's body.
+var (
+	ComponentsInvalid = Condition{"components invalid"}
+)
+
+// The condition of the project a going request names.
+var (
+	// GoingProjectOutOfReach is the project a going request asks its question of (POST
+	// /api/v2/going-requests) when the request's credential names one project and the named project
+	// does not exist, or is a private one the credential does not name: 404 PROJECT_NOT_FOUND, and
+	// the run is recorded nowhere.
+	GoingProjectOutOfReach = Condition{"project of a going request that the credential does not reach"}
+)
+
+// The conditions of a keep of an issue's decision and of a read of an issue's references.
+var (
+	// DecisionTextMoved is a keep of a decision whose text changed since the caller read it.
+	DecisionTextMoved = Condition{"decision text moved"}
+	// KeepWithoutDigest is a keep of a decision that names no text_sha256.
+	KeepWithoutDigest = Condition{"keep without a digest"}
+	// ReferencesBudgetSpent is a read of an issue's references that spent its statement budget.
+	ReferencesBudgetSpent = Condition{"references read budget spent"}
+)
+
 // The conditions of an issue's write and of the members of an issue's body.
 var (
 	AdvancesInvalid          = Condition{"advances invalid"}
@@ -461,7 +680,6 @@ var (
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
 	NeedsInvalid             = Condition{"needs invalid"}
-	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
@@ -476,11 +694,6 @@ var (
 	// exist, or a private one the credential does not name, which is refused as a project that does
 	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (issue_create.go, projectVisibility).
 	IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"}
-	// GoingProjectOutOfReach is the project a going request asks its question of (POST
-	// /api/v2/going-requests) when the request's credential names one project and the named project
-	// does not exist, or is a private one the credential does not name: 404 PROJECT_NOT_FOUND, and
-	// the run is recorded nowhere.
-	GoingProjectOutOfReach = Condition{"project of a going request that the credential does not reach"}
 	ExternalLinkHeld       = Condition{"external link held by another issue"}
 	// IssueStatusInvalid is an issue status a patch or a search names that is none of the
 	// statuses.
@@ -516,15 +729,9 @@ var (
 	// ForceWithoutPersonScope is a forced claim from a credential that does not hold the person
 	// scope.
 	ForceWithoutPersonScope = Condition{"forced claim without the person scope"}
-	// DecisionTextMoved is a keep of a decision whose text changed since the caller read it.
-	DecisionTextMoved = Condition{"decision text moved"}
-	// KeepWithoutDigest is a keep of a decision that names no text_sha256.
-	KeepWithoutDigest = Condition{"keep without a digest"}
-	// ReferencesBudgetSpent is a read of an issue's references that spent its statement budget.
-	ReferencesBudgetSpent = Condition{"references read budget spent"}
 )
 
-// The conditions of a check result's record and retraction, and of a step's and a plan's write.
+// The conditions of a check result's record and retraction.
 var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
@@ -536,11 +743,15 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
-	StepInputInvalid                 = Condition{"step input invalid"}
-	StepOfAnotherIssue               = Condition{"step of another issue"}
-	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid                 = Condition{"plan input invalid"}
-	PlanOfAnotherIssue               = Condition{"plan of another issue"}
+)
+
+// The conditions of a step's and a plan's write.
+var (
+	StepInputInvalid       = Condition{"step input invalid"}
+	StepOfAnotherIssue     = Condition{"step of another issue"}
+	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid       = Condition{"plan input invalid"}
+	PlanOfAnotherIssue     = Condition{"plan of another issue"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
@@ -565,7 +776,20 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
-// The conditions of what a search, a going request, a related search and an opened hit name.
+// The conditions of what a going request names.
+var (
+	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
+	// no reader would be served.
+	CredentialNamesNobody = Condition{"going credential names nobody"}
+	// GoingWordsBlank is a going request whose words are blank.
+	GoingWordsBlank = Condition{"going words blank"}
+	// BodyProjectMalformed is a project a request's body names that is no project key: POST
+	// /api/v2/going-requests.
+	BodyProjectMalformed = Condition{"body project malformed"}
+)
+
+// The conditions of what a search, a related search, an opened hit and a read of the search
+// records name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.
 	SearchAuthorInvalid = Condition{"search author invalid"}
@@ -592,14 +816,6 @@ var (
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
-	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
-	// no reader would be served.
-	CredentialNamesNobody = Condition{"going credential names nobody"}
-	// GoingWordsBlank is a going request whose words are blank.
-	GoingWordsBlank = Condition{"going words blank"}
-	// BodyProjectMalformed is a project a request's body names that is no project key: POST
-	// /api/v2/going-requests.
-	BodyProjectMalformed = Condition{"body project malformed"}
 	// ExcludeIssueInvalid is an issue a related search excludes that is no issue key of the
 	// project, or a list of them longer than the bound.
 	ExcludeIssueInvalid = Condition{"excluded issue invalid"}
@@ -612,8 +828,20 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
-// refuses.
+// The conditions of what a route of a project's architecture sources refuses.
+var (
+	// ProjectHasNoSource is a read or a sync of every architecture source of a project that has
+	// none.
+	ProjectHasNoSource = Condition{"project has no architecture source"}
+	// SourceInputInvalid is a repository that is no owner/name, or a blank branch, an
+	// architecture source's route names.
+	SourceInputInvalid = Condition{"source input invalid"}
+	// SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App
+	// key, no installation, no contents read, or no such branch.
+	SourceUnreadable = Condition{"source unreadable"}
+)
+
+// The conditions of what a session group write refuses.
 var (
 	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
 	// that would leave it empty.
@@ -625,20 +853,10 @@ var (
 	// SessionGroupNameTitled is a session group's name that is the title of a session outside
 	// the group.
 	SessionGroupNameTitled = Condition{"session group name is a session title"}
-	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
-	// repository the write refuses, or a patch that names none of them.
-	ProjectInputInvalid = Condition{"project input invalid"}
-	// ProjectKeyHeld is a project's key another project has.
-	ProjectKeyHeld = Condition{"project key held"}
-	// ProjectHasNoSource is a read or a sync of every architecture source of a project that has
-	// none.
-	ProjectHasNoSource = Condition{"project has no architecture source"}
-	// SourceInputInvalid is a repository that is no owner/name, or a blank branch, an
-	// architecture source's route names.
-	SourceInputInvalid = Condition{"source input invalid"}
-	// SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App
-	// key, no installation, no contents read, or no such branch.
-	SourceUnreadable = Condition{"source unreadable"}
+)
+
+// The conditions of what a priority write refuses.
+var (
 	// PriorityInputInvalid is a priority's title, id or write that names nothing the write
 	// refuses, and an expected naming an attribute the same write does not write.
 	PriorityInputInvalid = Condition{"priority input invalid"}
@@ -649,20 +867,41 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
-// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
+// The conditions of what a project write refuses.
 var (
-	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
-	RepositoryPathInvalid = Condition{"repository path invalid"}
-	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
-	GitHubAppKeyMissing = Condition{"github app key missing"}
-	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
-	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
+	// repository the write refuses, or a patch that names none of them.
+	ProjectInputInvalid = Condition{"project input invalid"}
+	// ProjectKeyHeld is a project's key another project has.
+	ProjectKeyHeld = Condition{"project key held"}
+)
+
+// The conditions of a CI verification read.
+var (
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
 	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
 	CIVerificationNotFound = Condition{"ci verification context or head not found"}
+)
+
+// The condition of a forward merge read's query.
+var (
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+)
+
+// The conditions of the GitHub App's repository reads.
+var (
+	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
+	RepositoryPathInvalid = Condition{"repository path invalid"}
+	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
+	GitHubAppKeyMissing = Condition{"github app key missing"}
+)
+
+// The conditions of the secrets broker's relays.
+var (
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -733,23 +972,14 @@ var (
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
 )
 
-// The conditions of a service Dispatch relies on.
+// The condition of a service Dispatch relies on.
 var (
-	// EnvoyUnreachable is a route that needs the Envoy listener, on a Dispatch configured with
-	// none or whose listener did not answer.
-	EnvoyUnreachable = Condition{"envoy listener unavailable"}
-	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
-	// refills it.
-	EnvoyListRefilling = Condition{"envoy listener refilling"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
-	// FileStoreDown is a file the file store did not take or did not return.
-	FileStoreDown = Condition{"file store unavailable"}
-	// FileBytesMissing is a file version whose bytes the file store does not hold.
-	FileBytesMissing = Condition{"file bytes missing"}
-	// FileStoreNotConfigured is a file version whose bytes are in a file store this server is
-	// not configured to read.
-	FileStoreNotConfigured = Condition{"file store not configured"}
+)
+
+// The conditions of a service Dispatch relies on.
+var (
 	// DocumentServiceDown is a document the document service cannot serve now: its room failed,
 	// the service is shutting down, or a rebuild holds it.
 	DocumentServiceDown = Condition{"document service down"}
@@ -761,10 +991,38 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+)
+
+// The conditions of a service Dispatch relies on.
+var (
+	// EnvoyUnreachable is a route that needs the Envoy listener, on a Dispatch configured with
+	// none or whose listener did not answer.
+	EnvoyUnreachable = Condition{"envoy listener unavailable"}
+	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
+	// refills it.
+	EnvoyListRefilling = Condition{"envoy listener refilling"}
+	// FileStoreDown is a file the file store did not take or did not return.
+	FileStoreDown = Condition{"file store unavailable"}
+	// FileBytesMissing is a file version whose bytes the file store does not hold.
+	FileBytesMissing = Condition{"file bytes missing"}
+	// FileStoreNotConfigured is a file version whose bytes are in a file store this server is
+	// not configured to read.
+	FileStoreNotConfigured = Condition{"file store not configured"}
 	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the
 	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
+)
+
+// The conditions of an issue's parent and dependency links, and of its acceptance write.
+var (
+	// ParentLoop is a parent that would make an issue its own ancestor.
+	ParentLoop = Condition{"parent loop"}
+	// DependencyLoop is a dependency that would make an issue wait on itself.
+	DependencyLoop = Condition{"dependency loop"}
+	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
+	// another project is open (refuseOpenForeignChildren, #4884).
+	OpenForeignChild = Condition{"open foreign child"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
@@ -779,13 +1037,13 @@ var (
 	OffsetOutOfBounds = Condition{"offset out of bounds"}
 	// PositionMalformed is a position parameter that is not one of the route's position field.
 	PositionMalformed = Condition{"position malformed"}
-	// ParentLoop is a parent that would make an issue its own ancestor.
-	ParentLoop = Condition{"parent loop"}
-	// DependencyLoop is a dependency that would make an issue wait on itself.
-	DependencyLoop = Condition{"dependency loop"}
-	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
-	// another project is open (refuseOpenForeignChildren, #4884).
-	OpenForeignChild = Condition{"open foreign child"}
+)
+
+// The condition of what a request names outside its path.
+var (
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 )
 
 // The conditions of what a request names outside its path.
@@ -801,22 +1059,50 @@ var (
 	QueryVersionStoresFile = Condition{"query version stores a file"}
 	// ArtifactNotDocument is an artifact a route reads as a document that is a file or an image.
 	ArtifactNotDocument = Condition{"artifact not a document"}
-	// QueryProjectMalformed is a project a request's query names that is no project key: the
-	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
-	QueryProjectMalformed = Condition{"query project malformed"}
+)
+
+// The condition of what a request names outside its path.
+var (
 	// ReferenceQueryInvalid is a reference read that names no reference, names neither or both of
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
-	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
-	// /api/v2/reference-reads with no read.
-	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
-	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
-	// /api/v2/merge-bot/groups and /shadow.
-	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+)
+
+// The condition of what a request names outside its path.
+var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+)
+
+// The condition of what a request names outside its path.
+var (
+	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
+	// /api/v2/reference-reads with no read.
+	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
+)
+
+// The condition of what a request names outside its path.
+var (
+	// QueryProjectMalformed is a project a request's query names that is no project key: the
+	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
+	QueryProjectMalformed = Condition{"query project malformed"}
+)
+
+// The condition of what the caller's credential covers.
+var (
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
+	// repositories of private projects. The handler decides it from the caller it resolves, by
+	// the api package's provesServiceAlone, before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
+)
+
+// The condition of what the caller's credential covers.
+var (
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -826,21 +1112,14 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
-	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
-	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
-	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
 	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
 	// it reads anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
-	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
-	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
-// The conditions of who wrote what a request's path names.
+// The condition of who wrote what a request's path names.
 var (
 	// NotTheAuthor is a write only the author of the post or the ask the path names may make,
 	// from a caller that is not that author: the edit and the delete of a comment and of an issue
@@ -851,6 +1130,10 @@ var (
 	// Whether the caller wrote the post or the ask is read from its row, so the handler decides
 	// it, after the row is found.
 	NotTheAuthor = Condition{"caller not the author"}
+)
+
+// The condition of who wrote what a request's path names.
+var (
 	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
 	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
 	// access-log line named them, are not those of the caller that reports the hit.
@@ -871,17 +1154,6 @@ var (
 
 // The conditions of what a deployment configures.
 var (
-	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
-	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
-	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
-	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
-	// on a Dispatch that holds none (no delivery_settings row).
-	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
-	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
-	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
-	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
-	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
-	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
@@ -891,6 +1163,25 @@ var (
 	// Dispatch that runs without its test hooks or that lists no test model of that name
 	// (DISPATCH_TEST_MODELS).
 	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of what a deployment configures.
+var (
+	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
+	// on a Dispatch that holds none (no delivery_settings row).
+	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
+)
+
+// The condition of what a deployment configures.
+var (
+	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
+	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
+	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
 )
 
 // The conditions of a person's Define and of the words a person asked about.
