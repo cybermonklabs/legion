@@ -31,7 +31,7 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/test-lib.sh"
 
 # fixture <name>: a tree that passes — the pin, the wrapper action, one workflow using it, and
-# a Dockerfile whose Bun tag comes from the ARG. Echoes the fixture root. Each case names its
+# a Dockerfile whose base is no Bun image. Echoes the fixture root. Each case names its
 # own tree: two cases sharing a name would share a tree, so a repeated name is refused here
 # rather than surfacing as the `ln -s` below failing.
 #
@@ -76,9 +76,9 @@ jobs:
       - run: bun install --frozen-lockfile
 YAML
   cat > "$root/Dockerfile" <<'YAML'
-ARG BUN_VERSION=1.3.14
-FROM oven/bun:${BUN_VERSION} AS web
-RUN bun install
+# A stage on no Bun image: rule 10 reads its FROM and each of its RUNs.
+FROM busybox AS web
+RUN true
 YAML
   echo "$root"
 }
@@ -145,9 +145,8 @@ check "names the file" "$(contains "$out" '.bun-version is empty')"
 for range in 1 1.3 "^1.3.14"; do
   root=$(fixture "pin-range-$(echo "$range" | tr -d '^.')")
   echo "$range" > "$root/.bun-version"
-  sed -i "s/^ARG BUN_VERSION=.*/ARG BUN_VERSION=$range/" "$root/Dockerfile"
   run_check "$root"
-  check "a floating pin ($range) fails even when everything agrees with it" "$(is "$status" 1)"
+  check "a floating pin ($range) fails" "$(is "$status" 1)"
   check "says it is not a release" "$(contains "$out" 'not a release')"
 done
 
@@ -285,28 +284,31 @@ YAML
 run_check "$root"
 check "the pinned image, suffix and all, passes" "$(is "$status" 0)"
 
-echo "case: rule 6 — Dockerfile bases and ARG defaults"
+echo "case: rule 6 — Dockerfile bases"
 root=$(fixture from-literal)
 printf 'FROM oven/bun:1 AS web\n' > "$root/Dockerfile"
 run_check "$root"
-check "the pre-pin shape (a literal tag, no ARG) fails" "$(is "$status" 1)"
-check "says what to write" "$(contains "$out" 'hardcodes its Bun tag')"
+check "a FROM on Bun's upstream image fails" "$(is "$status" 1)"
+check "says what to write" "$(contains "$out" 'oven/bun:1 is Bun'"'"'s upstream image, which no row of .github/ci-images.yaml copies here')"
 
 root=$(fixture from-lowercase)
 printf 'from oven/bun:latest as web\n' > "$root/Dockerfile"
 run_check "$root"
 check "a lowercase from is judged the same" "$(is "$status" 1)"
 
-root=$(fixture arg-drift)
-sed -i 's/^ARG BUN_VERSION=.*/ARG BUN_VERSION=1.4.2/' "$root/Dockerfile"
+# The pin's one home is .bun-version: a FROM on the upstream image at the pinned release still
+# holds a copy of it, and a build argument that carries one is a copy too.
+root=$(fixture from-pinned-upstream)
+printf 'FROM oven/bun:1.3.14-slim AS cli\n' > "$root/web.Dockerfile"
 run_check "$root"
-check "an ARG default that disagrees with the pin fails" "$(is "$status" 1)"
-check "names both versions" "$(contains "$out" 'but .bun-version locks 1.3.14')"
+check "a FROM on Bun's upstream image at the pinned release fails too" "$(is "$status" 1)"
+check "names the row to take instead" "$(contains "$out" 'FROM the digest of the row that copies oven/bun:1.3.14')"
 
-root=$(fixture dockerfile-suffix)
-printf 'ARG BUN_VERSION=1.3.14\nFROM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
+root=$(fixture from-arg)
+printf 'ARG BUN_VERSION=1.3.14\nFROM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/web.Dockerfile"
 run_check "$root"
-check "a -slim suffix on the ARG tag passes" "$(is "$status" 0)"
+check "a FROM whose tag is a build argument holding the pin fails" "$(is "$status" 1)"
+check "names the line" "$(contains "$out" 'web.Dockerfile:2: oven/bun:${BUN_VERSION}-slim is Bun')"
 
 # The Bun base of this repository's own Dockerfiles is a copy in ghcr.io/cybermonklabs/legion/ci, named
 # by digest, so the version it carries is the `upstream` its row in .github/ci-images.yaml names. The
@@ -325,7 +327,7 @@ YAML
 root=$(fixture mirror-bun-pinned)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "the row whose upstream is the pinned Bun, suffix and all, passes" "$(is "$status" 0)"
 
@@ -334,19 +336,19 @@ root=$(fixture mirror-built)
 cat > "$root/.github/ci-images.yaml" <<'YAML'
 registry: ghcr.io/cybermonklabs/legion/ci
 images:
-  - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build
+  - built: .github/docker/browser.Dockerfile
+    tag: browser
     digest: sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 YAML
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS builder\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a digest held by a built row passes" "$(is "$status" 0)"
 
 root=$(fixture mirror-bun-drift)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a row copying another Bun release fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
@@ -358,7 +360,7 @@ check "and says to add the pinned row and keep the old one" \
 root=$(fixture mirror-bun-drift-built-host)
 mirror_row "$root" built:5000/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a copy of another Bun release from a host named built fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of built:5000/oven/bun:1.4.2-slim')"
@@ -368,23 +370,23 @@ check "names the release that row copies" "$(contains "$out" 'is the copy of bui
 root=$(fixture mirror-digest-unknown)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a digest no row holds fails" "$(is "$status" 1)"
 check "names the file it must come from" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "worker.Dockerfile:1:")"
+check "and the line to edit" "$(contains "$out" "web.Dockerfile:1:")"
 
 root=$(fixture mirror-bun-tag-and-digest)
 mirror_row "$root" docker.io/oven/bun:1.3.14@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a row whose upstream names the pinned tag beside a digest passes" "$(is "$status" 0)"
 
 root=$(fixture mirror-bun-host-port)
 mirror_row "$root" registry.example.com:5000/oven/bun:1.3.14
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a row whose upstream host carries a port passes" "$(is "$status" 0)"
 
@@ -395,7 +397,7 @@ check "a row whose upstream host carries a port passes" "$(is "$status" 0)"
 root=$(fixture mirror-bun-443-drift)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a ghcr.io:443 base on a row copying another Bun release fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
@@ -403,21 +405,21 @@ check "names the release that row copies" "$(contains "$out" 'is the copy of doc
 root=$(fixture mirror-bun-443-unknown-digest)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a ghcr.io:443 base naming a digest no row holds fails" "$(is "$status" 1)"
 
 root=$(fixture mirror-bun-443-pinned)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "a ghcr.io:443 base on the pinned row passes" "$(is "$status" 0)"
 
 root=$(fixture mirror-bun-other-port)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io:5000/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
-  > "$root/worker.Dockerfile"
+  > "$root/web.Dockerfile"
 run_check "$root"
 check "another port is another registry, and no row of this file, so the base is no Bun of ours" "$(is "$status" 0)"
 
@@ -427,28 +429,23 @@ for host in ghcr.io ghcr.io:443; do
   root=$(fixture "mirror-bun-platform-drift-$host")
   mirror_row "$root" docker.io/oven/bun:1.4.2-slim
   printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
-    > "$root/worker.Dockerfile"
+    > "$root/web.Dockerfile"
   run_check "$root"
   check "a $host base after --platform on a row copying another Bun release fails" "$(is "$status" 1)"
   check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
   root=$(fixture "mirror-bun-platform-pinned-$host")
   mirror_row "$root" docker.io/oven/bun:1.3.14-slim
   printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
-    > "$root/worker.Dockerfile"
+    > "$root/web.Dockerfile"
   run_check "$root"
   check "a $host base after --platform on the pinned row passes" "$(is "$status" 0)"
 done
 
 root=$(fixture oven-bun-platform-hardcoded)
-printf 'FROM --platform=linux/amd64 oven/bun:1.4.2-slim AS cli\n' > "$root/worker.Dockerfile"
+printf 'FROM --platform=linux/amd64 oven/bun:1.4.2-slim AS cli\n' > "$root/web.Dockerfile"
 run_check "$root"
-check "an oven/bun base after --platform with a hardcoded tag fails" "$(is "$status" 1)"
-check "names the image, not the flag" "$(contains "$out" 'oven/bun:1.4.2-slim hardcodes its Bun tag')"
-
-root=$(fixture oven-bun-platform-arg)
-printf 'ARG BUN_VERSION=1.3.14\nFROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
-run_check "$root"
-check "an oven/bun base after --platform on the ARG tag passes" "$(is "$status" 0)"
+check "an oven/bun base after --platform fails" "$(is "$status" 1)"
+check "names the image, not the flag" "$(contains "$out" 'oven/bun:1.4.2-slim is Bun')"
 
 echo "case: rule 7 — a tool manager that installs bun"
 for manifest in mise.toml .mise.toml mise.local.toml .mise.local.toml .config/mise.toml \

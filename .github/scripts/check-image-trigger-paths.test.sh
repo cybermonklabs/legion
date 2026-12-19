@@ -595,9 +595,8 @@ call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
-# A build job whose call mode stands beside the closed and draft event terms, as worker-image.yaml's
-# build job's did while pull requests called it. The draft term still needs every pull request
-# trigger that runs the build to list ready_for_review.
+# A build job whose call mode stands beside the closed and draft event terms. The draft term still
+# needs every pull request trigger that runs the build to list ready_for_review.
 call_mode_events="if: \${{ inputs.mode == '' && github.event.action != 'closed' && !github.event.pull_request.draft }}"
 root=$(fixture call-mode-beside-event-terms)
 call_modes "$root" "$call_mode_events" ""
@@ -2475,12 +2474,12 @@ check "  so the sources stay owed" "$(contains "$out" "does not cover packages/a
 
 echo "case: a file under a directory whose context_tree an image target holds names bazel/tree-aggregates.sh"
 # bazel/tree-aggregates.sh writes the context_tree of each directory its CONTEXT_TREES names, the
-# context_files of every Bazel package under it, and the worker image's target holds those lists:
-# a package added under such a directory is in no list until the script runs again. A file that
-# context_files leave out (bazel/go/defs.bzl's CONTEXT_EXCLUDED: a Go test file, testdata) is in no
-# list whatever the script writes, so its refusal keeps the one remedy of the target's data, as the
-# refusal of a file outside every such directory does. The check reads both lists from those two
-# files, which every fixture links but the ones that replace them.
+# context_files of every Bazel package under it, and an image target that copies such a directory
+# whole holds its list: a package added under such a directory is in no list until the script runs
+# again. A file that context_files leave out (bazel/go/defs.bzl's CONTEXT_EXCLUDED: a Go test file,
+# testdata) is in no list whatever the script writes, so its refusal keeps the one remedy of the
+# target's data, as the refusal of a file outside every such directory does. The check reads both
+# lists from those two files, which every fixture links but the ones that replace them.
 # tree_data <root> [<path>...]: the files docker/Dockerfile reads as the fixture writes it, and
 # each <path>, are the data of the stand-in's image target //docker:image.
 tree_data() {

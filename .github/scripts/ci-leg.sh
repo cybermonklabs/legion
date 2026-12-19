@@ -88,12 +88,12 @@
 #             empty leg is legitimate is the selection's, never that reader's.
 #   omp       In a test-x86_64 leg whose entry's env_inherit holds LEGION_TEST_OMP, the Oh My Pi
 #             build .omp-pin names, from Bazel's declared repository of it (//bazel/tools:omp, held
-#             to the worker image's ARG OMP_SHA256), which reads the archive from the repository
-#             cache setup-bazel restored and downloads it only where that cache lacks it, laid out
-#             at $RUNNER_TEMP/omp-<the archive's sha256>; no other leg lays it out. A failed build
-#             fails the leg by name, and so does a repository whose row names no sha256. It is
-#             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images.
+#             to the digest of Oh My Pi's entry of .github/ci-tools.yaml), which reads the archive
+#             from the repository cache setup-bazel restored and downloads it only where that
+#             cache lacks it, laid out at $RUNNER_TEMP/omp-<the archive's sha256>; no other leg
+#             lays it out. A failed build fails the leg by name, and so does a repository whose
+#             row names no sha256. It is recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line,
+#             which every later subcommand exports as it exports leg/images.
 #   prepare   Prepares the part's tests, before any test runs: first, where the part holds
 #             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
 #             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
@@ -516,11 +516,10 @@ cmd_prepare() {
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
-  # or the inner test a wrapper holds in its data. The worker image's target reads that history
-  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
-  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
-  # both read in the checkout before any of this, so nothing is fetched here. The tests of the
-  # rebuilt worker image (IMAGE_STAMP_TESTS) take a stamp too, whose CI status reads no history.
+  # or the inner test a wrapper holds in its data. The leg's step "Fetch HEAD's and main's history,
+  # without their files" put that history in the checkout before any of this, so nothing is
+  # fetched here. The tests of the worker image (IMAGE_STAMP_TESTS) take a stamp too, whose CI
+  # status reads no history.
   local stamped image_tests=() label
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")

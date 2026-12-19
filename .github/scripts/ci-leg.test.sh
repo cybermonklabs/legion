@@ -2188,25 +2188,6 @@ leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
-new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
-select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "asks git nothing, so fetches nothing: the leg's history step fetched HEAD's history" \
-  "$(is "$git_calls" "")"
-check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
-check "writes no stamp option or record, since the target links no contract order" \
-  "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
-
-new_case "a part that holds the worker image's target and a target that links the contract order stamps for the latter alone"
-select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "asks git nothing" "$(is "$git_calls" "")"
-check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
-
 for image_test in "$probes_test" "$refusal_test"; do
   new_case "prepare stamps the leg's runs with the worker image's CI status where the part holds $image_test and no target that links the contract order"
   select_leg test-x86_64 1 "[\"//:pass_test\", \"$image_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'

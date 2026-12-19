@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Bun is a toolchain, and CI must run the one this repository locks. The pin lives in
-# `.bun-version`. A Dockerfile that declares `ARG BUN_VERSION` must give it the pinned version
-# as its default (nothing passes `--build-arg`, so the default is what every image build
-# resolves), and this check fails until the two agree. A Dockerfile that reads the variable
-# nowhere declares no ARG for it: that default would decide nothing, and a bump would carry an
-# edit that changes no build. The worker image's notices read Bun's licence at the tag
-# .bun-version gives (tools/notices-lock), so no image holds a copy of the version for them.
+# `.bun-version`, and no other file holds a copy of it: a Dockerfile takes its Bun from the copy of
+# `oven/bun` at the pinned release, by the digest of that copy's row of .github/ci-images.yaml,
+# whose upstream tag is the one place that names the release. The worker image's notices read
+# Bun's licence at the tag .bun-version gives (tools/notices-lock), so no image holds a copy of
+# the version for them.
 #
 # What this gate is for is accidental drift: an unpinned setup-bun step, a floating Docker tag, a
 # Bun install that never reads `.bun-version`. It does not try to stop someone who is deliberately
@@ -48,14 +47,14 @@
 #      nowhere else, and a wrapper that lost that step would leave every job of this
 #      repository running whatever the download, the cache or a second source put on PATH,
 #      with this gate green,
-#  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
-#      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is
-#      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
-#      or whose row copies another Bun release (a row is a copy of an upstream image or a build
-#      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
-#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
-#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
+#  10. a `FROM oven/bun` (case-insensitive), whatever its tag, since Bun's upstream image is no
+#      row of `.github/ci-images.yaml` and a tag there would be a copy of the pin, a `FROM` on
+#      `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is published
+#      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
+#      copies another Bun release (a row is a copy of an upstream image or a build of a recipe in
+#      this repository), or a `RUN` of a Dockerfile (backslash continuations joined) that installs
+#      Bun. The row is the one place that says which Bun a base image carries, so a Bun raise
+#      keeps the `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -165,12 +164,6 @@ DOCKER_RUN_BUN = re.compile(r"\bdocker\s[^\n|&;]*\brun\b[^\n|&;]*\b(oven/bun(?::
 INPUT_ASSIGNMENT = re.compile(r"INPUT_[A-Za-z0-9_-]+(?:=|<<)")
 MISE_ENTRY = re.compile(r'^"?(?:tools\.)?bun"?\s*[=:]|^bun\s|^\[tools\.bun\]')
 VERSION = re.compile(r"\d+\.\d+\.\d+")
-# The build variable this repository's Dockerfiles write a Bun tag as, and a stand-in the tag
-# grammar accepts. `oven/bun:${BUN_VERSION}` is no reference ci_images.py can read, and with the
-# variable stood in for, the rest of a reference — a host carrying a port, a tag written beside
-# a digest — is read by the one reader this repository has.
-BUN_ARG = "${BUN_VERSION}"
-BUN_ARG_STANDIN = "0bun-version-arg0"
 
 problems = []
 wrapper_setup_steps: list[tuple[int, dict]] = []
@@ -191,11 +184,7 @@ def reference_parts(image: str) -> tuple[str, str, str, str]:
     every field "" where that grammar refuses the string. Each rule below reads the empty answer
     as naming no Bun release and no row's digest, so a string that is not a reference fails the
     rule it reaches instead of passing it."""
-    parts = split_reference(image.replace(BUN_ARG, BUN_ARG_STANDIN))
-    if parts is None:
-        return "", "", "", ""
-    host, path, tag, digest = parts
-    return host, path, tag.replace(BUN_ARG_STANDIN, BUN_ARG), digest
+    return split_reference(image) or ("", "", "", "")
 
 
 def bun_tag_is_pinned(image: str, expected: str) -> bool:
@@ -562,26 +551,15 @@ for dockerfile in dockerfiles:
     if content is None:
         continue
     instructions = list(joined_lines(content))
-    # The ARG's default is what every build of this repository resolves, since nothing passes
-    # `--build-arg`, so it is held to the pin wherever it is declared. A Dockerfile that reads
-    # the variable nowhere declares no ARG for it: that default would decide no byte of the
-    # image, and a bump would carry an edit that changes no build.
     for number, stripped in instructions:
         upper = stripped.upper()
-        if stripped.startswith("ARG BUN_VERSION="):
-            default = stripped[len("ARG BUN_VERSION=") :].strip().strip('"')
-            if default != pinned:
-                problems.append(
-                    f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)}, but {PIN_FILE} "
-                    f"locks {pinned} — raise both together"
-                )
-        elif upper.startswith("FROM ") and "oven/bun" in from_image(stripped).lower():
+        if upper.startswith("FROM ") and "oven/bun" in from_image(stripped).lower():
             image = from_image(stripped)
-            if BUN_ARG not in reference_parts(image)[2]:
-                problems.append(
-                    f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
-                    f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
-                )
+            problems.append(
+                f"{dockerfile}:{number}: {one_line(image)} is Bun's upstream image, which no row of "
+                f"{CI_IMAGES} copies here — FROM the digest of the row that copies oven/bun:{pinned}, "
+                f"in {MIRROR_REGISTRY}"
+            )
         elif upper.startswith("FROM ") and same_repository(from_image(stripped), MIRROR_REGISTRY):
             image = from_image(stripped)
             digest = reference_parts(image)[3]
@@ -611,7 +589,7 @@ for dockerfile in dockerfiles:
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(
                 f"{dockerfile}:{number}: this RUN installs Bun itself, which does not read "
-                f"{PIN_FILE} — build FROM oven/bun:${{BUN_VERSION}} instead"
+                f"{PIN_FILE} — FROM the digest of the row that copies oven/bun:{pinned} instead"
             )
 
 for manifest in manifests:
