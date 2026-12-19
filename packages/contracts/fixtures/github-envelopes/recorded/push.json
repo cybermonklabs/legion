@@ -1,0 +1,20 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.push.tag.simple-tag",
+      "payload_summary": "push to simple-tag:  (0000000) by scrubbed-login-1",
+      "payload": {
+        "after": "0000000000000000000000000000000000000000",
+        "before": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "commit_count": "0",
+        "compare_url": "https://example.invalid/scrubbed-login-1/Hello-World/compare/6113728f27ae...000000000000",
+        "kind": "push",
+        "pusher": "scrubbed-login-1",
+        "ref": "refs/tags/simple-tag",
+        "repo": "scrubbed-login-1/Hello-World",
+        "sender": "scrubbed-login-1"
+      }
+    }
+  ],
+  "ci_observations": []
+}
