@@ -10,16 +10,19 @@ body: |-
   process runs, so a command Codex refused reads final, in the session's rows, a subagent's rows
   and its card alike, and a new turn marks the earlier turn's open calls incomplete. A subagent
   whose turn failed reads failed, and a `send_message_to_thread`, a `wait_threads`, a `fork_thread`
-  or a failed `create_thread` is a call titled by its tool's name that asks for no task. A queued line is named only when its words match the record kept for its client id,
+  or a failed `create_thread` is a call titled by its tool's name that asks for no task; a
+  `send_message_to_thread` or `wait_threads` result is tied to the task it acted on only where
+  this session started that task. A queued line is named only when its words match the record kept for its client id,
   a spill file's path is hidden only once the plugin's own file confirms it, and a SessionStart
   line whose queueing fails waits to be queued again. A hook context's record names only the
   context it was written for, so a context with the same words that an older plugin wrote earlier
   shows under "senders not recorded"; a record an earlier release wrote names no context. A
-  subagent the list leaves out while it runs is now counted as running beside the ones it lists,
-  and the call that started it reads in progress, until a record ends it (an activity, a `wait`,
-  `close_agent` or `wait_agent` report, or the end of its own turn), where the pinned bar counted
-  it as ended and its call read completed. One an earlier process ran is left out as ended, and
-  its call reads incomplete. A command whose output says its process exited before Codex wrote its
+  call that started subagents or tasks now reads in progress while any of them runs, then failed,
+  incomplete or completed as they ended, where it read completed unless the subagent list had left
+  one of them out. A subagent the list leaves out while it runs is counted as running beside the ones
+  it lists until a record ends it (an activity, a `wait`, `close_agent` or `wait_agent` report, or
+  the end of its own turn), where the pinned bar counted it as ended. One an earlier process ran
+  is left out as ended, and its call reads incomplete. A command whose output says its process exited before Codex wrote its
   record now takes that record's status and exit code once it comes, where it read completed with
   no exit code. A tool result that lists a picture now holds the `[image]` line in the picture's
   place for viewers older than the list, as the other publishers write it, so a line `[image]` of

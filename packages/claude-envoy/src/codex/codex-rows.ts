@@ -1,11 +1,9 @@
-import type { AgentStreamToolStatus } from "@legion/contracts"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallFacts,
   type CodexCallItem,
   type CodexResultFacts,
-  codexCommandStatus,
   codexItemFailed,
   codexItemTool,
   isCodexCallItem,
@@ -62,8 +60,6 @@ export interface CodexRowFacts {
   readonly item?: CodexToolItem
   /** For a call, that its turn ended with no result. */
   readonly incomplete?: true
-  /** For a result, its status where it is not its call's record's (`CodexResultFacts.status`). */
-  readonly status?: AgentStreamToolStatus
 }
 
 /** A row's message, as the shared publisher reads a host's message. */
@@ -249,7 +245,6 @@ export function codexRow(
         at: event.at,
         ...(item !== undefined && { item }),
         ...(event.images !== undefined && { images: event.images }),
-        ...(facts.status !== undefined && { status: facts.status }),
       }
       return {
         dispatchMessageId: undefined,
@@ -282,11 +277,7 @@ export function codexRow(
     }
     case "item-result": {
       const { id, item } = event.item
-      const tool: CodexResultFacts = {
-        at: event.item.at,
-        item,
-        ...(facts.status !== undefined && { status: facts.status }),
-      }
+      const tool: CodexResultFacts = { at: event.item.at, item }
       return {
         dispatchMessageId: undefined,
         message: {
@@ -312,12 +303,11 @@ function withoutImages<T extends { readonly images?: unknown }>(event: T): Omit<
 /**
  * The rows of a subagent's rollout `raw`, oldest first, read by the session's reader and drawn by
  * its projection, each at its own time or a millisecond after the row before it. A call's record
- * reaches its result as it does live, and a command whose record has yet to come runs as the live
- * view reads it, by the session's own rule (`codexCommandStatus`, with `since`, when this process
- * began to follow the session); a nested call is a call and a result of its own. Its pictures are
- * left out (`withoutImages`).
+ * reaches its result as it does live, and a command whose record has yet to come reads as the
+ * session's work says (`codexToolDescriber`); a nested call is a call and a result of its own. Its
+ * pictures are left out (`withoutImages`).
  */
-export function codexChildRows(raw: string, since: number): CodexRowMessage[] {
+export function codexChildRows(raw: string): CodexRowMessage[] {
   const read = transcriptReader()
   const events = raw
     .split("\n")
@@ -346,15 +336,11 @@ export function codexChildRows(raw: string, since: number): CodexRowMessage[] {
     )
     if (added.length > 0) context = { ...context, paths: [...context.paths, ...new Set(added)] }
   }
-  let paginated = false
   const rows: CodexRowMessage[] = []
   for (const event of events) {
     switch (event.kind) {
       case "paths":
         learn(event.values)
-        break
-      case "history":
-        paginated = event.paginated
         break
       case "settings":
         context = { ...context, model: event.model }
@@ -374,14 +360,9 @@ export function codexChildRows(raw: string, since: number): CodexRowMessage[] {
       case "tool-result": {
         const toolName = names.get(event.callId)
         const item = items.get(event.callId)
-        const status =
-          item === undefined
-            ? codexCommandStatus({ ...event, toolName }, { paginated, since })
-            : undefined
         const facts: CodexRowFacts = {
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
-          ...(status !== undefined && { status }),
         }
         rows.push(codexRow(withoutImages(event), place(event.at), context, facts).message)
         break

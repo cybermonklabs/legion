@@ -179,8 +179,9 @@ function jsonBytes(value: unknown): number {
 const MAX_PAGES = 10
 
 /** A Codex host's live view on a fake NATS connection, which follows a rollout as the server does
- *  (`followRollout`) and answers its control subject. */
-function viewer() {
+ *  (`followRollout`) and answers its control subject; its process began to follow the session at
+ *  `now`. */
+function viewer(now = NOW) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => {
@@ -188,7 +189,7 @@ function viewer() {
   }
   const stream = startCodexAgentStream({
     connection: nats,
-    now: () => NOW,
+    now: () => now,
     sessionId: SESSION,
     warn,
   })
@@ -433,6 +434,107 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
     await host.stop()
   }
 })
+
+/** A recorded Codex 0.171.0 terminal session whose turn starts a task with `create_thread`, and
+ *  that task's own rollout, whose one command is `wc -l < notes.txt` (`TASK_COMMAND`). */
+const TASK_SESSION = readFileSync(join(FIXTURES, "rollout-0.171.0-tasks.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+const TASK_ROLLOUT = readFileSync(join(FIXTURES, "rollout-0.171.0-tasks-child.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
+const TASK_COMMAND = "call_DVvzE6m1YqnS7V6FYHkVhghW"
+
+/** The output Codex gives `exec_command` while its process runs on: its header, with the
+ *  process's session id above `Output:` (core/src/tools/context.rs:555-577 at rust-v0.171.0). */
+const RUNNING_OUTPUT =
+  "Chunk ID: 7c1e2a\nWall time: 10.0012 seconds\nProcess running with session ID 7\nOriginal token count: 4\nOutput:\nrunning 12 tests\n"
+
+/** The session's own `exec_command` `make test`, whose output says its process runs on, and
+ *  whose record has not come. */
+const YIELDED = [
+  {
+    timestamp: "2026-12-18T18:56:57.000Z",
+    type: "response_item",
+    payload: {
+      arguments: JSON.stringify({ cmd: "make test" }),
+      call_id: "call_yielded",
+      id: "fc_yielded",
+      name: "exec_command",
+      type: "function_call",
+    },
+  },
+  {
+    timestamp: "2026-12-18T18:57:07.000Z",
+    type: "response_item",
+    payload: {
+      call_id: "call_yielded",
+      id: "fco_yielded",
+      output: RUNNING_OUTPUT,
+      type: "function_call_output",
+    },
+  },
+].map((line) => JSON.stringify(line))
+
+// A command whose output says its process runs on is work of its call that its record ends
+// (`CodexSubagents.command`), and every place that draws it reads that work: one this process
+// follows runs, and one an earlier process ran, whose record never came, ended with that process.
+const yieldedCommands = [
+  ["while its process runs", NOW, "in_progress"],
+  ["where an earlier process ran it", 1_800_000_000_000, "incomplete"],
+] as const
+test.each(yieldedCommands)(
+  "reads a command whose output says its process runs on alike in the session's rows, on a page of earlier turns, and in a task's rows and card, %s",
+  async (_label, now, status) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(
+      path,
+      rollout([
+        ...TASK_SESSION.slice(0, 5),
+        ...YIELDED,
+        ...padding(AGENT_STREAM_LIMITS.historyMessages + 1),
+      ]),
+    )
+    const output = JSON.parse(TASK_ROLLOUT[5] ?? "{}")
+    await writeFile(
+      join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
+      rollout([
+        ...TASK_ROLLOUT.slice(0, 4),
+        JSON.stringify({ ...output, payload: { ...output.payload, output: RUNNING_OUTPUT } }),
+      ]),
+    )
+    const host = viewer(now)
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      const card = await until("the task's command on its card", () => {
+        const listed = host.frames().findLast((frame) => frame.kind === "subagents")
+        const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
+        return task?.recentCalls === undefined ? undefined : task
+      })
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      expect(rows(replay.frames).map(keyOf)).not.toContain("t:call_yielded")
+      const paged = older(await host.pages(replay.earlier))
+      const taskPage = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
+      const statusOf = (frames: readonly RowFrame[], call: string) => {
+        const result = frames.findLast(
+          (frame) => frame.kind === "tool-result" && frame.result.toolCallId === call,
+        )
+        return result?.kind === "tool-result" ? result.result.status : undefined
+      }
+      expect({
+        card: card.recentCalls?.find((call) => call.toolName === "exec_command")?.status,
+        page: statusOf(paged, "call_yielded"),
+        rows: statusOf(rows(host.frames()), "call_yielded"),
+        taskRows: statusOf(rows(taskPage.frames), TASK_COMMAND),
+      }).toEqual({ card: status, page: status, rows: status, taskRows: status })
+    } finally {
+      await host.stop()
+    }
+  },
+)
 
 const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
 /** The picture the committed rollout's `view_image` output holds, as base64. */

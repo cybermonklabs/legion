@@ -15,7 +15,6 @@ import {
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
-  type CodexRowFacts,
   type CodexRowMessage,
   type CodexToolItemEvent,
   codexRow,
@@ -80,8 +79,6 @@ export interface CodexRowSource {
   readonly item?: { readonly read: RolloutRead; readonly id: string }
   /** For a call, that its turn ended with no result (`CodexRowFacts.incomplete`). */
   readonly incomplete?: true
-  /** For a result, its status where it is not its call's record's (`CodexRowFacts.status`). */
-  readonly status?: CodexRowFacts["status"]
 }
 
 /** A row as the live view drew it: where it is, the place its message took, and the Dispatch
@@ -407,7 +404,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
               ...(drawn.toolName !== undefined && { toolName: drawn.toolName }),
               ...(item !== undefined && { item: item.item }),
               ...(drawn.incomplete && { incomplete: true }),
-              ...(drawn.status !== undefined && { status: drawn.status }),
             })
       // The words are the line's, which its digest proves; the row, its sender and its Dispatch
       // message must be the ones the live view drew.

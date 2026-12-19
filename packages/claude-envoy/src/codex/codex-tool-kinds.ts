@@ -154,16 +154,20 @@ export interface CodexCallFacts {
 }
 
 /** What a result row's message carries for the table of kinds: when its record was written, the
- *  record Codex completed for its call, the pictures it holds inline, and, where its status is not
- *  that record's, the status it reads: for a command whose record Codex has not completed yet,
- *  running, or, where the process that ran it ended before it wrote one, incomplete; for a call
- *  that started a subagent the session's list left out, the status its subagents give it
- *  (`CodexSubagents.callStatus`). */
+ *  record Codex completed for its call, and the pictures it holds inline. Its status is not among
+ *  them: the session's work gives it where the call started any (`CodexCallWork`). */
 export interface CodexResultFacts {
   readonly at: number
   readonly item?: CodexToolItem
   readonly images?: readonly CodexImage[]
-  readonly status?: AgentStreamToolStatus
+}
+
+/** What the session's work says of a call's result (`CodexSubagents`): the status the work the
+ *  call started gives it, undefined for a call that started none, whose own record decides; and
+ *  the subagents the record `item` of a call ties the call to that the session started. */
+export interface CodexCallWork {
+  callStatus(toolCallId: string): AgentStreamToolStatus | undefined
+  children(item: CodexToolItem): readonly string[]
 }
 
 /** The lines of an `exec_command` output's header, above its line `Output:`, that name the
@@ -184,27 +188,19 @@ function processState(output: string): "running" | "exited" | undefined {
 }
 
 /**
- * The status of a call's result drawn before Codex completed the call's record, for the parent's
- * rows, a subagent's rows and a subagent's card alike. Only an `exec_command` whose output's own
- * header says its process runs on is running, in a rollout that keeps every command's record
- * (`paginated`), which comes once the process exits; one written before this process began to
- * follow the session (`since`) is incomplete, as the process that ran it has ended. Any other
- * output is final: Codex refuses a command it cannot parse or prepare before it starts it, so such
- * a call has no record and no such header (core/src/tools/handlers/unified_exec/exec_command.rs:
- * 160-172, :208-215 at rust-v0.171.0).
+ * Whether the output of the call `call` says its process runs on, in a rollout that keeps every
+ * command's record (`paginated`), which comes once the process exits: only an `exec_command`
+ * whose output's own header says so. Any other output is final: Codex refuses a command it cannot
+ * parse or prepare before it starts it, so such a call has no record and no such header
+ * (core/src/tools/handlers/unified_exec/exec_command.rs:160-172, :208-215 at rust-v0.171.0).
  */
-export function codexCommandStatus(
-  call: { readonly toolName: string | undefined; readonly output: string; readonly at: number },
-  rollout: { readonly paginated: boolean; readonly since: number },
-): "in_progress" | "incomplete" | undefined {
-  if (
-    call.toolName !== "exec_command" ||
-    !rollout.paginated ||
-    processState(call.output) !== "running"
-  ) {
-    return undefined
-  }
-  return call.at >= rollout.since ? "in_progress" : "incomplete"
+export function codexCommandRuns(
+  call: { readonly toolName: string | undefined; readonly output: string },
+  rollout: { readonly paginated: boolean },
+): boolean {
+  return (
+    call.toolName === "exec_command" && rollout.paginated && processState(call.output) === "running"
+  )
 }
 
 /**
@@ -671,6 +667,13 @@ export function codexItemFailed(item: CodexToolItem): boolean {
   return itemStatus(item) === "failed"
 }
 
+/** How the record Codex completed for a call says the call's work ended: failed, stopped short
+ *  (`incomplete`), else completed. */
+export function codexItemEnd(item: CodexToolItem): "completed" | "failed" | "incomplete" {
+  const status = itemStatus(item)
+  return status === "failed" || status === "incomplete" ? status : "completed"
+}
+
 /** The answer a task tool's record holds, as JSON, where it holds one. */
 function taskAnswer(item: CodexToolItem): Json | undefined {
   if ((item.type !== "mcp" && item.type !== "dynamic") || item.failed) return undefined
@@ -690,13 +693,14 @@ export function codexCreatedTask(item: CodexToolItem): string | undefined {
 }
 
 /**
- * The tasks the record of a task tool's call that starts none ties to the call: the task a
+ * The tasks the record of a task tool's call that starts none names as the ones it acted on, any
+ * task of the terminal's (`CodexSubagents.children` keeps those the session started): the task a
  * `send_message_to_thread` gave a later prompt, where its answer names the task its arguments name
  * (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0); and each task a `wait_threads`
  * waited for, from its arguments' `targets`, where its answer reads that task, as the one that woke
  * it or one it polled (:146-159, :872-876, :993-1022, :1096-1102).
  */
-function linkedTasks(item: CodexToolItem): string[] {
+export function codexLinkedTasks(item: CodexToolItem): string[] {
   if (item.type !== "mcp" && item.type !== "dynamic") return []
   const task = codexTaskTool(item.tool, item.server)
   const args = record(item.arguments)
@@ -719,8 +723,12 @@ function linkedTasks(item: CodexToolItem): string[] {
   return [...new Set(waited)].filter((thread) => read.has(thread))
 }
 
-/** What only a call's result says, from the record Codex completed for the call. */
-function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined {
+/** What only a call's result says, from the record Codex completed for the call, and the
+ *  subagents `children` the session's work ties the call to (`CodexCallWork.children`). */
+function resultView(
+  item: CodexToolItem,
+  children: readonly string[],
+): AgentStreamToolResultView | undefined {
   switch (item.type) {
     case "command":
       return { kind: "execute", ...(item.exitCode !== undefined && { exitCode: item.exitCode }) }
@@ -728,20 +736,8 @@ function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined 
       const diff = changeDiff(item.changes)
       return diff === undefined ? undefined : { diff, kind: "edit" }
     }
-    case "collab":
-      return item.tool === "spawn_agent"
-        ? agentStreamChildrenView(item.agents.map((agent) => agent.thread))
-        : undefined
-    case "subagent":
-      return item.activity === "started" ? agentStreamChildrenView([item.thread]) : undefined
-    case "mcp":
-    case "dynamic": {
-      const created = codexCreatedTask(item)
-      const tied = created === undefined ? linkedTasks(item) : [created]
-      return tied.length === 0 ? undefined : agentStreamChildrenView(tied)
-    }
     default:
-      return undefined
+      return children.length === 0 ? undefined : agentStreamChildrenView(children)
   }
 }
 
@@ -788,21 +784,24 @@ export function codexCallFields(
   }
 }
 
-/** A result's fields: its status and end, and the view only its call's record gives. A result
- *  with no record of its call is final, but for a command whose record has yet to come; a call
- *  that started a subagent the session's list left out reads as its subagents do, with no end
- *  while one of them runs. */
+/** The fields of the result of the call `toolCallId`: its status and end, and its view. The work
+ *  the call started gives its status, with no end while any of it runs (`work`); a call that
+ *  started none reads as the record Codex completed for it says, and one with no record is final.
+ *  Its view is what only that record says, and the subagents it ties the call to that the session
+ *  started. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
+  toolCallId: string | undefined,
+  work: CodexCallWork,
 ): Omit<AgentStreamToolResultFields, "images"> {
   const item = facts?.item
-  const status =
-    facts?.status ?? (item === undefined ? "completed" : (itemStatus(item) ?? "completed"))
+  const worked = toolCallId === undefined ? undefined : work.callStatus(toolCallId)
+  const status = worked ?? (item === undefined ? "completed" : (itemStatus(item) ?? "completed"))
   const endedAt =
     status === "in_progress"
       ? undefined
-      : (item?.endedAt ?? (facts?.status === undefined ? dated(facts?.at) : undefined))
-  const view = item === undefined ? undefined : resultView(item)
+      : (item?.endedAt ?? (worked === undefined ? dated(facts?.at) : undefined))
+  const view = item === undefined ? undefined : resultView(item, work.children(item))
   return {
     status,
     ...(endedAt !== undefined && { endedAt }),
@@ -824,18 +823,26 @@ function listedImages(images: unknown, message: unknown): AgentStreamHostImage[]
 /**
  * The table of kinds the session's publisher reads each row with (`describeTools`): each row
  * `codexRow` draws carries the facts it needs (`CodexCallFacts`, `CodexResultFacts`, a person's
- * message's `images`), so a row drawn again for a page reads as it read live.
+ * message's `images`), so a row drawn again for a page reads as it read live, and a result reads
+ * its status from the session's work (`work`) each time it is drawn, so a result drawn again
+ * (`redrawResult`), replayed or paged reads that work as it is then.
  */
-export const codexToolDescriber: AgentStreamToolDescriber = {
-  call: (call, message) =>
-    codexCallFields(call.name, call.arguments, record(message)?.["tool"] as CodexCallFacts),
-  images: (message) =>
-    record(message)?.["role"] === "user"
-      ? listedImages(record(message)?.["images"], message)
-      : undefined,
-  result: (message) => {
-    const facts = record(message)?.["tool"] as CodexResultFacts | undefined
-    const images = listedImages(facts?.images, message)
-    return { ...codexResultFields(facts), ...(images && { images }) }
-  },
+export function codexToolDescriber(work: CodexCallWork): AgentStreamToolDescriber {
+  return {
+    call: (call, message) =>
+      codexCallFields(call.name, call.arguments, record(message)?.["tool"] as CodexCallFacts),
+    images: (message) =>
+      record(message)?.["role"] === "user"
+        ? listedImages(record(message)?.["images"], message)
+        : undefined,
+    result: (message) => {
+      const facts = record(message)?.["tool"] as CodexResultFacts | undefined
+      const toolCallId = record(message)?.["toolCallId"]
+      const images = listedImages(facts?.images, message)
+      return {
+        ...codexResultFields(facts, typeof toolCallId === "string" ? toolCallId : undefined, work),
+        ...(images && { images }),
+      }
+    },
+  }
 }

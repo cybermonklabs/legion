@@ -463,11 +463,8 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       tool: "spawn_agent",
       call: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
       output: recordedOutput("fco_01a28853-bd86-7ed2-a40d-9928223e9f12"),
-      result: {
-        status: "completed",
-        endedAt: 1_794_614_362_287,
-        view: { kind: "subagent", children: [CHILD_THREAD] },
-      },
+      // Its subagent runs when its output comes, so it reads in progress, with no end yet.
+      result: { status: "in_progress", view: { kind: "subagent", children: [CHILD_THREAD] } },
     },
   ],
   fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0: [
@@ -1084,9 +1081,15 @@ describe("the Codex conversation while a viewer watches", () => {
 })
 
 // A restart reads the rollout again with what the session's inbox kept, so each row the plugin
-// delivered keeps its sender: the idle Send its Dispatch tag, which no word of the row holds.
+// delivered keeps its sender: the idle Send its Dispatch tag, which no word of the row holds. A
+// row the live view drew again, such as a call's result once the work it started ended, replays
+// as it was last drawn, in its place.
 test("reloading the plugin replays the same messages, ids, order and senders, the idle Send's Dispatch tag among them", () => {
-  const rows = rowFrames(live)
+  const key = (frame: RowFrame): string =>
+    frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
+  const shown = new Map<string, RowFrame>()
+  for (const frame of rowFrames(live)) shown.set(key(frame), frame)
+  const rows = [...shown.values()]
   const replay = rowFrames(restarted.frames)
   expect(replay).toHaveLength(rows.length)
   const messages = (frames: readonly RowFrame[]): unknown[] =>
@@ -3214,10 +3217,9 @@ test("follows a recorded multi-agent V2 subagent from its activity records: star
     const frames = rowFrames(host.frames())
     const calls = lastCalls(frames)
     expect(calls.get("wait_agent")).toMatchObject({ kind: "subagent" })
-    expect(resultsOf(frames).find((result) => result.toolCallId === V2_SPAWN)).toMatchObject({
-      status: "completed",
-      view: { kind: "subagent", children: [V2_THREAD] },
-    })
+    const spawned = resultsOf(frames).filter((result) => result.toolCallId === V2_SPAWN)
+    expect(spawned.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(spawned.at(-1)).toMatchObject({ view: { kind: "subagent", children: [V2_THREAD] } })
     const ids = frames.map((frame) =>
       frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
     )
@@ -3306,10 +3308,9 @@ test("follows a V2 subagent a legacy rollout records: its sub_agent_activity sta
         ),
       ),
     ).toEqual(new Set([JSON.parse(legacyLine(11)).payload.id, `t:${V2_SPAWN}`]))
-    expect(resultsOf(frames).find((result) => result.toolCallId === V2_SPAWN)).toMatchObject({
-      status: "completed",
-      view: { kind: "subagent", children: [V2_THREAD] },
-    })
+    const spawned = resultsOf(frames).filter((result) => result.toolCallId === V2_SPAWN)
+    expect(spawned.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(spawned.at(-1)).toMatchObject({ view: { kind: "subagent", children: [V2_THREAD] } })
     const lists = subagentLists(host.frames())
     expect(stateRuns(lists)).toEqual(["pending", "completed"])
     expect(lists.at(-1)).toEqual([
@@ -3575,9 +3576,11 @@ test("draws a task a recorded session started with create_thread as a subagent, 
       kind: "subagent",
       title: "codex_tui.wait_threads",
     })
-    expect(
-      resultsOf(frames).find((result) => result.toolCallId === "call_esNz9FCBRj24ZQCPCtarxDJ6"),
-    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [TASK_THREAD] } })
+    const created = resultsOf(frames).filter(
+      (result) => result.toolCallId === "call_esNz9FCBRj24ZQCPCtarxDJ6",
+    )
+    expect(created.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(created.at(-1)).toMatchObject({ view: { kind: "subagent", children: [TASK_THREAD] } })
     // `wait_threads` names the tasks it waits for in its `targets`, and its answer reads them
     // (tui/src/dynamic_tools.rs:146-159, :872-876, :993-1022 at rust-v0.171.0).
     expect(
@@ -3851,7 +3854,7 @@ test("draws a task tool's fork_thread call as a subagent call titled by its tool
       title: "codex_tui.fork_thread",
     })
     expect(resultsOf(frames).find((result) => result.toolCallId === "call_fork")).toMatchObject({
-      status: "completed",
+      status: "in_progress",
       view: { kind: "subagent", children: [fork] },
     })
     expect(subagentLists(host.frames()).at(-1)).toEqual([
@@ -3947,6 +3950,72 @@ test("draws a task tool's send_message_to_thread call as a call titled by its to
   }
 })
 
+// Codex's task tools act on any task of the terminal, not only those this session started
+// (tui/src/dynamic_tools.rs:191-205 at rust-v0.171.0), so a call on a task the session did not
+// start ties the call to no task, and the view counts no task of it left out.
+test("draws a send_message_to_thread and a wait_threads call on a task this session did not start with no task of its own, live, after a reload and after a restart", async () => {
+  const other = "01a28a83-0000-7000-8000-0000000000b3"
+  const lines = [
+    ...TASK_TURN.slice(2, 5),
+    ...[
+      ...taskToolLines(
+        "send_message_to_thread",
+        "call_send_other",
+        { prompt: "Count the words too.", threadId: other },
+        JSON.stringify({ threadId: other }),
+      ),
+      ...taskToolLines(
+        "wait_threads",
+        "call_wait_other",
+        { targets: [{ threadId: other }], timeoutMs: 30_000 },
+        JSON.stringify({ timedOut: false, wake: { reason: "turnCompleted", threadId: other } }),
+      ),
+    ].map((line) => JSON.stringify({ timestamp: "2026-12-18T18:57:10.000Z", ...line })),
+  ]
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const reread = transcriptReader(NO_DELIVERIES)
+    for (const raw of lines) {
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
+    }
+    await restart.watch()
+    const replays: AgentStreamReplay[] = []
+    for (const [each, inbox] of [
+      [host, "_INBOX.other-reload"],
+      [restart, "_INBOX.other-restart"],
+    ] as const) {
+      each.nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(replayRequest), inbox)
+      replays.push(
+        JSON.parse(await until(`the replay on ${inbox}`, () => each.nats.repliesOn(inbox)[0])),
+      )
+    }
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({ id: TASK_THREAD }),
+    ])
+    for (const frames of [host.frames(), ...replays.map((replay) => replay.frames)]) {
+      const rows = rowFrames(frames)
+      for (const [tool, call] of [
+        ["send_message_to_thread", "call_send_other"],
+        ["wait_threads", "call_wait_other"],
+      ] as const) {
+        expect(lastCalls(rows).get(tool)?.view).toBeUndefined()
+        const result = resultsOf(rows).findLast((each) => each.toolCallId === call)
+        expect(result).toMatchObject({ status: "completed" })
+        expect(result?.view).toBeUndefined()
+      }
+    }
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
 // The task tools as a client's own tools, which Codex 0.171.0 declares in the client's namespace
 // (core/src/tools/handlers/dynamic.rs:52-84) and records once the client answers, as a
 // `DynamicToolCall` under the model's call id (:244-275; its fields, protocol/src/items.rs:314-343,
@@ -4024,7 +4093,7 @@ test("draws a task tool's create_thread call that Codex completed as a client's 
     })
     expect(
       resultsOf(frames).find((result) => result.toolCallId === "call_client_create"),
-    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [task] } })
+    ).toMatchObject({ status: "in_progress", view: { kind: "subagent", children: [task] } })
     expect(subagentLists(host.frames()).at(-1)).toEqual([
       expect.objectContaining({
         id: task,

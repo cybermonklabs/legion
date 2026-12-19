@@ -10,6 +10,7 @@ import { until } from "@legion/test-fixtures/wait"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { NO_DELIVERIES } from "../src/codex/codex-inbox"
 import { CodexSubagents } from "../src/codex/codex-subagents"
+import type { CodexToolItem } from "../src/codex/codex-tool-items"
 import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
 
@@ -101,9 +102,9 @@ function childLines(
 }
 
 /** The first subagent of `SUBAGENTS + 1` V2 subagents started from `since` on, each pending, which
- *  the list left out while it ran. */
-function pastTheCap(since: number): CodexSubagents {
-  const subagents = new CodexSubagents(since)
+ *  the list left out while it ran; each call whose status a lifecycle event moved goes to `moved`. */
+function pastTheCap(since: number, moved: string[] = []): CodexSubagents {
+  const subagents = new CodexSubagents(since, (toolCallIds) => void moved.push(...toolCallIds))
   for (let index = 0; index <= SUBAGENTS; index += 1) {
     subagents.item(started(`thread-${index}`, since + index))
   }
@@ -219,16 +220,17 @@ test.each(endRecords)(
   "counts a subagent the list left out while it ran as running, and its call in progress, until %s ends it as %s",
   (_record, state, end) => {
     const since = 1_000
-    const subagents = pastTheCap(since)
+    const moved: string[] = []
+    const subagents = pastTheCap(since, moved)
     expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 1 })
-    expect(subagents.callStatus("call_thread-0", ["thread-0"])).toBe("in_progress")
-    expect(subagents.callStatus("call_thread-1", ["thread-1"])).toBeUndefined()
-    expect(subagents.takeMoved()).toEqual(["call_thread-0"])
+    expect(subagents.callStatus("call_thread-0")).toBe("in_progress")
+    expect(subagents.callStatus("call_thread-1")).toBe("in_progress")
+    moved.length = 0
 
     expect(end(subagents, since + 100)).toBe(true)
     expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 0 })
-    expect(subagents.callStatus("call_thread-0", ["thread-0"])).toBe(state)
-    expect(subagents.takeMoved()).toEqual(["call_thread-0"])
+    expect(subagents.callStatus("call_thread-0")).toBe(state)
+    expect(moved).toEqual(["call_thread-0"])
   },
 )
 
@@ -247,7 +249,7 @@ test("a record older than the one that gave a subagent its state when the list l
   const olderWait = JSON.stringify({ status: { "thread-0": { completed: "The first task." } } })
   expect(subagents.waited(olderWait, since + 400)).toBe(false)
   expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 1 })
-  expect(subagents.callStatus("call_thread-0", ["thread-0"])).toBe("in_progress")
+  expect(subagents.callStatus("call_thread-0")).toBe("in_progress")
 
   expect(
     childLines(subagents, "thread-0", [
@@ -255,7 +257,29 @@ test("a record older than the one that gave a subagent its state when the list l
     ]),
   ).toBe(true)
   expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 0 })
-  expect(subagents.callStatus("call_thread-0", ["thread-0"])).toBe("completed")
+  expect(subagents.callStatus("call_thread-0")).toBe("completed")
+})
+
+/** The record of a `send_message_to_thread` call that the terminal's task tools, as the MCP server
+ *  `codex_tui`, answered for the task `thread` (tui/src/dynamic_tools.rs:743-794 at
+ *  rust-v0.171.0). */
+function sentTo(thread: string): CodexToolItem {
+  return {
+    arguments: { prompt: "Count the words too.", threadId: thread },
+    output: JSON.stringify({ threadId: thread }),
+    server: "codex_tui",
+    status: "completed",
+    tool: "send_message_to_thread",
+    type: "mcp",
+  }
+}
+
+test("ties a send_message_to_thread result only to a task this session started, kept or forgotten past the cap", () => {
+  const subagents = pastTheCap(1_000)
+  expect(subagents.list(() => undefined).list.map(({ id }) => id)).not.toContain("thread-0")
+  expect(subagents.children(sentTo("thread-0"))).toEqual(["thread-0"])
+  expect(subagents.children(sentTo("thread-1"))).toEqual(["thread-1"])
+  expect(subagents.children(sentTo("01a28a83-0000-7000-8000-0000000000b3"))).toEqual([])
 })
 
 const SESSION = "codex-subagents"
@@ -276,10 +300,15 @@ interface StartedCall {
 /** The `index`th call of one form, which starts the subagent `thread` at `at`. */
 type StartingCall = (index: number, thread: string, at: number) => StartedCall
 
-/** A `spawn_agent` call, its `CollabAgentToolCall` record and its output. */
-function spawnAgentCall(index: number, thread: string, at: number): StartedCall {
+/** A `spawn_agent` call that hands its subagent `message`, its `CollabAgentToolCall` record and
+ *  its output. */
+function spawnAgentCall(
+  index: number,
+  thread: string,
+  at: number,
+  message = `Count to ${index}.`,
+): StartedCall {
   const call = `call_spawn_${index}`
-  const message = `Count to ${index}.`
   return {
     call,
     lines: [
@@ -505,10 +534,7 @@ test.each(startingCalls)(
     const childReaders = new Map<string, RolloutReader>()
     try {
       const first = startPastTheCap(host.stream, start, childReaders)
-      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual([
-        "completed",
-        "in_progress",
-      ])
+      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual(["in_progress"])
       const leftOut = lastSubagents(host.frames())
       expect(leftOut).toMatchObject({ omitted: 1, runningOmitted: 1 })
       expect(
@@ -517,7 +543,7 @@ test.each(startingCalls)(
 
       childTurn(host.stream, childReaders, threadOf(0), T + 5_000, "task_complete")
       const results = resultsOf(host.frames(), first)
-      expect(results.map(({ status }) => status)).toEqual(["completed", "in_progress", "completed"])
+      expect(results.map(({ status }) => status)).toEqual(["in_progress", "completed"])
       expect(new Set(results.map(({ at }) => at)).size).toBe(1)
       expect(lastSubagents(host.frames())).toMatchObject({ omitted: 1, runningOmitted: 0 })
     } finally {
@@ -535,10 +561,7 @@ test.each(startingCalls)(
     const host = await watched(T + 60_000)
     try {
       const first = startPastTheCap(host.stream, start, new Map())
-      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual([
-        "completed",
-        "incomplete",
-      ])
+      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual(["incomplete"])
       expect(lastSubagents(host.frames())).toMatchObject({ omitted: 1, runningOmitted: 0 })
     } finally {
       host.stream.stop()
@@ -575,6 +598,46 @@ test("draws the result of a spawn_agent call whose subagent the list left out be
       "in_progress",
       "completed",
     ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// A `subagents` frame holds at most `stateFrameBytes`, so where its children's entries pass that
+// bound it leaves out children that still run, though the session keeps far fewer than its cap.
+test("reads each spawn_agent call whose running subagent the frame's byte bound left out as in progress, as the pinned bar counts it, until its own rollout ends its turn", async () => {
+  const host = await watched(T)
+  const childReaders = new Map<string, RolloutReader>()
+  try {
+    const read = transcriptReader(NO_DELIVERIES)
+    const task = "Count the lines of every file under the working directory. ".repeat(40)
+    const calls = Array.from({ length: SUBAGENTS / 2 }, (_, index) => {
+      const at = T + index * 10
+      const started = spawnAgentCall(index, threadOf(index), at, `${index}: ${task}`)
+      for (const raw of started.lines) for (const event of read(raw)) host.stream.event(event)
+      childTurn(host.stream, childReaders, threadOf(index), at + 1, "task_started")
+      return started.call
+    })
+    const frame = lastSubagents(host.frames())
+    const listed = new Set(frame?.kind === "subagents" ? frame.subagents.map(({ id }) => id) : [])
+    const dropped = calls.filter((_, index) => !listed.has(threadOf(index)))
+    expect(dropped.length).toBeGreaterThan(0)
+    expect(frame).toMatchObject({ omitted: dropped.length, runningOmitted: dropped.length })
+    for (const call of dropped) {
+      expect(resultsOf(host.frames(), call).map(({ status }) => status)).toEqual(["in_progress"])
+    }
+
+    const first = dropped[0] ?? ""
+    childTurn(host.stream, childReaders, threadOf(calls.indexOf(first)), T + 5_000, "task_complete")
+    expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual([
+      "in_progress",
+      "completed",
+    ])
+    expect(lastSubagents(host.frames())).toMatchObject({
+      omitted: dropped.length,
+      runningOmitted: dropped.length - 1,
+    })
   } finally {
     host.stream.stop()
     await host.nats.close()
