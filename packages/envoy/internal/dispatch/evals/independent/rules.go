@@ -56,13 +56,16 @@ const (
 	statusDone   = "done"
 )
 
-// The fields Dispatch's Legion state intake records of the daemon that these rules read.
+// The fields Dispatch's Legion state intake records of the daemon that these rules read. From the
+// daemon API's claim-words entry a claim's state is one of four words, never `working`, and whether
+// the claim is in a turn is recorded beside it under `in_turn.<role>`.
 const (
-	fieldPhase       = "phase"
-	fieldSlot        = "slot"
-	fieldWaitingOn   = "waiting_on"
-	fieldTree        = "tree"
-	fieldClaimPrefix = "claim."
+	fieldPhase        = "phase"
+	fieldSlot         = "slot"
+	fieldWaitingOn    = "waiting_on"
+	fieldTree         = "tree"
+	fieldClaimPrefix  = "claim."
+	fieldInTurnPrefix = "in_turn."
 )
 
 // parkedStatuses are the statuses an issue sits parked in: "A park runs from its `backlog` or
@@ -392,21 +395,30 @@ func (r *reading) personStretches(key string) []span {
 }
 
 // turnStretches is when the issue was in a turn: "a role of the issue had claim state `working`",
-// each role's claim holding from its mark to its next.
+// which from the daemon API's claim-words entry the role's in_turn says in its place, each role's
+// claim and in_turn holding from its mark to its next (turnMark).
 func (r *reading) turnStretches(key string) []span {
 	held := r.population.issues[key]
 	var stretches []span
 	for field, marks := range held.observed {
-		if strings.HasPrefix(field, fieldClaimPrefix) {
-			stretches = append(stretches, markStretches(marks, r.population.end(key), claimWorking)...)
+		if inTurn := turnMark(field); inTurn != nil {
+			stretches = append(stretches, markStretches(marks, r.population.end(key), inTurn)...)
 		}
 	}
 	return normalize(stretches)
 }
 
-// claimWorking is whether a recorded claim state is `working`.
-func claimWorking(value string) bool {
-	return jsonString(value) == "working"
+// turnMark is the reading of field by which one of its marks says its role is in a turn, nil for a
+// field that says nothing of a turn: an `in_turn.<role>` mark of true, and a `claim.<role>` mark of
+// `working`, which a daemon before the claim-words entry records in place of an in_turn.
+func turnMark(field string) func(value string) bool {
+	switch {
+	case strings.HasPrefix(field, fieldInTurnPrefix):
+		return func(value string) bool { return strings.TrimSpace(value) == "true" }
+	case strings.HasPrefix(field, fieldClaimPrefix):
+		return func(value string) bool { return jsonString(value) == "working" }
+	}
+	return nil
 }
 
 // childrenStretches is when the issue was waiting on its children: "the issue is a root with a

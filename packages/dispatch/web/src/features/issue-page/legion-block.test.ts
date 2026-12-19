@@ -37,10 +37,10 @@ const IMPLEMENTING: LegionIssueState = {
   phase_since: PHASE_SINCE,
   phase_start_seen: true,
   roles: [
-    { role: "architect", state: "working" },
-    { role: "implementer", state: "working" },
-    { role: "tester", state: "idle" },
-    { role: "planner", state: "suspended" },
+    { role: "architect", state: "working", in_turn: true },
+    { role: "implementer", state: "working", in_turn: true },
+    { role: "tester", state: "idle", in_turn: false },
+    { role: "planner", state: "suspended", in_turn: false },
   ],
   slot: 0,
   waiting_line: null,
@@ -286,26 +286,30 @@ describe("the block reads each state", () => {
   test("A19: every role idle; one retired; one of a state the page does not know; no role", () => {
     const idle = blockOf({
       roles: [
-        { role: "architect", state: "idle" },
-        { role: "planner", state: "ready" },
-        { role: "tester", state: "registered" },
+        { role: "architect", state: "idle", in_turn: false },
+        { role: "planner", state: "ready", in_turn: false },
+        { role: "tester", state: "registered", in_turn: false },
+        { role: "reviewer", state: "running", in_turn: false },
       ],
     });
     expect(idle?.roles).toEqual([
       { name: "architect", own: false, state: "idle" },
       { name: "planner", own: false, state: "idle" },
       { name: "tester", own: false, state: "idle" },
+      { name: "reviewer", own: false, state: "idle" },
     ]);
     const mixed = blockOf({
       roles: [
-        { role: "architect", state: "working" },
-        { role: "reviewer", state: "retired" },
-        { role: "merger", state: "hibernating" },
-        { role: "<b>scout</b>", state: "queued" },
+        { role: "architect", state: "working", in_turn: true },
+        { role: "implementer", state: "running", in_turn: true },
+        { role: "reviewer", state: "retired", in_turn: false },
+        { role: "merger", state: "hibernating", in_turn: false },
+        { role: "<b>scout</b>", state: "queued", in_turn: false },
       ],
     });
     expect(mixed?.roles).toEqual([
       { name: "architect", own: false, state: "in a turn" },
+      { name: "implementer", own: false, state: "in a turn" },
       { name: "merger", own: false, state: "in another state" },
       { name: "<b>scout</b>", own: true, state: "starting" },
     ]);
