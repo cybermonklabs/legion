@@ -198,9 +198,9 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  if step.phase == Merging && takesMergeAtMove st.s then
+  if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -212,10 +212,10 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     report := carried, reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     let effect : Effect := { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+      merge := { repo := t.pullRepo, number := t.pullNumber } }
     st := (emit st effect).2
   return st
 
