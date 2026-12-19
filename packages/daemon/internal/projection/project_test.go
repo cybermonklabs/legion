@@ -388,13 +388,23 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if view.Key != issue {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
+	// Each claim is served its claim word and whether it is in a turn (api.ClaimWordOf,
+	// api.InTurn): the architect stored ready and the implementer stored idle both run, in no turn.
 	// No round is open over either claim, which every claim view says of itself
 	// (api.UpdateStateOf).
-	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
+	implementerServed := view.Workers[claim.RoleImplementer].Claim
+	for role, served := range map[claim.Role]*api.ClaimView{claim.RoleArchitect: view.Architect, claim.RoleImplementer: &implementerServed} {
+		if served == nil || served.State != string(api.ClaimRunning) || served.InTurn == nil || *served.InTurn {
+			t.Fatalf("operator-spawned %s = %#v, want it running and in no turn", role, served)
+		}
+	}
+	architectView := api.ClaimViewOf(supervise.Claim{Session: "session-1", State: supervise.StateReady})
+	architectView.UpdateState = api.UpdateStateNone
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
 	}
-	implementerView := api.ClaimView{Session: "session-2", State: string(supervise.StateIdle), UpdateState: api.UpdateStateNone}
+	implementerView := api.ClaimViewOf(supervise.Claim{Session: "session-2", State: supervise.StateIdle})
+	implementerView.UpdateState = api.UpdateStateNone
 	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
 	}
@@ -520,8 +530,8 @@ func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T
 	}
 }
 
-// A claim launching with no process, as the boot restores an unfinished launch, is shown with its
-// state and no locator.
+// A claim launching with no process, as the boot restores an unfinished launch, is shown starting,
+// in no turn, with no locator (api.ClaimWordOf).
 func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	token := claim.Token("legion-208-architect")
 	store := projectionStore{
@@ -540,8 +550,8 @@ func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	if view == nil {
 		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunching) || view.Locator != nil {
-		t.Fatalf("the architect launching with no process = %#v, want its state with no locator", view)
+	if view.State != string(api.ClaimStarting) || view.InTurn == nil || *view.InTurn || view.Locator != nil {
+		t.Fatalf("the architect launching with no process = %#v, want it starting, in no turn, with no locator", view)
 	}
 }
 

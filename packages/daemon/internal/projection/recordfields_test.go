@@ -399,8 +399,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
 
 		want := wire(t, map[string]any{
-			"session":           current.Session,
-			"state":             string(current.State),
+			"session": current.Session,
+			// The stored state is served as its claim word and whether the agent is in a turn
+			// (api.ClaimWordOf, api.InTurn): the failed claim fails to start, in no turn.
+			"state":             string(api.ClaimWordOf(current.State)),
+			"inTurn":            api.InTurn(current.State),
 			"locator":           current.Locator,
 			"servingGeneration": current.ServingGeneration,
 			"pluginContract":    current.PluginContract,
