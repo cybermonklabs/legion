@@ -1037,8 +1037,9 @@ const holdMinPairedMarkers = 1000
 // at most 500 ms and p99 at most 2 s, with the longest store wait under 10 s. Which step each
 // judgment is read at is the check's (10x for the first two, 5x for the third); the table judges
 // every step on all three. A floor - the editors' rate, judgment 2's paired markers, judgment 3's
-// store wait - only keeps a judgment from passing: under it a pass reads UNKNOWN and a failure on
-// what was measured reads FAIL. A judgment with nothing measured reads UNKNOWN.
+// store wait and its markers never found - only keeps a judgment from passing: under it a pass
+// reads UNKNOWN and a failure on what was measured reads FAIL. A judgment with nothing measured
+// reads UNKNOWN.
 func holdCheckTable(md *markdown, steps []stepData) {
 	withEditors := false
 	for _, s := range steps {
@@ -1048,7 +1049,7 @@ func holdCheckTable(md *markdown, steps []stepData) {
 		return
 	}
 	md.line("\n## Hold check\n")
-	md.line("c-hold-delay's judgments for each step with editors. 1: the hold's own part (Store wait parts, released) p95 at most 50 ms and p99 at most 200 ms, by the upper bound of each one's bucket. 2: for each marker edit, its delivery delay to another editor minus its own store wait (from its send to the commit of its row, which the durable probe reads), p95 at most 50 ms and p99 at most 200 ms over a step's paired markers. 3: delivery p95 at most 500 ms and p99 at most 2 s, and the longest store wait under 10 s. A step whose editors sent under %s of their target rate, judgment 2 under %s paired markers, and judgment 3 with no store wait measured cannot pass: a judgment that would pass reads UNKNOWN, and one that fails on what was measured reads FAIL. A judgment with nothing measured (no parts served, no paired marker, no delivery) reads UNKNOWN.\n", num(100*holdMinSentShare, 0)+"%", num(holdMinPairedMarkers, 0))
+	md.line("c-hold-delay's judgments for each step with editors. 1: the hold's own part (Store wait parts, released) p95 at most 50 ms and p99 at most 200 ms, by the upper bound of each one's bucket. 2: for each marker edit, its delivery delay to another editor minus its own store wait (from its send to the commit of its row, which the durable probe reads), p95 at most 50 ms and p99 at most 200 ms over a step's paired markers. 3: delivery p95 at most 500 ms and p99 at most 2 s, and the longest store wait under 10 s. A step whose editors sent under %s of their target rate, judgment 2 under %s paired markers, and judgment 3 with no store wait measured or with a marker the probe never found cannot pass: a judgment that would pass reads UNKNOWN, and one that fails on what was measured reads FAIL. A judgment with nothing measured (no parts served, no paired marker, no delivery) reads UNKNOWN.\n", num(100*holdMinSentShare, 0)+"%", num(holdMinPairedMarkers, 0))
 	columns := []string{"step", "editors sent of target", "1: hold's own part p95 ≤ 50, p99 ≤ 200 ms", "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms", "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"}
 	md.header(columns...)
 	for _, s := range steps {
@@ -1110,7 +1111,13 @@ func holdCheckTable(md *markdown, steps []stepData) {
 		case e.MarkersFound == 0:
 			absolute = verdict(relayPass, relay+", store not measured", "no store wait measured")
 		default:
-			absolute = verdict(relayPass && e.DurableMs.Max < 10000, relay+", store max "+num(e.DurableMs.Max, 0))
+			// A marker the probe never found has a store wait nobody measured, which may be the
+			// longest, so it keeps the judgment from passing.
+			var floors []string
+			if unfound := e.Markers - e.MarkersFound; unfound > 0 {
+				floors = []string{num(float64(unfound), 0) + " of " + num(float64(e.Markers), 0) + " markers not found"}
+			}
+			absolute = verdict(relayPass && e.DurableMs.Max < 10000, relay+", store max "+num(e.DurableMs.Max, 0), floors...)
 		}
 		md.row(s.label(), sent, own, relative, absolute)
 	}
