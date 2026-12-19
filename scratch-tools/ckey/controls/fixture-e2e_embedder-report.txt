@@ -1,0 +1,100 @@
+target e2e_embedder in ttrace/t-trace-host (host runner); trace ttrace/emb.txt; bazel test exited 0
+  host-runtime.json the target holds: +_repo_rules8+playwright_chromium_linux_amd64, +_repo_rules9+dispatch_e2e_host (293 keyed paths, from ckey/controls/host-runtime-ancestors)
+  an ancestor whose names host-runtime.json records: / /home /home/runner /home/runner/.cache /home/runner/.cache/bazel /home/runner/.cache/bazel/_bazel_runner (held through +_repo_rules9+dispatch_e2e_host)
+  runner key: before #10275, runner-files.json (1784 paths, identity v1:sha256:3fd7c2a0792d949b607790dab2c8cf3a5f3d55d889d06395bb26c90fd1587149, equal to LEGION_RUNNER_TOOLS: True) and the files of 95 source packages of its 298 programs and libraries (28 of them no package's), conffiles left out
+  a listing a host-runtime.json keys (bazel/chromium.bzl): directories under /etc/fonts /usr/share/fontconfig /usr/share/fonts /usr/local/share/fonts /usr/lib/locale /etc/vulkan (held through +_repo_rules8+playwright_chromium_linux_amd64)
+  a listing a host-runtime.json keys (a json's trees): /usr/lib/python3.12 (held through +_repo_rules9+dispatch_e2e_host)
+  a listing of declared files and an ancestor in the output base whose resolver names are absent or declared: not listed, no --live: such opens are unverified
+  a directory passes only by those two, by a listing a host-runtime.json keys, as an ancestor whose names host-runtime.json records; one above the output base that Bun's resolver walks only as such an ancestor
+  Bun's resolver walk (directories a bun process opened): / /home /home/runner /home/runner/.cache /home/runner/.cache/bazel /home/runner/.cache/bazel/_bazel_runner above the output base; 222 at or under it
+test spawn: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/1/ (pid 16120, line 899376, -T 1800, hermetic /tmp), command external/bazel_tools/tools/test/test-setup.sh packages/dispatch/e2e_embedder
+  558 processes, 50348 successful opens and execs
+  own-network.sh's unshare: pid 16242, line 938449; binds over the name files: /etc/hosts at line 938546, /etc/resolv.conf at line 938626
+  passing:
+       1916  /proc, /sys, /dev
+      19746  sandbox (requested path)
+      22801  /tmp (hermetic, requested path)
+          8  own-network.sh name file, after its bind
+        458  runfiles
+         66  an ancestor whose names host-runtime.json records
+       3467  host-runtime.json
+        200  a listing a host-runtime.json keys
+        275  runner key (runner-files.json)
+          4  runner key (dpkg source of a runner tool)
+          1  run-identity file
+          7  file or ps started by test-setup.sh
+          1  Bazel sandbox tooling (linux-sandbox, process-wrapper)
+    note: the check's words do not name Bazel's sandbox tooling; its 1 opens pass here only because the brief says so, and no other listed place holds them
+  unverified (needs --live): 215 opens of 115 directories that only a listing on the runner can judge (a listing of declared files, or an ancestor in the output base whose resolver names are absent or declared); these neither pass nor fail, and the exit code ignores them
+         11  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92
+         11  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox
+         11  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox
+          7  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules
+          5  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external
+          5  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun
+          4  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/zod@4.3.6/node_modules
+          4  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+postgres+postgresql_x86_64/share/timezone
+          3  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/@redocly+openapi-core@1.34.24/node_modules/@redocly/openapi-core/lib
+          3  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/https-proxy-agent@7.0.6/node_modules/https-proxy-agent/dist
+          3  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/debug@4.4.3/node_modules/debug/src
+          3  /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/agent-base@7.1.4/node_modules/agent-base/dist
+    … 103 more directories, each in --opens-tsv
+  failing: 1183 opens in 4 groups
+    FAIL 909 opens of 584 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: @bun_deps file outside the target's runfiles
+      by bun 403, node 120, Bun Pool 2 91, Bun Pool 3 89
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules 908, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt 1
+      line 927191 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/workspaces.txt
+        by runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 932376 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/package.json
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 932393 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/dist/index.mjs
+        by Bun Pool 0[16221] < bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 120 opens of 35 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: the trace opened its package.json, whose real path … is no declared runfile
+      by bun 96, node 24; 91 of the opens are O_DIRECTORY
+      line 932385 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened its package.json, whose real path /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/package.json is no declared runfile
+      line 932405 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/@redocly+openapi-core@1.34.24/node_modules/@redocly/openapi-core
+        requested /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/@redocly/openapi-core
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened its package.json, whose real path /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/@redocly+openapi-core@1.34.24/node_modules/@redocly/openapi-core/package.json is no declared runfile
+      line 932447 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/ansi-colors@4.1.3/node_modules/ansi-colors
+        requested /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/ansi-colors
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened its package.json, whose real path /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/ansi-colors@4.1.3/node_modules/ansi-colors/package.json is no declared runfile
+    FAIL 115 opens of 106 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: @bun_deps directory that no directory rule passes
+      by cp 92, node 23; 113 of the opens are O_DIRECTORY
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/packages 79, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules 29, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/docs 7
+      line 925042 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/@biomejs
+        by cp[16151] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 925173 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/@legion
+        by cp[16153] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+      line 925311 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/@toon-format
+        by cp[16155] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+    FAIL 39 opens of 32 paths under /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps: the trace opened … under its node_modules, which is no declared runfile
+      by bun 33, node 6; 39 of the opens are O_DIRECTORY
+      most under: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules 34, /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps 5
+      line 932379 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/package.json under its node_modules, which is no declared runfile
+      line 932383 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/openapi-typescript@7.13.0+1fb4c65d43e298b9/node_modules/openapi-typescript/package.json under its node_modules, which is no declared runfile
+      line 932413 openat /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/@redocly+openapi-core@1.34.24
+        by bun[16220] < bash[16219] < runner.sh[16132] < test-setup.sh[16122] < linux-sandbox[16121] < linux-sandbox[16120]
+        because the trace opened /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/external/+_repo_rules6+bun_deps/node_modules/.bun/@redocly+openapi-core@1.34.24/node_modules/@redocly/openapi-core/package.json under its node_modules, which is no declared runfile
+information only, never failing the run:
+test.xml spawn: /home/runner/.cache/bazel/_bazel_runner/b3e0e13666350cf6864386d17a941f92/sandbox/linux-sandbox/2/ (pid 16700, line 1019059, -T -, hermetic /tmp), command external/bazel_tools/tools/test/generate-xml.sh bazel-out/k8-fastbuild/testlogs/packages/dispatch/e2e_embedder/test.log
+  14 processes, 105 successful opens and execs
+  passing:
+          6  /proc, /sys, /dev
+          5  sandbox (requested path)
+          2  /tmp (hermetic, requested path)
+         79  host-runtime.json
+          4  a listing a host-runtime.json keys
+          7  runner key (runner-files.json)
+          1  runner key (dpkg source of a runner tool)
+          1  Bazel sandbox tooling (linux-sandbox, process-wrapper)
+    note: the check's words do not name Bazel's sandbox tooling; its 1 opens pass here only because the brief says so, and no other listed place holds them
+  failing: none
+result: FAIL, 1183 failing opens in the test spawn (215 more unverified)

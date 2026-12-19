@@ -39,6 +39,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 SANDBOX_DIR = re.compile(r"^(/.*/sandbox/linux-sandbox/\d+)/")
 MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 MANIFEST_ESCAPE = re.compile(r"\\([snb])")
+EVIDENCE_PATH = re.compile(r"/[^\s,]*")
 
 CLONES = {"clone", "clone3", "fork", "vfork"}
 # The index of the path argument; a nonzero index has the directory descriptor before it.
@@ -56,6 +57,7 @@ LISTING_DECLARED = "a listing of declared files"
 UNVERIFIED = "unverified: needs --live"
 ANCESTOR = "an ancestor whose names host-runtime.json records"
 ANCESTOR_IN_OB = "an ancestor in the output base whose resolver names are absent or declared"
+IMAGE_DIR = "a directory of the image"
 # The names Bun's resolver reads in each directory it walks (MODULE.bazel's dispatch_e2e_host).
 RESOLVER_NAMES = ("jsconfig.json", "node_modules", "package.json", "tsconfig.json")
 CATEGORIES = (
@@ -74,6 +76,7 @@ CATEGORIES = (
     "runner key (files.txt)",
     "pyc of a passing .py",
     "image",
+    IMAGE_DIR,
     "run-identity file",
     "file or ps started by test-setup.sh",
     TOOLING,
@@ -220,6 +223,7 @@ class Job:
         self.directories = set()
         self.undeclared_under = {}
         self.undeclared_names = {}
+        self.bun_dirs = set()
         self.listed = {}
         if files_txt:
             self.key_files = self.read_files_txt(files_txt)
@@ -242,6 +246,7 @@ class Job:
         self.host_runtime = set()
         self.ancestors = set()
         self.ancestors_json = []
+        self.tree_roots = {}
         with open(path, encoding="utf-8", errors="surrogateescape") as manifest:
             for line in manifest:
                 line = line.rstrip("\n")
@@ -265,6 +270,11 @@ class Job:
                     if recorded:
                         self.ancestors |= recorded
                         self.ancestors_json.append(repo)
+                    # A root the host lacked (null) keys no listing: a directory found under it
+                    # now is one the json never saw.
+                    trees = runtime.get("trees")
+                    for root, files in (trees.items() if isinstance(trees, dict) else ()):
+                        self.tree_roots[norm(root)] = repo if isinstance(files, dict) else None
         self.runfile_parents = {d for p in self.runfiles for d in parents(p)}
         self.key_parents = {d for p in self.host_runtime for d in parents(p)}
 
@@ -469,21 +479,30 @@ class Job:
     def place_directory(self, path, requested):
         """The closed list of directory rules: (a) under a root a held json keys whole, (b) a tree
         of declared runfiles, (c) an ancestor above the output base a held json records, (d) an
-        ancestor at or under the output base. No other place holds a directory."""
-        if path == "/" or self.output_base.startswith(path + "/"):
-            if path in self.ancestors:
-                return ANCESTOR, None
+        ancestor at or under the output base that Bun's resolver walks, and in the container, a
+        directory of the image, whose digest the key holds. A directory above the output base that
+        Bun's resolver walks passes only by (c). No other place holds a directory."""
+        above = path == "/" or self.output_base.startswith(path + "/")
+        if above and path in self.ancestors:
+            return ANCESTOR, None
+        if above and path in self.bun_dirs:
+            return None, "directory above the output base that Bun's resolver walks and no held host-runtime.json's ancestors records"
+        if not above:
+            if path in self.output_base_dirs or path in self.bun_dirs or (
+                    path.startswith(self.output_base + "/external/") and self.repository_of(path) == path):
+                return self.output_base_ancestor(path)
+            if (path in self.runfile_parents or self.in_runfiles(path)) and self.repository_of(path):
+                return self.declared_listing(path)
+            roots = self.listing_roots + [root for root, repo in self.tree_roots.items() if repo]
+            if any(under(p, root) for root in roots for p in (path, requested)):
+                return LISTING_KEYED, None
+        if self.container and not self.bind_of(path):
+            return IMAGE_DIR, None
+        if above:
             return None, "directory above the output base that no held host-runtime.json's ancestors records"
-        if path in self.output_base_dirs or (path.startswith(self.output_base + "/external/")
-                                             and self.repository_of(path) == path):
-            return self.output_base_ancestor(path)
-        if (path in self.runfile_parents or self.in_runfiles(path)) and self.repository_of(path):
-            return self.declared_listing(path)
-        if any(under(p, root) for root in self.listing_roots for p in (path, requested)):
-            return LISTING_KEYED, None
         if self.bun_deps.match(path):
             return None, "@bun_deps directory that no directory rule passes"
-        if self.container and self.bind_of(path):
+        if self.container:
             return None, f"directory under bind mount {self.bind_of(path)} that no directory rule passes"
         return None, "directory that no directory rule passes"
 
@@ -799,6 +818,9 @@ class Judge:
                     ev.real = ev.req
         job = self.job
         job.directories = {ev.res for spawn in self.trace.spawns for ev in spawn.opens if ev.directory and ev.res}
+        # Bun's resolver walk: each directory a `bun` process opened as a directory.
+        job.bun_dirs = {ev.res for spawn in self.trace.spawns for ev in spawn.opens
+                        if ev.directory and ev.res and ev.comm == "bun"}
         # The undeclared files the trace shows: under a directory of declared runfiles, they fail
         # rule (b); as a resolver name in a directory, or under its node_modules, they fail rule (d).
         for spawn in self.trace.spawns:
@@ -873,14 +895,18 @@ def report_spawn(spawn, job, trace, examples, out):
         print(f"  unverified (needs --live): {sum(unverified.values())} opens of {len(unverified)} directories that "
               f"only a listing on the runner can judge ({LISTING_DECLARED}, or {ANCESTOR_IN_OB}); these neither pass "
               "nor fail, and the exit code ignores them", file=out)
-        for directory, count in unverified.most_common():
+        for directory, count in unverified.most_common(12):
             print(f"    {count:7d}  {directory}", file=out)
+        if len(unverified) > 12:
+            print(f"    … {len(unverified) - 12} more directories, each in --opens-tsv", file=out)
     if not failures:
         print("  failing: none", file=out)
         return 0, sum(unverified.values())
     groups = defaultdict(list)
     for ev in failures:
-        groups[(ev.why, group_prefix(ev.real or ev.req, spawn, job.output_base))].append(ev)
+        # A reason naming the undeclared file it found is grouped without that file.
+        why = EVIDENCE_PATH.sub("…", ev.why) if "no declared runfile" in ev.why else ev.why
+        groups[(why, group_prefix(ev.real or ev.req, spawn, job.output_base))].append(ev)
     print(f"  failing: {len(failures)} opens in {len(groups)} groups", file=out)
     for (why, prefix), evs in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
         paths = {}
@@ -899,6 +925,8 @@ def report_spawn(spawn, job, trace, examples, out):
             if ev.req != ev.real:
                 print(f"        requested {ev.req}", file=out)
             print(f"        by {ev.chain()}", file=out)
+            if ev.why != why:
+                print(f"        because {ev.why}", file=out)
     return len(failures), sum(unverified.values())
 
 
@@ -973,17 +1001,27 @@ def main():
               f"{len(job.key_sources)} source packages of its {len(job.executables)} programs and libraries "
               f"({len(job.unowned_executables)} of them no package's), conffiles left out", file=out)
     if not args.checkout:
-        print(f"  {LISTING_KEYED}: off, no --checkout", file=out)
+        print(f"  {LISTING_KEYED} (bazel/chromium.bzl): off, no --checkout", file=out)
     elif job.listing_json:
-        print(f"  {LISTING_KEYED}: directories under {' '.join(job.listing_roots)} (bazel/chromium.bzl, "
-              f"held through {', '.join(job.listing_json)})", file=out)
+        print(f"  {LISTING_KEYED} (bazel/chromium.bzl): directories under {' '.join(job.listing_roots)} "
+              f"(held through {', '.join(job.listing_json)})", file=out)
     else:
-        print(f"  {LISTING_KEYED}: off, the target holds no host-runtime.json that bazel/chromium.bzl writes", file=out)
+        print(f"  {LISTING_KEYED} (bazel/chromium.bzl): off, the target holds no host-runtime.json that "
+              "bazel/chromium.bzl writes", file=out)
+    if job.tree_roots:
+        print(f"  {LISTING_KEYED} (a json's trees): " + ", ".join(
+            f"{root} (held through {repo})" if repo else f"{root} (absent on the host, keys no listing)"
+            for root, repo in sorted(job.tree_roots.items())), file=out)
     print(f"  {LISTING_DECLARED} and {ANCESTOR_IN_OB}: "
           f"{'listed on this machine (--live)' if args.live else 'not listed, no --live: such opens are unverified'}",
           file=out)
-    print("  a directory passes only by those two, by a listing a host-runtime.json keys, or as an ancestor whose names "
-          "host-runtime.json records", file=out)
+    print("  a directory passes only by those two, by a listing a host-runtime.json keys, as an ancestor whose names "
+          f"host-runtime.json records{', or as a directory of the image outside the bind mounts' if job.container else ''}"
+          "; one above the output base that Bun's resolver walks only as such an ancestor", file=out)
+    walked_above = sorted(d for d in job.bun_dirs if d == "/" or job.output_base.startswith(d + "/"))
+    walked_in = sum(1 for d in job.bun_dirs if under(d, job.output_base))
+    print(f"  Bun's resolver walk (directories a bun process opened): {' '.join(walked_above) or 'none'} above the "
+          f"output base; {walked_in} at or under it", file=out)
     if job.container:
         print(f"  bind mounts (mountinfo.txt): {' '.join(sorted(job.binds))}", file=out)
     if judge.unresolved:

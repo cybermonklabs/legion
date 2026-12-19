@@ -214,8 +214,8 @@ jobs:
             ${{ runner.temp }}/ckey-container/*/test.log
 
   # c-key's same bytes: two jobs on one runner image print the sha256 of each file the harness's
-  # host-runtime file keys, of that file itself, and of /etc/hosts and the file /etc/resolv.conf
-  # resolves to.
+  # host-runtime file keys, its trees' files among them, of that file itself, and of /etc/hosts and
+  # the file /etc/resolv.conf resolves to.
   same-bytes:
     strategy:
       matrix:
@@ -238,7 +238,7 @@ jobs:
           bazel build --config=ci @dispatch_e2e_host//:host-runtime.json
           runtime="$(ls -d "$(bazel info --config=ci output_base)"/external/*+dispatch_e2e_host)/host-runtime.json"
           mkdir -p "$RUNNER_TEMP/same"
-          { jq -r '.files | keys[]' "$runtime" | while IFS= read -r f; do if [ -e "$f" ]; then sha256sum "$f"; else echo "absent  $f"; fi; done
+          { jq -r '(.files | keys[]), (.trees | to_entries[] | .value // {} | keys[])' "$runtime" | while IFS= read -r f; do if [ -e "$f" ]; then sha256sum "$f"; else echo "absent  $f"; fi; done
             sha256sum /etc/hosts "$(readlink -f /etc/resolv.conf)"
             echo "host-runtime.json $(sha256sum < "$runtime" | cut -d' ' -f1)"
             echo "image: ${ImageOS:-} ${ImageVersion:-}"
