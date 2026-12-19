@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -36,7 +37,7 @@ func newCopyRig(t *testing.T) *copyRig {
 	r.tester.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}, nil
 	}
-	r.tester.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+	r.tester.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, time.Time, bool) {
 		return r.implementer.m.AdoptionTurn(adoption)
 	}
 	r.tester.deps.IssueBackgroundWork = r.background
@@ -299,7 +300,7 @@ func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testi
 		r.implementer.restart()
 		r.implementer.wantAgentCopy("", "after rebuilding a claim whose task retired")
 		adoption := AdoptionCopy{Issue: testerClaim().Issue, Branch: taskBCopy, Claim: testerToken}
-		if token, held := r.implementer.m.AdoptionTurn(adoption); held {
+		if token, _, held := r.implementer.m.AdoptionTurn(adoption); held {
 			t.Fatalf("idle rebuilt claim %s held adoption with no turn or send", token)
 		}
 		r.running = true

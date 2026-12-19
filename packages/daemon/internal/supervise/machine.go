@@ -1615,8 +1615,10 @@ type Deps struct {
 	// copies that turn or send is in), read without waiting on any decision in flight
 	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
-	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// does not know holds every copy of its issue. The time is the start of that claim's open turn
+	// (Claim.OpenTurn), zero for a send with no open turn, which dates the hold's bound at this
+	// daemon's first decision on the task (refuseHeldSend). nil holds no delivery back.
+	IssueInTurn func(adoption AdoptionCopy) (claim.Token, time.Time, bool)
 	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
 	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
 	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares

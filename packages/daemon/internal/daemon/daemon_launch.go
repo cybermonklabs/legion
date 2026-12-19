@@ -155,8 +155,10 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 // holder and what holds. One hold is told once for each launch of the waiting claim and each bound
 // period, across a restart, whoever holds: the event id names the waiting claim, its launch, the
 // task, the period and when the hold began, and never the holder, since the holder can change
-// while the task stays held. A second hold of the same task in the same launch, and a hold after
-// a restart, which starts the hold's clock again, begin at another moment and are told.
+// while the task stays held. A second hold of the same task in the same launch begins at another
+// moment and is told. After a restart a hold the store dates keeps that start (supervise's
+// refuseHeldSend), so a period told for the same start is not told again; a hold with no stored
+// start begins again at the new daemon's first decision and is told.
 func (p plan) adoptionRefused(ctx context.Context, waiting supervise.Claim, refusal supervise.AdoptionRefusal) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil

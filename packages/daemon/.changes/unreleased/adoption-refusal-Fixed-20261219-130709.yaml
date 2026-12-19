@@ -2,7 +2,9 @@ kind: Fixed
 body: |-
   A phase task the adoption gate holds no longer waits for ever with no word. Its hold is bounded
   by `worker_background_hours`, counted from the start of the hold; a decision that finds nothing
-  holding the task ends the hold. Past the bound, each decision that still holds the task refuses
+  holding the task ends the hold. A daemon restart keeps the bound of a hold the store dates: by
+  the holder's report of running work or its open turn's start, no earlier than the task was
+  queued. Past the bound, each decision that still holds the task refuses
   its send. The first refusal, and each later one that changes the holder, what holds, the bound
   period or the waiting claim's launch, is logged and written on the task's record of failed sends,
   so `read_state` shows `sendFailures` and a `lastSendError` that names the holding claim and what

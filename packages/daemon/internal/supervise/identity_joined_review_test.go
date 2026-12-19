@@ -8,6 +8,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -38,13 +39,13 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	)
 
 	var machines []*Machine
-	issueInTurn := func(adoption AdoptionCopy) (claim.Token, bool) {
+	issueInTurn := func(adoption AdoptionCopy) (claim.Token, time.Time, bool) {
 		for _, m := range machines {
-			if token, held := m.AdoptionTurn(adoption); held {
-				return token, true
+			if token, started, held := m.AdoptionTurn(adoption); held {
+				return token, started, true
 			}
 		}
-		return "", false
+		return "", time.Time{}, false
 	}
 
 	readyClaim := func(token claim.Token, role claim.Role) *harness {

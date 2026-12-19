@@ -1782,9 +1782,11 @@ The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
 
 **A phase task the adoption gate holds past `worker_background_hours` has its send refused, and the controller is told.**
-The bound counts from the start of the hold: from the first decision that held the task, through a turn or send hold or a background hold, across changing holders and across relaunches of the waiting claim.
-A decision that finds no other claim holding the task ends the hold, so a later hold of the same task starts the bound again.
-A daemon restart also starts it again, because no stored record dates the start of a hold.
+The bound counts from the start of the hold, through a turn or send hold or a background hold, across changing holders and across relaunches of the waiting claim.
+A decision that finds no other claim holding the task ends the hold, so a later hold of the same task starts the bound again, at that hold's first decision.
+A daemon restart keeps the bound of a hold whose start the store records.
+For a hold by reported background work, the daemon dates the hold from the report's time; for a hold by another claim's turn, it dates the hold from that turn's start. Either date is never earlier than the time the task was queued.
+A hold by a send in flight, or by a turn report that has not come, has no stored start, so after a restart it starts again at the daemon's first decision.
 Below the bound the task waits as described above.
 At or past it, each decision that still holds the task refuses its send, and the task stays pending.
 The daemon tries again at the next decision, at the latest at the next sweep (`probe_interval_seconds`), and sends the task once nothing holds it.

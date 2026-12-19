@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -297,11 +298,11 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	t.Parallel()
 	testerInTurn := true
 	h := identityHarness(t, func(deps *Deps) {
-		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, time.Time, bool) {
 			if adoption.Claim != testToken || !testerInTurn {
-				return "", false
+				return "", time.Time{}, false
 			}
-			return testerToken, true
+			return testerToken, time.Time{}, true
 		}
 	})
 	h.rt.ScriptStartAtBranch(movedTo)

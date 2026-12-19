@@ -38,8 +38,8 @@ type AdoptionBackgroundStall struct {
 // AdoptionRefusal is a send of a phase task that the adoption gate refused because its hold had
 // lasted Bound (Deps.AdoptionBackgroundLimit) or longer (refuseHeldSend). DeliveryID and Phase
 // are the task's; Holder is the claim that holds the working copy and Hold what holds it, in
-// words; FirstHeld is when this hold of the task began in this daemon (adoptionFirstHold), and Age
-// how long ago that was. Period is how many whole bounds Age spans, one at the first refusal.
+// words; FirstHeld is when this hold of the task began (adoptionFirstHold), and Age how long ago
+// that was. Period is how many whole bounds Age spans, one at the first refusal.
 type AdoptionRefusal struct {
 	DeliveryID string
 	Phase      phase.Phase
@@ -75,10 +75,14 @@ type adoptionTurnHold struct {
 // adoptionFirstHold is the bound of a delivery's hold by the adoption gate (refuseHeldSend): since
 // is when the gate began to hold the delivery this time, across holders, turns and launches of the
 // waiting claim, and a decision that finds nothing holding it ends the hold (adoptionHeld), so the
-// next hold of the same delivery starts the bound again. No stored fact dates that first hold, so a
-// daemon restart starts its clock again, as adoptionTurnHold's; an in-process rebuild keeps it.
-// written is the refusal last written on the delivery, and told the bound period and the waiting
-// claim's launch the controller was last told of; each is zero before.
+// next hold of the same delivery starts the bound again, at its first decision. The first decision
+// this daemon makes on a delivery dates a hold by what the store keeps of it, so a restart keeps
+// the bound of a hold that spans it: the holder's activity report of running work (its time) or
+// the holder's open turn (its start), no earlier than the delivery was queued. A hold by a send in
+// flight with no open turn, or by a turn report that has not come, has no stored start, and starts
+// at that decision. An in-process rebuild keeps all of it. written is the refusal last written on
+// the delivery, and told the bound period and the waiting claim's launch the controller was last
+// told of; each is zero before.
 type adoptionFirstHold struct {
 	delivery string
 	since    time.Time
@@ -150,13 +154,20 @@ func (v ClaimView) TurnIn(branch string) bool {
 }
 
 // AdoptionTurn reads this machine's published turn/send hold without copying its claim or
-// waiting for its decision. Only another claim of the issue may hold the adoption this way.
-func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
+// waiting for its decision. Only another claim of the issue may hold the adoption this way. The
+// time is the start of the turn the claim's times show open (Claim.OpenTurn), which the store
+// keeps, and zero for a send in flight with no open turn: refuseHeldSend dates a hold the daemon
+// has not yet decided by it.
+func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, time.Time, bool) {
 	v := m.view.Load().ClaimView
 	if v.Issue != adoption.Issue || v.Token == adoption.Claim || !v.TurnIn(adoption.Branch) {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return v.Token, true
+	start, open := v.OpenTurn()
+	if !open {
+		start = time.Time{}
+	}
+	return v.Token, start, true
 }
 
 // AdoptionClaim reads the published claim whose background work may hold adoption, sharing its
@@ -176,8 +187,8 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 // the task again.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
-	if other, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); err != nil || held {
-		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other))
+	if other, started, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); err != nil || held {
+		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other), started)
 		return true, err
 	}
 	hold, err := m.issueBackgroundWork(ctx, adoption)
@@ -186,14 +197,18 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	}
 	if hold.Holder != "" {
 		err := m.noteAdoptionBackgroundHold(ctx, delivery, hold)
-		m.refuseHeldSend(ctx, delivery, hold.Holder, backgroundHoldWords(hold))
+		dated := hold.Since
+		if hold.AwaitingReport {
+			dated = time.Time{}
+		}
+		m.refuseHeldSend(ctx, delivery, hold.Holder, backgroundHoldWords(hold), dated)
 		return true, err
 	}
 	// Nothing of another claim holds the task now, so its hold has ended: a later hold of the same
-	// delivery starts the bound again (adoptionFirstHold), and the agent's own turn below is no
-	// hold of the gate's.
+	// delivery starts the bound again, at its first decision (adoptionFirstHold), and the agent's
+	// own turn below is no hold of the gate's.
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
-	m.adoptionFirstHold = adoptionFirstHold{}
+	m.adoptionFirstHold = adoptionFirstHold{delivery: delivery.ID}
 	m.disarm(TimerAdoptionRetry)
 	if !asked {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -204,23 +219,24 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 			return true, m.recordAgentTurn(ctx, line)
 		}
 	}
-	other, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption)
+	other, started, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption)
 	if err != nil || held {
-		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other))
+		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other), started)
 		return true, err
 	}
 	return false, nil
 }
 
 // adoptionHeldByTurn names the other claim whose turn or send in the adopted working copy
-// prevents adoption, if any, and whether there is one. A hold that outlasts
-// worker_background_hours, counted from the delivery's first turn hold (adoptionTurnHold), is
-// reported to the architect once (reportAdoptionStall), and the task still waits. An error is the
-// report's, and the task is held all the same.
-func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy) (claim.Token, bool, error) {
-	other, inTurn := m.issueInTurn(adoption)
+// prevents adoption, if any, the start of its open turn (zero for a send with no open turn), and
+// whether there is one. A hold that outlasts worker_background_hours, counted from the
+// delivery's first turn hold (adoptionTurnHold), is reported to the architect once
+// (reportAdoptionStall), and the task still waits. An error is the report's, and the task is held
+// all the same.
+func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy) (claim.Token, time.Time, bool, error) {
+	other, started, inTurn := m.issueInTurn(adoption)
 	if !inTurn {
-		return "", false, nil
+		return "", time.Time{}, false, nil
 	}
 	m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
 		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other)
@@ -231,19 +247,19 @@ func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, ado
 	}
 	limit, age := m.deps.AdoptionBackgroundLimit, now.Sub(hold.since)
 	if hold.warned || limit <= 0 || age < limit {
-		return other, true, nil
+		return other, started, true, nil
 	}
 	outcome, err := m.reportAdoptionStall(ctx, AdoptionBackgroundStall{
 		AdoptionBackgroundHold: AdoptionBackgroundHold{Holder: other, Since: hold.since},
 		DeliveryID:             delivery.ID, Phase: delivery.Phase, Age: age, Turn: true,
 	})
 	if err != nil {
-		return other, true, err
+		return other, started, true, err
 	}
 	hold.warned = true
 	m.log.Warn("supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy",
 		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other, "age", age, "notice", outcome)
-	return other, true, nil
+	return other, started, true, nil
 }
 
 // turnHoldWords is what holds a phase task's adoption when holder's turn or send does
@@ -268,10 +284,12 @@ func backgroundHoldWords(hold AdoptionBackgroundHold) string {
 }
 
 // refuseHeldSend bounds the adoption gate's hold of the claim's pending task, delivery, which the
-// gate holds now for holder, what hold says. The bound is worker_background_hours
-// (Deps.AdoptionBackgroundLimit), counted from when this hold of the task began in this daemon
-// (adoptionFirstHold), whoever held it then; a decision that finds nothing holding the task ends
-// the hold (adoptionHeld). Below the bound, the task waits, as it always has. At or past it, every
+// gate holds now for holder, what hold says; dated is the hold's start as the store keeps it (the
+// holder's report of running work, or its open turn's start), zero where it keeps none. The bound
+// is worker_background_hours (Deps.AdoptionBackgroundLimit), counted from when this hold of the
+// task began (adoptionFirstHold), whoever held it then, and dated by the store at this daemon's
+// first decision on the task, so a restart keeps it; a decision that finds nothing holding the task
+// ends the hold (adoptionHeld). Below the bound, the task waits, as it always has. At or past it, every
 // decision that holds the task refuses its send, and the task stays pending and is asked again at
 // the next decision. The first refusal, and each later one that changes the holder, what holds, the
 // bound period or the waiting claim's launch, is written on the task's record of failed sends
@@ -286,11 +304,18 @@ func backgroundHoldWords(hold AdoptionBackgroundHold) string {
 // store did not take is logged and told again at the next refusal; it fails no decision, since the
 // refusal is written whatever became of it. The refusal charges no budget: it is no fault of the
 // claim's.
-func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder claim.Token, hold string) {
+func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder claim.Token, hold string, dated time.Time) {
 	now := m.deps.Clock.Now()
 	first := &m.adoptionFirstHold
 	if first.delivery != delivery.ID || first.since.IsZero() {
-		*first = adoptionFirstHold{delivery: delivery.ID, since: now}
+		since := now
+		if first.delivery != delivery.ID && !dated.IsZero() && dated.Before(now) {
+			since = dated
+			if since.Before(delivery.QueuedAt) {
+				since = delivery.QueuedAt
+			}
+		}
+		*first = adoptionFirstHold{delivery: delivery.ID, since: since}
 	}
 	bound, age := m.deps.AdoptionBackgroundLimit, now.Sub(first.since)
 	p := m.claim.Pending

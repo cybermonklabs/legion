@@ -159,6 +159,9 @@ func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displa
 	m.Wait()
 }
 
+// restart stops the daemon's supervisor and restores every claim from the store into a new one,
+// with each claim's stored delivery as its pending task, as the store reads a claim's row with its
+// pending_task_deliveries row (store's scanClaim), which supervise.StoredClaim leaves out.
 func (r *backgroundRig) restart() {
 	r.t.Helper()
 	r.sup.stop()
@@ -168,8 +171,12 @@ func (r *backgroundRig) restart() {
 	r.t.Cleanup(sup.stop)
 	r.claims.mu.Lock()
 	stored := make([]supervise.Claim, 0, len(r.claims.claims))
-	for _, c := range r.claims.claims {
-		stored = append(stored, supervise.StoredClaim(c))
+	for token, c := range r.claims.claims {
+		c = supervise.StoredClaim(c)
+		if d, held := r.claims.deliveries[token]; held {
+			c.Pending = &d
+		}
+		stored = append(stored, c)
 	}
 	r.claims.mu.Unlock()
 	if _, err := sup.restore(r.ctx, stored); err != nil {
@@ -650,7 +657,7 @@ func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
 				}
 				// An error, not a stop, so a rule that misses the review turn still reaches the
 				// hold below.
-				if got, holds := rig.sup.claimInTurn(adoption); !holds || got != token {
+				if got, _, holds := rig.sup.claimInTurn(adoption); !holds || got != token {
 					t.Errorf("turn holder = %s, %t, want the %s %s", got, holds, role, token)
 				}
 				rig.deliverTesterTask()
@@ -1051,4 +1058,97 @@ func TestAFailedNoticeOfARefusedSendFailsNoDecisionAndIsToldAgain(t *testing.T) 
 	if tries != 2 {
 		t.Fatalf("the controller's notice was tried %d times, want the failed try and one more at the next refusal", tries)
 	}
+}
+
+// A daemon restart keeps the bound of a hold whose start the store records: the holder's report of
+// running work (its time) or the holder's open turn (its start), no earlier than the task was
+// queued. Here the hold begins with the task, the daemon restarts three hours in, and an hour after
+// the restart the hold has lasted the bound: the send is refused, and the controller is told of a
+// hold that began with the task, not with the restart. Before, the restart started the bound again,
+// so a hold that spanned restarts closer together than the bound was never refused.
+func TestARestartKeepsTheBoundOfAHoldTheStoreDates(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	for _, tc := range []struct {
+		name string
+		hold func(*backgroundRig) claim.Token
+	}{
+		{name: "a holder's subagent", hold: func(rig *backgroundRig) claim.Token {
+			rig.reports.put(rig.implementer, rig.writing.Claim().Generation,
+				supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"}})
+			return rig.implementer
+		}},
+		{name: "a planner in one endless turn", hold: func(rig *backgroundRig) claim.Token {
+			planner, planning := rig.ready(claim.RolePlanner, fake.NewConn())
+			if err := planning.Handle(rig.ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
+				rig.t.Fatalf("the start of the planner's turn: %v", err)
+			}
+			planning.Wait()
+			return planner
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			refusals := &adoptionRefusals{}
+			rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+				d.AdoptionBackgroundLimit, d.AdoptionRefused = bound, refusals.tell
+			})
+			start := rig.clock.Now()
+			holder := tc.hold(rig)
+			rig.deliverTesterTask()
+			rig.requireHeld("the holder held the working copy")
+			rig.clock.advance(3 * time.Hour)
+			rig.wake()
+			rig.requireUnrefused(refusals, "three hours into the hold")
+
+			rig.restart()
+			rig.wake()
+			rig.requireHeld("the holder still held the working copy after the restart")
+			rig.requireUnrefused(refusals, "three hours into the hold, just after the restart")
+			rig.clock.advance(time.Hour)
+			rig.wake()
+			rig.requireHeld("the holder still held the working copy four hours into the hold")
+			if view := rig.storedTask(); view.SendFailures != 1 || !strings.Contains(view.LastSendError, string(holder)) {
+				t.Fatalf("the tester's task as read_state shows it is %+v four hours into a hold the store dates, across a restart; want the refused send naming %s",
+					view, holder)
+			}
+			if told := refusals.all(); len(told) != 1 || !told[0].refusal.FirstHeld.Equal(start) || told[0].refusal.Holder != holder {
+				t.Fatalf("the controller was told %+v, want one refusal of a hold by %s that began at %s", told, holder, start)
+			}
+		})
+	}
+}
+
+// The first decision a daemon makes on a task dates its hold by the store; a later hold of the same
+// task in the same daemon starts at its own first decision, however old the report that holds it
+// is. Here the task is let go into the tester's own turn after a minute, that turn lasts five hours,
+// and then a report dated at the rig's start holds the task again: that is a new hold, not one of
+// five hours.
+func TestALaterHoldByAnOldReportStartsTheBoundAtItsFirstDecision(t *testing.T) {
+	t.Parallel()
+	refusals := &adoptionRefusals{}
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit, d.AdoptionRefused = 4*time.Hour, refusals.tell
+	})
+	start := rig.clock.Now()
+	launch, testerLaunch := rig.writing.Claim().Generation, rig.waiting.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.requireHeld("the implementer's subagent ran")
+	rig.clock.advance(time.Minute)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.testerConn.SetStreaming(true)
+	rig.wake()
+	rig.requireHeld("the tester's own agent was in a turn")
+
+	rig.clock.advance(5 * time.Hour)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}})
+	rig.reports.put(rig.tester, testerLaunch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.testerConn.SetStreaming(false)
+	if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.tester}); err != nil {
+		t.Fatalf("the end of the tester's own turn: %v", err)
+	}
+	rig.waiting.Wait()
+	rig.requireHeld("the implementer's old report held the task again")
+	rig.requireUnrefused(refusals, "the second hold had just begun")
 }

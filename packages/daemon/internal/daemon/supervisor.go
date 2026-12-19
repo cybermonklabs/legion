@@ -148,16 +148,16 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 // reader here holding s.mu while a machine decides would be those two locks taken in both orders.
 // View never waits on the decision a machine is making either, so answering this can never be
 // held up by another claim's launch or stop.
-func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, time.Time, bool) {
 	if adoption.Issue == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	for _, machine := range s.supervised() {
-		if token, held := machine.AdoptionTurn(adoption); held {
-			return token, true
+		if token, started, held := machine.AdoptionTurn(adoption); held {
+			return token, started, true
 		}
 	}
-	return "", false
+	return "", time.Time{}, false
 }
 
 // claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting

@@ -2770,9 +2770,9 @@ func (m *Machine) adopts(d Delivery, commits bool) bool {
 // sends from the machines' own state, rather than a second record of who is in a turn. That state
 // moves with everything that ends a turn, including an agent's end, a process found dead, a
 // suspension or a close.
-func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
+func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, time.Time, bool) {
 	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	return m.deps.IssueInTurn(adoption)
 }
