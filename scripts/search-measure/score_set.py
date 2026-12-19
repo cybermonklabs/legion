@@ -541,10 +541,16 @@ def _gate(args):
     whole_paths, step_paths = _gate_groups(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
+    if query_set.version in args.leave_out_set_version:
+        raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
+                           "so it would leave out every query")
     leave_out = _leave_out(args, artifacts, client, references)
     left_out = leave_out.query_ids(query_set)
     leave_out_numbers = {"sources": list(leave_out.sources), "left_out": len(left_out),
                          "scored": scored_held_out(query_set, left_out)}
+    if leave_out.sources and not leave_out_numbers["scored"]["count"]:
+        raise ScoreRefused(f"the leave-out list leaves no held-out query of set version {query_set.version} "
+                           "to score; nothing was written")
     # A scratch gate can use stored grades without publishing a prompt.
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]

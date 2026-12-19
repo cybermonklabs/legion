@@ -7,6 +7,7 @@ import json
 import re
 import zlib
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
@@ -33,7 +34,8 @@ _QUERY_FIELDS = {
 }
 _PART_FIELDS = {"a": {"host": str, "opened": list}, "b": {"named": list}, "c": {"opened": list}}
 # From version 3 a row records when its query was asked and where it was read from, and the
-# header the hash of the judge prompt its pool was graded with.
+# header the hash of the judge prompt its pool was graded with: the 12-digit JudgePrompt.hash
+# (quality_judge.py) that each of its stored judgments carries.
 _ASKED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
 _PROMPT_HASH = re.compile(r"[0-9a-f]{12}")
 _GZIP_ERRORS = (OSError, EOFError, zlib.error)
@@ -268,7 +270,8 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         if "judge_prompt_hash" not in meta:
             faults.append("header: missing judge_prompt_hash")
         elif not isinstance(hash_, str) or not _PROMPT_HASH.fullmatch(hash_):
-            faults.append("header judge_prompt_hash: expected the first 12 lowercase hex digits of the prompt's sha256")
+            faults.append("header judge_prompt_hash: expected the judge prompt's 12 lowercase hex digits, "
+                          "as its judgments carry them")
     if has_context:
         based_on = meta.get("based_on")
         if not isinstance(based_on, dict) or type(based_on.get("version")) is not int:
@@ -364,10 +367,21 @@ def _check_row(row, label, rule, has_context, sourced, faults):
                         faults.append(f"{label}: missing context.{name}")
     if sourced:
         _check_fields(row, label, {"asked_at": str, "source": str}, faults)
-        if isinstance(row.get("asked_at"), str) and not _ASKED_AT.fullmatch(row["asked_at"]):
+        if isinstance(row.get("asked_at"), str) and not _utc_time(row["asked_at"]):
             faults.append(f"{label}: asked_at must be a UTC time such as 2026-12-01T10:00:00Z")
-        if row.get("source") == "":
+        if isinstance(row.get("source"), str) and not row["source"].strip():
             faults.append(f"{label}: source must not be empty")
+
+
+def _utc_time(text):
+    """Whether text is a real UTC time written as YYYY-MM-DDTHH:MM:SS[.ffffff]Z."""
+    if not _ASKED_AT.fullmatch(text):
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _check_fields(obj, label, fields, faults, prefix=""):

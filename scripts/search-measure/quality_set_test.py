@@ -228,6 +228,7 @@ class SetTest(unittest.TestCase):
         del meta["judge_prompt_hash"]
         with self.assertRaises(SetRefused) as refused:
             read_set(data(bare, sourced(agent("A003"), asked_at="2026-12-01 10:00"), sourced(agent("A004"), source=""),
+                          sourced(agent("A005"), asked_at="2026-13-45T99:99:99Z"), sourced(agent("A006"), source="   "),
                           meta=meta), ISSUE)
         self.assertEqual(str(refused.exception).splitlines(), [
             "header: missing judge_prompt_hash",
@@ -235,6 +236,8 @@ class SetTest(unittest.TestCase):
             "'A002': missing source",
             "'A003': asked_at must be a UTC time such as 2026-12-01T10:00:00Z",
             "'A004': source must not be empty",
+            "'A005': asked_at must be a UTC time such as 2026-12-01T10:00:00Z",
+            "'A006': source must not be empty",
         ])
         for value in ("6288AD93F06F", "6288ad93f0", 12):
             with self.subTest(hash=value), self.assertRaisesRegex(SetRefused, "header judge_prompt_hash"):

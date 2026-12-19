@@ -46,11 +46,12 @@ def aimed_classes(classes, *, required=True):
 def fold_query(text):
     """Fold a query's text for the leave-out match.
 
-    Unicode NFKC, case folded, punctuation removed and white space runs made one space, so a
-    query typed again with other case, punctuation or spacing still counts as the same query.
+    Unicode NFKC, case folded, punctuation and symbols removed (Unicode categories P and S, so
+    backticks, `$`, `+`, `|` and the like go too) and white space runs made one space, so a query
+    typed again with other case, punctuation or spacing still counts as the same query.
     """
     folded = unicodedata.normalize("NFKC", text).casefold()
-    folded = "".join(char for char in folded if not unicodedata.category(char).startswith("P"))
+    folded = "".join(char for char in folded if unicodedata.category(char)[0] not in "PS")
     return " ".join(folded.split())
 
 
@@ -273,7 +274,7 @@ def print_comparison(numbers):
         interval = ("n/a" if value["mean"] is None else
                     f"{value['mean']:+.3f} [95% CI {value['lo']:+.3f}, {value['hi']:+.3f}]")
         failed = format_failed_counts(value["failed"].items())
-        size = f"; set version held-out size={value['held_out_size']}" if "held_out_size" in value else ""
+        size = f"; scored held-out size={value['held_out_size']}" if "held_out_size" in value else ""
         print(f"  {label}: {interval} (n={value['n']}{size}); {failed}")
 
     failures = numbers["failed_queries"]
@@ -292,7 +293,7 @@ def print_comparison(numbers):
             if value["held_out_size"] or name in reading["aimed_classes"]:
                 note = " (aimed)" if name in reading["aimed_classes"] else ""
                 if value["held_out_size"] < MIN_CLASS_SIZE:
-                    note += f" (reported only: fewer than {MIN_CLASS_SIZE} held-out queries in the set version)"
+                    note += f" (reported only: fewer than {MIN_CLASS_SIZE} scored held-out queries)"
                 show(f"Agent class {name}{note}", value)
         for part, value in reading["people"].items():
             show(f"People's part ({part})", value)
