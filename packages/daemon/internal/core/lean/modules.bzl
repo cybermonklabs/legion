@@ -508,7 +508,9 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
+        "Cores.Workflow.Faults.MergeOnMainOwesMerger",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -571,8 +573,10 @@ MODULES = {
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
+        "Cores.Workflow.MergeOnMainRules",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.MergerNoPullRules",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
@@ -823,10 +827,17 @@ MODULES = {
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.Faults.MergeAtClosedPull": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.MergerNoPullRules",
+    ],
     "Cores.Workflow.Faults.MergeMissingWaits": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",
         "Cores.Workflow.GateLackRules",
         "Cores.Workflow.PullHeadRules",
+    ],
+    "Cores.Workflow.Faults.MergeOnMainOwesMerger": [
+        "Cores.Workflow.MergeOnMainRules",
     ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
@@ -1041,6 +1052,10 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.MergeOnMainRules": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -1050,6 +1065,9 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.MergerNoPullRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.OnMainRerun": [
         "Cores.Workflow.StaleEvidenceRules",

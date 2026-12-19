@@ -164,6 +164,10 @@ import Cores.Workflow.Faults.MergeMissingWaits
 import Cores.Workflow.OnMainRerun
 import Cores.Workflow.Faults.FinishedOnMainRerun
 import Cores.Workflow.Faults.ApprovalBehindWaits
+import Cores.Workflow.MergerNoPullRules
+import Cores.Workflow.Faults.MergeAtClosedPull
+import Cores.Workflow.MergeOnMainRules
+import Cores.Workflow.Faults.MergeOnMainOwesMerger
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

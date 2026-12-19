@@ -2782,3 +2782,91 @@ func TestLean_Faults_FinishedOnMainRerun_refutes_settle_skip(t *testing.T) {
 func TestLean_Faults_FinishedOnMainRerun_refutes_finish_skip(t *testing.T) {
 	faultsFinishedOnMainRerun.Check(t, "Workflow.Faults.FinishedOnMainRerun.refutes_finish_skip")
 }
+
+var mergerNoPullRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergerNoPullRules",
+	"Workflow.MergerNoPullRules.merger_no_pull_refused",
+	"Workflow.MergerNoPullRules.merger_report_stays_owed",
+	"Workflow.MergerNoPullRules.merger_no_pull_refused_step")
+
+func TestLean_MergerNoPullRules_merger_no_pull_refused(t *testing.T) {
+	mergerNoPullRules.Check(t, "Workflow.MergerNoPullRules.merger_no_pull_refused")
+}
+
+func TestLean_MergerNoPullRules_merger_report_stays_owed(t *testing.T) {
+	mergerNoPullRules.Check(t, "Workflow.MergerNoPullRules.merger_report_stays_owed")
+}
+
+func TestLean_MergerNoPullRules_merger_no_pull_refused_step(t *testing.T) {
+	mergerNoPullRules.Check(t, "Workflow.MergerNoPullRules.merger_no_pull_refused_step")
+}
+
+var faultsMergeAtClosedPull = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeAtClosedPull",
+	"Workflow.Faults.MergeAtClosedPull.case_holds",
+	"Workflow.Faults.MergeAtClosedPull.route_today",
+	"Workflow.Faults.MergeAtClosedPull.route",
+	"Workflow.Faults.MergeAtClosedPull.control",
+	"Workflow.Faults.MergeAtClosedPull.control_again",
+	"Workflow.Faults.MergeAtClosedPull.refutes")
+
+func TestLean_Faults_MergeAtClosedPull_case_holds(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.case_holds")
+}
+
+func TestLean_Faults_MergeAtClosedPull_route_today(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.route_today")
+}
+
+func TestLean_Faults_MergeAtClosedPull_route(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.route")
+}
+
+func TestLean_Faults_MergeAtClosedPull_control(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.control")
+}
+
+func TestLean_Faults_MergeAtClosedPull_control_again(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.control_again")
+}
+
+func TestLean_Faults_MergeAtClosedPull_refutes(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.refutes")
+}
+
+var mergeOnMainRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergeOnMainRules",
+	"Workflow.MergeOnMainRules.takes_of_onMain",
+	"Workflow.MergeOnMainRules.merge_on_main_takes",
+	"Workflow.MergeOnMainRules.route_on_main")
+
+func TestLean_MergeOnMainRules_takes_of_onMain(t *testing.T) {
+	mergeOnMainRules.Check(t, "Workflow.MergeOnMainRules.takes_of_onMain")
+}
+
+func TestLean_MergeOnMainRules_merge_on_main_takes(t *testing.T) {
+	mergeOnMainRules.Check(t, "Workflow.MergeOnMainRules.merge_on_main_takes")
+}
+
+func TestLean_MergeOnMainRules_route_on_main(t *testing.T) {
+	mergeOnMainRules.Check(t, "Workflow.MergeOnMainRules.route_on_main")
+}
+
+var faultsMergeOnMainOwesMerger = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeOnMainOwesMerger",
+	"Workflow.Faults.MergeOnMainOwesMerger.takes_on_main",
+	"Workflow.Faults.MergeOnMainOwesMerger.plant_owes",
+	"Workflow.Faults.MergeOnMainOwesMerger.refutes",
+	"Workflow.Faults.MergeOnMainOwesMerger.control")
+
+func TestLean_Faults_MergeOnMainOwesMerger_takes_on_main(t *testing.T) {
+	faultsMergeOnMainOwesMerger.Check(t, "Workflow.Faults.MergeOnMainOwesMerger.takes_on_main")
+}
+
+func TestLean_Faults_MergeOnMainOwesMerger_plant_owes(t *testing.T) {
+	faultsMergeOnMainOwesMerger.Check(t, "Workflow.Faults.MergeOnMainOwesMerger.plant_owes")
+}
+
+func TestLean_Faults_MergeOnMainOwesMerger_refutes(t *testing.T) {
+	faultsMergeOnMainOwesMerger.Check(t, "Workflow.Faults.MergeOnMainOwesMerger.refutes")
+}
+
+func TestLean_Faults_MergeOnMainOwesMerger_control(t *testing.T) {
+	faultsMergeOnMainOwesMerger.Check(t, "Workflow.Faults.MergeOnMainOwesMerger.control")
+}

@@ -208,8 +208,15 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-def takesMergeAtMove (s : State) : Bool :=
-  s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
+/-- Whether `t`'s move into merging takes a merge already made (the engine's `mergeClosesAtMove`): the state's pull
+request merged as the issue's own and no link holds its close; or `t` has no pull request of its own and its work is
+already on main (`onMain`: its passed head an ancestor of the base), so no merger has anything to merge and its merge
+passes as merged on main (LEGION 2026-12-18 23:46Z, INFRA-6532 rule 1 (a): ClassifyB's traced path, a sink task that
+implements nothing and needs a task a person merged to main). The second case reads `t`'s own pull request, not the
+state's, which is the event's subject's. -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld ||
+    t.pullState == "" && onMain t
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -235,7 +242,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  if step.phase == Merging && takesMergeAtMove st.s then
+  if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
   if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
     return tellEnded st ended
@@ -700,6 +707,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  -- The merger's completion of a merge while the record holds no pull request of its task: no merged event can move
+  -- the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays owed
+  -- (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).
+  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }

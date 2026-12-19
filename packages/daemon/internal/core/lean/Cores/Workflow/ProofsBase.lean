@@ -13,8 +13,9 @@ lemmas both prove them with, so that each theorem module reads one copy of doc.g
   stands"); each is an `abbrev`, so a fact about one rewrites the unfolded `report`.
 - The cases, in the order `report` tests its rules: `InvalidReturnTo`, `AppliedSame`, `ChangedRetry`,
   the write failure, `NoRun`, `StaleAttempt`, `Serves`, `OfTask`, `AnotherAuthor`, `OfTheWorker`,
-  `StaleEntryAhead`, `StaleEntryBehind`, `Judged`, then rules 10 to 16 (`RefusedLater`), and `Taken`.
-- One lemma per refusal (`report_invalidReturnTo` ... `report_behind`, `report_later`) gives what
+  `StaleEntryAhead`, `StaleEntryBehind`, `Judged`, then rules 10 to 16 and rule 16a, the merger's report of a merge
+  the record holds no pull request of (`NoPullMerge`, LEGION 2026-12-18 23:26Z) (`RefusedLater`), and `Taken`.
+- One lemma per refusal (`report_invalidReturnTo` ... `report_behind`, `report_later`, `report_noPull`) gives what
   `report` returns in that case; `report_taken` gives the shape of every taken report's output
   (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
 
@@ -150,11 +151,17 @@ def EndsRetro : Prop :=
 def RatingMismatch : Prop :=
   EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rules 10 to 16 refuse `r`. Rule 10 refuses a report that is neither current nor left its phase; rule 12 is
+/-- Rule 16a (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull): a current merger's report at T's merge while
+the record holds no pull request of T (the state's pull request has no state: the loader reads none, as
+`corerun/workflowcore/load.go:323-330` at #10082 0d2156a2 leaves it where `pullRequestRow` finds no row). -/
+def NoPullMerge : Prop :=
+  Current s r ∧ Case.stands s r = Merging ∧ r.role = Merger ∧ s.pullRequest.state = ""
+
+/-- Rules 10 to 16a refuse `r`. Rule 10 refuses a report that is neither current nor left its phase; rule 12 is
 no rule, since no task stops (doc.go:470-471). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ NoPullMerge s r
 
 def Invalid : Prop :=
   0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed ∨
@@ -187,6 +194,7 @@ instance : Decidable (Takes s r) := by unfold Takes; infer_instance
 instance : Decidable (BodyMismatch s r) := by unfold BodyMismatch; infer_instance
 instance : Decidable (EndsRetro s r) := by unfold EndsRetro; infer_instance
 instance : Decidable (RatingMismatch s r) := by unfold RatingMismatch; infer_instance
+instance : Decidable (NoPullMerge s r) := by unfold NoPullMerge; infer_instance
 instance : Decidable (RefusedLater s r) := by unfold RefusedLater; infer_instance
 instance : Decidable (Invalid s r) := by unfold Invalid; infer_instance
 instance : Decidable (Taken s r) := by unfold Taken; infer_instance
@@ -590,7 +598,7 @@ theorem returnBool_not {s : State} {r : Report} (h : ¬ ReturnRefused s r) :
     r.returnTo > 0 → (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = false :=
   fun hp => by simpa only [bne_eq_false_iff_eq] using Classical.byContradiction fun hw => h ⟨hp, hw⟩
 
-/-- Rules 10 to 16 refuse nothing of a taken report, in the Bool forms the copy tests. -/
+/-- Rules 10 to 16a refuse nothing of a taken report, in the Bool forms the copy tests. -/
 theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
     s.lingers = false ∧
     (r.returnTo > 0 →
@@ -603,11 +611,12 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
     (!((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) &&
       r.body != "") = false ∧
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
-    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false := by
+    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false ∧
+    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = false := by
   simp only [RefusedLater, not_or] at h
-  obtain ⟨-, hl, hrt, hmf, hat, hb, hrat⟩ := h
+  obtain ⟨-, hl, hrt, hmf, hat, hb, hrat, hnp⟩ := h
   refine ⟨by simpa only [Bool.not_eq_true] using hl, returnBool_not hrt, by simpa [ForwardFenced] using hmf,
-    by simpa [attestationRefused_copy] using hat, ?_, ?_, ?_, ?_⟩
+    by simpa [attestationRefused_copy] using hat, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne]
     by_cases ht : Takes s r
     · exact Or.inr fun hbody => hb (Or.inl ⟨ht, hbody⟩)
@@ -628,6 +637,9 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
       refine hrat (Or.inr ⟨fun ⟨hc, hs⟩ => ?_, hx.2⟩)
       simp only [Current] at hc
       simp [hc, hs] at hx
+  · exact Bool.eq_false_iff.mpr fun hx => by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hx
+      exact hnp ⟨by simpa [Current] using hx.1.1.1, hx.1.1.2, hx.1.2, hx.2⟩
 
 
 /-! ## A taken report -/
@@ -769,17 +781,18 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9,
+      fwk]
     repeat' (with_reducible apply finishes_ite)
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
     all_goals repeat' reach_step
@@ -989,7 +1002,55 @@ theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
     r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true :=
   ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
 
-/-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
+theorem rating_bools_not {s : State} {r : Report} (h : ¬ RatingMismatch s r) :
+    (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
+    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false := by
+  refine ⟨Bool.eq_false_iff.mpr fun hx => ?_, Bool.eq_false_iff.mpr fun hx => ?_⟩
+  · simp only [Bool.and_eq_true, beq_iff_eq] at hx
+    exact h (Or.inl ⟨⟨by simpa [Current] using hx.1.1.1, hx.1.1.2⟩, hx.1.2, hx.2⟩)
+  · simp only [Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at hx
+    refine h (Or.inr ⟨fun ⟨hc, hs⟩ => ?_, hx.2⟩)
+    simp only [Current] at hc
+    simp [hc, hs] at hx
+
+theorem noPullMerge_bool {s : State} {r : Report} (h : NoPullMerge s r) :
+    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = true := by
+  obtain ⟨hc, hs, hr, hp⟩ := h
+  have hc' : Case.current s r = true := hc
+  rw [hc', hs, hr, hp]
+  decide
+
+/-- Rule 16a: rules 10 to 16 pass a current report, and the merger reports a merge of a task the record holds no pull
+request of: refused 409 MERGE_NO_PULL_REQUEST, its key unspent (LEGION 2026-12-18 23:26Z). -/
+theorem report_noPull {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hl : s.lingers = false)
+    (hRet : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hAt : ¬ AttestationRefused s r) (hB : ¬ BodyMismatch s r)
+    (hRat : ¬ RatingMismatch s r) (hN : NoPullMerge s r) :
+    report s t r = refuse { s, effects := [], «at» := t } 409 "MERGE_NO_PULL_REQUEST"
+      (mergeNoPullRequestWords s.issue (Case.task s r).id) := by
+  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  have fe := hJ.entry_bools
+  have fc : Case.current s r = true := hN.1
+  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+  have hw := returnBool_not hRet
+  rw [hsite] at hw
+  have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
+    simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+  have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
+    simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+      Decidable.not_not] using hAt
+  obtain ⟨hb1, hb2⟩ := body_bools_not hB
+  obtain ⟨hq1, hq2⟩ := rating_bools_not hRat
+  simp only [fc, Bool.true_and] at hq1 hq2
+  have hn := noPullMerge_bool hN
+  simp only [fc, Bool.true_and] at hn
+  navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl, hF', hAt',
+    hb1, hb2, hq1, hq2, hn]
+  all_goals rfl
+
+/-- Past rule 8, rules 10 to 16a refuse the report, spent or not. -/
 theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hRL : RefusedLater s r) :
     RefShape s t r (report s t r) := by
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
@@ -1047,25 +1108,28 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
           hF', hAt', hb1, hb2]
         exact Or.inr ⟨_, _, _, rfl⟩
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
-    have hRat : RatingMismatch s r := by
+    by_cases hRat : RatingMismatch s r
+    · have hrr := rating_bools hRat
+      simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hrr
+      rcases hrr with hr | ⟨hr1, hr2⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
+          hF', hAt', hb1, hb2, hr]
+        exact Or.inr ⟨_, _, _, rfl⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
+          hF', hAt', hb1, hb2, hr1, hr2]
+        exact Or.inr ⟨_, _, _, rfl⟩
+    have hN : NoPullMerge s r := by
       simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h
+      rcases hRL with h | h | h | h | h | h | h | h
       · exact absurd hc h.1
       · exact absurd h hl
       · exact absurd h hRet
       · exact absurd h hF
       · exact absurd h hAt
       · exact absurd h hB
+      · exact absurd h hRat
       · exact h
-    have hrr := rating_bools hRat
-    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hrr
-    rcases hrr with hr | ⟨hr1, hr2⟩
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
-        hF', hAt', hb1, hb2, hr]
-      exact Or.inr ⟨_, _, _, rfl⟩
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
-        hF', hAt', hb1, hb2, hr1, hr2]
-      exact Or.inr ⟨_, _, _, rfl⟩
+    exact Or.inr ⟨_, _, _, report_noPull hJ hl' hRet hF hAt hB hRat hN⟩
   · -- A report that left its phase.
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
@@ -1108,7 +1172,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h
+      rcases hRL with h | h | h | h | h | h | h | h
       · exact absurd hlf h.2
       · exact absurd h hl
       · exact absurd h hRet
@@ -1116,6 +1180,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       · exact absurd h hAt
       · exact absurd h hB
       · exact h
+      · exact absurd h.1 hc
     have hrr := rating_bools hRat
     simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',

@@ -3254,7 +3254,45 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION 2026-12-18 23:26Z, the copy's MergerNoPullRules and Faults/MergeAtClosedPull.lean (ProgressProof's
+			// cx_mergeAtClosedPull): m stands at its merge, its merger's run of entry 1 open and its row unwritten, and
+			// the record holds no pull request of m. The merger's report is refused 409 MERGE_NO_PULL_REQUEST, its key
+			// unspent and its row unwritten, so the merger's report stays owed. A Go without the rule takes it.
+			name:   "merger_report_no_pull_refused",
+			start:  mergeAtNoPull(),
+			events: []workflow.Event{workflow.NewReport(200, mergeNoPullReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 409 ||
+					effects[0][0].Refuse.Code != "MERGE_NO_PULL_REQUEST" || len(states[0].Applied) != 0 ||
+					len(states[0].Rows) != 0 {
+					t.Errorf("the merger's report with no pull request answered %+v, leaving applied %+v and rows %+v; "+
+						"want one refusal 409 MERGE_NO_PULL_REQUEST, its key unspent and no row written", effects[0],
+						states[0].Applied, states[0].Rows)
+				}
+			},
+		},
 	}
+}
+
+// mergeAtNoPull is the copy's MergeAtClosedPull state (ProgressProof's mergeOwed): m stands at its merge, the only step
+// of its line, in generation 3; its merger's run of entry 1 is open at place 1 and its row is not written; the issue's
+// pull request has no state, as the loader leaves it where the record holds none.
+func mergeAtNoPull() workflow.State {
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
+	return workflow.State{Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 2,
+		PullRequest: workflow.PullRequest{Head: "hp"},
+		Tasks:       []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1, Given: true,
+			Phase: workflow.Merging}},
+		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
+	}
+}
+
+// mergeNoPullReport is the merger's completion of m's merge, entry 1 of generation 3, at hp.
+func mergeNoPullReport() workflow.Report {
+	return workflow.Report{Key: "merger-1", Claim: "m", Role: workflow.Merger, Task: "m", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "hp", Write: workflow.WriteWritten, Record: "rec", Version: 1, Session: "s"}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
