@@ -72,9 +72,9 @@ import (
 // settles them after the others, so the backlog never takes a live issue's place. The backlog's
 // quiet events wait once a pass has appended backlogEvents events for the backlog, and while the
 // outbox has more than backlogOutboxDue events due to send (outboxOwesMore), so they drain at the
-// outbox's pace; a change to an issue the backlog holds goes all the same, in a round that
-// appends its changes alone (pass, stateEvent). An issue the backlog does not hold settles in one
-// transaction, as any other.
+// outbox's pace; a change to an issue the backlog holds goes at once all the same, ahead of the
+// issue's quiet events, in a round that appends its changes alone (pass, stateEvent). An issue
+// the backlog does not hold settles in one transaction, as any other.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
 // the document service, the reader of the CI record and the reader of the heads. The state of a
@@ -212,8 +212,9 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 // (event_seq 0) when this process's settler started, by issue, as it was stored then: what a
 // release that withheld check.state_changed left. A settle marks quiet the event of such a row
 // whose state, or set of checks, is still the one stored then and still the one it computes, and
-// once its transaction commits drops the issue, whose every row then names an event: a row such a
-// release stores after that, or after this process started, is no part of it.
+// the commit of the round that appends every event the issue owes drops the issue, whose every row
+// then names an event: a row such a release stores after that, or after this process started, is
+// no part of it.
 type checkStatesBacklog struct {
 	mu     sync.Mutex
 	issues map[string]*issueBacklog
@@ -381,12 +382,15 @@ func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, er
 //
 // The backlog's quiet events go at the backlog's pace: once a pass has appended backlogEvents
 // events for the backlog, and while the outbox owes more than backlogOutboxDue events
-// (outboxOwesMore, read once a pass, at its first issue the backlog holds), its bounds hold, and
-// it settles no issue the backlog holds but one with a due mark, whose rounds append its changes
-// alone (settle with quiet false). So a change somebody made, a tester's fail say, waits on
-// neither bound, while a mark that changes nothing, as the sweep of every issue with an open pull
-// request leaves (markOpenHeadsOwed), sends none of the backlog past them. A due mark keys no
-// event: which event is a change, publish reads from the states alone (stateEvent).
+// (outboxOwesMore, read once a pass, at its first issue the backlog holds, that holds no due
+// mark), a pass settles no issue the backlog holds that holds no due mark. An issue the backlog
+// holds that holds a due mark it settles whatever the bounds, with rounds that append its changes
+// alone (settle with quiet false) and settle its marks, so a change somebody made, a tester's fail
+// say, goes at once, ahead of the issue's quiet events, which go from a later pass on. A mark that
+// changes nothing, as the sweep of every issue with an open pull request leaves
+// (markOpenHeadsOwed), so costs one round that appends nothing, and sends none of the backlog
+// past the bounds. A due mark keys no event: which event is a change, publish reads from the
+// states alone (stateEvent).
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -415,12 +419,13 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		quiet := true
 		if owed.backlog {
 			backlog++
-			if holdBacklog {
+			switch {
+			case holdBacklog:
 				soon = true
 				continue
-			}
-			quiet = backlogLeft > 0 && !outboxFull()
-			if !quiet && !owed.marked {
+			case owed.marked:
+				quiet = false
+			case backlogLeft <= 0 || outboxFull():
 				soon = true
 				continue
 			}
@@ -499,30 +504,38 @@ type owedIssue struct {
 }
 
 // owedIssues is the issues a pass may settle, in two parts of up to batch each: the issues the
-// backlog does not hold, then the ones it holds. Each part is ordered by its issues' due marks, the
-// oldest first, then by key for the issues that hold none. An issue is owed where it holds a due
+// backlog does not hold, ordered by their due marks, the oldest first, then the ones it holds,
+// ordered by their due marks, the newest first; in each part, the issues that hold no due mark come
+// last, by key. The backlog's part runs newest first because the sweep of every issue with an open
+// pull request (markOpenHeadsOwed) marks nearly all of it at a take-over, and a pass settles an
+// issue the backlog holds that holds a due mark with a round of its own (pass): oldest first, a
+// tester's fail would wait behind every mark of the sweep. An issue is owed where it holds a due
 // mark, or a row of check_states or check_state_sets no event published (event_seq 0). Such a row
 // needs no mark: a release that withheld the event stored it, and its settle may have deleted the
 // mark that a process of this release was woken for while the row's issue was under that settle's
-// lease, so a pass after it finds the issue by its row. An issue owed by such rows alone waits
-// while it holds a retry mark still to fall due, as an issue owed by a mark does (publish). The
-// partial indexes check_states_unpublished and check_state_sets_unpublished hold those rows alone,
-// and the backlog's keys join as a hashed set.
+// lease, so a pass after it finds the issue by its row. An issue the backlog holds that is owed by
+// such rows alone waits while it holds a retry mark still to fall due, as an issue owed by a mark
+// does (publish); an issue the backlog does not hold settles as before. The partial indexes
+// check_states_unpublished and check_state_sets_unpublished hold those rows alone, and the
+// backlog's keys join as a hashed set.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]owedIssue, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key, marked, backlog from (
 			select owed.issue_key, min(owed.first) is not null as marked, held.key is not null as backlog,
-				row_number() over (partition by held.key is not null order by min(owed.first) nulls last, owed.issue_key) as place
+				row_number() over (
+					partition by held.key is not null
+					order by case when held.key is null then min(owed.first) else -max(owed.last) end nulls last, owed.issue_key
+				) as place
 			from (
-				select issue_key, min(id) as first from check_states_owed where due_at <= now() group by issue_key
+				select issue_key, min(id) as first, max(id) as last from check_states_owed where due_at <= now() group by issue_key
 				union all
-				select issue_key, null from check_states where event_seq = 0
+				select issue_key, null, null from check_states where event_seq = 0
 				union all
-				select issue_key, null from check_state_sets where event_seq = 0
+				select issue_key, null, null from check_state_sets where event_seq = 0
 			) owed
 			left join unnest($2::text[]) as held (key) on held.key = owed.issue_key
 			group by owed.issue_key, held.key
-			having min(owed.first) is not null or not exists (
+			having min(owed.first) is not null or held.key is null or not exists (
 				select 1 from check_states_owed retry
 				where retry.issue_key = owed.issue_key and retry.failures > 0 and retry.due_at > now())
 		) ranked
@@ -560,12 +573,12 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 
 // settle runs the rounds of one issue under its lease, at most rounds of them, and answers how
 // many events they appended. quiet is whether its rounds may append the backlog's quiet events
-// (publish): a pass whose bounds hold the backlog settles an issue it holds with quiet false, so
-// only the changes it computes go. ran is false where the lease was not taken: another process
-// holds it and settles the issue, and the wake of the same commit earns this process another pass.
-// failed is true where a round failed before its commit, which keeps every mark it read; owed is
-// true where a due mark is left after the last round, and where a round of the backlog left events
-// for a later one (roundBacklogLeft), which ends the settle.
+// (publish): a pass settles an issue the backlog holds that holds a due mark with quiet false, so
+// only the changes it computes go, and its quiet events wait. ran is false where the lease was not
+// taken: another process holds it and settles the issue, and the wake of the same commit earns this
+// process another pass. failed is true where a round failed before its commit, which keeps every
+// mark it read; owed is true where a due mark is left after the last round, and where a round of
+// the backlog left events for a later one (roundBacklogLeft), which ends the settle.
 func (c *checkStatesSettler) settle(ctx context.Context, issue string, quiet bool) (ran, failed, owed bool, appended int) {
 	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
@@ -1296,8 +1309,10 @@ func (p publishedCheckSet) carries(checks []string) bool {
 // The heads it left are found again by their rows no event carried; where the round read no mark
 // and no such row remains, it leaves one mark, due now, so the issue stays owed whatever its rows
 // say. A round that walked every head settles its marks as any settle does, whatever quiet events
-// it left. Its serials, events and quiet flags are those one transaction would give the same
-// heads, in the same order.
+// it left. A round with quiet true gives the serials, events and quiet flags one transaction would
+// give the same heads, in the same order; a round with quiet false puts its changes ahead of the
+// quiet events of heads before them, so each check at each head still gets its events in the order
+// of their serials, but an issue's serials no longer follow the order of its heads.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed, quiet bool) (_ []model.Event, left bool, _ error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {

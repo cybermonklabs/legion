@@ -10,11 +10,13 @@ body: |-
   backlog: on a copy of a production-shaped backlog, an issue of 13,065 events held its owner lock
   for 48 s, longer than the Legion daemon's 10 s request wait. A pass settles the issues the
   backlog does not hold first, in places the backlog cannot take. The backlog's quiet events wait
-  once a pass has appended 500 of them, and while the outbox has more than 100 events due to send;
-  a change to an issue the backlog holds, such as a tester's fail, is published all the same, in a
-  round that appends its changes alone. Which event is a change the settler reads from the states,
-  not the mark, so the sweep that marks every issue with an open pull request sends none of the
-  backlog past the bounds. An issue the backlog does not hold settles as before.
+  once a pass has appended 500 events for the backlog, and while the outbox has more than 100
+  events due to send. A change to an issue the backlog holds, such as a tester's fail, goes at
+  once, ahead of the issue's quiet events: an issue the backlog holds that holds a due mark is
+  settled, newest mark first, by a round that appends its changes alone. Which event is a change
+  the settler reads from the states, not the mark, so the sweep that marks every issue with an
+  open pull request sends none of the backlog past the bounds. An issue the backlog does not hold
+  settles as before.
 time: 2026-12-19T14:13:10Z
 custom:
   Issue: INFRA-8556

@@ -820,10 +820,12 @@ func TestABacklogWaitsWhileTheOutboxOwesMoreThanItsBoundAndALiveSettleDoesNot(t 
 // a place of a pass that no issue the backlog holds can take, and settles before them, so neither
 // the backlog's pace nor a process of another build delays it. ACME-1's rows are written as a
 // release that withheld the event leaves them, and a process starts with a batch of one issue.
-// ACME-1 is then marked, and the tester's fail of k2 at ACME-2's head marks ACME-2 after it. The
-// next pass publishes ACME-2's fail, and then ACME-1's k1 and k2, quiet; while a process of another
-// build lives, it publishes ACME-2's fail alone. It fails at a pass that reads the backlog and the
-// other issues in one batch: ACME-1's older mark takes the batch's one place, so ACME-2 waits.
+// ACME-1 is then marked by a mark that changes nothing, and the tester's fail of k2 at ACME-2's
+// head marks ACME-2 after it. The next pass publishes ACME-2's fail alone, ACME-1's mark costing it
+// a round that appends nothing, and the pass after it ACME-1's k1 and k2, quiet; while a process
+// of another build lives, neither pass publishes anything of ACME-1. It fails at a pass that reads
+// the backlog and the other issues in one batch: ACME-1's older mark takes the batch's one place,
+// so ACME-2 waits.
 func TestALiveIssueSettlesInEveryPassWhateverTheBacklogHolds(t *testing.T) {
 	t.Parallel()
 	for _, otherBuild := range []bool{false, true} {
@@ -848,17 +850,88 @@ func TestALiveIssueSettlesInEveryPassWhateverTheBacklogHolds(t *testing.T) {
 
 			after := lastEventID(t, rig.database)
 			started.pass(ctx)
-			want := []stateWant{{"k2", eachHeadH3, "no", "fail"}}
-			quiet := []bool{false}
+			first := checkStateEventsAfter(t, rig.database, after)
+			wantEvents(t, "the pass", first, stateWant{"k2", eachHeadH3, "no", "fail"})
+			wantQuiet(t, "the pass", first, false)
+			after = lastEventID(t, rig.database)
+			started.pass(ctx)
+			var want []stateWant
+			var quiet []bool
 			if !otherBuild {
-				want = append(want, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
-				quiet = append(quiet, true, true)
+				want = []stateWant{{"k1", eachHeadH1, "no", "no_result"}, {"k2", eachHeadH1, "no", "no_result"}}
+				quiet = []bool{true, true}
 			}
-			published := checkStateEventsAfter(t, rig.database, after)
-			wantEvents(t, "the pass", published, want...)
-			wantQuiet(t, "the pass", published, quiet...)
+			second := checkStateEventsAfter(t, rig.database, after)
+			wantEvents(t, "the pass after it", second, want...)
+			wantQuiet(t, "the pass after it", second, quiet...)
 		})
 	}
+}
+
+// TestAChangeOnADrainingBacklogGoesAheadOfItsQuietHeads: a change to an issue the backlog holds
+// goes in the next pass, ahead of the issue's quiet events, though the backlog's bounds let the
+// backlog through and the change is at the issue's last head. ACME-1 has three open heads of two
+// checks, its rows written as a release that withheld the event leaves them, and a process with
+// no outbox starts with a bound of four events, so one round could publish the first two heads.
+// The tester's fail of k2 at the last head marks ACME-1. The next pass publishes that fail alone,
+// not quiet, and leaves ACME-1 no mark; the passes after it publish the other five states, quiet,
+// the first head's first. It fails at a round that walks the heads in order for a marked issue,
+// which publishes the first two heads and leaves the fail for a later pass.
+func TestAChangeOnADrainingBacklogGoesAheadOfItsQuietHeads(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 3)
+	settleOwed(t, rig)
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "fail", heads[2])
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	first := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after the tester's fail", first, stateWant{"k2", heads[2], "no", "fail"})
+	wantQuiet(t, "the pass after the tester's fail", first, false)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the round of the change left %d marks of %s, want none", held, rig.issue)
+	}
+	after = lastEventID(t, rig.database)
+	passUntilPublished(t, rig, started)
+	rest := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the passes after it", rest,
+		stateWant{"k1", heads[0], "no", "no_result"}, stateWant{"k2", heads[0], "no", "no_result"},
+		stateWant{"k1", heads[1], "no", "no_result"}, stateWant{"k2", heads[1], "no", "no_result"},
+		stateWant{"k1", heads[2], "no", "no_result"})
+	wantQuiet(t, "the passes after it", rest, true, true, true, true, true)
+}
+
+// TestAChangeOnABacklogGoesAheadOfTheSweepsMarks: the issues the backlog holds that hold a due
+// mark take a pass's places newest mark first, so a change somebody made goes ahead of the marks
+// that the sweep of every issue with an open pull request leaves at a take-over. ACME-1 and ACME-2
+// each have one open head of two checks, their rows written as a release that withheld the event
+// leaves them, and a process starts with a batch of one issue. A mark that changes nothing marks
+// ACME-1, as the sweep does, and then the tester's fail of k2 at ACME-2's head marks ACME-2. The
+// next pass publishes ACME-2's fail alone. It fails at a pass that takes the backlog's issues oldest
+// mark first: ACME-1 takes the one place, with a round that appends nothing.
+func TestAChangeOnABacklogGoesAheadOfTheSweepsMarks(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	second := rig.fileIssue(t, "A second change whose states a withholding release stored")
+	rig.upload(t, second, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", second)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.batch = 1
+	started := startWithBacklog(t, rig, schedule, false, rig.issue, second)
+	rig.owe(t, rig.issue)
+	eachHeadResult(t, rig.handler, second, "k2", "tester", "fail", eachHeadH3)
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after the sweep and the tester's fail", published, stateWant{"k2", eachHeadH3, "no", "fail"})
+	wantQuiet(t, "the pass after the sweep and the tester's fail", published, false)
 }
 
 // TestAChangeOnADrainingBacklogGoesAtOnceAndAMarkThatChangesNothingSendsNoBacklog: while the
@@ -1123,8 +1196,9 @@ func TestAPartialBacklogKeepsMarksUntilChangedPublishedHeadsAreSettled(t *testin
 // than reading the record again each pass. ACME-1 has three heads of two checks and a bound of
 // two events, and a write marks it. A round whose compute asks for a retry publishes the first
 // head and leaves one mark, with one failure, due later; the next pass publishes nothing; once the
-// mark falls due, the pass after it publishes the second head. It fails at a round that keeps the
-// marks it read, and at a pass that settles an issue owed by its rows while its retry waits.
+// mark falls due, the next pass settles it with a round that finds no change, and the pass after it
+// publishes the second head. It fails at a round that keeps the marks it read, and at a pass that
+// settles an issue owed by its rows while its retry waits.
 func TestABacklogRoundWhoseCIReadFailedWaitsForItsRetry(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -1158,8 +1232,14 @@ func TestABacklogRoundWhoseCIReadFailedWaitsForItsRetry(t *testing.T) {
 		t.Fatalf("a pass while the retry waits published %v, want nothing", eventLines(waiting))
 	}
 	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	// The retry mark, now due, takes the issue past the backlog's bounds for one round, which finds
+	// no change and settles it; the pass after it goes on with the backlog.
 	started.pass(ctx)
-	wantEvents(t, "the pass once the retry fell due", checkStateEventsAfter(t, rig.database, after),
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the pass once the retry fell due left %d marks, want none", held)
+	}
+	started.pass(ctx)
+	wantEvents(t, "the passes once the retry fell due", checkStateEventsAfter(t, rig.database, after),
 		stateWant{"k1", heads[1], "no", "no_result"}, stateWant{"k2", heads[1], "no", "no_result"})
 }
 
