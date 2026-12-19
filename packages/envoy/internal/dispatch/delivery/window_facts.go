@@ -650,15 +650,55 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	return tag.RowsAffected() > 0, err
 }
 
-// recordWindowPush moves the default branch's recorded head only from the head the push extends
-// (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
-// the reconcile settles any base no push extends.
+// recordWindowPush fences reads on every distinct branch push, even when no repository or owner
+// row exists yet. Its delivery claim, generation, repository head and owner invalidation commit
+// together. A push never makes old owner content usable, including on a reset to an earlier SHA.
 func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
-	tag, err := pool.Exec(ctx, `
+	if !strings.HasPrefix(e.p["ref"], "refs/heads/") {
+		return false, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	claimed, err := claimEffect(ctx, tx, effectWindowPush)
+	if err != nil || !claimed {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, windowOwnerLockSQL, e.repo); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into merge_window_push_generations (repo, base_ref, generation)
+		values ($1, $2, nextval('merge_window_push_generation_seq'))
+		on conflict (repo, base_ref) do update set generation = excluded.generation`,
+		e.repo, strings.TrimPrefix(e.p["ref"], "refs/heads/")); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, e.p["ref"], e.p["after"], e.p["before"])
-	return tag.RowsAffected() > 0, err
+	if err != nil {
+		return false, err
+	}
+	owners, err := tx.Exec(ctx, `
+		update merge_window_base_code_owners
+		set observed_base_sha = '', read_at = clock_timestamp()
+		where repo = $1 and 'refs/heads/' || base_ref = $2`, e.repo, e.p["ref"])
+	if err != nil {
+		return false, err
+	}
+	if owners.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, e.repo); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0 || owners.RowsAffected() > 0, nil
 }
 
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by

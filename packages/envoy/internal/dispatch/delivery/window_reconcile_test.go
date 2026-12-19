@@ -137,6 +137,8 @@ type windowTestGitHub struct {
 	beforeDirect func() // called before the fake answers a direct read, outside its lock
 	beforeREST   func() // called before the fake answers a head read, outside its lock
 	queue        []any  // the merge queue's entries; none when nil
+	queueBase    string
+	queueBranch  string
 	directReads  int
 	queueReads   int  // reads of the merge queue
 	queueRefused bool // GitHub refuses every read of the merge queue
@@ -325,8 +327,16 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
+			base := state.queueBase
+			if base == "" {
+				base = "base"
+			}
+			branch := state.queueBranch
+			if branch == "" {
+				branch = "main"
+			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": branch, "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -429,7 +439,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		mustEncode(t, w, response)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
@@ -1156,8 +1166,8 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	}
 }
 
-// The reconcile's own write of the base never undoes a push event that moved it during the
-// pass: a pass that began at b1 and read b1 from GitHub keeps the b2 a push wrote meanwhile.
+// The reconcile cannot overwrite a push that overtakes its queue read. It refuses the overtaken
+// pass, retains the head the push recorded, and completes the next pass at the new head.
 func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -1173,11 +1183,75 @@ func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 		}
 	})
 	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("Pass: %v", err)
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "a push overtook the repository's read") {
+		t.Fatalf("Pass: %v; want the push fence error", err)
 	}
 	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
 		t.Fatalf("the base after a pass that read base and a push to b2 during it = %+v, %v; want b2", read.Repository, err)
+	}
+	fake.mu.Lock()
+	fake.queueBase = "b2"
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("next Pass: %v", err)
+	}
+	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
+		t.Fatalf("the base after the next pass = %+v, %v; want b2", read.Repository, err)
+	}
+}
+
+// A changed default branch and its head are one observation. A late push to the old default must
+// not pair its head with the new branch; the rename also forgets all cached owner state.
+func TestWindowDefaultRenameDiscardsOwnerStateAndKeepsNewBase(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	for _, statement := range []string{
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		 values ('acme/widgets', 'main', 'base', '{}', now())`,
+		`insert into merge_window_base_code_owners (repo, base_ref, base_sha, observed_base_sha, path, content, unread, read_at)
+		 values ('acme/widgets', 'main', 'base', 'base', 'CODEOWNERS', '* @old', '', now()),
+		        ('acme/widgets', 'other', 'old', 'old', 'CODEOWNERS', '* @old', '', now())`,
+		`insert into merge_window_push_generations (repo, base_ref, generation)
+		 values ('acme/widgets', 'main', nextval('merge_window_push_generation_seq')),
+		        ('acme/widgets', 'other', nextval('merge_window_push_generation_seq')),
+		        ('acme/widgets', 'trunk', nextval('merge_window_push_generation_seq'))`,
+	} {
+		if _, err := r.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var oldGeneration int64
+	if err := r.pool.QueryRow(t.Context(), `select generation from merge_window_push_generations where repo = 'acme/widgets' and base_ref = 'trunk'`).Scan(&oldGeneration); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.queueBranch, fake.queueBase = "trunk", "trunk-b"
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base","after":"base-a2"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("rename pass: %v", err)
+	}
+	var branch, base string
+	if err := r.pool.QueryRow(t.Context(), `select default_branch, base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&branch, &base); err != nil || branch != "trunk" || base != "trunk-b" {
+		t.Errorf("after rename, branch and head = %q, %q (%v); want trunk, trunk-b", branch, base, err)
+	}
+	var owners, generations int
+	if err := r.pool.QueryRow(t.Context(), `select
+		(select count(*) from merge_window_base_code_owners where repo = 'acme/widgets'),
+		(select count(*) from merge_window_push_generations where repo = 'acme/widgets')`).Scan(&owners, &generations); err != nil || owners != 0 || generations != 0 {
+		t.Errorf("after rename, owner rows = %d, generation rows = %d (%v); want both cleared", owners, generations, err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("next pass after rename: %v", err)
+	}
+	var newGeneration int64
+	if err := r.pool.QueryRow(t.Context(), `select generation from merge_window_push_generations where repo = 'acme/widgets' and base_ref = 'trunk'`).Scan(&newGeneration); err != nil || newGeneration == oldGeneration {
+		t.Errorf("generation after rename = %d (%v), want a new token, not %d", newGeneration, err, oldGeneration)
 	}
 }
 

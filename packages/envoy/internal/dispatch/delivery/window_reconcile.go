@@ -707,13 +707,34 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	}
 	// Count the Attributor's reads and token requests under the setting's spelling.
 	ctx = cost.requests.Observe(ctx, repo.full)
-	var prior string
-	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var priorBranch, prior string
+	if err := r.pool.QueryRow(ctx, `select default_branch, base_sha from merge_window_repositories where repo = $1`, full).Scan(&priorBranch, &prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	// Give an already known default a non-reusable token before reading the queue. A rename can
+	// delete that token while a read is in flight; a newly created row must not reuse it.
+	if priorBranch != "" {
+		if _, _, err := r.windowPushGeneration(ctx, full, priorBranch); err != nil {
+			return err
+		}
+	}
+	generations, err := r.windowPushGenerations(ctx, full)
+	if err != nil {
 		return err
 	}
 	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
 		return err
+	}
+	// A branch absent before the queue read may have been pushed during that read. Use a newly
+	// created token only if this pass inserted it; an existing token must match the earlier map.
+	current, created, err := r.windowPushGeneration(ctx, full, queue.branch)
+	if err != nil {
+		return err
+	}
+	generation, known := generations[queue.branch]
+	if !known && created {
+		generation = current
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
@@ -736,7 +757,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost); err != nil || retainedErr != nil {
 		return errors.Join(err, retainedErr)
 	}
-	if err := r.readCodeOwners(ctx, repo, queue.branch, queue.base, rules, cost); err != nil {
+	if err := r.readCodeOwners(ctx, repo, queue.branch, queue.base, generation, rules, cost); err != nil {
 		return err
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
@@ -757,13 +778,47 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		apps = map[string][]int64{}
 	}
 	reviews := rules.reviews
-	_, err = r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, windowOwnerLockSQL, full); err != nil {
+		return err
+	}
+	var held int64
+	if err := tx.QueryRow(ctx, `select generation from merge_window_push_generations
+		where repo = $1 and base_ref = $2 and generation = $3 for update`, full, queue.branch, generation).Scan(&held); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errors.New("a push overtook the repository's read")
+		}
+		return err
+	}
+	var currentBranch string
+	err = tx.QueryRow(ctx, `select default_branch from merge_window_repositories where repo = $1 for update`, full).Scan(&currentBranch)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if currentBranch != priorBranch {
+		return errors.New("the default branch changed during the repository's read")
+	}
+	if currentBranch != "" && currentBranch != queue.branch {
+		// A rename invalidates every owner read and token together with the default-branch move.
+		if _, err := tx.Exec(ctx, `delete from merge_window_base_code_owners where repo = $1`, full); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from merge_window_push_generations where repo = $1`, full); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read)
 		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
+			base_sha = case when merge_window_repositories.default_branch <> excluded.default_branch or merge_window_repositories.base_sha = $6
+				then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = excluded.read_at,
 			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue,
 			required_approving_review_count = excluded.required_approving_review_count,
@@ -773,7 +828,47 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			required_reviewers = excluded.required_reviewers, reviews_read = true`,
 		full, queue.branch, queue.base, rules.required, queue.started, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Pushes, CODEOWNERS writes and default-branch renames serialize their short database transactions.
+const windowOwnerLockSQL = `select pg_advisory_xact_lock(hashtextextended('merge-window-codeowners:' || lower($1), 0))`
+
+// windowPushGenerations reads every ref's generation before the queue query. A missing ref is zero.
+func (r *WindowReconcile) windowPushGenerations(ctx context.Context, repo string) (map[string]int64, error) {
+	rows, err := r.pool.Query(ctx, `select base_ref, generation from merge_window_push_generations where repo = $1`, repo)
+	if err != nil {
+		return nil, err
+	}
+	generations := map[string]int64{}
+	var ref string
+	var generation int64
+	_, err = pgx.ForEachRow(rows, []any{&ref, &generation}, func() error {
+		generations[ref] = generation
+		return nil
+	})
+	return generations, err
+}
+
+// windowPushGeneration creates a ref's non-reusable generation if absent and answers whether this
+// call created it. A pre-query snapshot with no row must distinguish its own insert from a push.
+func (r *WindowReconcile) windowPushGeneration(ctx context.Context, repo, ref string) (int64, bool, error) {
+	var generation int64
+	err := r.pool.QueryRow(ctx, `
+		insert into merge_window_push_generations (repo, base_ref, generation)
+		values ($1, $2, nextval('merge_window_push_generation_seq'))
+		on conflict (repo, base_ref) do nothing returning generation`, repo, ref).Scan(&generation)
+	if err == nil {
+		return generation, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, err
+	}
+	err = r.pool.QueryRow(ctx, `select generation from merge_window_push_generations where repo = $1 and base_ref = $2`, repo, ref).Scan(&generation)
+	return generation, false, err
 }
 
 // windowGraphQLError is one entry of a GraphQL answer's errors.

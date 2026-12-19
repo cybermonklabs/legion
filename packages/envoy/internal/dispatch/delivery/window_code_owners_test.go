@@ -60,6 +60,8 @@ type codeOwnersGitHub struct {
 	noCommit          bool
 	oid               string
 	silentAbsence     bool
+	onCodeOwnersRead  func()
+	onQueueRead       func()
 }
 
 // codeOwnersFileField is one file(path:) field of a read of CODEOWNERS files: its alias and its
@@ -99,6 +101,11 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 			data["repository"] = map[string]any{"nameWithOwner": "acme/widgets",
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": cmp.Or(g.base, "base")}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+			if g.onQueueRead != nil {
+				callback := g.onQueueRead
+				g.onQueueRead = nil
+				callback()
+			}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			nodes := make([]any, len(g.pulls))
 			for i, p := range g.pulls {
@@ -177,6 +184,11 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 			slices.Sort(asked)
 			g.codeOwnersAsked = append(g.codeOwnersAsked, strings.Join(asked, " "))
 			data["repository"] = repository
+			if g.onCodeOwnersRead != nil {
+				callback := g.onCodeOwnersRead
+				g.onCodeOwnersRead = nil
+				callback()
+			}
 		case strings.Contains(body.Query, "team(slug:"):
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
@@ -289,6 +301,293 @@ func requireOwners(t *testing.T, step string, p mergewindow.PullRequest, rules m
 		t.Fatalf("%s: #%d holds the review rules %+v and the code owners %+v, unread %q; want %+v, %+v and code owners unread %t",
 			step, p.Number, p.ReviewRules, p.CodeOwners, p.Unread, rules, sets, unread)
 	}
+}
+
+// A push that advances the default branch invalidates its old CODEOWNERS read until the
+// reconcile reads the new commit. The old owner's approval must not be judged using that read.
+func TestWindowCodeOwnersAreUnreadAfterBasePush(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:        []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners:   map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{"base-2": {".github/CODEOWNERS": "skills/ @bob\n"}},
+		files:        map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "before the push", codeOwnersPass(t, r)[7], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+	g.mu.Lock()
+	g.base = "base-2"
+	g.mu.Unlock()
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base","after":"base-2"}`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after the push, before the reconcile", stackedPull(t, r, 7), rules, nil, true)
+	requireOwners(t, "after the reconcile", codeOwnersPass(t, r)[7], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// A repository head changed by another writer also fences the default branch's older read.
+func TestWindowCodeOwnersRequireRepositoryBaseMatch(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "before the repository head moves", codeOwnersPass(t, r)[7], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_sha = 'base-2' where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after the repository head moves", stackedPull(t, r, 7), rules, nil, true)
+}
+
+func TestWindowCodeOwnersAreUnreadAfterStackBasePush(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{
+			"head-7":  {".github/CODEOWNERS": "skills/ @alice\n"},
+			"head-7b": {".github/CODEOWNERS": "skills/ @bob\n"},
+		},
+		branches: map[string]string{"branch-7": "head-7"},
+		files:    map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "before the push", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+	g.mu.Lock()
+	g.branches["branch-7"] = "head-7b"
+	g.mu.Unlock()
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/branch-7","before":"head-7","after":"head-7b"}`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after the push, before the reconcile", stackedPull(t, r, 9), rules, nil, true)
+	requireOwners(t, "after the reconcile", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// A push delivered while a CODEOWNERS query is in flight fences its older answer.
+func TestWindowCodeOwnersPushFencesInflightRead(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{
+			"head-7":  {".github/CODEOWNERS": "skills/ @alice\n"},
+			"head-7b": {".github/CODEOWNERS": "skills/ @bob\n"},
+		},
+		branches: map[string]string{"branch-7": "head-7"},
+		files:    map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "before the push", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+	g.mu.Lock()
+	g.onCodeOwnersRead = func() {
+		g.branches["branch-7"] = "head-7b"
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/branch-7","before":"head-7","after":"head-7b"}`); err != nil {
+			t.Errorf("record the push during the read: %v", err)
+		}
+	}
+	g.mu.Unlock()
+	requireOwners(t, "after the push overtakes the read", codeOwnersPass(t, r)[9], rules, nil, true)
+	requireOwners(t, "after the next reconcile", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// A push after the queue read must fence the queue's older default-base observation even when an
+// earlier push was missed and the repository row cannot advance from its recorded head.
+func TestWindowCodeOwnersFenceQueueReadOvertakenByPush(t *testing.T) {
+	t.Parallel()
+	for _, cold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no previous owner row=%t", cold), func(t *testing.T) {
+			g := &codeOwnersGitHub{
+				rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+				codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+				codeOwnersAt: map[string]map[string]string{
+					"base-x": {".github/CODEOWNERS": "skills/ @alice\n"},
+					"base-y": {".github/CODEOWNERS": "skills/ @bob\n"},
+				},
+				files: map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+			}
+			r := newCodeOwnersReconcile(t, g)
+			rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+			requireOwners(t, "initial read", codeOwnersPass(t, r)[7], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+			if cold {
+				if _, err := r.pool.Exec(t.Context(), `delete from merge_window_base_code_owners where repo = 'acme/widgets'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.mu.Lock()
+			g.base = "base-x" // The push from base to base-x was lost.
+			g.onQueueRead = func() {
+				g.base = "base-y"
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base-x","after":"base-y"}`); err != nil {
+					t.Errorf("record push during queue read: %v", err)
+				}
+			}
+			g.mu.Unlock()
+			requireOwners(t, "queue read overtaken by a push", codeOwnersOvertakenPass(t, r, 7), rules, nil, true)
+			requireOwners(t, "next reconcile", codeOwnersPass(t, r)[7], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+		})
+	}
+}
+
+// A push that overtakes the first queue read cannot create a repository row at its older head.
+func TestWindowCodeOwnersFenceColdStartQueueRead(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		base:  "base-x",
+		codeOwnersAt: map[string]map[string]string{
+			"base-x": {".github/CODEOWNERS": "skills/ @alice\n"},
+			"base-y": {".github/CODEOWNERS": "skills/ @bob\n"},
+		},
+		files: map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	g.mu.Lock()
+	g.onQueueRead = func() {
+		g.base = "base-y"
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base-x","after":"base-y"}`); err != nil {
+			t.Errorf("record push during first queue read: %v", err)
+		}
+	}
+	g.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "a push overtook the repository's read") {
+		t.Fatalf("overtaken first pass: %v; want the push fence error", err)
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil || read.Repository != nil {
+		t.Fatalf("repository after overtaken first pass = %+v, %v; want no complete repository read", read.Repository, err)
+	}
+	requireOwners(t, "next reconcile", codeOwnersPass(t, r)[7], mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// A push to an unrelated branch does not interrupt a complete read, in either review or check mode.
+func TestWindowReconcileIgnoresUnrelatedPushDuringPass(t *testing.T) {
+	t.Parallel()
+	for _, checkMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check mode=%t", checkMode), func(t *testing.T) {
+			g := &codeOwnersGitHub{
+				rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+				codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+				files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+			}
+			r := newCodeOwnersReconcile(t, g)
+			if checkMode {
+				r.WithApprovalCheck(mergewindow.ApprovalCheck{Name: "ci-ok", AppID: 1})
+			}
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set read_at = '2000-01-01' where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			g.mu.Lock()
+			g.onQueueRead = func() {
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/unrelated","before":"old","after":"new"}`); err != nil {
+					t.Errorf("record unrelated push: %v", err)
+				}
+			}
+			g.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("unrelated push interrupted the pass: %v", err)
+			}
+			var renewed bool
+			if err := r.pool.QueryRow(t.Context(), `select read_at > '2000-01-01' from merge_window_repositories where repo = 'acme/widgets'`).Scan(&renewed); err != nil || !renewed {
+				t.Fatalf("complete read timestamp renewed = %t (%v), want true", renewed, err)
+			}
+		})
+	}
+}
+
+// A distinct reset can have the same after SHA as the old observation; it must still fence a
+// query that has already captured a different branch head.
+func TestWindowCodeOwnersFenceResetDuringRead(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{
+			"branch-x": {".github/CODEOWNERS": "skills/ @alice\n"},
+			"branch-y": {".github/CODEOWNERS": "skills/ @bob\n"},
+		},
+		branches: map[string]string{"branch-7": "branch-y"},
+		files:    map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "initial read", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+	g.mu.Lock()
+	g.branches["branch-7"] = "branch-x" // The push from Y to X was lost.
+	g.onCodeOwnersRead = func() {
+		g.branches["branch-7"] = "branch-y"
+		if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), "reset-x-y"), r.pool, []string{"acme/widgets"},
+			`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/branch-7","before":"branch-x","after":"branch-y"}`); err != nil {
+			t.Errorf("record reset during read: %v", err)
+		}
+	}
+	g.mu.Unlock()
+	requireOwners(t, "reset overtakes read", codeOwnersPass(t, r)[9], rules, nil, true)
+	requireOwners(t, "next reconcile", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// A redelivery of an older reset cannot make old content current again.
+func TestWindowCodeOwnersReplayCannotRevalidateOldRead(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{
+			"branch-x": {".github/CODEOWNERS": "skills/ @alice\n"},
+			"branch-y": {".github/CODEOWNERS": "skills/ @bob\n"},
+		},
+		branches: map[string]string{"branch-7": "branch-x"},
+		files:    map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "initial read", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "alice"), false)
+	old := `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/branch-7","before":"branch-y","after":"branch-x"}`
+	if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), "old-reset"), r.pool, []string{"acme/widgets"}, old); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.branches["branch-7"] = "branch-y"
+	g.mu.Unlock()
+	if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), "new-push"), r.pool, []string{"acme/widgets"},
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/branch-7","before":"branch-x","after":"branch-y"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), "old-reset"), r.pool, []string{"acme/widgets"}, old); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after old delivery replay", stackedPull(t, r, 9), rules, nil, true)
+	requireOwners(t, "next reconcile", codeOwnersPass(t, r)[9], rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+	if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), "old-reset"), r.pool, []string{"acme/widgets"}, old); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after duplicate delivery following the fresh read", stackedPull(t, r, 9), rules, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+func codeOwnersOvertakenPass(t *testing.T, r *WindowReconcile, number int) mergewindow.PullRequest {
+	t.Helper()
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "a push overtook the repository's read") {
+		t.Fatalf("overtaken pass: %v; want the push fence error", err)
+	}
+	return stackedPull(t, r, number)
 }
 
 // A complete pass reads what the base's pull_request rules require of reviews, and, where they

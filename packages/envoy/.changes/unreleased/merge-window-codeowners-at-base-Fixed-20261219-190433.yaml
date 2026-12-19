@@ -9,10 +9,14 @@ body: |-
     branches, each file in the one commit GitHub answers for its branch: the default branch at the
     head the pass's queue read answered, again only once that head moves, and every other base
     branch at `refs/heads/<branch>` at each pass. A pass makes no more CODEOWNERS queries than
-    before while 25 branches or fewer are due. The refresh that confirms an approval reads its base
-    branch's file where no read of it is recorded, even where the pull request's changed files are
-    recorded. Migration `20261219185157_merge_window_base_code_owners` adds the table of these reads
-    and copies each repository's default branch read into it.
+    before while 25 branches or fewer are due. A push to a base branch makes its previous read
+    unread until the window reads the new head, and prevents an older in-flight read from restoring
+    the stale owners. When the default branch changes, the window writes its name and head
+    together and forgets the repository's cached owners and branch generations. The refresh that
+    confirms an approval reads its base branch's file where no current read is recorded, even
+    where the pull request's changed files are recorded. Migrations
+    `20261219185157_merge_window_base_code_owners` and `20261219231654_code_owner_observed_base`
+    store the reads and their independently observed branch heads.
 time: 2026-12-19T19:04:33Z
 custom:
     Issue: INFRA-7964

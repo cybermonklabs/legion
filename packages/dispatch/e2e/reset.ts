@@ -244,6 +244,7 @@ const tables = [
   "merge_window_merge_groups",
   "merge_window_code_owners",
   "merge_window_base_code_owners",
+  "merge_window_push_generations",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",

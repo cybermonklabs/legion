@@ -31,6 +31,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectWindowPush      = "merge_window_push"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
