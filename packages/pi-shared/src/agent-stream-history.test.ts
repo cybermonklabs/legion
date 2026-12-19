@@ -873,3 +873,62 @@ test("a redraw of a result the ring no longer holds goes out again from the hist
   expect(redrawn?.seq).toBeGreaterThan(Math.max(...replay.frames.map(({ seq }) => seq)));
   expect(reads).toBe(paging + 1);
 });
+
+// A viewer that watched holds each result it was sent, also one the ring then dropped for newer
+// rows: when the work its call started moves that result, its redraw reads it once from the
+// history source and sends it under a new `seq`.
+test("a redraw of a result a watching viewer was sent and the ring then dropped reads it once and sends it again under a new seq", async () => {
+  let status: "completed" | "in_progress" = "in_progress";
+  const published: AgentStreamFrame[] = [];
+  const stream = new AgentStreamPublisher({
+    describeTools: {
+      call: () => undefined,
+      result: () => (status === "completed" ? { endedAt: 900, status } : { status }),
+    },
+    now: () => 1_000,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+  });
+  const call = {
+    content: [{ arguments: { command: "make" }, id: "call-1", name: "bash", type: "toolCall" }],
+    role: "assistant",
+    timestamp: 1,
+  };
+  const result = {
+    content: [{ text: "running in the background", type: "text" }],
+    role: "toolResult",
+    timestamp: 2,
+    toolCallId: "call-1",
+    toolName: "bash",
+  };
+  const transcript: unknown[] = [call, result];
+  let reads = 0;
+  stream.attachHistory(SESSION, {
+    read: () => {
+      reads += 1;
+      return materializedHistory(transcript);
+    },
+  });
+  stream.noteViewer();
+  const resultsOf = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame] : []));
+  for (const message of transcript) stream.record(SUBJECT, message, false);
+  const [sent] = resultsOf(published);
+  expect(sent?.result).toMatchObject({ status: "in_progress", toolCallId: "call-1" });
+  for (let index = 0; index <= historyMessages; index += 1) {
+    const later = assistant(10 + index, `later ${index}`);
+    transcript.push(later);
+    stream.record(SUBJECT, later, false);
+  }
+  expect(resultsOf(stream.replay(SESSION).frames)).toEqual([]);
+
+  status = "completed";
+  stream.redrawResult(SUBJECT, "call-1");
+  for (let pass = 0; pass < 50 && resultsOf(published).length === 1; pass += 1) {
+    await nextTurn();
+  }
+  const [, redrawn, ...more] = resultsOf(published);
+  expect(more).toEqual([]);
+  expect(redrawn?.result).toEqual({ ...sent?.result, endedAt: 900, status: "completed" });
+  expect(redrawn?.seq).toBeGreaterThan(Math.max(...published.map(({ seq }) => seq).slice(0, -1)));
+  expect(reads).toBe(1);
+});

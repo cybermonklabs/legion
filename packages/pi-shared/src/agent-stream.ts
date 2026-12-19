@@ -278,9 +278,10 @@ interface ListedCommands {
  */
 const SEQ_PER_MS = 1_000;
 
-/** How many results served on pages the publisher remembers (`#pagedResults`): pages a viewer
- *  reads, a few hundred rows each, rarely pass it within one conversation. */
-const PAGED_RESULTS_MAX = 4_096;
+/** How many results outside the ring the publisher remembers (`#resultsOutsideRing`): the pages a
+ *  viewer reads and the rows the ring drops, a few hundred each, rarely pass it within one
+ *  conversation. */
+const RESULTS_OUTSIDE_RING_MAX = 4_096;
 
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
@@ -318,9 +319,11 @@ export class AgentStreamPublisher {
    *  which sends a replacement and a backfill, sets none: a key it lacks has had no `#show` frame
    *  since it entered the ring, though a replay may have served it. */
   readonly #publishedAt = new Map<string, number>();
-  /** The keys of the results a page of the transcript served, its newest `PAGED_RESULTS_MAX`: only
-   *  a viewer that read such a page can hold a result the ring does not (`redrawResult`). */
-  readonly #pagedResults = new Set<string>();
+  /** The keys of the results a viewer can hold that the ring does not, its newest
+   *  `RESULTS_OUTSIDE_RING_MAX`: those a page of the transcript served, and those the ring held, and
+   *  so sent to a watching viewer, and then dropped (`#evict`). Only such a result is read from the
+   *  history source to be drawn again (`redrawResult`). */
+  readonly #resultsOutsideRing = new Set<string>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
   #seq: number;
@@ -551,7 +554,7 @@ export class AgentStreamPublisher {
     this.#history.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
-    this.#pagedResults.clear();
+    this.#resultsOutsideRing.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
   }
@@ -947,7 +950,7 @@ export class AgentStreamPublisher {
       return;
     }
     const history = this.#attachedHistory(subject);
-    if (history === undefined || !this.#pagedResults.has(key)) return;
+    if (history === undefined || !this.#resultsOutsideRing.has(key)) return;
     if (!this.watched) {
       history.unwatchedThrough = ++this.#seq;
       return;
@@ -1478,6 +1481,7 @@ export class AgentStreamPublisher {
         }
       }
       this.#history.delete(oldest.key);
+      if (oldest.key.startsWith("t:")) this.#noteOutsideRing(oldest.key);
       this.#settled.delete(oldest.key);
       this.#publishedAt.delete(oldest.key);
       this.#historyEvicted = true;
@@ -1690,17 +1694,20 @@ export class AgentStreamPublisher {
         if (!("raw" in entry)) {
           return Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling));
         }
-        if (entry.key.startsWith("t:")) {
-          this.#pagedResults.delete(entry.key);
-          this.#pagedResults.add(entry.key);
-          if (this.#pagedResults.size > PAGED_RESULTS_MAX) {
-            const oldest = this.#pagedResults.values().next().value;
-            if (oldest !== undefined) this.#pagedResults.delete(oldest);
-          }
-        }
+        if (entry.key.startsWith("t:")) this.#noteOutsideRing(entry.key);
         return this.#transcriptFrame(history, transcript, materialize, entry, settling);
       })
     );
+  }
+
+  /** Notes the result `key` among those a viewer can hold outside the ring, as the newest. */
+  #noteOutsideRing(key: string): void {
+    this.#resultsOutsideRing.delete(key);
+    this.#resultsOutsideRing.add(key);
+    if (this.#resultsOutsideRing.size > RESULTS_OUTSIDE_RING_MAX) {
+      const oldest = this.#resultsOutsideRing.values().next().value;
+      if (oldest !== undefined) this.#resultsOutsideRing.delete(oldest);
+    }
   }
 
   /** The frame a page draws of the transcript's entry `entry`, its body read by `materialize`. */
