@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -203,10 +202,9 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 
 // A stopped task's restart carries this generation's reported defects for that task. Once its
 // need finishes, its first start names the defect, including after another stop and restart.
-// Removing the waiting task gives the defect back; replacing the plan gives it to the first new
-// task. Other tasks do not name that defect, an earlier generation's defect, or a request.
-// An open, unbound child does not hold starts of a multi-task plan, and closes before the merge,
-// which an open child holds; the single-owner held-start disclosure is covered separately below.
+// Other tasks do not name that defect, an earlier generation's defect, or a request. An open,
+// unbound child does not hold starts of a multi-task plan; the single-owner held-start disclosure
+// is covered separately below.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	type restart int
@@ -214,8 +212,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 		needFinishes restart = iota
 		stoppedThenLaterVersion
 		stoppedThenTodo
-		removedBesideAnother
-		planReplaced
 	)
 	restarts := []struct {
 		name string
@@ -224,15 +220,12 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 		{"its need finishes", needFinishes},
 		{"stopped, then restarted by a later version", stoppedThenLaterVersion},
 		{"stopped, then restarted by a todo", stoppedThenTodo},
-		{"removed by a version that keeps another task", removedBesideAnother},
-		{"the plan replaced whole", planReplaced},
 	}
 	for _, selection := range []struct {
 		name, task string
 		pass       int
 	}{
 		{name: "retained task", task: "a", pass: 1},
-		{name: "replacement task", task: "b"},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			t.Parallel()
@@ -399,22 +392,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								}
 								return *pr
 							}
-							merges := func(task string) {
-								t.Helper()
-								pr := taskPull(task)
-								taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
-								merging := tasksOf(t, pool, engine, root.Key)
-								if merging[task].Place.Kind == record.PlaceRetro {
-									taskMoves(t, pool, engine, root.Key, task, TriggerRetroCompleted, "")
-									merging = tasksOf(t, pool, engine, root.Key)
-								}
-								assertTask(t, merging, task, record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
-								mustSpend(t, "the merge of task "+task+"'s pull request", apply("merged-"+task,
-									intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: "merge-" + task, HeadSHA: pr.HeadSHA}))
-								if got := issueAt(t, pool, root.Key); got != phase.Verifying {
-									t.Fatalf("%s after the merge of task %s's pull request stands in %s, want verifying", root.Key, task, got)
-								}
-							}
 
 							switch row.how {
 							case stoppedThenLaterVersion:
@@ -429,72 +406,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 									t.Fatalf("%s with its fixing task and its need stopped stands in %s, want held", root.Key, issue.Phase)
 								}
 								mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
-							case removedBesideAnother:
-								mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, need, sibling,
-									keyed(t, "c", "", []string{"implementer:c"}, "sibling"))))
-								assertTask(t, identity("c", "need", "sibling"), "c", record.TaskWaiting, record.TaskPlace{})
-								defectStands("after a version removed the task a return carried it for", 0, false)
-								if held {
-									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-								}
-								taskPull("need")
-								taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
-								if held {
-									noChildHold()
-									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
-								}
-								lacks(t, "sibling implementer", onlyStart("sibling").Task, text, earlier, request)
-								taskPull("sibling")
-								taskMoves(t, pool, engine, root.Key, "sibling", TriggerImplementationReady, "")
-								lacks(t, "added task's implementer", onlyStart("c").Task, text, earlier, request)
-								defectStands("before the merge", 0, false)
-								merges("c")
-								defectStands("after the merge", 0, false)
-								// No merger completes here, so the change is due at the completion's fallback (changeDue).
-								// The retro beside c's merge is still open then, and an open run holds the change (R22):
-								// the read starts none, and the retro's report, which ends the last open run, starts it.
-								engine.cfg.Clock = func() time.Time { return stepClock.Add(MergerCompletionBound) }
-								mustSpend(t, "the read of the checks after the merge", apply("read", passingRead(root.Key, root.Generation)))
-								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation || issue.NextChange != 0 {
-									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change held while the retro beside c's merge is open",
-										root.Key, issue.Generation, issue.NextChange)
-								}
-								open := openRunsNow(t, pool, root.Key)
-								if len(open) != 1 || open[0].Role != claim.RoleImplementer {
-									t.Fatalf("the open runs of %s after the read = %+v, want the retro beside c's merge alone", root.Key, open)
-								}
-								mustTake(t, "the report of the retro beside c's merge", apply("retro-c", intake.RetroReport{Issue: root.Key,
-									Claim: open[0].Claim, Generation: root.Generation,
-									PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
-								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation+1 || issue.NextChange != root.Generation+1 {
-									t.Fatalf("%s after the retro's report stands at generation %d with next change %d, want the change %d started",
-										root.Key, issue.Generation, issue.NextChange, root.Generation+1)
-								}
-								defectStands("once the next change started", root.Generation+1, false)
-								return
-							case planReplaced:
-								mustTake(t, "the owner's stop of the need", apply("stop-need", ownersStop(t, root, "need")))
-								if held {
-									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-								}
-								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d"}),
-									keyed(t, "e", "", []string{"implementer:e"}, "d"))
-								mustTake(t, "version 3", apply("version-3", replacing))
-								tasks = identity("d", "e")
-								assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
-								assertTask(t, tasks, "e", record.TaskWaiting, record.TaskPlace{})
-								defectStands("after a version replaced the plan", root.Generation, false)
-								if held {
-									noChildHold()
-									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
-								}
-								discloses("first new task's implementer", onlyStart("d").Task, replacing.Plan.Tasks[0].Text)
-								taskPull("d")
-								taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
-								lacks(t, "second new task's implementer", onlyStart("e").Task, text, earlier, request)
-								merges("e")
-								defectStands("after the merge", root.Generation, true)
-								return
 							}
 							if row.how != needFinishes {
 								tasks = identity(selection.task, "need", "sibling")

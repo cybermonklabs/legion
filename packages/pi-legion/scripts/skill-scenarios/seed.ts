@@ -3,7 +3,9 @@
 // PLAYWRIGHT_BASE_URL instead, with E2E_AGENT_TOKEN as its bearer, whenever it is set, so seed.ts
 // refuses to run while either is set. Each mode is also an exported function, which seed.test.ts
 // calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
-// bearer live in seed-dispatch.ts.
+// bearer live in seed-dispatch.ts. The modes that wait for Dispatch to settle a spec (spec-rewrite,
+// owner-walk, separate-pod and forward) wait until LEGION_PROOF_DEADLINE_MS, epoch milliseconds,
+// which `rig.sh run` sets (run_deadline); without it, their wait refuses to start.
 //
 //   seed.ts project                        WORLD_PROJECT, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
@@ -129,6 +131,7 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
@@ -163,11 +166,6 @@ const TesterFixture = z.object({
     })
     .optional(),
 });
-
-/** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
- * (it settles a seeded document 2 s after the issue is created), and how often it looks. */
-const BLOCK_ASKS_WAIT_MS = 30_000;
-const BLOCK_ASKS_POLL_MS = 250;
 
 /** Every entry header of a source's messages.md: fetch-spec-sources.ts's ENTRY_HEADER, every match. */
 const ENTRY = new RegExp(ENTRY_HEADER.source, "gm");
@@ -234,25 +232,19 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 
 /** The asks Dispatch opened for the ask blocks of the spec `spec` of `issue`, once its settlement
  * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
- * then the issue's asks, read again until each such block has its ask. */
+ * then the issue's asks, read again until each such block has its ask. A wait that ends first names
+ * the blocks. */
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
   const blocks = (
     await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
   ).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
-  const deadline = Date.now() + BLOCK_ASKS_WAIT_MS;
-  for (;;) {
+  const ids = blocks.map((block) => block.id).join(", ");
+  return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
     const asks = await listIssueAsks(issue, { as: "agent" });
     const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-    if (opened.every((ask) => ask !== undefined)) return opened as Ask[];
-    if (Date.now() > deadline) {
-      const missing = blocks.filter((_, index) => opened[index] === undefined);
-      throw new Error(
-        `${issue}'s spec holds ask blocks ${missing.map((block) => block.id).join(", ")} that Dispatch opened no ask for within ${BLOCK_ASKS_WAIT_MS / 1000} s`
-      );
-    }
-    await Bun.sleep(BLOCK_ASKS_POLL_MS);
-  }
+    return opened.every((ask) => ask !== undefined) ? (opened as Ask[]) : undefined;
+  });
 }
 
 /** Creates the run's issue as the person, posts the source's input in time order, and writes the
@@ -713,10 +705,9 @@ export async function implementHandoff(
  * run's issue, as the Legion daemon publishes it once the tester's claim registers. The daemon
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
- * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
- * registration names it, and no other run does: the call replaces the issue's whole holder set,
- * and testerProof is the one score that reads the role. */
+ * holds on the issue, so the tester's result is stored under the tester role as a launched
+ * tester's is. rig.sh's run_tester_proof runs it once the session's claim registration names it,
+ * and no other run does: the call replaces the issue's whole holder set. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);

@@ -5,7 +5,7 @@
 # workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
 #
 #   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <lane> <stub|real> \
-#     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
+#     [--web-dist <rlocationpath>] [--split <k>/<m>] [--projects <comma list>] -- <spec>...
 #
 # <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
 # and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
@@ -14,8 +14,9 @@
 # the run is held to the `@pr` rows; an unknown lane ends the script. A stub group serves the web
 # build at --web-dist and starts no file store, database or Go server. `--split <k>/<m>` runs the
 # k-th of m parts of the group's rows (Playwright's `--shard`), for a group whose rows several
-# targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
-# to packages/dispatch, and nothing else runs.
+# targets split; a whole group runs as `--shard=1/1`. `--projects` names the projects in place of
+# the lane's list, of which the target runs those of its stack. The specs are the group's files,
+# relative to packages/dispatch, and nothing else runs.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
@@ -83,7 +84,7 @@ unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
   echo "::error::usage: --target <n> <pull-request|full> <stub|real>" \
-    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
+    "[--web-dist <runfile>] [--split <k>/<m>] [--projects <comma list>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
@@ -111,6 +112,12 @@ if [ "${1:-}" = --split ]; then
   [[ ${2:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     usage "$@"
   shard_args=("--shard=$2")
+  shift 2
+fi
+lane_projects=
+if [ "${1:-}" = --projects ]; then
+  [[ ${2:-} =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]] || usage "$@"
+  lane_projects=$2
   shift 2
 fi
 [ "${1:-}" = -- ] && [ "$#" -ge 2 ] || usage "$@"
@@ -340,11 +347,13 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
 # The lane's projects, named rather than left to the config. Each arm below names all of a lane's
 # projects, the stub ones among them, and is the one list of them: e2e/__tests__/pull-request-lane.test.ts
-# reads the arms (web/src/__tests__/shard-lanes.ts) and holds them to the lane's selection. A group
-# runs the part of its lane that is its stack's: the `stub*` projects for a stub group, the others
-# for a real-stack group (taken after the `case`). `stub-layout` holds the layout rows and caps
-# them at one worker (`workers: 1` in the config): four layout rows at once on four workers read
-# past the time a layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
+# reads the arms (web/src/__tests__/shard-lanes.ts) and holds them to the lane's selection. A
+# target's `--projects` takes the arm's place. A group runs the part of its list that is its
+# stack's: every `stub*` project (the three Chromium ones and their WebKit and Firefox twins) for
+# a stub group, and the others for a real-stack group (taken after the `case`). `stub-layout`
+# holds the layout rows and caps them at one worker (`workers: 1` in the config): four layout rows
+# at once on four workers read past the time a layout reading is given (`layoutRowTimeoutMs`,
+# packages/dispatch/e2e/layout-check.ts).
 #
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
@@ -373,7 +382,7 @@ case "$lane" in
     projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
     --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
-    --project=stub-layout"
+    --project=stub-layout --project=stub-webkit --project=stub-webkit-iphone --project=stub-firefox"
     lane_grep=""
     ;;
   *)
@@ -381,6 +390,7 @@ case "$lane" in
     exit 1
     ;;
 esac
+[ -z "$lane_projects" ] || projects="--project=${lane_projects//,/ --project=}"
 stack_projects=()
 for project in ${projects//$'\n'/ }; do
   case "$project" in
@@ -492,6 +502,12 @@ fi
 # row: this part's rows, the row time it expects of this part and of the group, and how many of
 # its rows it placed by an estimate.
 #
+# `junit` beside them where Bazel names the target's test.xml (XML_OUTPUT_FILE), for the same
+# reason: the configuration's junit reporter never loads under this command line. Its options are
+# Playwright's environment variables for the junit reporter (lib/runner/index.js of 1.64.1):
+# the file, each case's project in its name, and each failed try before the last. The daily
+# flaky-test reading (tools/bazelci/results) reads the target's cases from that file.
+#
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.
 mkfifo "$RUNNER_TEMP/playwright.pipe"
@@ -505,10 +521,16 @@ empty_args=()
 if [ "$lane" = pull-request ]; then
   empty_args=(--pass-with-no-tests)
 fi
+reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
+junit_env=()
+if [ -n "${XML_OUTPUT_FILE:-}" ]; then
+  reporters+=,junit
+  junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
+fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
   --output "$RUNNER_TEMP/test-results" \
-  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
+  --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
 status=0
 wait "$browser" || status=$?

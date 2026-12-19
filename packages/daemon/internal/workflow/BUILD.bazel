@@ -135,6 +135,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -144,7 +145,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 728.0 s
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
@@ -306,6 +307,7 @@ go_test(
         "late_report_taken_test.go",
         "late_report_test.go",
         "late_synchronize_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
         "link_read_before_the_run_test.go",
@@ -344,6 +346,7 @@ go_test(
         "merge_forward_retained_ask_test.go",
         "merge_forward_sent_launch_test.go",
         "merge_forward_step_test.go",
+        "merge_forward_task_left_plan_test.go",
         "merge_forward_task_rows_test.go",
         "merge_forward_task_step_test.go",
         "merge_gate_empty_head_test.go",
@@ -400,6 +403,7 @@ go_test(
         "plan_change_test.go",
         "plan_experiment_test.go",
         "plan_give_test.go",
+        "plan_intake_property_test.go",
         "plan_key_names_test.go",
         "plan_merge_passed_test.go",
         "plan_node_join_test.go",
@@ -432,10 +436,8 @@ go_test(
         "relaunch_sentence_test.go",
         "release_plan_test.go",
         "released_for_wait_cleared_test.go",
-        "removed_task_copy_test.go",
-        "removed_task_pull_request_test.go",
+        "removed_task_ready_test.go",
         "reparent_test.go",
-        "replacement_task_relaunch_test.go",
         "repository_test.go",
         "restart_claim_test.go",
         "restart_phase_test.go",
@@ -485,6 +487,7 @@ go_test(
         "seed_at_test.go",
         "session_fault_test.go",
         "settled_heads_test.go",
+        "settlement_unnamed_worker_test.go",
         "several_pull_requests_test.go",
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
@@ -543,6 +546,7 @@ go_test(
         "task_text_tasks_test.go",
         "task_text_test.go",
         "task_view_test.go",
+        "task_work_test.go",
         "tasks_start_test.go",
         "two_checks_test.go",
         "two_role_tasks_test.go",
@@ -667,6 +671,7 @@ required_cases_check(
 # keep
 harness_test(
     name = "workflow_required_cases_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "workflow-required-cases.test.sh",
     args = ["$(rootpath :held_merge_close_check)"],
     data = [

@@ -53,6 +53,7 @@ go_library(
         "outbox_core_outage.go",
         "outbox_core_point.go",
         "outbox_dispatch.go",
+        "outbox_gateway_class.go",
         "outbox_lifecycle.go",
         "outbox_messages.go",
         "outbox_notice_kinds.go",
@@ -147,6 +148,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -162,7 +164,7 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
     name = "record_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
@@ -210,6 +212,7 @@ go_test(
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
+        "gateway_class_test.go",
         "hash_gate_test.go",
         "held_before_test.go",
         "held_parent_test.go",
@@ -244,6 +247,7 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_fold_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
         "outbox_production_profile_test.go",
@@ -393,6 +397,7 @@ go_test(
 # keep
 go_test_part(
     name = "record_check_states_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "record_test",
     args = [
         "-test.run",
@@ -409,6 +414,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "record_copy_writers_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "record_test",
     args = [
         "-test.run",

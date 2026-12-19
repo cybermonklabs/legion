@@ -302,15 +302,20 @@ func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, 
 	return queued, nil
 }
 
-// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
-// one due or backing off, which reads the record when it runs. A live lease is the one the store
-// reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until
-// after now(). So a row a lane runs now is not waiting, and a row whose lane died mid-run, whose
-// lease lapsed, is: the lane runs it again from the start. The read of the checks (CloseRead) and
-// the publish of the stored wait (CloseWaitPublish) are queued only where this finds none. The
-// close read applies its fact while its own row is leased, and that fact can owe the next read.
-// The earliest waiting row is the one answered, so a caller that makes the read it asks for due
-// (ExpediteOutbox) moves the row that runs first.
+// OutboxWaiting is the row of kind for issue that no runner has claimed since its last attempt
+// settled, and whether it found one: one due or backing off, which reads the record when it runs.
+// A claim sets the row's lease token and only a settle clears it (RetryOutbox, finishLease, the
+// hold's retry), so the rule is a lease token that is empty. A row a run holds is not waiting,
+// whether its lease is live or lapsed while the run goes on: that run may have read before the
+// caller's change, and may still finish the row, so a caller that relied on it would leave the
+// change no row. A row a crashed process left claimed is not waiting either: a lane claims it again
+// once its lease lapses, and for the reads of an issue's checks the first of two rows whose read
+// fails folds the other (the daemon's retryCloseRead). The read of the checks (CloseRead) and the
+// publish of the stored wait (CloseWaitPublish) are queued only where this finds none, and an
+// issue's leave drops only such a row (workflow's dropUnreadRows). The close read applies its
+// fact while its own row is claimed, and that fact can owe the next read. The earliest waiting row
+// is the one answered, so a caller that makes the read it asks for due (ExpediteOutbox) moves the
+// row that runs first.
 //
 // The row answered is held until tx ends (for update): a writer that finds it waiting queues none
 // and relies on it running after the writer's change commits, so a lane's claim of it (ClaimRow)
@@ -318,7 +323,7 @@ func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, 
 // and the row would run on the record before the change and finish, leaving the change no row.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		where issue = $1 and kind = $2 and lease_token = ''
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil

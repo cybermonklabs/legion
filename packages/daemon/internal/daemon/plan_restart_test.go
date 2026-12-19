@@ -322,15 +322,14 @@ func (r *ownerStepsRig) startsQueued(key string) int {
 	return count
 }
 
-// A merger reports after the last step passed, before the merge, and the owner stops the task. Both
-// selections of stopsEnded restart the fixing work, a changed task keeping its ID or a new task
-// replacing it, directly or held for an open Dispatch child, and the restart carries the report and
-// names it, and neither unrelated open reason, in the held task and in the start task. Where the
-// owner stops the restarted task again, before its implementer takes that start or after, and a later
-// version restarts it (the retained task changed again, the replacement replaced by a third ID), the
-// second restart's start task names the report the same way, as does its held task where a second
-// open child holds it. The merge marks the report merged, and the next change carries only the
-// unrelated reasons.
+// A merger reports after the last step passed, before the merge, and the owner stops the task. A
+// version that changes the task, which keeps its ID, restarts the fixing work, directly or held for
+// an open Dispatch child, and the restart carries the report and names it, and neither unrelated
+// open reason, in the held task and in the start task. Where the owner stops the restarted task
+// again, before its implementer takes that start or after, and a later version changes it again,
+// the second restart's start task names the report the same way, as does its held task where a
+// second open child holds it. The merge marks the report merged, and the next change carries only
+// the unrelated reasons. The task holds implementation work, so no version can replace it.
 func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	t.Parallel()
 	for _, selection := range []struct {
@@ -338,7 +337,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 		pass, againPass   int
 	}{
 		{name: "retained task", task: "a", pass: 1, again: "a", againPass: 2},
-		{name: "replacement task", task: "b", again: "c"},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			for _, row := range []struct {
