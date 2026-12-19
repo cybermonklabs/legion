@@ -152,10 +152,12 @@ export async function designFindings(
       // A link inside running text is words, not a control.
       const inline = (element: Element) =>
         element.matches("a") && getComputedStyle(element).display === "inline";
-      // A field inside a design control's label: the label is the control, and its height.
+      // A field inside a design control's label, or inside the bar's search wrapper that paints
+      // it (`bar-control`, `components/SearchBox.tsx`), where the field is the wrapper's press
+      // target and taller than the box drawn: the label or the wrapper is the control.
       const labelled = (element: Element) =>
         element.matches("input, select, textarea") &&
-        element.parentElement?.matches("label.ds-control") === true;
+        element.parentElement?.matches("label.ds-control, .bar-control") === true;
       const markInput = (element: Element) =>
         element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type);
 
@@ -299,8 +301,11 @@ export async function designFindings(
               side !== "" &&
               (element.classList.contains(`m${side}-auto`) ||
                 element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`));
+            // An inline box's padding and margin above and below take no room in its line: a
+            // link in running text pads itself clear of the line above (`.prose a`, `styles.css`).
+            const offLine = style.display === "inline" && /(Top|Bottom)$/u.test(property);
             const value = style[property];
-            if (auto || value === "normal" || value === "auto") continue;
+            if (auto || offLine || value === "normal" || value === "auto") continue;
             const step = Math.abs(Math.round(Number.parseFloat(value)));
             if (!scale.includes(step)) report(`${nameOf(element)}: ${property} ${value}`);
           }

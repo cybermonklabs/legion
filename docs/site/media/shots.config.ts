@@ -4,7 +4,7 @@
 // `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
+import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
 /** The widths the pages that fill the room beside navigation are shot at besides the desktop's
@@ -163,6 +163,121 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 }
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
+
+/** The three widths a surface of INFRA-6758's foundation (#10136) is shot at: the desktop's
+ *  1440 px, a 1024 px window and a phone. An empty suffix is the desktop's own shot. */
+const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
+
+/** The reference comment's words: three issues of the seed, each named by its reference. */
+const referenceComment = (seeded: DispatchWorkspace) =>
+  `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
+
+/** A comment on the workflow issue that names three issues by reference, so its conversation draws
+ *  each reference's rings icon. Written once, before the first of the reference shots. */
+async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
+  const { createComment } = await dispatchApi();
+  await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
+}
+
+/** The Issues list's Status column filter, which opens the compact popover. */
+function statusFilter(page: Page): Locator {
+  return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
+}
+
+async function issuesTableReady(page: Page): Promise<void> {
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+}
+
+/** The foundation's surfaces at each of the three widths: the Issues list (its status pills,
+ *  status bar and control bar), its Status filter open as the compact popover, today's issue page
+ *  with Details open (the status pill and the priority "+"), a comment's references, and, in a
+ *  1024 px window and on a phone, the Board's column headings and rails and the Inbox's rows
+ *  (priority and urgency), which the set's own `board` and `inbox` shots read at 1440 px. */
+const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
+  const desktop = at.suffix === "";
+  const where = desktop
+    ? "at 1440 px"
+    : at.viewport === "phone"
+      ? "on a phone"
+      : "in a 1024 px window";
+  const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
+  const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
+    {
+      alt: `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      id: id("issues-list"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+    },
+    {
+      alt: `The Issues list's Status filter open as the compact popover ${where}.`,
+      id: id("status-filter"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        await statusFilter(page).click();
+        await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
+      },
+    },
+    {
+      alt: `An issue's page ${where}, with Details open: the status pill's rings icon and the priority line.`,
+      id: id("issue-details"),
+      ready: async (page) => {
+        await expect(page.getByRole("button", { exact: true, name: "Details" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}`,
+      steps: async (page) => {
+        const opener = page.getByRole("button", { exact: true, name: "Details" });
+        if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+        await expect(page.getByTestId("issue-details")).toBeVisible();
+      },
+    },
+    {
+      alt: `A comment ${where} that names three issues, each reference drawn with its status's rings icon.`,
+      id: id("references"),
+      ...(desktop ? { prepare: seedReferenceComment } : {}),
+      ready: async (page) => {
+        const reference = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator("a[data-dispatch-ref]")
+          .last();
+        await expect(reference).toBeVisible();
+        await reference.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
+    },
+  ];
+  if (!desktop) {
+    shots.push(
+      {
+        alt: `A project's Board ${where}: each column heading's status pill and the folded rails.`,
+        id: id("board"),
+        ready: async (page) => {
+          await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
+        },
+        route: "/projects/CORE/issues",
+        steps: async (page) => {
+          await page.getByRole("button", { name: "Board" }).click();
+          await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+          await expect(page.getByRole("region", { name: "Done (collapsed)" })).toBeVisible();
+        },
+      },
+      {
+        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        id: id("inbox"),
+        ready: async (page) => {
+          await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+        },
+        route: "/",
+      }
+    );
+  }
+  return shots.map((shot) => ({
+    ...shot,
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: at.size } : {}),
+  }));
+});
 
 const dispatch: ShotSet<DispatchWorkspace> = {
   set: "dispatch",
@@ -406,6 +521,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(page.getByText("worker-7.example.com", { exact: true })).toBeVisible();
       },
     },
+    ...foundationShots,
     ...narrowerShots,
     ...deliverySetupShots,
   ],

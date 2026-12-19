@@ -126,7 +126,7 @@ export function UrgencyNotch({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   if (!hasUrgencyNotch(ask, inBlock)) return null;
   const urgency = askUrgency(ask.urgency);
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${ROW_TONES[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
+  const notchClass = `rounded px-1 text-xs leading-4 font-semibold ${tooltips ? `${surfaceBg} ${ROW_TONES[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
   const notch = (
     <span
       aria-hidden="true"
@@ -135,7 +135,7 @@ export function UrgencyNotch({
       data-list-part="urgency"
       data-list-form="notch"
     >
-      {URGENCY_LABELS[urgency].toUpperCase()}
+      {URGENCY_LABELS[urgency]}
     </span>
   );
   return dense ? <StripMark>{notch}</StripMark> : notch;

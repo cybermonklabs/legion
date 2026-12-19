@@ -121,6 +121,17 @@ test("the issue page's label picker opens the compact popover, which passes the 
   await expectDesignAudits(page, panel, "the issue page's label picker");
 });
 
+// With a finger the bar's controls are the one control height for a finger, each taking its
+// 44 px press square (`bar-control`, `styles.css`); on a phone the bar draws its icons too.
+test("the Issues list's control bar passes the design audits with a finger at 390 px @phone @phone-only @pr", async ({
+  page,
+  scene,
+}) => {
+  await page.goto(`/projects/${scene.project}/issues`);
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+  await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
+});
+
 /** What the open popover `panel` draws at its foot: whether its Clear row is drawn, whether its
  *  choices scroll, the choices whose boxes cross the band between the Clear row and the panel's
  *  inner foot, and the choice a press in that band's middle lands on. */

@@ -16,7 +16,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
-import { CONTROL_HEIGHT, designFindings } from "./design-audits";
+import {
+  CONTROL_HEIGHT,
+  type DesignAudit,
+  designFindings,
+  expectDesignAudits,
+} from "./design-audits";
 import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
 
@@ -74,10 +79,23 @@ const TONES: Record<Shown, Tone> = {
   triage: "grey",
 };
 
+/** What the seed hands each row: the issue that holds each open ask and the ask, by urgency; the
+ *  project; the answered asks, by urgency, and their issue; the issue whose comment names each
+ *  status's issue; and those issues, by status. */
+interface Scene {
+  readonly asked: Record<string, string>;
+  readonly asks: Record<string, string>;
+  readonly project: string;
+  readonly records: Record<string, string>;
+  readonly settled: string;
+  readonly source: string;
+  readonly targets: Record<Shown, string>;
+}
+
 /** One issue in each status, a comment that names each of them, in the Inbox one open ask of
  *  each urgency on issues of P0 to P3, and on one more issue a High and a Blocking ask, each
  *  answered, whose records draw the urgency notch. */
-const test = stubbed(async () => {
+const test = stubbed(async (): Promise<Scene> => {
   await createProject({ key: "CORE", name: "Core" });
   const targets: Partial<Record<Shown, string>> = {};
   for (const status of SHOWN) {
@@ -626,3 +644,119 @@ test(`on the new issue page "Add a priority" hangs its padding outside its place
 }) => {
   await expectAddPriority(page, scene.source, "390 px");
 });
+
+// Verification c-quality on each surface this pull request draws on: the parts it draws pass
+// the design audits (`e2e/design-audits.ts`) at 1440 and 1024 px with a mouse and at 390 px with
+// a finger. A part that holds no control names `controls` and `presses` in `nothingToRead`, so a
+// control drawn into it fails the row; the compact popover and the Issues list's control bar are
+// read in `compact-popover.stub.e2e.ts`.
+
+/** Marks each element `parts` finds as a root the audits read, once the first is drawn, and
+ *  answers the selector of the roots. */
+async function auditRoots(parts: Locator): Promise<string> {
+  await expect(parts.first()).toBeVisible();
+  await parts.evaluateAll((elements) => {
+    for (const element of elements) element.setAttribute("data-audit-root", "");
+  });
+  return "[data-audit-root]";
+}
+
+interface AuditedSurface {
+  /** The surface, as the row's name and each audit's message say it. */
+  readonly name: string;
+  /** The audits with nothing of their kind among the parts read. */
+  readonly nothingToRead: readonly DesignAudit[];
+  /** Opens the surface and answers the selector of the parts this pull request draws there. */
+  readonly open: (page: Page, scene: Scene) => Promise<string>;
+}
+
+const NO_CONTROL: readonly DesignAudit[] = ["controls", "presses"];
+
+const AUDITED: readonly AuditedSurface[] = [
+  {
+    name: "the Issues list's status pills",
+    nothingToRead: NO_CONTROL,
+    open: async (page, scene) => {
+      await page.goto(`/projects/${scene.project}/issues`);
+      const table = page.getByRole("table", { name: "Project issues table" });
+      return auditRoots(table.locator('[data-list-part="status"]'));
+    },
+  },
+  {
+    name: "a comment's references",
+    nothingToRead: NO_CONTROL,
+    open: async (page, scene) => {
+      const reference = await references(page, scene);
+      await expect(reference("done")).toBeVisible();
+      const turns = page.getByRole("list", { name: "Conversation turns" });
+      return auditRoots(turns.locator("a[data-dispatch-ref]"));
+    },
+  },
+  {
+    name: "the Board's column headings and rails",
+    nothingToRead: NO_CONTROL,
+    open: async (page, scene) => {
+      await page.goto(`/projects/${scene.project}`);
+      await page.getByRole("button", { exact: true, name: "Board" }).click();
+      const board = page.getByRole("region", { name: "Project board" });
+      return auditRoots(
+        board.locator('[data-testid="board-column-header"], [data-testid="board-column-rail"]')
+      );
+    },
+  },
+  {
+    name: "the Inbox rows' priority and urgency",
+    nothingToRead: [...NO_CONTROL, "icons"],
+    open: async (page, scene) => {
+      await page.goto("/?assignee=everyone");
+      const rows = Object.values(scene.asks).map((id) => `[data-inbox-row="${id}"]`);
+      return auditRoots(
+        page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
+      );
+    },
+  },
+  {
+    name: "an ask card's edge and a record's urgency notch",
+    nothingToRead: [...NO_CONTROL, "icons"],
+    open: async (page, scene) => {
+      await page.goto(`/issues/${scene.settled}/conversation`);
+      return auditRoots(page.locator("[data-ask-record] [data-ask-urgency-notch]"));
+    },
+  },
+  {
+    name: "the new issue page's add row",
+    nothingToRead: ["icons"],
+    open: async (page, scene) => {
+      await withIssuePage(page.context(), "alice");
+      await page.goto(`/issues/${scene.source}/conversation`);
+      await expect(page.getByTestId("issue-column")).toBeVisible();
+      await page.keyboard.press("Shift+M");
+      const details = page.getByTestId("desktop-margin-shell");
+      const add = details.getByRole("button", { name: `Add a priority to ${scene.source}` });
+      await expect(add).toBeVisible();
+      // "Add a priority" in the add row, the part this pull request draws there; the Add menu
+      // before it is the new issue page's own. At 390 px Details' sheet scrolls, and the presses
+      // audit reads a control only once no scroll box cuts it.
+      await add.scrollIntoViewIfNeeded();
+      return auditRoots(add);
+    },
+  },
+];
+
+for (const surface of AUDITED) {
+  for (const [where, width] of DESKTOP) {
+    test(`${surface.name} pass the design audits at ${where} @pr`, async ({ page, scene }) => {
+      await page.setViewportSize({ height: 900, width });
+      const roots = await surface.open(page, scene);
+      await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
+    });
+  }
+
+  test(`${surface.name} pass the design audits with a finger at 390 px @phone @phone-only @pr`, async ({
+    page,
+    scene,
+  }) => {
+    const roots = await surface.open(page, scene);
+    await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
+  });
+}

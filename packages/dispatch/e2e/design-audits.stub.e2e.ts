@@ -189,6 +189,53 @@ for (const { audit, finds, name, parts } of FAULTS) {
   });
 }
 
+// A link in running text pads itself clear of the line above (`.prose a`, `styles.css`): an
+// inline box's padding above and below takes no room in its line, so the spacing audit reads its
+// padding at its sides alone, and reads every side of a box that takes room.
+test("an inline link's padding above and below is not read by the spacing audit, its padding at the sides and a box's are @pr", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const prose = (inside: string) =>
+    pageOf({ extra: `<p style="margin: 0">See ${inside} now.</p>` });
+  const offLine = await read(page, prose('<a href="#x" style="padding-block: 1.6px">CORE-1</a>'));
+  expect(fired(offLine)).toEqual([]);
+  const sides = await read(page, prose('<a href="#x" style="padding-inline: 1.6px">CORE-1</a>'));
+  expect(fired(sides)).toEqual(["spacing"]);
+  expect((sides.spacing ?? []).join("\n")).toContain("paddingLeft 1.6px");
+  const box = await read(
+    page,
+    prose('<span style="display: inline-block; padding-block: 1.6px">CORE-1</span>')
+  );
+  expect(fired(box)).toEqual(["spacing"]);
+  expect((box.spacing ?? []).join("\n")).toContain("paddingTop 1.6px");
+});
+
+/** The bar's search box as `styles.css` draws it: a 36 px wrapper paints the field, and the field
+ *  inside is its 44 px press target (`.bar-control > input.bar-search-input`). */
+const BAR_SEARCH = (wrapper: string) =>
+  `<span class="${wrapper}" style="display: block; position: relative; height: 36px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
+
+test("with a finger at 390 px, the bar's search field reads as the 36 px wrapper that paints it, and the same field outside it fails the controls audit alone @phone @phone-only @pr", async ({
+  page,
+}) => {
+  const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
+  const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
+  const bar = (wrapper: string) =>
+    narrow(
+      `${PRESS_SQUARE_STYLE}${pageOf({
+        button: "height: 36px",
+        extra: BAR_SEARCH(wrapper),
+      }).replace("<button ", '<button class="ds-control" ')}`
+    );
+  expect(fired(await read(page, bar("bar-control"), audits))).toEqual([]);
+  const outside = await read(page, bar("search-wrapper"), audits);
+  expect(fired(outside)).toEqual(["controls"]);
+  expect((outside.controls ?? []).join("\n")).toContain(
+    '<input[aria-label="Search"]>: 44 px, not 36 px'
+  );
+});
+
 /** The press square a design control draws with a coarse pointer, as `styles.css` draws it. */
 const PRESS_SQUARE_STYLE = `<style>
   .ds-control { position: relative; }

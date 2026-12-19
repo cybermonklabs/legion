@@ -96,7 +96,7 @@ export function StatusPill({
 }): ReactNode {
   return (
     <Pill
-      className="gap-1.5 font-semibold tracking-wide uppercase"
+      className="gap-2 font-semibold"
       data-list-part="status"
       data-list-form="pill"
       tone="status"
