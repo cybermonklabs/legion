@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -521,29 +522,26 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 func fieldRowAwaitBroadcastDeliveries(t testing.TB, stack *identifierRoleStack, broadcastID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, stack.Role+": the broadcast's deliveries to leave pending, or 15s to pass", func() (int, bool) {
 		var pending int
 		err := stack.Pool.QueryRow(context.Background(), `
 			SELECT COUNT(*) FROM message_deliveries md
 			JOIN messages m ON m.id = md.message_id
 			WHERE m.broadcast_id = $1::uuid AND md.state = 'pending'`, broadcastID).Scan(&pending)
-		if err == nil && pending == 0 {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return pending, (err == nil && pending == 0) || !time.Now().Before(deadline)
+	})
 }
 
 func fieldRowAwaitStopLog(t testing.TB, stack *identifierRoleStack, beforeLen int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	// A request refused before it reaches the relay logs no stop line, so the bound, not a failure,
+	// ends this wait.
+	testwait.Until(t, stack.Role+": the agent stop line, or 5s to pass", func() (bool, bool) {
 		out := stack.Process.Output.String()
-		if beforeLen <= len(out) && strings.Contains(out[beforeLen:], "dispatch: agent stop") {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		logged := beforeLen <= len(out) && strings.Contains(out[beforeLen:], "dispatch: agent stop")
+		return logged, logged || !time.Now().Before(deadline)
+	})
 }
 
 func fieldRowPutStep(t *testing.T, stack *identifierRoleStack, issueKey, stepID, project string) {

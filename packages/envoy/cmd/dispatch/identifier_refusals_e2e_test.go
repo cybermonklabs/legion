@@ -1248,12 +1248,27 @@ func identifierListenerCallFailure(t testing.TB, method, target string, err erro
 	return fmt.Sprintf("%s %s: %s (pid %d) did not answer: %s; %s", method, target, l.name(), l.Cmd.Process.Pid, identifierCallError(err), dump)
 }
 
+// identifierListenerHealthReading is waitNativeListenerHealthy's last reading, which its wait
+// formats only as it gives up: the failure identifierListenerCallFailure answers for the last error,
+// with the listener's goroutine dump where that call timed out, or else the error and the
+// listener's output.
+type identifierListenerHealthReading struct {
+	t    testing.TB
+	proc *nativeListenerProcess
+	err  error
+}
+
+func (r identifierListenerHealthReading) String() string {
+	if failure := identifierListenerCallFailure(r.t, http.MethodGet, r.proc.url("/healthz"), r.err); failure != "" {
+		return failure
+	}
+	return fmt.Sprintf("%v\n%s", r.err, r.proc.Output.String())
+}
+
 func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerProcess, binary string) {
 	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
 	client := &http.Client{Timeout: 2 * time.Second}
-	var lastErr error
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "native listener "+role+" to become healthy", func() (identifierListenerHealthReading, bool) {
 		select {
 		case <-proc.Exited:
 			t.Fatalf("native listener %s exited before healthy:\n%s", role, proc.Output.String())
@@ -1261,28 +1276,22 @@ func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerPr
 		}
 		resp, err := client.Get(proc.url("/healthz"))
 		if err != nil {
-			lastErr = err
-			time.Sleep(100 * time.Millisecond)
-			continue
+			return identifierListenerHealthReading{t: t, proc: proc, err: err}, false
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			hz, parseErr := parseNativeListenerHealthz(body)
 			if parseErr == nil && hz.Status == "healthy" && hz.OIDC && hz.SessionCacheReady {
-				proc.binarySHA = verifyRunningProcessExecutable(t, "envoy-listener-"+role, proc.Cmd.Process.Pid, binary)
-				return
+				return identifierListenerHealthReading{}, true
 			}
-			lastErr = fmt.Errorf("healthz not ready: status=%d err=%v body=%s", resp.StatusCode, parseErr, string(body))
+			err = fmt.Errorf("healthz not ready: status=%d err=%v body=%s", resp.StatusCode, parseErr, string(body))
 		} else {
-			lastErr = fmt.Errorf("healthz HTTP %d: %s", resp.StatusCode, string(body))
+			err = fmt.Errorf("healthz HTTP %d: %s", resp.StatusCode, string(body))
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if failure := identifierListenerCallFailure(t, http.MethodGet, proc.url("/healthz"), lastErr); failure != "" {
-		t.Fatal(failure)
-	}
-	t.Fatalf("native listener %s never became healthy (%v):\n%s", role, lastErr, proc.Output.String())
+		return identifierListenerHealthReading{t: t, proc: proc, err: err}, false
+	})
+	proc.binarySHA = verifyRunningProcessExecutable(t, "envoy-listener-"+role, proc.Cmd.Process.Pid, binary)
 }
 
 // identifierStandInListener starts a stand-in for a native listener under label, whose output is
@@ -1575,14 +1584,16 @@ func identifierBrokerCacheWait(now, lastIntrospection, lastMetadata time.Time, i
 	return max(until.Sub(now), 0)
 }
 
-// awaitAnswerCaches waits out identifierBrokerCacheWait for a request that introspects or not.
-func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) {
+// awaitAnswerCaches waits out identifierBrokerCacheWait for a request that introspects or not, and
+// answers the shared wait's give-up (testwait.InHelper) where the test binary's deadline comes
+// first.
+func (bf *identifierBrokerFront) awaitAnswerCaches(introspects bool) error {
 	bf.mu.Lock()
 	lastIntrospection, lastMetadata := bf.lastIntrospection, bf.lastMetadata
 	bf.mu.Unlock()
-	if wait := identifierBrokerCacheWait(time.Now(), lastIntrospection, lastMetadata, introspects); wait > 0 {
-		time.Sleep(wait)
-	}
+	return testwait.InHelper("awaitAnswerCaches", "every Dispatch process to let go of the broker answers it can still hold", func() bool {
+		return identifierBrokerCacheWait(time.Now(), lastIntrospection, lastMetadata, introspects) == 0
+	})
 }
 
 // identifierPresentsBrokerToken reports whether req presents a broker token, which Dispatch
@@ -2198,14 +2209,13 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 		t.Fatalf("dev-oidc-issuer printed no listening URL:\n%s", issuerProc.Output.String())
 	}
 	// Wait until dev-oidc-issuer has written Dispatch's listener identity token file.
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if info, err := os.Stat(listenerTokenFile); err == nil && info.Size() > 0 {
-			break
+	testwait.Until(t, "dev-oidc-issuer to populate listener token file "+listenerTokenFile, func() (string, bool) {
+		info, err := os.Stat(listenerTokenFile)
+		if err != nil {
+			return err.Error(), false
 		}
-	}
-	if info, err := os.Stat(listenerTokenFile); err != nil || info.Size() == 0 {
-		t.Fatalf("dev-oidc-issuer did not populate listener token file %s", listenerTokenFile)
-	}
+		return fmt.Sprintf("%d bytes", info.Size()), info.Size() > 0
+	})
 
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
@@ -2972,31 +2982,27 @@ func (s *identifierRoleStack) releaseIdleDuties() {
 
 func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, s.Role+" start rate reading to finish", func() (string, bool) {
 		listed := slices.ContainsFunc(s.Probes.GitHubCalls(), func(call githubProxyCall) bool {
 			return call.Method == http.MethodGet && call.Path == "/app/installations" && call.Status == http.StatusNotFound
 		})
-		if listed && strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`) {
-			var hasRateLimits bool
-			if err := s.Pool.QueryRow(context.Background(), `SELECT to_regclass('public.github_rate_limits') IS NOT NULL`).Scan(&hasRateLimits); err != nil {
-				t.Fatalf("%s check github_rate_limits table: %v", s.Role, err)
-			}
-			if hasRateLimits {
-				var holds int
-				if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
-					t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
-				}
-				if holds != 0 {
-					t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
-				}
-			}
-			t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+		logged := strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`)
+		return fmt.Sprintf("GET /app/installations 404 listed=%t, rate reading logged=%t", listed, logged), listed && logged
+	})
+	var hasRateLimits bool
+	if err := s.Pool.QueryRow(context.Background(), `SELECT to_regclass('public.github_rate_limits') IS NOT NULL`).Scan(&hasRateLimits); err != nil {
+		t.Fatalf("%s check github_rate_limits table: %v", s.Role, err)
 	}
-	t.Fatalf("%s start rate reading did not finish within 30s", s.Role)
+	if hasRateLimits {
+		var holds int
+		if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
+			t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+		}
+		if holds != 0 {
+			t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+		}
+	}
+	t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
 }
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
@@ -3036,21 +3042,19 @@ func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
 	if !s.runsListener() {
 		return
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > 0 {
-			if at.IsZero() {
-				at = time.Now()
-			}
-			s.listenerReadyMu.Lock()
-			s.listenerReadyCount = count
-			s.listenerReadyAt = at
-			s.listenerReadyMu.Unlock()
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	var count int
+	var at time.Time
+	testwait.Until(t, s.Role+" native listener to publish its initial listener_ready wake report", func() (int, bool) {
+		count, at = latestListenerReadyLog(s.Listener.Output.String())
+		return count, count > 0
+	})
+	if at.IsZero() {
+		at = time.Now()
 	}
-	t.Fatalf("%s native listener did not publish initial listener_ready wake report within 15s", s.Role)
+	s.listenerReadyMu.Lock()
+	s.listenerReadyCount = count
+	s.listenerReadyAt = at
+	s.listenerReadyMu.Unlock()
 }
 
 func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
@@ -3232,13 +3236,10 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		t.Fatal(err)
 	}
 	browser := newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, jar)
-	var startResp httpAnswer
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		startResp = doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"idref-signin"}}, "")
-		if startResp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			break
-		}
-	}
+	startResp := testwait.Until(t, s.Role+" /auth/start to answer other than 503", func() (httpAnswer, bool) {
+		answer := doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"idref-signin"}}, "")
+		return answer, answer.status != http.StatusServiceUnavailable
+	})
 	if startResp.status != http.StatusFound {
 		t.Fatalf("%s /auth/start status=%d body=%s", s.Role, startResp.status, string(startResp.body))
 	}
@@ -3420,29 +3421,25 @@ func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID st
 	}
 	registered := time.Now()
 
-	deadline := time.Now().Add(15 * time.Second)
-	var last string
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("%s listener to list session %s", s.Role, sessionID), func() (string, bool) {
 		list := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
 		if list.status == http.StatusOK {
 			if sessions, parseErr := parseNativeListenerSessions(list.body); parseErr == nil {
 				for _, sess := range sessions {
 					if sess.SessionID == sessionID {
-						s.listenerSessionsMu.Lock()
-						if s.listenerSessions == nil {
-							s.listenerSessions = identifierListenerRegistrations{}
-						}
-						s.listenerSessions[sessionID] = registered
-						s.listenerSessionsMu.Unlock()
-						return
+						return "", true
 					}
 				}
 			}
 		}
-		last = fmt.Sprintf("status=%d body=%s", list.status, string(list.body))
-		time.Sleep(25 * time.Millisecond)
+		return fmt.Sprintf("status=%d body=%s", list.status, string(list.body)), false
+	})
+	s.listenerSessionsMu.Lock()
+	if s.listenerSessions == nil {
+		s.listenerSessions = identifierListenerRegistrations{}
 	}
-	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
+	s.listenerSessions[sessionID] = registered
+	s.listenerSessionsMu.Unlock()
 }
 
 // quiesce is quiesceFor the window of identifierWindowSpanBound it readies, where it readies one.
@@ -4401,14 +4398,24 @@ func identifierReadOwed(ctx context.Context, pool *pgxpool.Pool, work []struct{ 
 	return owed, nil
 }
 
-// identifierDrainClock is the time a drain reads and how it waits between two of its reads.
+// identifierDrainClock is the time a drain reads and how it asks its question again: until asks
+// done until it answers true.
 type identifierDrainClock struct {
 	now   func() time.Time
-	pause func()
+	until func(what string, done func() bool)
 }
 
-// identifierRealDrainClock reads the wall clock and reads again 200 ms on.
-var identifierRealDrainClock = identifierDrainClock{now: time.Now, pause: func() { time.Sleep(200 * time.Millisecond) }}
+// identifierRealDrainClock reads the wall clock and asks again every 200 ms, under t's shared wait
+// (testwait.UntilPolling): each question reads the database of the server the case measures.
+func identifierRealDrainClock(t testing.TB) identifierDrainClock {
+	return identifierDrainClock{now: time.Now, until: func(what string, done func() bool) {
+		t.Helper()
+		testwait.UntilPolling(t, 200*time.Millisecond, what, func() (bool, bool) {
+			held := done()
+			return held, held
+		})
+	}}
+}
 
 // identifierDrain reads what is owed until nothing is, and answers its first read and how long it
 // waited. Once bound has passed it answers an error naming each work that still owes rows, and a
@@ -4416,24 +4423,31 @@ var identifierRealDrainClock = identifierDrainClock{now: time.Now, pause: func()
 func identifierDrain(bound time.Duration, clock identifierDrainClock, read func() (identifierOwed, error)) (identifierOwed, time.Duration, error) {
 	began := clock.now()
 	var first identifierOwed
-	for reads := 0; ; reads++ {
+	var waited time.Duration
+	var failed error
+	reads := 0
+	clock.until("the timed loops to owe nothing", func() bool {
 		owed, err := read()
 		if err != nil {
-			return first, clock.now().Sub(began), err
+			waited, failed = clock.now().Sub(began), err
+			return true
 		}
 		if reads == 0 {
 			first = owed
 		}
+		reads++
 		names := owed.names()
-		waited := clock.now().Sub(began)
+		waited = clock.now().Sub(began)
 		if len(names) == 0 {
-			return first, waited, nil
+			return true
 		}
 		if waited >= bound {
-			return first, waited, fmt.Errorf("waited %s for the timed loops to owe nothing; still owed: %s", bound, strings.Join(names, "; "))
+			failed = fmt.Errorf("waited %s for the timed loops to owe nothing; still owed: %s", bound, strings.Join(names, "; "))
+			return true
 		}
-		clock.pause()
-	}
+		return false
+	})
+	return first, waited, failed
 }
 
 // suggestionsOwed is what the suggestion outcome sweep has yet to do on the stack's database
@@ -6526,7 +6540,10 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	s.logFixtureSessions(t, req)
 	at = phases.since("fixture-listing", at)
 	if windowOpen.IsZero() {
-		time.Sleep(identifierFixtureRenewalClearance(renewedAt, time.Now()))
+		testwait.Until(t, "the clock to pass the last renewal by the window's margin", func() (time.Duration, bool) {
+			left := identifierFixtureRenewalClearance(renewedAt, time.Now())
+			return left, left == 0
+		})
 		at = phases.since("clearance", at)
 	}
 	s.readAroundExchange(t, req, identifierBeforeExchange)
@@ -7999,9 +8016,9 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 				run.finish(t, w.Role, p, appRoutes)
 				next.launched, run = time.Now(), next
 			})
-			for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(w.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
-				time.Sleep(25 * time.Millisecond)
-			}
+			testwait.Until(t, "legacy W seeding: W process "+run.label+" to log its registration", func() (fmt.Stringer, bool) {
+				return w.Process.Output, !identifierStackProcessOf(w.Process.Output.String()).Registered.IsZero()
+			})
 			record, err := identifierProcessHandover("W", stopped.Output.String(), w.Process.Output.String())
 			if err != nil {
 				t.Fatalf("legacy W seeding, W process %s: %v", run.label, err)
@@ -10438,7 +10455,10 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 	defer cancel()
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
-		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
+		if err := s.Probes.BrokerFront.awaitAnswerCaches(introspects); err != nil {
+			capture.failure = identifierFailedEffects("before-snapshot", err)
+			return capture
+		}
 	}
 	capture.wakes = s.wakeMark()
 	ready := s.listenerReadyReports()

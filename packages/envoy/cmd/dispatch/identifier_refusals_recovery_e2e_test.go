@@ -1267,12 +1267,12 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 	// suggestion is still owed fails there, before its capture and its request.
 	t.Run("window-opened-with-work-owed", func(t *testing.T) {
 		owed := identifierOwed{"write_suggestions not swept": 1, "events past the suggestion outcome cursor": 0}
-		_, _, err := identifierDrain(0, identifierRealDrainClock, func() (identifierOwed, error) { return owed, nil })
+		_, _, err := identifierDrain(0, identifierRealDrainClock(t), func() (identifierOwed, error) { return owed, nil })
 		if err == nil || !strings.Contains(err.Error(), "write_suggestions not swept: 1") || strings.Contains(err.Error(), "events past") {
 			t.Errorf("a window opened with one suggestion owed was not refused naming it alone: %v", err)
 		}
 		reads := 0
-		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock, func() (identifierOwed, error) {
+		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock(t), func() (identifierOwed, error) {
 			if reads++; reads == 1 {
 				return owed, nil
 			}
@@ -1281,7 +1281,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Errorf("a window whose owed suggestion was swept while it waited did not open after the sweep (reads %d): %v", reads, err)
 		}
 		failed := errors.New("control read failure")
-		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock, func() (identifierOwed, error) { return nil, failed }); !errors.Is(err, failed) {
+		if _, _, err := identifierDrain(time.Minute, identifierRealDrainClock(t), func() (identifierOwed, error) { return nil, failed }); !errors.Is(err, failed) {
 			t.Errorf("a read that failed was not answered: %v", err)
 		}
 	})
@@ -3599,12 +3599,10 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 	t.Cleanup(func() {
 		_ = os.WriteFile(donePath, []byte("done\n"), 0o644)
 		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(stoppedPath); err == nil {
-				return
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+		testwait.Until(t, "the recovery sidecar to write "+stoppedPath+", or 30s to pass", func() (string, bool) {
+			_, err := os.Stat(stoppedPath)
+			return fmt.Sprint(err), err == nil || !time.Now().Before(deadline)
+		})
 	})
 
 	for _, value := range []string{dbURL, in.SigningKey, in.AgentToken} {
@@ -4558,7 +4556,7 @@ var recoveryDrivenDuties = []string{"refs-forms-result"}
 // and fails the run naming what is still owed once recoveryDrainBound has passed.
 func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, label string) {
 	t.Helper()
-	if _, _, err := identifierDrain(recoveryDrainBound, identifierRealDrainClock, func() (identifierOwed, error) {
+	if _, _, err := identifierDrain(recoveryDrainBound, identifierRealDrainClock(t), func() (identifierOwed, error) {
 		return identifierReadOwed(context.Background(), pool, recoveryOwedWork)
 	}); err != nil {
 		t.Fatalf("before %s: %v", label, err)

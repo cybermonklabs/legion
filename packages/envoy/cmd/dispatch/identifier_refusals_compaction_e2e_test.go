@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // identifierCompactionWait is a settle's wait for the document compactions the stack's serving
@@ -91,28 +92,35 @@ func (w *identifierCompactionWait) observe(now time.Time, docs map[string]identi
 }
 
 // identifierAwaitCompactions reads the documents (read) until no compaction is owed within lead
-// (identifierCompactionWait), pausing between reads by clock, and answers how long it waited,
-// zero where its first read owed none, or the failure of the first bound passed.
+// (identifierCompactionWait), asking again by clock, and answers how long it waited, zero where its
+// first read owed none, or the failure of the first bound passed.
 func identifierAwaitCompactions(lead time.Duration, clock identifierDrainClock, read func() (map[string]identifierCompactionDoc, error)) (time.Duration, error) {
 	wait := newIdentifierCompactionWait(lead)
 	began := clock.now()
-	for reads := 0; ; reads++ {
+	var waited time.Duration
+	var failed error
+	reads := 0
+	clock.until("no document compaction owed within "+lead.String(), func() bool {
 		docs, err := read()
 		if err != nil {
-			return clock.now().Sub(began), fmt.Errorf("read the document compactions due: %w", err)
+			waited, failed = clock.now().Sub(began), fmt.Errorf("read the document compactions due: %w", err)
+			return true
 		}
 		owed, err := wait.observe(clock.now(), docs)
 		if err != nil {
-			return clock.now().Sub(began), err
+			waited, failed = clock.now().Sub(began), err
+			return true
 		}
 		if len(owed) == 0 {
-			if reads == 0 {
-				return 0, nil
+			if reads > 0 {
+				waited = clock.now().Sub(began)
 			}
-			return clock.now().Sub(began), nil
+			return true
 		}
-		clock.pause()
-	}
+		reads++
+		return false
+	})
+	return waited, failed
 }
 
 // identifierSettleBudget is how a settle's polls spend its deadline: of the time from one poll to
@@ -352,11 +360,15 @@ func identifierCompactionLongAgo(due time.Time) time.Time {
 	return due.Add(-identifierCompactMaxTailAge)
 }
 
-// identifierCompactionTestClock is a drain clock that starts at start and moves by step at each
-// pause, and the time it stands at.
+// identifierCompactionTestClock is a drain clock that starts at start and moves by step after each
+// question that answers false, and the time it stands at.
 func identifierCompactionTestClock(start time.Time, step time.Duration) (*time.Time, identifierDrainClock) {
 	now := start
-	return &now, identifierDrainClock{now: func() time.Time { return now }, pause: func() { now = now.Add(step) }}
+	return &now, identifierDrainClock{now: func() time.Time { return now }, until: func(_ string, done func() bool) {
+		for !done() {
+			now = now.Add(step)
+		}
+	}}
 }
 
 func identifierCompactionArtifact(n int) string {
@@ -836,13 +848,20 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 			t.Errorf("%s: the capture failed at %s: %s", stack.Role, effects.Failure.Stage, effects.FailureError)
 		}
 	}
+	reach := func(t *testing.T, what string, at time.Time) {
+		t.Helper()
+		testwait.Until(t, what+" ("+at.Format(time.RFC3339Nano)+")", func() (time.Time, bool) {
+			now := time.Now()
+			return now, !now.Before(at)
+		})
+	}
 	t.Run("a-capture-amid-a-run-of-compactions-opens-clear-of-them", func(t *testing.T) {
 		identifierInventoryNoWToB(t, "the live proof of the capture's pre-settle runs one stack of the head build")
 		stack.ensureSeedProject(t, identifierCompactionRunProject)
 		run := make([]string, 0, identifierCompactionRunDocuments)
 		began := time.Now()
 		for i := range identifierCompactionRunDocuments {
-			time.Sleep(time.Until(began.Add(time.Duration(i) * identifierCompactionRunSpacing)))
+			reach(t, fmt.Sprintf("document %d's moment in the run", i), began.Add(time.Duration(i)*identifierCompactionRunSpacing))
 			run = append(run, stack.compactionRunDocument(t, i))
 		}
 		firstDue := func() time.Duration {
@@ -861,7 +880,7 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 			return slices.Min(dues)
 		}
 		for first := firstDue(); first > identifierCompactionRunLead; first = firstDue() {
-			time.Sleep(min(first-identifierCompactionRunLead, 30*time.Second))
+			reach(t, fmt.Sprintf("the moment the run's first compaction, due in %s, is %s away, or 30s on", first, identifierCompactionRunLead), time.Now().Add(min(first-identifierCompactionRunLead, 30*time.Second)))
 		}
 		capture(t, "compaction-run-capture")
 		docs, err := stack.compactionsDue(ctx, serving)
@@ -878,7 +897,7 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 		identifierInventoryNoWToB(t, "the live proof of the capture's pre-settle runs one stack of the head build")
 		stack.ensureSeedProject(t, identifierCompactionRunProject)
 		artifact := stack.compactionRunDocument(t, identifierCompactionRunDocuments)
-		time.Sleep(identifierRoomIdleTimeout + 5*time.Second)
+		reach(t, fmt.Sprintf("document %s's first edit to be %s old", artifact, identifierRoomIdleTimeout+5*time.Second), time.Now().Add(identifierRoomIdleTimeout+5*time.Second))
 		stack.compactionRunEdit(t, artifact, "alpha edited", "alpha edited again")
 		edited := time.Now()
 		first := func() int64 {
@@ -896,7 +915,7 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 		if doc := docs[artifact]; !doc.EvictionFolds {
 			t.Fatalf("%s: document %s, edited again %s after its first edit, has no two rows its room's eviction folds: %+v", stack.Role, artifact, identifierRoomIdleTimeout+5*time.Second, doc)
 		}
-		time.Sleep(time.Until(edited.Add(identifierCompactionEvictionLead)))
+		reach(t, fmt.Sprintf("%s past the edit of document %s", identifierCompactionEvictionLead, artifact), edited.Add(identifierCompactionEvictionLead))
 		capture(t, "compaction-run-eviction-capture")
 		if after := first(); after == before {
 			t.Errorf("%s: document %s's first row is still version %d after the capture sent %s after its edit, so its room's eviction compaction had not landed before the capture's window opened", stack.Role, artifact, before, identifierCompactionEvictionLead)

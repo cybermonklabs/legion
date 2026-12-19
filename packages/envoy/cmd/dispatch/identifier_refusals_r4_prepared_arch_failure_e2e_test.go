@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -652,7 +654,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			// see (importer.go syncAfter, between calledAt and DoChan); this margin past both
 			// written requests is the time they get to reach it, and the tree reads below say
 			// afterwards whether they did.
-			time.Sleep(r4PreparedJoinMargin)
+			testwait.Span(t, r4PreparedJoinMargin, "both callers join the held flight inside the Dispatch process, which no state the test reads and no synctest bubble reaches, and the one later effect that shows a join, the tree reads, comes only once the flight is released, which this span holds off")
 			release()
 			// W's answers carry no write_recipients (the compatibility list's WB-1), so they name no
 			// event; a program's answers that carry it must both name the one appended event.

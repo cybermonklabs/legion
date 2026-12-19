@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -228,7 +229,9 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	}
 	if w.stack != nil {
 		if front := w.stack.Probes.BrokerFront; front != nil {
-			front.awaitAnswerCaches(true)
+			if err := front.awaitAnswerCaches(true); err != nil {
+				t.Fatalf("R4 window %s: %v", label, err)
+			}
 		}
 	}
 	w.before = w.snapshot(t)
@@ -368,7 +371,7 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 	if err != nil {
 		t.Fatalf("%s R4 window: %v", label, err)
 	}
-	waited, err := identifierAwaitCompactions(lead, identifierRealDrainClock, func() (map[string]identifierCompactionDoc, error) {
+	waited, err := identifierAwaitCompactions(lead, identifierRealDrainClock(t), func() (map[string]identifierCompactionDoc, error) {
 		return s.compactionReading(context.Background(), serving, lead)
 	})
 	if err != nil {
@@ -418,19 +421,21 @@ func (p *r4OnePass) inPass() {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
-		for ctx.Err() == nil {
+		// drive waits for this take under the same bound and fails the case where it does not
+		// come, so a give-up here leaves that failure to it.
+		_ = testwait.InHelper("r4OnePass.inPass", "the stack's take of the "+p.lease+" lease to wait on the pass's hold or be granted", func() bool {
+			if ctx.Err() != nil {
+				return true
+			}
 			var waiting bool
 			err := p.stack.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, int64(conn.PgConn().PID())).Scan(&waiting)
 			select {
 			case <-p.done:
-				return
+				return true
 			default:
 			}
-			if err == nil && waiting {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+			return err == nil && waiting
+		})
 	})
 }
 
@@ -679,14 +684,13 @@ func (w *identifierR4Window) processLogs(t *testing.T, after identifierEffectSna
 	}
 	before, now := rows(w.before), rows(after)
 	deadline := time.Now().Add(r4ProcessLogBound)
-	for {
-		processes := identifierLaunchedProcesses(database)
+	var processes []identifierStackProcess
+	testwait.Until(t, w.label+": the logs of the processes the stack launched to name each registry row and hold they wrote, or "+r4ProcessLogBound.String()+" to pass", func() ([]string, bool) {
+		processes = identifierLaunchedProcesses(database)
 		owed := identifierProcessLogsOwed(before, now, processes, identifierTimeWindow{Start: w.before.At, End: time.Now()})
-		if len(owed) == 0 || !time.Now().Before(deadline) {
-			return processes
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return owed, len(owed) == 0 || !time.Now().Before(deadline)
+	})
+	return processes
 }
 
 func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
@@ -4367,16 +4371,33 @@ func TestR4CursorsOwedReadARequestCapturesGuardImages(t *testing.T) {
 // TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents holds the wait a request
 // capture takes before its closing snapshot (famMiscSendSettled) to a real database whose cursor
 // tables lie outside the capture's compared set: with both cursors at the newest event it waits
-// for nothing, and once the window writes an event it returns only after each cursor, moved some
-// moments later, stands at that event.
+// for nothing, and once the window writes an event it returns only after each cursor stands at
+// that event. Each cursor's table is held under a lock that the wait's read of it queues behind,
+// and the test moves the cursors only as it finds a read queued there: the fill cursor first, then
+// the facts cursor once the wait has read it behind, so a wait that returns before the test came
+// to move the facts cursor fails.
 func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	database := storetest.Empty(t)
+	pool, err := pgxpool.New(ctx, database)
 	if err != nil {
 		t.Fatalf("open the wait's database: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	// The wait reads on connections that send each query in one round trip, so a read that
+	// queues behind a hold keeps its lock from its parse to its end, and a hold the test takes
+	// after letting that read through waits for it to end.
+	waits, err := pgxpool.ParseConfig(database)
+	if err != nil {
+		t.Fatalf("read the wait's database URL: %v", err)
+	}
+	waits.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	waitPool, err := pgxpool.NewWithConfig(ctx, waits)
+	if err != nil {
+		t.Fatalf("open the wait's connections: %v", err)
+	}
+	t.Cleanup(waitPool.Close)
 	write := func(t *testing.T, statement string) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, statement); err != nil {
@@ -4402,22 +4423,90 @@ func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *tes
 			t.Fatalf("the capture compares %s, which a request capture holds outside its compared set", table)
 		}
 	}
-	if r4AwaitCursors(t, pool, "a capture whose cursors stand at the newest event", before) {
+	if r4AwaitCursors(t, waitPool, "a capture whose cursors stand at the newest event", before) {
 		t.Fatal("cursors at the newest event must owe no wait")
 	}
 	write(t, `insert into events values (10)`)
+	hold := func(table string) (pgx.Tx, error) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, "lock table "+table+" in access exclusive mode"); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, err
+		}
+		return tx, nil
+	}
+	fillHold, err := hold("search_text_versions_fill")
+	if err != nil {
+		t.Fatalf("hold the fill cursor's table: %v", err)
+	}
+	t.Cleanup(func() { _ = fillHold.Rollback(ctx) })
+	factsHold, err := hold("issue_facts_cursor")
+	if err != nil {
+		t.Fatalf("hold the facts cursor's table: %v", err)
+	}
+	t.Cleanup(func() { _ = factsHold.Rollback(ctx) })
+	name := t.Name()
+	queuedBehind := func(holder pgx.Tx) error {
+		pid := int32(holder.Conn().PgConn().PID())
+		var readErr error
+		if err := testwait.InHelper(name, fmt.Sprintf("a read queued behind backend %d's hold", pid), func() bool {
+			var queued bool
+			readErr = pool.QueryRow(ctx, `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, pid).Scan(&queued)
+			return readErr != nil || queued
+		}); err != nil {
+			return err
+		}
+		return readErr
+	}
+	factsMoving := make(chan struct{})
 	moved := make(chan error, 1)
 	go func() {
-		time.Sleep(300 * time.Millisecond)
-		_, err := pool.Exec(ctx, `update search_text_versions_fill set event_id = 10`)
-		if err == nil {
-			time.Sleep(300 * time.Millisecond)
-			_, err = pool.Exec(ctx, `update issue_facts_cursor set position = 10 where name = 'events'`)
-		}
-		moved <- err
+		moved <- func() error {
+			if err := queuedBehind(fillHold); err != nil {
+				return fmt.Errorf("wait for the read of the fill cursor: %w", err)
+			}
+			if _, err := fillHold.Exec(ctx, `update search_text_versions_fill set event_id = 10`); err != nil {
+				return err
+			}
+			if err := fillHold.Commit(ctx); err != nil {
+				return err
+			}
+			if err := queuedBehind(factsHold); err != nil {
+				return fmt.Errorf("wait for the read of the facts cursor: %w", err)
+			}
+			if err := factsHold.Rollback(ctx); err != nil {
+				return err
+			}
+			// The lock is granted once the read just let through has ended, which read the facts
+			// cursor behind.
+			again, err := hold("issue_facts_cursor")
+			if err != nil {
+				return fmt.Errorf("hold the facts cursor's table again: %w", err)
+			}
+			defer func() { _ = again.Rollback(ctx) }()
+			if err := queuedBehind(again); err != nil {
+				return fmt.Errorf("wait for the next read of the facts cursor: %w", err)
+			}
+			close(factsMoving)
+			if _, err := again.Exec(ctx, `update issue_facts_cursor set position = 10 where name = 'events'`); err != nil {
+				return err
+			}
+			return again.Commit(ctx)
+		}()
 	}()
-	if !r4AwaitCursors(t, pool, "a capture whose window wrote event 10", before) {
+	if !r4AwaitCursors(t, waitPool, "a capture whose window wrote event 10", before) {
 		t.Fatal("cursors behind the window's event must be waited for")
+	}
+	select {
+	case <-factsMoving:
+	default:
+		t.Fatal("the wait returned before the facts cursor moved")
+	}
+	if err := <-moved; err != nil {
+		t.Fatalf("move the cursors: %v", err)
 	}
 	var fill, facts int64
 	if err := pool.QueryRow(ctx, `select (select event_id from search_text_versions_fill), (select position from issue_facts_cursor where name = 'events')`).Scan(&fill, &facts); err != nil {
@@ -4425,9 +4514,6 @@ func TestR4AwaitCursorsClosesARequestCaptureOnceEachCursorPassesItsEvents(t *tes
 	}
 	if fill < 10 || facts < 10 {
 		t.Fatalf("the wait returned with the fill cursor at %d and the facts cursor at %d, before the window's event 10", fill, facts)
-	}
-	if err := <-moved; err != nil {
-		t.Fatalf("move the cursors: %v", err)
 	}
 }
 
