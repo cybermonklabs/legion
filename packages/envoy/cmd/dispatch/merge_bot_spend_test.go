@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +41,23 @@ type spendRig struct {
 	app                                    *routes.AppContext
 	charged, listings, proxied, pullsAsked atomic.Int64
 	handler                                http.Handler
+
+	mu sync.Mutex
+	// sent is every request made with the installation's token, as "METHOD path".
+	sent []string
+}
+
+// sentSince is the requests made with the installation's token after the first from of them.
+func (rig *spendRig) sentSince(from int) []string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.Clone(rig.sent[from:])
+}
+
+func (rig *spendRig) sentCount() int {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return len(rig.sent)
 }
 
 func newSpendRig(t *testing.T) *spendRig {
@@ -70,6 +89,9 @@ func newSpendRig(t *testing.T) *spendRig {
 		if r.Header.Get("Authorization") != "Bearer "+spendToken {
 			return
 		}
+		rig.mu.Lock()
+		rig.sent = append(rig.sent, r.Method+" "+r.URL.Path)
+		rig.mu.Unlock()
 		if strings.HasSuffix(r.URL.Path, "/check-runs") {
 			rig.listings.Add(1)
 		}
@@ -288,8 +310,11 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 
 	const control = "acme/spent-control"
 	cs, ce := stack(control)
+	sent := rig.sentCount()
 	asked := rig.pullsAsked.Load()
+	t.Logf("before the control step GitHub was asked, with the installation's token: %v", rig.sentSince(0))
 	charged, _ := rig.step(t, rig.bot(control), cs, ce)
+	t.Logf("the control step asked GitHub, with the installation's token: %v", rig.sentSince(sent))
 	if asked = rig.pullsAsked.Load() - asked; charged == 0 || asked == 0 || judged(control) != ce.Judgement {
 		t.Fatalf("the control step made %d calls charged to the installation, %d asks for a commit's pull requests, and recorded judgement %d "+
 			"(want %d); want calls and asks, so that a spent budget has an ask to hold, and the judgement recorded",
@@ -323,9 +348,10 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	}
 
 	spend(75)
-	asked = rig.pullsAsked.Load()
+	asked, sent = rig.pullsAsked.Load(), rig.sentCount()
 	bot.OnPass(t.Context(), repo)
 	bot.Step(t.Context())
+	t.Logf("the step after the refill asked GitHub, with the installation's token: %v", rig.sentSince(sent))
 	if asked = rig.pullsAsked.Load() - asked; asked == 0 {
 		t.Error("once the budget refilled, the next step asked GitHub nothing for the commit whose ask the budget held; want it asked again, with no failed mark left")
 	}
