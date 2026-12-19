@@ -1999,6 +1999,11 @@ database, and migration 20261111210103, after which every project it creates mus
 assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
+A full build and `--previous-release` refuse a shallow clone: git reads a commit beneath its cut as
+an ancestor of nothing, so it would call every release older than the floor. The refusal names the
+fetch that makes the clone whole, the one `.github/scripts/fetch-main-history.sh` makes without HEAD's sha, which origin lacks until HEAD is pushed (`--unshallow` deepens HEAD's history anyway):
+`git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'`.
+A `--web-only` build of `--commit` reads no release and still builds there.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

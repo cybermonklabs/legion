@@ -25,7 +25,12 @@
 #   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
 #     page: it prints no receipt line and writes no receipt file;
 #   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
-#     print no receipt and create no file.
+#     print no receipt and create no file;
+#   - in a shallow clone, whose cut leaves the floor release in no history of HEAD, a full build,
+#     a full --resolve and --previous-release exit 1 naming the shallow clone and the fetch that
+#     makes it whole, and call no commit older than the floor; a --web-only build still builds
+#     there; a whole clone of the same history, and the shallow clone after that fetch, resolve
+#     the later release.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -111,18 +116,24 @@ exit 2
 EOF
 chmod +x "$work/bin/bun" "$work/bin/go"
 
-# run <name> <outputs> <argument>...: the copy of the script with <argument>..., from a directory
-# of its own, with TEST_UNDECLARED_OUTPUTS_DIR set to <outputs>, or unset where <outputs> is -. It
-# sets status to the run's exit status and writes its output to $work/<name>.out and .err.
-run() {
-  local name=$1 outputs=$2
-  shift 2
+# run_in <repo> <name> <outputs> <argument>...: the copy of the script in <repo>, which takes
+# <repo> as its own, with <argument>..., from a directory of its own, with
+# TEST_UNDECLARED_OUTPUTS_DIR set to <outputs>, or unset where <outputs> is -. It sets status to
+# the run's exit status and writes its output to $work/<name>.out and .err.
+run_in() {
+  local repo=$1 name=$2 outputs=$3
+  shift 3
   local environment=("PATH=$work/bin:$PATH")
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0
-  (cd "$work/cwd/$name" && env "${environment[@]}" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+  (cd "$work/cwd/$name" && env "${environment[@]}" bash "$repo/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
     >"$work/$name.out" 2>"$work/$name.err" || status=$?
+}
+
+# run <name> <outputs> <argument>...: run_in the fixture repository.
+run() {
+  run_in "$fx" "$@"
 }
 
 # fail <message> <name>: the failure, with the standard error of the run <name>.
@@ -350,3 +361,88 @@ printf 'PASS: a --receipt with no value exits 2 with the usage, printing no rece
 run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
 usage_refused receipt-empty "--receipt ''"
 printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"
+
+# --- A shallow clone's history ends at a cut, and git reads a commit beneath the cut as an
+# ancestor of nothing: the floor release, whose tag a fetch of the tags brings, then descends
+# from no commit of HEAD's history. A full build and --previous-release refuse such a clone,
+# naming the fetch that makes it whole, where they would otherwise call a later release older
+# than the floor. A whole clone of the same history, and the shallow clone after that fetch,
+# resolve the later release; a --web-only build, which reads no release, still builds in it. ---
+# repo_git <dir> <argument>...: git in <dir>, committing as the fixture does.
+repo_git() {
+  local dir=$1
+  shift
+  git -C "$dir" -c user.name=fixture -c user.email=fixture@example.invalid "$@"
+}
+# fixture_broken <message>: the fixture does not hold what the cases below rely on.
+fixture_broken() {
+  printf 'FAIL: the fixture is broken: %s\n' "$1" >&2
+  exit 1
+}
+readonly whole="$work/whole" shallow="$work/shallow"
+git clone -q "file://$fx" "$whole"
+repo_git "$whole" commit -q --allow-empty -m 'a later release'
+repo_git "$whole" tag legion-envoy-v30.12.0
+repo_git "$whole" update-ref refs/remotes/origin/main HEAD
+# As GitHub does, so the fetch a refusal names is the partial fetch it names.
+repo_git "$whole" config uploadpack.allowFilter true
+later="$(repo_git "$whole" rev-parse HEAD)"
+readonly later
+git clone -q --depth=1 "file://$whole" "$shallow"
+repo_git "$shallow" fetch -q --depth=1 origin '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+[[ "$(repo_git "$shallow" rev-parse --is-shallow-repository)" == true ]] || fixture_broken "the shallow clone is whole"
+repo_git "$shallow" rev-parse -q --verify 'legion-envoy-v30.11.0^{commit}' >/dev/null ||
+  fixture_broken "the shallow clone holds no commit of the floor release"
+! repo_git "$shallow" merge-base --is-ancestor legion-envoy-v30.11.0 HEAD ||
+  fixture_broken "the shallow clone reads the floor release in the history of HEAD, so no case reaches the cut"
+repo_git "$whole" merge-base --is-ancestor legion-envoy-v30.11.0 HEAD ||
+  fixture_broken "the whole clone does not read the floor release in the history of HEAD"
+# The fetch a refusal names, as it prints it and as the last case runs it.
+readonly -a fetch_whole_args=(fetch --filter=blob:none --unshallow origin
+  '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*')
+readonly fetch_whole="git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'"
+
+run_in "$whole" whole-previous - --previous-release --resolve
+[[ "$status" -eq 0 && "$(<"$work/whole-previous.out")" == "$later" ]] ||
+  fail "--previous-release --resolve in a whole clone exited $status, or printed no $later" whole-previous
+printf 'PASS: a whole clone resolves the newest release of main, above the floor release\n'
+
+# shallow_refused <name>: the run <name> exited 1 and printed no sha, naming the shallow clone and
+# the fetch that makes it whole, and called no commit older than the floor release.
+shallow_refused() {
+  [[ "$status" -eq 1 && ! -s "$work/$1.out" ]] || fail "the run in a shallow clone exited $status, or printed a sha" "$1"
+  grep -qF "this repository is shallow (git rev-parse --is-shallow-repository printed 'true')" "$work/$1.err" ||
+    fail "the run in a shallow clone does not name the shallow clone" "$1"
+  grep -qF -- "$fetch_whole" "$work/$1.err" || fail "the run in a shallow clone does not name the fetch: $fetch_whole" "$1"
+  ! grep -qF 'is older than the release' "$work/$1.err" ||
+    fail "the run in a shallow clone called a commit older than the floor release" "$1"
+}
+run_in "$shallow" shallow-previous - --previous-release --resolve
+shallow_refused shallow-previous
+printf 'PASS: --previous-release in a shallow clone refuses it, naming the fetch that makes it whole\n'
+run_in "$shallow" shallow-commit - --commit HEAD --resolve
+shallow_refused shallow-commit
+printf 'PASS: a full --resolve in a shallow clone refuses it, naming the fetch that makes it whole\n'
+run_in "$shallow" shallow-build - --commit HEAD --out "$work/shallow-out"
+shallow_refused shallow-build
+[[ ! -e "$work/shallow-out" ]] || fail "the full build in a shallow clone made its directory" shallow-build
+printf 'PASS: a full build in a shallow clone refuses it before it makes its directory\n'
+
+run_in "$shallow" shallow-web - --commit HEAD --web-only --out "$work/shallow-web-out"
+[[ "$status" -eq 0 && "$(<"$work/shallow-web-out/COMMIT")" == "$later" ]] ||
+  fail "a --web-only build in a shallow clone exited $status, or wrote no COMMIT $later" shallow-web
+printf 'PASS: a --web-only build, which reads no release, still builds in a shallow clone\n'
+
+# A commit origin lacks, as a clone's HEAD is before it is pushed: the fetch the refusal names
+# must not name it.
+repo_git "$shallow" commit -q --allow-empty -m 'a commit origin lacks'
+run_in "$shallow" shallow-unpushed - --previous-release --resolve
+shallow_refused shallow-unpushed
+printf 'PASS: with an unpushed commit on HEAD, the refusal names a fetch that leaves HEAD out\n'
+repo_git "$shallow" "${fetch_whole_args[@]}" --quiet
+[[ "$(repo_git "$shallow" rev-parse --is-shallow-repository)" == false ]] ||
+  fixture_broken "the fetch the refusal names left the clone shallow"
+run_in "$shallow" unshallowed-previous - --previous-release --resolve
+[[ "$status" -eq 0 && "$(<"$work/unshallowed-previous.out")" == "$later" ]] ||
+  fail "--previous-release --resolve after the fetch the refusal names exited $status, or printed no $later" unshallowed-previous
+printf 'PASS: after the fetch the refusal names, the clone resolves the same release as the whole clone\n'
