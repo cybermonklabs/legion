@@ -15,7 +15,8 @@ import (
 
 // A change of a session consumer's filter that drops a subject the consumer holds undelivered
 // messages on passes those messages over: nats-server goes on from the consumer's position with
-// the new filters, and a restart at the ack floor creates the consumer again without the subject.
+// the new filters, a restart at the ack floor resets the consumer and updates its filter without
+// the subject, and the repair of a consumer past the stream's end creates it again without it.
 // Those messages were counted for the session at their publish and never reach it. The listener
 // names the loss in one WARN line, filterLeftOutLine from narrowing, naming the session and the
 // filter subjects dropped, with the messages the stream holds on each dropped subject from the
@@ -30,13 +31,15 @@ import (
 // that contains it (notifications.team.widened-foo for notifications.team.>), passes nothing over
 // and logs no line.
 //
-// A restart writes its line once its delete lands, before its create, so a create that fails
-// still leaves the loss named; its retry, which creates the consumer at the pending start and
-// reads no deleted consumer, writes none. A delete whose answer is lost after the server applied
-// it is read back within the restart's ctx: a consumer gone gives the line as a landed delete
-// does, and a read back that fails too, among them one that sends no request because the
-// restart's ctx has ended, gives it with delete_confirmed false. An update counts from the
-// consumer's next sequence, past the messages it delivered before the update and awaits acks for.
+// A repair (leavePastTheEnd makes its consumer) counts from the stream's first sequence, where it
+// creates the consumer again, so it passes over every message stored on the subject in the rows
+// so far. It writes its line once its delete lands, before its create, so a create that fails
+// still leaves the loss named; its retry, which creates the consumer at the pending start and reads
+// no deleted consumer, writes none. A delete whose answer is lost after the server applied it is
+// read back within the restart's ctx: a consumer gone gives the line as a landed delete does, and a
+// read back that fails too, among them one that sends no request because the restart's ctx has
+// ended, gives it with delete_confirmed false. An update counts from the consumer's next sequence,
+// past the messages it delivered before the update and awaits acks for.
 func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	t.Parallel()
 	const (
@@ -61,11 +64,17 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// onFoo is how many messages the rows have stored on stored, all on the dropped subject: the
+	// rows run one after another on one stream.
+	onFoo := 0
 	store := func(t *testing.T, subject string, keys ...string) {
 		t.Helper()
 		for _, key := range keys {
 			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, key))); err != nil {
 				t.Fatalf("store a message on %s: %v", subject, err)
+			}
+			if subject == stored {
+				onFoo++
 			}
 		}
 	}
@@ -169,8 +178,8 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		)
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-restart-1", "narrowing-restart-2")
-		// One message is delivered and left unacked, so the restart deletes the consumer and
-		// creates it again rather than keeping it (RestartAtFloor).
+		// One message is delivered and left unacked, so the restart resets the consumer rather than
+		// keeping it (RestartAtFloor).
 		deliverUnacked(t, session, 1)
 		ctx := testwait.Context(t)
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
@@ -187,18 +196,15 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		narrowed(t, rig.harness.logs.String()[before:], session, 2)
 	})
 
-	t.Run("a restart whose delete lands and whose create fails", func(t *testing.T) {
+	t.Run("a repair whose delete lands and whose create fails", func(t *testing.T) {
 		const (
 			session = "ses_narrowing_restart_faulted"
 			kept    = "notifications.team.narrowing-kept-faulted"
 		)
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-faulted-1", "narrowing-faulted-2")
-		deliverUnacked(t, session, 1)
+		leavePastTheEnd(t, raw, rig.consumers, session)
 		ctx := testwait.Context(t)
-		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
-			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
-		}
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		consumers.SetCreateFault(func(consumer string) error {
@@ -211,30 +217,30 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
 		before := rig.harness.logs.Len()
 		if _, err := consumers.RestartAtFloor(ctx, session, filter); err == nil {
-			t.Fatalf("the restart of %s whose create faulted reported no error", session)
+			t.Fatalf("the repair of %s whose create faulted reported no error", session)
 		}
 		if _, err := rig.consumers.Info(ctx, session); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			t.Fatalf("the consumer of %s reads %v after the faulted create, want it deleted", session, err)
 		}
-		// The delete landed, so both messages on pairFoo above the ack floor are passed over, and
-		// the line says so though no consumer was created.
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		// The delete landed, so every message on pairFoo from the stream's first sequence is
+		// passed over, and the line says so though no consumer was created.
+		narrowed(t, rig.harness.logs.String()[before:], session, float64(onFoo))
 
 		consumers.SetCreateFault(nil)
 		before = rig.harness.logs.Len()
 		if _, err := consumers.RestartAtFloor(ctx, session, filter); err != nil {
-			t.Fatalf("the retry of the restart of %s: %v", session, err)
+			t.Fatalf("the retry of the repair of %s: %v", session, err)
 		}
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
 			t.Fatalf("the consumer of %s filters on %v after the retry, %s among them", session, filters, pairFoo)
 		}
 		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
-			t.Errorf("the retry logged %v, want no second narrowing line: the restart's own named the loss", lines)
+			t.Errorf("the retry logged %v, want no second narrowing line: the repair's own named the loss", lines)
 		}
 	})
 
-	// A restart whose delete answer is lost after the server applied it: the delete brings no
-	// answer, so the restart reads the consumer back, and names the loss as for a landed delete
+	// A repair whose delete answer is lost after the server applied it: the delete brings no
+	// answer, so the repair reads the consumer back, and names the loss as for a landed delete
 	// when the consumer is gone, or with delete_confirmed false when that read fails too. The read
 	// back runs within the restart's own ctx (reportUnansweredDelete), so a restart whose ctx ends
 	// as its delete answer is lost sends no read back after it: the read fails unsent, and the
@@ -249,22 +255,21 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		// the end of the relay's call bound does.
 		ctxEnds bool
 		// infoRequests is how many info requests of the consumer the server takes during the
-		// restart: the restart's own read before the delete, and the read back where it is sent.
+		// restart: the restart's own read, the repair claim's read once its reservation is written
+		// and before it sends the delete (bus's repairRun.repair), and the read back where it is
+		// sent.
 		infoRequests int
 	}{
-		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 2},
-		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 1},
-		{name: "a restart whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 1},
+		{name: "a repair whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 3},
+		{name: "a repair whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 2},
+		{name: "a repair whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kept := "notifications.team.narrowing-kept-" + tc.session
 			filteringOn(t, tc.session, pairFoo, kept)
 			store(t, stored, tc.session+"-1", tc.session+"-2")
-			deliverUnacked(t, tc.session, 1)
+			leavePastTheEnd(t, raw, rig.consumers, tc.session)
 			ctx := testwait.Context(t)
-			if info, err := rig.consumers.Info(ctx, tc.session); err != nil || info.NumAckPending != 1 {
-				t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", tc.session, info, err)
-			}
 			name, _ := bus.SessionConsumerName(tc.session)
 			consumers := rig.deps.consumers.consumers
 			restartCtx, endRestart := context.WithCancel(ctx)
@@ -299,7 +304,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			}
 			before := rig.harness.logs.Len()
 			if _, err := consumers.RestartAtFloor(restartCtx, tc.session, sessionConsumerFilter(tc.session, []string{pairFoo, pairBar, kept})); err == nil {
-				t.Fatalf("the restart of %s whose delete answer was lost reported no error", tc.session)
+				t.Fatalf("the repair of %s whose delete answer was lost reported no error", tc.session)
 			}
 			// The server took each request the restart sent before it answered it, so it sends
 			// this connection the copy before it answers this flush.
@@ -316,9 +321,9 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 				t.Fatalf("the consumer of %s reads %v after the delete whose answer was lost, want it deleted", tc.session, err)
 			}
 			logs := rig.harness.logs.String()[before:]
-			// The server applied the delete, so both messages on pairFoo above the ack floor are
-			// passed over.
-			narrowed(t, logs, tc.session, 2)
+			// The server applied the delete, so every message on pairFoo from the stream's first
+			// sequence is passed over.
+			narrowed(t, logs, tc.session, float64(onFoo))
 			line := linesIn(logs, leftLine, map[string]any{"session_id": tc.session, "from": "narrowing"})[0]
 			want := any(nil)
 			if tc.readBackFails || tc.ctxEnds {
@@ -330,18 +335,15 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		})
 	}
 
-	t.Run("a restart whose delete answer is lost and the server never applied it", func(t *testing.T) {
+	t.Run("a repair whose delete answer is lost and the server never applied it", func(t *testing.T) {
 		const (
 			session = "ses_narrowing_lost_unapplied"
 			kept    = "notifications.team.narrowing-kept-unapplied"
 		)
 		filteringOn(t, session, pairFoo, kept)
 		store(t, stored, "narrowing-unapplied-1", "narrowing-unapplied-2")
-		deliverUnacked(t, session, 1)
+		leavePastTheEnd(t, raw, rig.consumers, session)
 		ctx := testwait.Context(t)
-		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
-			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
-		}
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		// The delete never reaches the server, and brings no answer: the read back finds the
@@ -356,7 +358,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
 		before := rig.harness.logs.Len()
 		if _, err := consumers.RestartAtFloor(ctx, session, filter); err == nil {
-			t.Fatalf("the restart of %s whose delete brought no answer reported no error", session)
+			t.Fatalf("the repair of %s whose delete brought no answer reported no error", session)
 		}
 		consumers.SetDeleteSendFault(nil)
 		if filters := rig.filters(t, session); !slices.Contains(filters, pairFoo) {
@@ -365,13 +367,16 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
 			t.Errorf("a delete the server never applied logged %v, want no narrowing line: the consumer still carries %s", lines, pairFoo)
 		}
-		// The next restart finds the consumer standing, counts it from its own floor and names
-		// the loss once its delete lands.
+		// The next restart finds the consumer standing, but the delete that brought no answer may
+		// still land, so the repair waits it out (bus.ErrRepairWaitNotRun), deletes nothing and
+		// names no loss.
 		before = rig.harness.logs.Len()
-		if _, err := consumers.RestartAtFloor(ctx, session, filter); err != nil {
-			t.Fatalf("the next restart of %s: %v", session, err)
+		if _, err := consumers.RestartAtFloor(ctx, session, filter); !errors.Is(err, bus.ErrRepairWaitNotRun) {
+			t.Fatalf("the next restart of %s answered %v, want %v while the unanswered delete may still land", session, err, bus.ErrRepairWaitNotRun)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
+			t.Errorf("a repair that waits out an unanswered delete logged %v, want no narrowing line", lines)
+		}
 	})
 
 	t.Run("an update of a consumer that awaits acks for messages it delivered", func(t *testing.T) {

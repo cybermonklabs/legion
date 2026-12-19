@@ -18,9 +18,11 @@ const loweredStartLine = "session consumer created at its resume record's floor,
 // not at an older record's floor plus one, which would hand the session again every message it
 // acked since that record. The create writes no INFO line, because nothing lowered its start.
 //
-// The session's record is written by a delete after one acked message; a consumer created again
-// from it then takes and acks three more, and holds a fourth unacked, so a restart at its floor
-// deletes it and leaves the fourth's sequence pending when its create faults.
+// The session's record is written by a delete after one acked message. The consumer is then
+// created again past the stream's end, as an earlier build created one (createAsAnEarlierBuild),
+// so a restart repairs it (repairPastEnd): it deletes it and leaves the sequence after its floor
+// pending when its create faults. That pending start is past the stream's end, so the create
+// clamps it to the stream's first sequence, below the record's floor plus one.
 func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
@@ -44,23 +46,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 
-	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
-		t.Fatalf("ensure from the record: %v", err)
-	}
-	pull = pullSession(t, consumers, session)
-	var acked uint64
-	for i := range 3 {
-		acked = publishStored(t, owner, agent, fmt.Sprintf("acked %d", i))
-		if err := requireNext(t, pull, acked, "the messages stored after the record's floor, in order").Ack(); err != nil {
-			t.Fatalf("ack %d: %v", acked, err)
-		}
-	}
-	waitForAckFloor(t, consumers, session, acked)
-	held := publishStored(t, owner, agent, "held")
-	requireNext(t, pull, held, "the message the session holds unacked")
-	pull.Stop()
-	waitForAckPending(t, consumers, session, 1)
-	waitForStoredState(t, owner, session)
+	createAsAnEarlierBuild(t, consumers, session, filters, 3)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
@@ -72,10 +58,10 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensure at the pending start: %v", err)
 	}
-	if !start.Created || start.StartSeq != held {
-		t.Errorf("Ensure with a pending start of %d and a resume record floor of %d = %+v; want the consumer created at the pending start %d, not at the record's floor plus one", held, recordFloor, start, held)
+	if !start.Created || start.StartSeq != first {
+		t.Errorf("Ensure with a pending start past the stream's end and a resume record floor of %d = %+v; want the consumer created at the pending start clamped to the stream's first sequence %d, not at the record's floor plus one", recordFloor, start, first)
 	}
-	requireConsumerStart(t, consumers, session, held, "the pending start, the floor of the consumer the restart deleted plus one")
+	requireConsumerStart(t, consumers, session, first, "the pending start, the floor of the consumer the repair deleted plus one, clamped to the stream's first sequence")
 	if lines := sessionLines(t, logs, loweredStartLine, session); len(lines) != 0 {
 		t.Errorf("the log holds %v for a create at a pending start; want no line: no record lowered it", lines)
 	}

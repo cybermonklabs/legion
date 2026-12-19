@@ -10,7 +10,7 @@ import (
 
 // natsfloor answers each version with natsversion.Refusal's verdict, one line each and in the
 // order given, names the floor's releases on -releases, and refuses to run on nothing. Which
-// versions the floor takes is natsversion's own test (TestRefusalNamesEveryServerThatCanSkipAFilter);
+// versions the floor takes is natsversion's own test (TestRefusalNamesEveryServerBeforeTheFloor);
 // this one holds the command to answering with that rule and in the shape its callers read.
 func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	t.Parallel()

@@ -147,8 +147,8 @@ func crashKeptByItsHolder(t *testing.T, rig *crashRig, standIn *sessionStandIn, 
 	}
 	standIn.close()
 	awaitNoRelaySubscriber(t, rig.url, holder)
-	// The new epoch restarts the relay at the holder's floor, which deletes the consumer holding
-	// its three frames and creates it again (awaitSessionConsumerStored).
+	// The new epoch restarts the relay at the holder's floor, which resets the consumer holding
+	// its three frames (bus.SessionConsumers.RestartAtFloor).
 	awaitSessionConsumerStored(t, rig.lane, holder)
 	back := startSessionStandIn(t, rig.url, holder, answerDone)
 	rig.register(rig.mux, holder, "epoch-2")
@@ -425,8 +425,8 @@ func crashRoleTakenBack(t *testing.T) {
 	// subject then holds, the three copies at such a build and nothing at a build that makes none.
 	rig.idle(rig.cfg(), role)
 	t.Logf("%s's own subject holds %v", b, rig.events(contracts.LegacyAgentSubject(b)))
-	// A's new epoch restarts its relay at its floor, which deletes the consumer holding the three
-	// frames A received and creates it again (awaitSessionConsumerStored).
+	// A's new epoch restarts its relay at its floor, which resets the consumer holding the three
+	// frames A received (bus.SessionConsumers.RestartAtFloor).
 	awaitSessionConsumerStored(t, rig.lane, a)
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")

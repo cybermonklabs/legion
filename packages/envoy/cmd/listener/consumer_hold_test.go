@@ -707,10 +707,10 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 // sequence before its start, says taken:
 //   - the predecessor took the copy and was deleted, so the relaunch's consumer starts past it:
 //     taken;
-//   - the predecessor took the copy and a relay restarted it at its floor, which deletes it and
-//     creates it again past the copy and writes no resume record (RestartAtFloor): taken. A read
-//     that answered such a successor by the resume record instead woke a session that read its
-//     message, at every relay restart during a hold;
+//   - the consumer took the copy and a relay restart reset it to its floor (RestartAtFloor), which
+//     keeps it, moves its delivered sequence back to that floor and zeroes its consumer-sequence ack
+//     floor, and writes no resume record: taken. A read that answered such a consumer by the resume
+//     record instead woke a session that read its message, at every relay restart during a hold;
 //   - the predecessor did not take it, so the successor starts at or below it and will deliver it:
 //     not taken, which reports a wake: a mark on a live claim, never a lost message.
 //
@@ -769,13 +769,13 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		}
 	})
 
-	t.Run("the predecessor took the copy and a relay restart replaced it: taken", func(t *testing.T) {
+	t.Run("the consumer took the copy and a relay restart reset it: taken", func(t *testing.T) {
 		target := "ses_successor_restart_" + id.New()
 		first := ensure(t, target)
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		// A later message the consumer delivered and nobody acknowledged keeps the restart from
-		// keeping the consumer: it deletes it and creates it again at its floor's next sequence.
+		// keeping the consumer as it is: it resets it to its floor.
 		later := store(t, target)
 		pull, err := consumers.Pull(ctx, target, first.Name)
 		if err != nil {
@@ -786,15 +786,26 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		if err != nil || msg.StreamSeq != later {
 			t.Fatalf("the consumer of %s delivered %v, %v; want the later message at %d", target, msg, err, later)
 		}
+		before, err := consumers.Info(ctx, target)
+		if err != nil {
+			t.Fatalf("read the consumer of %s before its restart: %v", target, err)
+		}
 		restarted, err := consumers.RestartAtFloor(ctx, target, filter(target))
 		if err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", target, err)
 		}
-		if !restarted.Created || restarted.StartSeq <= seq || restarted.StartSeq > later {
-			t.Fatalf("the restart of %s = %+v, want a consumer created again past the copy at %d and at or below the later message at %d", target, restarted, seq, later)
+		if restarted.Created || restarted.StartSeq != seq+1 {
+			t.Fatalf("the restart of %s = %+v, want the consumer kept and reset to %d, past the copy at %d it took", target, restarted, seq+1, seq)
+		}
+		after, err := consumers.Info(ctx, target)
+		if err != nil {
+			t.Fatalf("read the consumer of %s after its restart: %v", target, err)
+		}
+		if !after.Created.Equal(before.Created) {
+			t.Fatalf("the consumer of %s was created again at %s by its restart, want it kept from %s", target, after.Created, before.Created)
 		}
 		if !took(t, target, seq) {
-			t.Errorf("a copy the predecessor of %s took read as not taken under the consumer its relay restart created at %d", target, restarted.StartSeq)
+			t.Errorf("a copy the consumer of %s took read as not taken after its relay restart reset it (ack floor stream %d, consumer %d)", target, after.AckFloor.Stream, after.AckFloor.Consumer)
 		}
 		if took(t, target, later) {
 			t.Errorf("the later message of %s, which nobody acknowledged, read as taken", target)

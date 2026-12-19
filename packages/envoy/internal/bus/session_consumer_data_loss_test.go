@@ -112,16 +112,15 @@ func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgai
 	t.Logf("with both awaiting an ack the server reports the ack floor as %d, the last delivery as %d and the start sequence as %d; the floor this package reads from that is %d",
 		info.AckFloor.Stream, info.Delivered.Stream, info.Config.OptStartSeq, ackFloor(info))
 
-	waitForStoredState(t, owner, session)
 	restarted, err := consumers.RestartAtFloor(ctx, session, filters)
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if !restarted.Created || restarted.StartSeq != lost+1 {
-		t.Errorf("RestartAtFloor with both messages awaiting an ack = %+v, want the consumer created again at %d, after the ack floor %d the server reports", restarted, lost+1, lost)
+	if restarted.StartSeq != lost+1 {
+		t.Errorf("RestartAtFloor with both messages awaiting an ack = %+v, want the consumer reset to %d, after the ack floor %d the server reports", restarted, lost+1, lost)
 	}
 	again := pullSession(t, consumers, session)
 	for _, seq := range held {
-		requireNext(t, again, seq, "the restart starts after the ack floor the server reports, so both messages awaiting an ack are delivered again")
+		requireNext(t, again, seq, "the restart's RESET goes to the ack floor the server reports, so both messages awaiting an ack are delivered again")
 	}
 }

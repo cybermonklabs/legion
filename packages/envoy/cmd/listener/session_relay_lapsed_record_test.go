@@ -43,8 +43,8 @@ func TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands(t *testin
 	// the one that returned and no other.
 	silent.close()
 	returned := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	// The registration starts a relay, whose restart at the ack floor deletes the consumer holding
-	// the message given back and creates it again.
+	// The registration starts a relay, whose restart at the ack floor resets the consumer holding
+	// the message given back (bus.SessionConsumers.RestartAtFloor).
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	waitForRelayEvent(t, returned, stored)
