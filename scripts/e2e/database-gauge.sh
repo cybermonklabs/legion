@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cf-gauge: the Cloud SQL gauge's captured-response tests at this checkout's head, then each of the
-# five wrong decoders, which must fail its named test with its named phrase. Run only in a builds
+# six wrong decoders, which must fail its named test with its named phrase. Run only in a builds
 # Job; it needs go, git and jq, and reads no database and no network beyond Go's module proxy.
 #
 #   bash scripts/e2e/database-gauge.sh --output <absolute empty directory>
@@ -73,6 +73,6 @@ while IFS=$'\t' read -r mutant overlay test phrase; do
   printf 'wrong decoder %s rejected by %s: %s\n' "$mutant" "$test" "$(grep -m1 -F -- "$phrase" "$log" | sed 's/^ *//')"
   rejected=$((rejected + 1))
 done < <(jq -r '.mutants | to_entries[] | [.key, .value.overlay, .value.test, .value.phrase] | @tsv' "$output/mutants/identities.json")
-[ "$rejected" -eq 5 ] || { echo "rejected $rejected wrong decoders, want 5" >&2; exit 1; }
+[ "$rejected" -eq 6 ] || { echo "rejected $rejected wrong decoders, want 6" >&2; exit 1; }
 printf '{"check":"cf-gauge","pass":true,"captures":%d,"wrong_decoders_rejected":%d}\n' "$captures" "$rejected" > "$output/verdict.json"
 run_end

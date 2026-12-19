@@ -26,7 +26,7 @@ type wrongDecoder struct {
 	phrase        string
 }
 
-// wrongDecoders are the five wrong decoders Verification's cf-gauge names.
+// wrongDecoders are the six wrong decoders Verification's cf-gauge names.
 var wrongDecoders = []wrongDecoder{
 	{
 		name: "utilization-percent",
@@ -66,6 +66,19 @@ var wrongDecoders = []wrongDecoder{
 		},
 		test:   "TestTheCloudSQLGaugeDecodesTheAdmittingCapture",
 		phrase: "decision differs: the decoded reading is refused by disk, the hand-read one admitted",
+	},
+	{
+		// Free disk from the configured disk size alone: on the admitting capture, whose quota
+		// (850.31 GiB) is below the 864 GiB its settings name after a resize, it decodes 13.69 GiB
+		// more free disk than the quota leaves. The quota stays in the expression so the source
+		// still compiles with it read.
+		name: "settings-size-alone",
+		substitutions: []substitution{{
+			"provisioned, err := Provisioned(int64(math.Round(quota)), settingsBytes)",
+			"provisioned, err := Provisioned(int64(math.Round(quota))*0+settingsBytes, settingsBytes)",
+		}},
+		test:   "TestFreeDiskUsesTheSmallerOfQuotaAndSettings",
+		phrase: "want the quota",
 	},
 }
 
