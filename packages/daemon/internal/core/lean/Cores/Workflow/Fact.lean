@@ -717,13 +717,18 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   workflow in the same write (`linger.go:419-445`; loaded out, `corerun/workflowcore/load.go:86`, `pods.go:781-783`, every
   task done, `line.go:211-219`). The end of a next change with no pull request (`leave = false`, `endChange`,
   `workflow/next_change.go:593-605`): every task ends done and the issue stands in verifying, so the loader reads its
-  merging task verifying (`line.go:213-216`, `record_holds.go:116-117`). Each task's passed head is kept. Go moves no
-  done or left task again (`engineMove`'s guard); only a new generation replaces the tasks. Modelled as one write,
-  since Go makes it one transaction (fidelity, decided 2026-12-19; FactNext's trace, agreed by Main). -/
+  merging task verifying (`line.go:213-216`, `record_holds.go:116-117`); the change's run always holds that task (a
+  validated plan has exactly one sink, `plan/validate.go:255-257, 301-302, 329-334, 831-835`, refused before any
+  fact, `api/plan.go:212-216`, and the sink merges, `record/plan.go:550-556`, `line.go:34-43`; a change with no plan
+  rows loads its one task on `phase.Order`, which ends with the retro and the merge, `line.go:31-32`,
+  `phase/phase.go:82`; FactNext 2026-12-19). Each task's passed head is kept. Go moves no done or left task again
+  (`engineMove`'s guard); only a new generation replaces the tasks. Modelled as one write, since Go makes it one
+  transaction (fidelity, decided 2026-12-19; FactNext's trace, agreed by Main). -/
   | endTasks (s : State) (ts : List Task) (leave : Bool) : ts.length = s.tasks.length →
       (∀ k < s.tasks.length, ts.getD k default =
         { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
                           wait := "" }) →
+      (leave = false → ∃ t ∈ s.tasks, merges t = true) →
       EngineWrite s { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } [] []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean` at
