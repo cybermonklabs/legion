@@ -23,25 +23,27 @@ const lateBy = 31 * time.Second
 
 // releaseWhileWaiting lets holds go after once the test's goroutine has been seen waiting inside the
 // forcedorder helper whose frame is in, and not inside the one whose frame is out, through the
-// shared wait (testwait's poll). With parked, the goroutine must be seen asleep in testwait's asked
-// between two reads of the helper's fact (parkedInPoll), which it reaches only after a read that
-// did not find it. Without it, poll need only be on the stack, for a row that holds its fact for
-// after once the helper waits, past a fixed give-up. One sighting is enough: it proves what the row
-// needs, and the release then waits out after on the clock alone. The sampler looks every 500 ms
-// until the give-up, and a correct helper spends all but its reads asleep in asked, so it is seen.
-// A helper that waits any other way is never seen, so it is never let go and fails on its own. A
-// cleanup stops the release and waits for it to end, and a release that ends lets every hold go.
+// shared wait: testwait's Until (poll), or its Holds and HoldsOnChange, through which testnats's
+// own waits still go. With parked, the goroutine must be seen parked in one of those waits between
+// two reads of the helper's fact (parkedInPoll), which it reaches only after a read that did not
+// find it. Without it, one of those waits need only be on the stack, for a row that holds its fact
+// for after once the helper waits, past a fixed give-up. One sighting is enough: it proves what the
+// row needs, and the release then waits out after on the clock alone. The sampler looks every
+// 500 ms until the give-up, and a helper that waits through the shared wait spends all but its
+// reads parked in it, so it is seen. A helper that waits outside the shared wait is never seen, so
+// it is never let go and fails on its own. A cleanup stops the release and waits for it to end, and
+// a release that ends lets every hold go.
 func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.Duration, holds ...*testnats.Hold) {
 	t.Helper()
 	header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
 	waiting := func() bool {
 		for _, trace := range goroutinetest.Traces() {
 			if strings.HasPrefix(trace, header) {
-				inPoll := strings.Contains(trace, "internal/testwait.poll(")
+				inWait := inSharedWait(trace)
 				if parked {
-					inPoll = parkedInPoll(trace)
+					inWait = parkedInPoll(trace)
 				}
-				return inPoll && strings.Contains(trace, in) && (out == "" || !strings.Contains(trace, out))
+				return inWait && strings.Contains(trace, in) && (out == "" || !strings.Contains(trace, out))
 			}
 		}
 		return false
@@ -76,22 +78,45 @@ func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.D
 	}()
 }
 
-// parkedInPoll reports whether trace's goroutine is asleep in the shared wait between two reads of
-// its fact: the trace's state is sleep, and its first two frames outside the runtime are time.Sleep
-// and testwait's asked, which sleeps only after its read reported the fact missing.
+// sharedWaits are the frames of testwait's waits: Until's poll, and the waitUntil that Holds runs
+// and HoldsOnChange.
+var sharedWaits = []string{
+	"github.com/sjawhar/envoy/internal/testwait.poll(",
+	"github.com/sjawhar/envoy/internal/testwait.waitUntil(",
+	"github.com/sjawhar/envoy/internal/testwait.HoldsOnChange(",
+}
+
+// inSharedWait reports whether trace's goroutine is inside one of testwait's waits.
+func inSharedWait(trace string) bool {
+	for _, wait := range sharedWaits {
+		if strings.Contains(trace, wait) {
+			return true
+		}
+	}
+	return false
+}
+
+// parkedInPoll reports whether trace's goroutine is parked in the shared wait between two reads of
+// its fact, at one of the three points testwait parks only after its read reported the fact
+// missing: asleep in time.Sleep called from Until's asked or from waitUntil, or in HoldsOnChange's
+// select. Frames inside the runtime are skipped.
 func parkedInPoll(trace string) bool {
 	lines := strings.Split(trace, "\n")
-	if !strings.Contains(lines[0], " [sleep") {
-		return false
-	}
 	var frames []string
 	for _, line := range lines[1:] {
 		if line != "" && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "runtime.") {
 			frames = append(frames, line)
 		}
 	}
-	return len(frames) >= 2 && strings.HasPrefix(frames[0], "time.Sleep(") &&
-		strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.asked(")
+	switch {
+	case strings.Contains(lines[0], " [sleep"):
+		return len(frames) >= 2 && strings.HasPrefix(frames[0], "time.Sleep(") &&
+			(strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.asked(") ||
+				strings.HasPrefix(frames[1], "github.com/sjawhar/envoy/internal/testwait.waitUntil("))
+	case strings.Contains(lines[0], " [select"):
+		return len(frames) >= 1 && strings.HasPrefix(frames[0], "github.com/sjawhar/envoy/internal/testwait.HoldsOnChange(")
+	}
+	return false
 }
 
 // createConsumer creates consumer on stream through js on a goroutine of its own, and answers its
