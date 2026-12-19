@@ -375,6 +375,37 @@ func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Sto
 	return exists
 }
 
+// rankAcrossOwnerHolders names each backend that holds one of owners' locks as pg_locks and
+// pg_stat_activity read it: the owner, the backend's pid, application name, lock mode, state,
+// transaction start and query. A lock a try met but no backend holds at this read was released
+// between them.
+func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.Store, owners ...store.Owner) string {
+	t.Helper()
+	var held []string
+	for _, owner := range owners {
+		rows, err := database.Pool.Query(ctx, `select format('%s held by pid %s (%s, %s, %s, transaction since %s): %s', $3::text,
+				a.pid, a.application_name, l.mode, a.state, to_char(a.xact_start, 'HH24:MI:SS.MS'),
+				left(regexp_replace(a.query, '\s+', ' ', 'g'), 400))
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.granted and l.locktype = 'advisory' and l.objsubid = 2
+				and l.classid::bigint = $1 and l.objid = (hashtext($2)::bigint & 4294967295)::oid
+				and l.database = (select oid from pg_database where datname = current_database())`,
+			store.OwnerLockNamespace, owner.LockKey(), owner.Key)
+		if err != nil {
+			t.Fatalf("read the holders of %s's owner lock: %v", owner.Key, err)
+		}
+		holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the holders of %s's owner lock: %v", owner.Key, err)
+		}
+		held = append(held, holders...)
+	}
+	if len(held) == 0 {
+		return "none"
+	}
+	return strings.Join(held, "; ")
+}
+
 // rankAcrossAnswerBeforeLock waits for answered, this build's equal move of b's moved issue, and
 // fails the test at once where a backend of this build waits for a board rank key of b's projects
 // or an owner lock of b's issues first: a move the probe refuses takes no lock, so one that waits
@@ -534,8 +565,8 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 		t.Fatalf("the rank-first release's move queues on %s's row without %s's owner lock", b.y, b.x)
 	}
 	if taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner(b.a), store.IssueOwner(b.moved)); err != nil || len(taken) != 2 {
-		t.Fatalf("while this build's equal move waits for %s's rank key, a try of the owner locks of %s and %s took %v (%v); want both: the move gave them up",
-			b.q, b.a, b.moved, taken, err)
+		t.Fatalf("while this build's equal move waits for %s's rank key, a try of the owner locks of %s and %s took %v (%v); want both: the move gave them up. Holders read after the try: %s",
+			b.q, b.a, b.moved, taken, err, rankAcrossOwnerHolders(t, ctx, database, store.IssueOwner(b.a), store.IssueOwner(b.moved)))
 	}
 	select {
 	case early := <-currentAnswered:
