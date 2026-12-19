@@ -278,7 +278,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 			owners = theRoles(roles) + "'s"
 		}
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNotTheRoleWords(stands, s.Issue, owners, b.Role, b.To))
-	case onMainByOwnPullRequest(t):
+	case onMain(t):
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardMergedWords(b.Role, s.Issue, b.To))
 	case s.Lingers:
 		return backwardRefused(409, "TREE_LINGERING", backwardLingeringWords(s.Tree, b.Role, b.To, s.Issue))

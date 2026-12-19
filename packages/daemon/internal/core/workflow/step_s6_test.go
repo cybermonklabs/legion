@@ -85,6 +85,28 @@ func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 	}
 }
 
+// G1 is stated over onMain (guarantee 3: work on main is never sent back; LEGION 2026-12-18 00:51Z,
+// the copy's backwardGuard at Step.lean:1038): a task whose passed head is on main outside its own
+// pull request (PassedHeadOnMain), that pull request still open, is refused as merged work is, and
+// stands where it was. The guard that read the own pull request alone (the copy's fault
+// S6OnMainMovesBack.ownPullOnly) moved it back to implementing and raised its count.
+func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
+	t.Parallel()
+	onMain := s6At(3)
+	onMain.Tasks[0].PassedHead, onMain.Tasks[0].PassedHeadOnMain = "h2", true
+	onMain.Tasks[0].PullState = PullRequestOpen
+	next, effects := backAt(onMain, testerBack())
+	if got := refusalCodes(effects); !slices.Equal(got, []string{"BACKWARD_REFUSED"}) {
+		t.Fatalf("the move back of a task whose passed head is on main answered %v (effects %v), want one BACKWARD_REFUSED", got, kinds(effects))
+	}
+	if got, want := refusalWords(effects), []string{backwardMergedWords(Tester, "L-7", Implementing)}; !slices.Equal(got, want) {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(next.Tasks, onMain.Tasks) {
+		t.Errorf("the refused move back left the tasks %+v, want them unchanged", next.Tasks)
+	}
+}
+
 // The tester's move back enters implementing moved back, counts one return (G5's core half), tells the
 // owner the move in its words, ends the tester's run failed and returned, and posts the reason
 // (engine_test.go's TestABackwardMovesNoticeNamesTheMoveAndItsReason, backward_reason_test.go's
