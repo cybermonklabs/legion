@@ -1046,6 +1046,39 @@ func editTree(t *testing.T, p *proof, run int, name string, edit func(string) st
 	}
 }
 
+// withoutDependency is a note's text with dep taken out of its depends_on list, whatever else the
+// list names. A note whose list does not name dep once fails the test: the edit would drop nothing,
+// and the check that reads the edited tree would prove nothing.
+func withoutDependency(t *testing.T, text, dep string) string {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		value, ok := strings.CutPrefix(line, "depends_on:")
+		if !ok {
+			continue
+		}
+		list, ok := strings.CutPrefix(strings.TrimSpace(value), "[")
+		if ok {
+			list, ok = strings.CutSuffix(list, "]")
+		}
+		if !ok {
+			t.Fatalf("the note's depends_on line %q is not a one-line list", line)
+		}
+		var names []string
+		for name := range strings.SplitSeq(list, ",") {
+			names = append(names, strings.TrimSpace(name))
+		}
+		kept := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == dep })
+		if dropped := len(names) - len(kept); dropped != 1 {
+			t.Fatalf("the note's depends_on line %q names %s %d times; want once", line, dep, dropped)
+		}
+		lines[i] = "depends_on: [" + strings.Join(kept, ", ") + "]"
+		return strings.Join(lines, "\n")
+	}
+	t.Fatalf("the note names no depends_on list:\n%s", text)
+	return ""
+}
+
 // editTreeSections rewrites the generated sections of a run's lint file.
 func editTreeSections(t *testing.T, p *proof, run int, edit func([]rule, []exclusion) ([]rule, []exclusion)) (restore func()) {
 	t.Helper()
@@ -1133,7 +1166,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 
 		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
 			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
-				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
+				return withoutDependency(t, text, "weborigin")
 			})
 			problems := recheck(t, p, 1)
 			restore()
