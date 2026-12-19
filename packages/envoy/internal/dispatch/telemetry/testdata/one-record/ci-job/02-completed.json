@@ -1,9 +1,10 @@
 {
-  "route": "github-workflow-job",
+  "route": "github-ci",
+  "event": "workflow_job",
   "delivery": "0a1b2c3d-4b5a-11f1-8000-000000000002",
   "body": {
     "action": "completed",
-    "repository": {"full_name": "acme/gadgets"},
+    "repository": { "full_name": "acme/gadgets" },
     "workflow_job": {
       "id": 77001,
       "run_id": 5500,

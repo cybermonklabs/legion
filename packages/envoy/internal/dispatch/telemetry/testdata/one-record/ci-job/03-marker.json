@@ -1,11 +1,12 @@
 {
-  "route": "github-workflow-job",
+  "route": "github-ci",
+  "event": "workflow_job",
   "delivery": "0a1b2c3d-4b5a-11f1-8000-000000000003",
   "body_bytes": 1100000,
   "marker": "too large to publish whole: a payload of 1100000 bytes against the server's max payload of 1048576 bytes",
   "body": {
     "action": "completed",
-    "repository": {"full_name": "acme/gadgets"},
+    "repository": { "full_name": "acme/gadgets" },
     "workflow_job": {
       "id": 77002,
       "run_id": 5500,

@@ -69,8 +69,8 @@ func eventStoreCaseDirs(t *testing.T) []string {
 
 // listenerRoutes are the routes of a case's publishes the listener serves: POST
 // /v1/messages/publish, which the daemon publishes its outbox through, GitHub's webhook, and the
-// webhook's CI lane, which stores each workflow_job delivery on ENVOY_CI_EVENTS.
-var listenerRoutes = []string{"listener-publish", "github-webhook", "github-workflow-job"}
+// webhook's CI lane, which stores each workflow_job and workflow_run delivery on ENVOY_CI_EVENTS.
+var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 
 // c-one-record through the listener's own routes: each case under the event store's testdata whose
 // every publish takes a listener route goes, by the shared harness (telemetrytest.Case.DeliverTwice),
@@ -91,10 +91,10 @@ var listenerRoutes = []string{"listener-publish", "github-webhook", "github-work
 //
 // The CI lane (ENVOY_CI_LANE on): the listener starts on the CI stream the store made from the
 // topology table's row and uses it as it finds it, the row's three copies the one way it differs;
-// ci-job's deliveries go through the signed webhook, held on clickhouse-ci the first way, each
-// stored under GitHub's delivery GUID, a delivery past the hub's max payload as the route's
-// marker; and the second way, GitHub's redelivery within the stream's 2-minute duplicate window
-// is a duplicate that stores nothing, and one after it is stored anew.
+// ci-job's and ci-run's deliveries go through the signed webhook, held on clickhouse-ci the first
+// way, each stored under GitHub's delivery GUID, a delivery past the hub's max payload as the
+// route's marker; and the second way, GitHub's redelivery within the stream's 2-minute duplicate
+// window is a duplicate that stores nothing, and one after it is stored anew.
 func TestOneRecordThroughTheListener(t *testing.T) {
 	t.Parallel()
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
@@ -204,8 +204,8 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		record.duplicate, record.stamped = l.publish(t, publish)
 	case "github-webhook":
 		record.duplicate = l.deliver(t, publish, len(subjects))
-	case "github-workflow-job":
-		record.ciResult, sequence = l.deliverWorkflowJob(t, publish)
+	case "github-ci":
+		record.ciResult, sequence = l.deliverCI(t, publish)
 		record.duplicate = record.ciResult == "duplicate"
 	default:
 		t.Fatalf("%s: the listener serves no route %s", publish.Path, publish.Route)
@@ -394,22 +394,26 @@ func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, 
 	return mark
 }
 
-// ciLaneLine is the line the webhook route's CI lane writes for a workflow_job delivery it took
-// (internal/webhook's publishCILane): its result, stored, duplicate or marker, the delivery, the
-// subject and the stream sequence.
+// ciLaneLine is the line the webhook route's CI lane writes for a workflow_job or workflow_run
+// delivery it took (internal/webhook's publishCILane): its result, stored, duplicate or marker, the
+// delivery, the subject and the stream sequence.
 var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" subject=(\S+) sequence=(\d+)`)
 
-// deliverWorkflowJob posts a github-workflow-job publish to the listener's GitHub route as GitHub
-// sends it, its body as sent (telemetrytest.Publish.WorkflowJobBody), signed, and answers the CI
-// lane's result for the delivery and the stream sequence of the copy it stored or found, read
-// from its line. The route answers "ok" alone.
-func (l *listenerSender) deliverWorkflowJob(t testing.TB, publish telemetrytest.Publish) (string, uint64) {
+// deliverCI posts a github-ci publish to the listener's GitHub route as GitHub sends it, its event
+// and its body as sent (telemetrytest.Publish.CIBody), signed, and answers the CI lane's result for
+// the delivery and the stream sequence of the copy it stored or found, read from its line. The
+// route answers "ok" alone.
+func (l *listenerSender) deliverCI(t testing.TB, publish telemetrytest.Publish) (string, uint64) {
 	t.Helper()
-	body, err := publish.WorkflowJobBody()
+	event, err := publish.CIEvent()
 	if err != nil {
 		t.Fatalf("%s: %v", publish.Path, err)
 	}
-	mark := l.postGitHub(t, publish.Path, contracts.GithubWorkflowJob, publish.Delivery, body)
+	body, err := publish.CIBody()
+	if err != nil {
+		t.Fatalf("%s: %v", publish.Path, err)
+	}
+	mark := l.postGitHub(t, publish.Path, event, publish.Delivery, body)
 	// The route writes its line before it answers, so a minute is ample; a listener whose CI lane
 	// is off writes none, and the wait fails at the minute.
 	var line []string
@@ -554,18 +558,19 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 	}
 }
 
-// requireCIStreamAsFound holds the listener's start with ENVOY_CI_LANE on to the CI stream the
-// store made from the topology table's row (testnatsstream.ProvisionCI): the listener logs that
-// its CI lane stores each workflow_job delivery on ENVOY_CI_EVENTS, and the one way it logs the
-// stream differing from its row is the row's three copies, which a single test server holds as
-// one. A stream made from another copy of the row, with another byte limit or duplicate window,
-// shows here as a second difference. The listener logs its CI lane's line as it starts, before its
-// webhooks open, so a minute is ample: a listener whose lane is off logs none, and the wait fails
-// at its minute rather than at the test binary's deadline.
+// requireCIStreamAsFound holds the listener's start with ENVOY_CI_LANE on to the CI stream and its
+// ClickHouse durable the store made from the topology table's row (testnatsstream.ProvisionCI): the
+// listener logs that its CI lane stores each workflow_job and workflow_run delivery on
+// ENVOY_CI_EVENTS, and the one way it logs the stream differing from its row is the row's three
+// copies, which a single test server holds as one. A stream or durable made from another copy of
+// the row, with another byte limit, duplicate window or consumer setting, shows here as a second
+// difference. The listener logs its CI lane's line as it starts, before its webhooks open, so a
+// minute is ample: a listener whose lane is off logs none, and the wait fails at its minute rather
+// than at the test binary's deadline.
 func requireCIStreamAsFound(t *testing.T, listener *listenerProcess) {
 	t.Helper()
-	on := webhook.CILaneEnvVar + "=on: each workflow_job delivery is stored on " + topology.CIEventsStream
-	testwait.Eventually(t, "the listener to log that its CI lane stores each workflow_job delivery on "+topology.CIEventsStream+" ("+webhook.CILaneEnvVar+" on)", func() bool {
+	on := webhook.CILaneEnvVar + "=on: each workflow_job and workflow_run delivery is stored on " + topology.CIEventsStream
+	testwait.Eventually(t, "the listener to log that its CI lane stores each workflow_job and workflow_run delivery on "+topology.CIEventsStream+" ("+webhook.CILaneEnvVar+" on)", func() bool {
 		return strings.Contains(listener.Output.String(), on)
 	})
 	var differences []string
