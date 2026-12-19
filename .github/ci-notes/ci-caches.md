@@ -396,8 +396,8 @@ In the test-arm64 legs they are, one a line:
 - core_natslive_test's Dispatch and listener (cmdtest.BuildCommand)
 - e2e_local's listener, natsd and fixturebuckets (scripts/e2e-local.sh)
 - gcp_natslive_test's listener (cmdtest.BuildCommand)
-- readme_guard's Dispatch server
 
+readme_guard reads declared builds of its Dispatch servers (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl) and runs no go.
 The envoy module's tag vets, which vetted each package with its tests and so read its test variant, run the declared Go SDK now.
 A plain build compiles each package those commands import, and each command's main package, as the commands build them: cgo on, no `-trimpath`, no tag.
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, from an empty build cache: `go build -o /dev/null ./...` took 192 s and left 1,732 MB of build cache.
