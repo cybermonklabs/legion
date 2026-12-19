@@ -687,7 +687,7 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 // publishPull publishes GitHub's pull_request event of action on pull request number, as the
 // stand-in holds it now, on its repository's notifications.github subject: the one Dispatch's
 // intake and the daemon both read. It carries the fields Envoy's listener relays
-// (contracts.githubPayload), the head repository Dispatch holds the attribution to among them, and
+// (normalize.githubPayload), the head repository Dispatch holds the attribution to among them, and
 // a merge's commit, time and author. It answers the envelope's event id.
 func (r *doneByChecksRig) publishPull(number int, action string) string {
 	r.t.Helper()
