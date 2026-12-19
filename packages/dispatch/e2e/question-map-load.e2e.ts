@@ -1249,6 +1249,11 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
   const page = await alice.newPage();
   await page.clock.install();
   const requests = recordMapRequests(page);
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    console.log(`DIAG req ${request.method()} ${url.pathname} ${decodeURIComponent(url.search)}`);
+  });
   const events = recordFeedEvents(page);
   const sockets = recordResumeSockets(page);
   const traffic = watchTraffic(page);
@@ -1292,6 +1297,7 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
     .toBe(true);
   await everyMapAnswered(requests, "B's preload");
   const bLoad = [...requests];
+  console.log(`DIAG phase navigate-to-A A_spec=${world.a.primary_artifact_id} A_second=${world.second.id} B_spec=${b.primary_artifact_id}`);
   await navigateInApp(page, `/issues/${world.a.key}/conversation`);
   await shownTexts(page, world.texts);
   await expect(page.locator(`[data-turn="comment:${pending.id}"]`)).toContainText(
@@ -1309,6 +1315,8 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + SETTLE_MS);
   await drainMaps(page, requests, traffic.quietFor);
   await expect.poll(() => sockets[0]?.starts.length).toBe(1);
+  console.log("DIAG phase startup-drained");
+  console.log(`DIAG margin ${JSON.stringify(await page.evaluate(() => document.querySelector("aside")?.innerText?.slice(0, 2000) ?? null))}`);
   const documents = {
     A_spec: world.a.primary_artifact_id,
     A_second: world.second.id,
@@ -1381,6 +1389,7 @@ async function resumeWindow(
   changeB = false
 ) {
   const { page, requests, sockets, a, b, control } = world;
+  console.log(`DIAG phase window ${name}`);
   const first = sockets.at(-1);
   if (!first) throw new Error("no page live socket");
   const keys = changeB ? [a.key, b.key] : [a.key];
