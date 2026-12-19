@@ -180,7 +180,7 @@ var closureJITOff = jitOffRead{
 }
 
 // listJITOff is the references list read (inReferencesListRead), found by the heads of its two
-// statements of its own: readEdgeRows's over graph_edges and StoredExcerpts's of the excerpts
+// statements of its own: readEdgeRows's over graph_edges and StoredExcerptsOf's of the excerpts
 // stored on document mentions, which refs does not export, so they are written again here. The
 // statements of the loaders refs.Edges runs for the far ends of its edges have no head of their
 // own and run after the first. No statement of the read carries a tag, and nor does its setting.

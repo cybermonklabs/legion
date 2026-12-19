@@ -35,8 +35,9 @@ import (
 //   - With it, the rows are the after side: MarkStaleExcerpts' list of the documents its walk
 //     owes, from the walk's start (staleExcerptsWalkStart) and staleExcerptsBatch documents at most
 //     (staleExcerptDocumentsQuery); its mark of the document citing the most cited issue that
-//     holds the most mention rows (markStaleDocumentStatement); this build's StoredExcerpts of the
-//     most cited issue; and main's MarkStaleExcerpts as the previous build runs it on this schema,
+//     holds the most mention rows (markStaleDocumentStatement); this build's StoredExcerptsOf of
+//     the most cited issue given every document that cites it, as the references list of that
+//     issue reads it; and main's MarkStaleExcerpts as the previous build runs it on this schema,
 //     at a rollback or at a restart of a pod of that build, over the mentions this build left
 //     stamped below their document's latest version, after a line logging how many it sets owed.
 //     That last row runs once, in a transaction it rolls back (benchtime.AfterOnce), and after
@@ -47,7 +48,7 @@ import (
 // It plans no statement that records an excerpt, nor ClearExcerpts, nor the read of ExcerptsMoved.
 //
 // The most cited issue is the issue target with the most artifact mention rows of refs, read from
-// the database and logged with that count. Each StoredExcerpts statement is the one the function
+// the database and logged with that count. Each excerpt read's statement is the one the function
 // sends for it, recorded with its arguments (statementRecorder), as somebody who proves no author
 // (model.Actor{}) reads it, the reader every other measurement of this package binds
 // VisibilityArg(model.Actor{}) for. Every row, and each subject's line, carries
@@ -95,8 +96,14 @@ func TestExcerptStatementPlans(t *testing.T) {
 		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
 		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
-	runner.After(t, "reference excerpts: StoredExcerpts of the most cited issue",
-		storedExcerptsRead(t, runner, "StoredExcerpts", StoredExcerpts, issue))
+	citing, err := citingDocuments(ctx, runner.Conn(), "issue", issue)
+	if err != nil {
+		t.Fatalf("read the documents citing %s: %v", issue, err)
+	}
+	runner.After(t, "reference excerpts: StoredExcerptsOf of the most cited issue, given every document citing it",
+		storedExcerptsRead(t, runner, "StoredExcerptsOf", func(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+			return StoredExcerptsOf(ctx, q, who, toKind, toID, citing)
+		}, issue))
 	// The predicate of main's MarkStaleExcerpts (mainMarkStaleExcerpts): the mentions its update
 	// sets owed.
 	var stamped int64
@@ -127,8 +134,8 @@ func mainMarkingStatement(t *testing.T) benchtime.Statement {
 	return benchtime.Statement{SQL: marked.statements[0].sql, Args: marked.statements[0].args}
 }
 
-// storedExcerptsRead is the statement read, StoredExcerpts or main's, sends for the mentions of the
-// issue key as somebody who proves no author reads them, recorded as it sent it, text and
+// storedExcerptsRead is the statement read, StoredExcerptsOf or main's, sends for the mentions of
+// the issue key as somebody who proves no author reads them, recorded as it sent it, text and
 // arguments. The read runs once on the runner's connection, which only reads.
 func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
 	read func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,

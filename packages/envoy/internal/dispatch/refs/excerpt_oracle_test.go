@@ -260,7 +260,7 @@ func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 // class (a), where main's answer depends on the timing of its unlocked reconciliation or marking,
 // and class (b), where a write of main's stores the cut of the text that writer read. A test holds
 // two databases that took the same writes, one through main's statements alone and one through
-// this build's, to the same answers after every step: the excerpts StoredExcerpts serves, for a
+// this build's, to the same answers after every step: the excerpts each build serves, for a
 // reader who sees all and for one who may not see one document and one block, the owed mentions,
 // the documents, versions and backoff the drift lists, and the targets each write names
 // (requireAlike). A test of one database that both builds write, as during a roll, holds every
@@ -287,8 +287,8 @@ type excerptBuild struct {
 // main's, kept above.
 var (
 	thisBuild = excerptBuild{
-		record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
-		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved, clear: ClearExcerpts,
+		stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
@@ -296,6 +296,28 @@ var (
 		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
 )
+
+// citingDocuments is the uuid of each document that mentions (toKind, toID), read from refs.
+func citingDocuments(ctx context.Context, q store.Queryer, toKind, toID string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct from_id from refs where to_kind = $1 and to_id = $2 and from_kind = 'artifact'
+	`, toKind, toID)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents citing %s/%s: %w", toKind, toID, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// storedExcerptsOfEveryCitingDocument is StoredExcerptsOf given every document that mentions
+// (toKind, toID) (citingDocuments): what the route serves of the node where the edges it reads hold
+// each such mention, and what main's StoredExcerpts, which takes no documents, serves of it.
+func storedExcerptsOfEveryCitingDocument(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	documents, err := citingDocuments(ctx, q, toKind, toID)
+	if err != nil {
+		return nil, err
+	}
+	return StoredExcerptsOf(ctx, q, who, toKind, toID, documents)
+}
 
 // excerptSide is one database and the build whose statements a step writes or reads it through.
 // Two sides over one database are the two builds of a roll writing it.
@@ -900,8 +922,8 @@ func (o *excerptOracle) servedLines(document string, target Target, excerpt mode
 	return lines
 }
 
-// served is what s's StoredExcerpts serves of every target the oracle's documents cite, to each of
-// its readers.
+// served is what s's build serves (excerptBuild.stored) of every target the oracle's documents
+// cite, to each of its readers.
 func (o *excerptOracle) served(s excerptSide) []string {
 	o.t.Helper()
 	lines := []string{}
@@ -920,8 +942,8 @@ func (o *excerptOracle) served(s excerptSide) []string {
 	return lines
 }
 
-// excerptOf is what s's StoredExcerpts serves of document's mention of target to a reader who sees
-// all, and whether it serves one.
+// excerptOf is what s's build serves (excerptBuild.stored) of document's mention of target to a
+// reader who sees all, and whether it serves one.
 func (o *excerptOracle) excerptOf(s excerptSide, target Target, document string) (model.GraphExcerpt, bool) {
 	o.t.Helper()
 	stored, err := s.build.stored(context.Background(), s.database.Pool, privateAuthor, target.Kind, target.ID)
@@ -961,8 +983,8 @@ func (o *excerptOracle) drift(s excerptSide) []string {
 	return lines
 }
 
-// reading is every answer of s that the oracle holds alike: what its StoredExcerpts serves, the owed
-// mentions, and what its drift lists, each a line opening with its document's name.
+// reading is every answer of s that the oracle holds alike: what its build serves (served), the
+// owed mentions, and what its drift lists, each a line opening with its document's name.
 func (o *excerptOracle) reading(s excerptSide) []string {
 	o.t.Helper()
 	lines := slices.Concat(o.served(s), o.owed(s.database), o.drift(s))
@@ -1044,8 +1066,8 @@ func (o *excerptOracle) each(step string, write func(excerptSide) any) {
 
 // routeEdges is GET /api/v1/references' inbound read of target on s, as a reader who sees all reads
 // it: the edges refs.Edges lists, and, where answered, each artifact mention's excerpt replaced by
-// the one s's build stores for it (StoredExcerpts), the document's name staying where it stores
-// none, as api's documentMentionExcerpts replaces it.
+// the one s's build stores for it (excerptBuild.stored), the document's name staying where it
+// stores none, as SetDocumentMentionExcerpts replaces it.
 func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []Edge {
 	o.t.Helper()
 	ctx := context.Background()
@@ -1113,7 +1135,7 @@ func (o *excerptOracle) requireRoute(step string, s excerptSide, target Target, 
 // requireInvariant fails the test where, after step, a mention row of a document the oracle wrote
 // on database breaks invariant I. A row stamped s holds, for each version from s to the latest one
 // a writer recorded, the cut that version's write made, each cut read from MentionExcerpts of the
-// version's stored markdown; and both builds' StoredExcerpts serve it as that latest cut. An owed
+// version's stored markdown; and both builds serve it as that latest cut. An owed
 // row claims nothing. A row main's raced record wrote is held only to what both builds serve, which
 // is what main's statements stored, until the block-index pass after it, and from that pass on to
 // serving the latest cut and owing nothing; a row a writer rewrites at its own version is held to
@@ -1183,7 +1205,7 @@ func (o *excerptOracle) requireInvariant(step string, database *store.Store) {
 // The oracle's rule over every state listed below: two databases holding the same documents under
 // the same ids, one written through main's statements alone and the other through this build's,
 // each version's edges through Replacement.Queue on both, answer alike after every step (each):
-// what StoredExcerpts serves of every target, to the author of a document and of a block reserved
+// what each build serves of every target, to the author of a document and of a block reserved
 // for them and to another person, who may see neither; the owed mentions; the documents, versions
 // and backoff the drift lists; the targets each write's ExcerptsMoved or RecordExcerpts names; and
 // what MarkStaleExcerpts counts. Each mention is a document's own `mentions` edge, the one the
@@ -1496,7 +1518,7 @@ func (s *invariantSequence) rows() map[Target]stampedExcerpt {
 // reconciliation at the version it listed, and either build's MarkStaleExcerpts. After each write,
 // every stamped row of every document the test wrote holds the cut of every version from its stamp
 // to the latest one a writer recorded, each version's cut read from its stored markdown, and both
-// builds' StoredExcerpts serve its latest cut (requireInvariant). Each target's resolution, and the
+// builds serve its latest cut (requireInvariant). Each target's resolution, and the
 // live text, stay the latest version's.
 //
 // The sequences hold each interleaving of the invariant table that needs no change of resolution:
@@ -1771,16 +1793,16 @@ const (
 // its read made. Where version 1 does not cite CORE-7, that cut is none, and the route answers the
 // document's name on both; where it cites it as dispatch://CORE-7, the twin serves version 1's
 // excerpt while this build's route answers the name. The next reconciliation pass records version
-// 2's cut here and lists nothing on the twin, whose row is stamped 1: both owe nothing, and
-// StoredExcerpts differs. The twin's block-index pass at version 2 writes that version's cut, after
+// 2's cut here and lists nothing on the twin, whose row is stamped 1: both owe nothing, and what
+// they serve differs. The twin's block-index pass at version 2 writes that version's cut, after
 // which both answer alike; it also writes the block edge of the bare key, which the route lists in
 // place of the document's mention (heldByABlock), so the routes are compared once this build's
 // pass, which it owes too, has run. In a third run a rendered version 3, written on both after
 // the records, makes both answer alike.
 //
 // The route is modelled as GET /api/v1/references reads it (routeEdges): refs.Edges, then each
-// artifact mention's excerpt from the build's StoredExcerpts, the document's name where it stores
-// none.
+// artifact mention's excerpt from what the build stores (excerptBuild.stored), the document's name
+// where it stores none.
 func TestARebuiltMentionAfterANewerVersionStaysOwedForOnePass(t *testing.T) {
 	t.Parallel()
 	key := issueTarget("CORE-7")
@@ -2052,9 +2074,10 @@ func TestAReplayAtACheckedVersionLeavesTheRowsItCheckedAsMainAloneDoes(t *testin
 // and owes the row. In the first order main records A at version 1, its race, and this build's
 // block-index pass at version 2 then writes B stamped 2 (rule 3: an upload moves no freshness, so it
 // is below 2); in the second the pass runs first, and main's guard then skips the row stamped 2.
-// After each step of each order, what StoredExcerpts, the owed mentions and the drift answer equals
-// what the twin answers; right after main's record in the first order both serve A, the exception
-// to I; and after the pass the row holds B and every stamped row meets I (requireInvariant).
+// After each step of each order, what the served excerpts, the owed mentions and the drift answer
+// equals what the twin answers; right after main's record in the first order both serve A, the
+// exception to I; and after the pass the row holds B and every stamped row meets I
+// (requireInvariant).
 func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.T) {
 	t.Parallel()
 	mention := issueTarget("CORE-1")
@@ -2141,8 +2164,8 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 // alone, which the freshness keeps on while it is below 2: a marking that moved a document's
 // freshness to its latest version while a mention row of the document was owed would, in the first
 // order, leave the pass writing only the rows still owed, and the row serving A until the next
-// version write, where the twin serves B. After each step, what StoredExcerpts, the owed mentions
-// and the drift answer equals what the twin answers, and every stamped row meets I
+// version write, where the twin serves B. After each step, what the served excerpts, the owed
+// mentions and the drift answer equals what the twin answers, and every stamped row meets I
 // (requireInvariant); right after main's record both serve A, the exception to I; after the pass
 // each mention row holds B stamped 2 on both databases.
 //

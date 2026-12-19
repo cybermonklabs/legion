@@ -914,7 +914,7 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 }
 
 // ExcerptsMoved, which a version write runs in its read phase, names exactly the targets whose
-// served answer (StoredExcerpts) the record it then queues (QueueRecordExcerpts) moves, for each
+// served answer (StoredExcerptsOf) the record it then queues (QueueRecordExcerpts) moves, for each
 // state of a mention row - owed; stamped below the version with the document's freshness below it,
 // or at it (a replay); stamped at the version; stamped below it in a document with no freshness
 // row; stamped below it in a document owed whole (OweExcerpts), at the pass that records the
@@ -940,7 +940,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	cutOne := model.GraphExcerpt{BlockID: "b1", Text: "cut one"}
 	served := func(t *testing.T, document string) (model.GraphExcerpt, bool) {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID)
+		stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID, []string{document})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of CORE-1: %v", err)
 		}

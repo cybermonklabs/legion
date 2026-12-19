@@ -1372,8 +1372,8 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 }
 
 // inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
-// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions
-// among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
+// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions among
+// them (refs.SetDocumentMentionExcerpts), and, for a caller given trees, the whole texts of the
 // document blocks whose stored cuts may need one to draw their task-form comments
 // (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
 // jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
@@ -1396,7 +1396,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			return err
 		}
 		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+			if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
 			}
 		}
@@ -1406,20 +1406,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		return err
 	})
 	return list, err
-}
-
-// documentMentionExcerpts replaces the excerpt of every mention written by a document with the
-// excerpt stored when the mention was indexed (refs.SetDocumentMentionExcerpts), read through q:
-// the block holding the mention, its id a #b-<id> jump target, and its markdown. The route reads no
-// document: a mention whose excerpt the reconciliation has not stored yet, is owed a fresh one, or
-// lies in no block keeps the document's name. The reconciliation serves the next stored block
-// only after it records a non-null excerpt_version. The excerpts are read for who, so one whose
-// document or block who may not see is none. Each excerpt it replaces is cut from a text the read
-// does not hold, so it replaces the edge's source with none in the same call
-// (refs.Edge.ReplaceExcerpt): the stored cut carries no proof of the text it was cut from, which an
-// earlier build's reconciliation could cut from live text no version held.
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	return refs.SetDocumentMentionExcerpts(ctx, q, who, query, edges)
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {

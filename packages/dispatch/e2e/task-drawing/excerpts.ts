@@ -61,7 +61,7 @@ export async function expectCalloutProvenance(
   const { markdown } = await latestText(mention.artifactId);
   if (mention.indexing === "unindexed") {
     // refs keys the citing document by its uuid and the cited one by its reference key
-    // (`text.TargetID`, `text/refs.go`, on either build), which the route's `StoredExcerpts`
+    // (`text.TargetID`, `text/refs.go`, on either build), which the route's `StoredExcerptsOf`
     // reads it by, so the target's key is read from its row of artifacts.
     const raw = await sql(
       `select json_build_object('text', excerpt_text, 'version', excerpt_version) from refs

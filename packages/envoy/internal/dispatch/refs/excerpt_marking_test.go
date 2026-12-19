@@ -130,11 +130,12 @@ func freshnessRows(t *testing.T, q store.Queryer) map[string]string {
 	return read
 }
 
-// storedExcerptsOf is what StoredExcerpts, or main's where mains is set, serves of target for a
-// reader who sees all.
+// storedExcerptsOf is what StoredExcerptsOf serves of target given every document that cites it
+// (storedExcerptsOfEveryCitingDocument), or main's StoredExcerpts where mains is set, for a reader
+// who sees all.
 func storedExcerptsOf(t *testing.T, q store.Queryer, mains bool, target string) map[string]model.GraphExcerpt {
 	t.Helper()
-	read := StoredExcerpts
+	read := storedExcerptsOfEveryCitingDocument
 	if mains {
 		read = mainStoredExcerpts
 	}

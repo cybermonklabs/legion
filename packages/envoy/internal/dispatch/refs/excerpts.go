@@ -98,7 +98,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // either build recorded, the cut that version's write made, or the cut a reconciliation stored
 // at s. A document owed whole (OweExcerpts) is the one exception: its latest version has been
 // recorded by no writer, its rows hold the cuts of the versions before it, and no reader of this
-// build serves them (StoredExcerpts) until its pass records it. That build reads no owed row, so
+// build serves them (StoredExcerptsOf) until its pass records it. That build reads no owed row, so
 // while a process of it lives the version write sets each row null as well (ClearExcerpts), and
 // a process of it that starts later owes the document's rows in the first pass its
 // MarkStaleExcerpts makes, the document's freshness being below its latest version. The
@@ -147,11 +147,11 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 //
 // It returns the targets whose excerpt the route answers differently after the write, in kind and
 // id order: the route serves a row's stored block and text only once its version is set and its
-// text is not null (StoredExcerpts), and the document's name otherwise, so a row moves when what it
-// served before differs from what it serves now. It judges what a row served before by the row's
-// own stamp, so for a document owed whole, whose rows the route answered with the document's name
-// until this record, it names only the rows it writes, as though their stored excerpts had been
-// served; the reconciliation, its one caller in the server, appends no event and names what it
+// text is not null (StoredExcerptsOf), and the document's name otherwise, so a row moves when what
+// it served before differs from what it serves now. It judges what a row served before by the
+// row's own stamp, so for a document owed whole, whose rows the route answered with the document's
+// name until this record, it names only the rows it writes, as though their stored excerpts had
+// been served; the reconciliation, its one caller in the server, appends no event and names what it
 // moves nowhere. A version write names the targets on its event; one that writes in a write phase
 // works them out first (ExcerptsMoved), which reads the owed state, and queues the statement alone
 // (QueueRecordExcerpts).
@@ -292,7 +292,7 @@ const queueRecordExcerptsStatement = `
 // 4 to them: a row owed, or stamped below version where the freshness is missing or below it,
 // serves excerpts' cut after the write, whether the record writes it or finds it holding that cut
 // already, and every other row serves what it holds now. A document owed whole serves no row
-// before the write (StoredExcerpts), and the record ends that state (rule 6), so each of its rows
+// before the write (StoredExcerptsOf), and the record ends that state (rule 6), so each of its rows
 // that serves an excerpt after the write moves, the rows the record leaves among them. It names
 // each target whose served answer after the write differs from the one the rows it read serve, and
 // writes nothing.
@@ -330,7 +330,7 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	// servedFrom is the excerpt row serves from what it stores, and whether it serves one: its
-	// block and text where its version is set and its text is not null, as StoredExcerpts serves
+	// block and text where its version is set and its text is not null, as StoredExcerptsOf serves
 	// a row of a document not owed whole.
 	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
 		if row.version == nil || row.text == nil {
@@ -404,21 +404,21 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-// StoredExcerpts is, by citing document, the excerpt stored on each mention of (toKind, toID) a
-// document writes; a mention with none stored, one the reconciliation owes (excerpt_version null),
-// and every mention of a document owed whole (documentOwedWhole: a version too large to cut, or an
-// unrendered one, which OweExcerpts owed in one row and whose pass has not recorded it) is
-// absent, so the route shows the document's name for each until the pass stores the latest
-// excerpt, as it does for a null row. It reads the owed state from each row's own stamp and from
-// the document's owed row, which it compares with the document's freshness
-// (reference_excerpt_freshness), each read through its key; a row stamped below the freshness is
-// no reason to leave a mention out. Every writer of this build keeps the contract of the release
-// before on each row (RecordExcerpts: a set stamp s says the row holds the cut of every version of
-// its document from s to the latest, but for a document owed whole), so a set excerpt_version
-// behind its document's latest version is served: where this build left the row as it was, its
-// cut is the latest version's, and a version written with no record, which no writer of either
-// build makes, is owed by MarkStaleExcerpts in the first pass each process runs. It reads refs
-// through refs_to alone.
+// StoredExcerptsOf is, by citing document, the excerpt stored on each mention of (toKind, toID)
+// that a document whose uuid documents names writes; a mention with none stored, one the
+// reconciliation owes (excerpt_version null), and every mention of a document owed whole
+// (documentOwedWhole: a version too large to cut, or an unrendered one, which OweExcerpts owed in
+// one row and whose pass has not recorded it) is absent, so the route shows the document's name
+// for each until the pass stores the latest excerpt, as it does for a null row. It reads the owed
+// state from each row's own stamp and from the document's owed row, which it compares with the
+// document's freshness (reference_excerpt_freshness), each read through its key; a row stamped
+// below the freshness is no reason to leave a mention out. Every writer of this build keeps the
+// contract of the release before on each row (RecordExcerpts: a set stamp s says the row holds the
+// cut of every version of its document from s to the latest, but for a document owed whole), so a
+// set excerpt_version behind its document's latest version is served: where this build left the
+// row as it was, its cut is the latest version's, and a version written with no record, which no
+// writer of either build makes, is owed by MarkStaleExcerpts in the first pass each process runs.
+// It reads refs through refs_to alone.
 //
 // The release before reads the same rows with this statement less the owed row, which it does not
 // know. While a process of it lives, a version that owes its document whole also sets each of its
@@ -443,44 +443,18 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // is the average over every node, so the read of such a node was planned again on every
 // execution: 0.9 to 1.6 ms of planning against 0.3 ms to run, over the read-cost corpus, for a node
 // that missed that list by the luck of the sample (check c-read-cost).
-func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	return readStoredExcerpts(ctx, q, storedExcerptsStatement(""), toKind, toID, VisibilityArg(who))
-}
-
-// StoredExcerptsOf is StoredExcerpts restricted to the citing documents whose uuids documents
-// names. No documents reads nothing and sends no statement, so a caller that holds none of a
-// page's documents never reads every excerpt of the node.
+//
+// No documents reads nothing and sends no statement.
 func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	excerpts := make(map[string]model.GraphExcerpt)
 	if len(documents) == 0 {
-		return map[string]model.GraphExcerpt{}, nil
+		return excerpts, nil
 	}
-	return readStoredExcerpts(ctx, q, storedExcerptsStatement("\n\t\t  and r.from_id = any($4)"), toKind, toID, VisibilityArg(who), documents)
-}
-
-// storedExcerptsStatement is StoredExcerpts' statement, with restriction, SQL over the mention r,
-// beside its test of the citing kind: "" for every document that mentions the node.
-func storedExcerptsStatement(restriction string) string {
-	return `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'` + restriction + `
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and ` + citingDocumentNotOwedWhole + `
-		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
-		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
-	`
-}
-
-// readStoredExcerpts runs statement, StoredExcerpts' own or its restriction's, and answers each
-// excerpt by its citing document's uuid.
-func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, args ...any) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	defer rows.Close()
-	excerpts := make(map[string]model.GraphExcerpt)
 	for rows.Next() {
 		var fromID string
 		var excerpt model.GraphExcerpt
@@ -493,6 +467,23 @@ func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, 
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+// storedExcerptsStatement is StoredExcerptsOf's statement. It is built at each call, not held in a
+// variable: VisibleKind reads nodeRegistry, which an init function fills only after every variable
+// of the package is set, so a variable would hold `false` for each test of who.
+func storedExcerptsStatement() string {
+	return `
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		join artifacts a on a.id = r.from_id::uuid
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		  and r.from_id = any($4)
+		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
 }
 
 // SetDocumentMentionExcerpts replaces the excerpt of every mention written by a document among
@@ -545,7 +536,7 @@ func applyStoredExcerpts(edges []Edge, stored map[string]model.GraphExcerpt) {
 	}
 }
 
-// citingDocumentNotOwedWhole is StoredExcerpts' test that the citing document a, a row of
+// citingDocumentNotOwedWhole is StoredExcerptsOf's test that the citing document a, a row of
 // artifacts, is not owed whole (documentOwedWhole), its owed row and freshness read through their
 // keys by its uuid.
 var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")
@@ -584,12 +575,12 @@ type ExcerptDrift struct {
 // mention rows and end none of its owed rows, its reference_excerpt_owed row included: a cut of its
 // read can be a cut of text no version holds, and a stamp of its latest version with no cut would
 // say that each row holds that version's cut (RecordExcerpts), which no pass made. The route
-// answers each mention it owes with the document's name (StoredExcerpts), and every other with the
-// excerpt its row holds. Both exclusions sit inside the limited distinct, so they are judged only
-// for the rows the two arms list, and a plan that merges the ordered walk of refs_excerpt_drift
-// with the owed rows, sorted once read, stops after limit documents, whatever the visibility map
-// says; the backoff table holds only failing documents and is read whole once, and
-// artifact_retirements is probed through its key for each row listed.
+// answers each mention it owes with the document's name (StoredExcerptsOf), and every other with
+// the excerpt its row holds. Both exclusions sit inside the limited distinct, so they are judged
+// only for the rows the two arms list, and a plan that merges the ordered walk of
+// refs_excerpt_drift with the owed rows, sorted once read, stops after limit documents, whatever
+// the visibility map says; the backoff table holds only failing documents and is read whole once,
+// and artifact_retirements is probed through its key for each row listed.
 var driftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -777,11 +768,11 @@ func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wa
 // whose replacement left the document as it was (docs' replaceVersionRefs). It raises the
 // document's owed row (reference_excerpt_owed) to version, and never lowers it, so the document is
 // owed whole (documentOwedWhole) until a record of version or above moves its freshness there
-// (RecordExcerpts' rules 5 and 6). It writes no row of refs. StoredExcerpts serves no mention of an
-// owed document, so the route uses the document's name until the reconciliation or the block-index
-// pass records the latest excerpt; the drift lists the document (DriftedExcerptsAt); and that pass
-// writes each mention row once where its cut changed, and leaves every other row as it was. It
-// checks no cut, so it leaves the document's freshness as it is.
+// (RecordExcerpts' rules 5 and 6). It writes no row of refs. StoredExcerptsOf serves no mention of
+// an owed document, so the route uses the document's name until the reconciliation or the
+// block-index pass records the latest excerpt; the drift lists the document (DriftedExcerptsAt);
+// and that pass writes each mention row once where its cut changed, and leaves every other row as
+// it was. It checks no cut, so it leaves the document's freshness as it is.
 //
 // In the same statement it calls pg_notify on dispatch_excerpts_owed where the document holds a
 // mention row (documentHoldsMention), as ClearExcerpts does, which wakes the reconciliation in
@@ -789,7 +780,7 @@ func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wa
 // 0153, fires on a null excerpt_version alone), and a document with no mention row has nothing to
 // record. The release before reads no owed row: while a process of it lives the caller queues
 // ClearExcerpts as well (processes.ExcerptsOwedByRow), and what a rollback to it does is
-// StoredExcerpts' to say.
+// StoredExcerptsOf's to say.
 func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 	b.Queue("owe the reference excerpts of "+fromID, `
 		with owed as (
@@ -806,7 +797,7 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 // the owe of the release before, which reads the owed state from each mention row alone. A version
 // write that cannot cut its excerpts queues it beside OweExcerpts while a process of that release
 // lives (processes.ExcerptsOwedByRow, docs' replaceVersionRefs), so that build serves no excerpt of
-// an older version and its reconciliation lists the document. StoredExcerpts does not serve a row
+// an older version and its reconciliation lists the document. StoredExcerptsOf does not serve a row
 // while excerpt_version is null, so the route uses the document's name until the reconciliation or
 // the block-index pass records the latest excerpt. It checks no cut, so it leaves the document's
 // freshness (reference_excerpt_freshness) as it is.
@@ -926,7 +917,7 @@ func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) conte
 // below it holds that version's cut (RecordExcerpts), and none of them is owed. A document whose
 // owed row (reference_excerpt_owed, OweExcerpts) holds its latest version is owed whole already:
 // its pass records that version, and no reader of this build serves its rows meanwhile
-// (StoredExcerpts), so it is left as it is, its rows unwritten and its freshness unmoved, which
+// (StoredExcerptsOf), so it is left as it is, its rows unwritten and its freshness unmoved, which
 // would end the owed state with nothing recorded. It moves the freshness of a document it lists to
 // that document's latest version only where the document owes no excerpt once its statement has
 // run, by a mention row or whole (markStaleDocumentStatement states the rule and why). The first

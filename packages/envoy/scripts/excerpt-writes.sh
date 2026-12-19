@@ -18,8 +18,9 @@
 # versions to them through the same API (below). Once that server has stopped it runs
 # `analyze refs, artifact_versions`, and then the test again, which prints the after side: the
 # plans of MarkStaleExcerpts' list of the documents its walk owes, of its mark of one document and
-# of this build's StoredExcerpts of the most cited issue, and, run once, the plan of main's
-# MarkStaleExcerpts as the previous build runs it on that schema at a rollback.
+# of this build's StoredExcerptsOf of the most cited issue, given every document citing it, and,
+# run once, the plan of main's MarkStaleExcerpts as the previous build runs it on that schema at a
+# rollback.
 #
 #   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>] [--large]
 #   scripts/excerpt-writes.sh --repair --base <commit> --head <commit> --scale 1

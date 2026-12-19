@@ -314,7 +314,7 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload before drains (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 
 	// After excerpt reconciliation (before block index): recorded mention as an artifact mentions
-	// edge serving its block's text from refs.StoredExcerpts.
+	// edge serving its block's text from refs.StoredExcerptsOf.
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 		t.Fatalf("reconcile large upload excerpts = %d, %v; want 1", docsRec, err)
 	}

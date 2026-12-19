@@ -295,7 +295,7 @@ func (o *excerptOracle) openRecord(read excerptRead) pgx.Tx {
 // version 2 (freshness 2), which names CORE-7 by its bare key before that issue exists, so that no
 // edge of it is written then; the issue is created, and rebuild-refs inserts the mention owed;
 // main's reconciliation then records that row at version 1 with its read's cut, as on a twin run
-// of main's statements alone, and right after that commit StoredExcerpts, the owed keys and the
+// of main's statements alone, and right after that commit what is served, the owed keys and the
 // drift answer alike on both. Where version 1 does not cite CORE-7, that cut is none; where it
 // cites it as dispatch://CORE-7, which makes an edge before the issue exists and which version 2
 // replaces with the bare key, dropping the edge until rebuild-refs runs, it is version 1's
@@ -376,7 +376,7 @@ func TestADelayedOlderRecordOfAMentionAddedAfterTheCheckIsRepairedAsOnMainAlone(
 // the nil excerpt map main's reconciliation passes on that branch (docs' reconcileReferenceExcerpts),
 // which writes the mention, stamped 1, with no excerpt at version 2. On a twin run of main's
 // statements alone, whose version 2 stamped the mention 2, the same record's guard skips it, and it
-// serves A: the one difference, which the test asserts through StoredExcerpts and the owed keys,
+// serves A: the one difference, which the test asserts through what is served and the owed keys,
 // both owing nothing. A rendered version 3 is then written on both, and this build writes the
 // mention's version-3 cut (rule 3: its freshness, 2, is below 3), as the twin does; after it both
 // answer alike.
@@ -695,9 +695,9 @@ func TestALargeVersionOfADocumentARestartDelayedOwesTheSameRowsOnBoth(t *testing
 // TestARestartsMarkingDelaysAnOwedDocumentByOnePass, main's first pass on the twin records owed with
 // cutA, while on the first database it records the 20 stale documents and leaves owed owed; then an
 // edit not saved changes owed's live cut to B, and the first database's second pass records B. Both
-// owe nothing, and StoredExcerpts and the route serve B on the first and A on the twin: the answer
-// main alone gives where its pass comes after the edit, which the test asserts. A rendered version 3,
-// saved with the edit, is then written on both, and both answer alike, the route too.
+// owe nothing, and the served excerpts and the route serve B on the first and A on the twin: the
+// answer main alone gives where its pass comes after the edit, which the test asserts. A rendered
+// version 3, saved with the edit, is then written on both, and both answer alike, the route too.
 func TestADelayedPassRecordsTheLiveTextItReadsUntilTheNextVersionWrite(t *testing.T) {
 	t.Parallel()
 	h := newRestartDelay(t, excerptPassBatch)
@@ -954,7 +954,7 @@ func TestAPreviousBuildReplayOfACheckedVersionHoldsItsCutUntilTheNextVersionWrit
 // This build's version 2 leaves the comment's mention's cut A unchanged, so its row keeps stamp 1
 // and the freshness is 2, where main stamps it 2; rebuild-refs adds a sibling, owed; main's
 // reconciliation lists the document at version 2 and records from its live text. Where the live
-// text is version 2's, the mention is written with A, stamped 2, and StoredExcerpts, the owed keys
+// text is version 2's, the mention is written with A, stamped 2, and what is served, the owed keys
 // and the drift answer as on a twin written by main's statements alone, where the mention keeps A
 // at stamp 2. Where the live text holds an edit not saved whose cut of the mention is B, the mention
 // serves B, the one difference from the twin, which serves A, and the sibling takes the live cut on
@@ -1344,10 +1344,10 @@ func TestAMarkingOfThePreviousBuildThatThisBuildsReplayRecordsAnswersAsItsReconc
 // during the roll, sets both rows null, and main's reconciliation records them from the live text
 // at version 2, B among them. The twin is written by main's statements alone and owes the same rows
 // at the same step: its version 2 was written with no record, so its marking owes them too. After
-// each step, what StoredExcerpts, the owed keys and the drift answer equals the twin's: the rows
-// served as they are before the marking, the document's name while they are owed, the live cut once
-// recorded. Then this build's rendered version 3, saved from the edit, leaves every stamped row with
-// the cut of version 3, as main's version 3 does on the twin.
+// each step, what the served excerpts, the owed keys and the drift answer equals the twin's: the
+// rows served as they are before the marking, the document's name while they are owed, the live cut
+// once recorded. Then this build's rendered version 3, saved from the edit, leaves every stamped
+// row with the cut of version 3, as main's version 3 does on the twin.
 func TestAMainRestartReCutsTheRowsItOwesAsMainAloneDoes(t *testing.T) {
 	t.Parallel()
 	ours, mains, twin := rollSides(t)

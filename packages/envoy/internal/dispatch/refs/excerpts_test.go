@@ -63,10 +63,10 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 0 {
 		t.Fatalf("drift after recording = %#v, %v; want none", drifted, err)
 	}
-	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || stored[document] != excerpt {
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{document}); err != nil || stored[document] != excerpt {
 		t.Fatalf("stored = %#v, %v; want %#v", stored, err, excerpt)
 	}
-	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-2"); len(stored) != 0 {
+	if stored, _ := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-2", []string{document}); len(stored) != 0 {
 		t.Fatalf("a mention in no block stored %#v; want none", stored)
 	}
 	requireFreshness(t, database.Pool, "the record of version 1", document, 1)
@@ -80,7 +80,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 1 || drifted[0].Version != 2 {
 		t.Fatalf("drift after an older binary's version = %#v, %v; want the document at version 2", drifted, err)
 	}
-	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); len(stored) != 0 {
+	if stored, _ := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{document}); len(stored) != 0 {
 		t.Fatalf("a mention owed an excerpt serves %#v; want no stored excerpt", stored)
 	}
 	requireFreshness(t, database.Pool, "the marking", document, 1)
@@ -94,7 +94,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 // SetDocumentMentionExcerpts replaces the excerpt of each document's own mention among the edges
 // it is given with its stored one, with no source, reading only those documents; an edge that is
 // no document's mention keeps its excerpt, and edges that hold no document's mention send no
-// statement. StoredExcerpts still reads every document's.
+// statement.
 func TestStoredExcerptsOfReadsOnlyTheDocumentsItIsGiven(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -121,8 +121,8 @@ func TestStoredExcerptsOfReadsOnlyTheDocumentsItIsGiven(t *testing.T) {
 	}
 	first, second := documents[0], documents[1]
 
-	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || len(stored) != 2 {
-		t.Fatalf("StoredExcerpts = %#v, %v; want both documents'", stored, err)
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", documents); err != nil || len(stored) != 2 {
+		t.Fatalf("StoredExcerptsOf both = %#v, %v; want both documents'", stored, err)
 	}
 	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{first}); err != nil || len(stored) != 1 || stored[first] != excerpts[first] {
 		t.Fatalf("StoredExcerptsOf the first = %#v, %v; want its excerpt alone", stored, err)

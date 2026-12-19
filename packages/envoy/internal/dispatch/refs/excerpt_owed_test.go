@@ -134,7 +134,7 @@ func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 	}
 }
 
-// servedBy is what this build's StoredExcerpts, or the release before's where mains is set
+// servedBy is what this build's StoredExcerptsOf, or the release before's where mains is set
 // (storedExcerptsOf), serves document for each of targets for a reader who sees all: "block:
 // text", or "" where it serves none.
 func servedBy(t *testing.T, q store.Queryer, mains bool, document string, targets []string) map[string]string {
@@ -188,13 +188,13 @@ func driftOf(t *testing.T, q store.Queryer, limit int, at *time.Time) []ExcerptD
 // updates no row, moves the freshness to 2 and deletes the owed row. Version 3 rewrites the block
 // of CORE-7: the write updates no row, and the pass updates that one row, once. Rolled's write
 // sets all 50 rows null, as the release before's does, and its pass writes the 50. After each
-// write and each pass, every target is answered for the two documents alike (StoredExcerpts):
+// write and each pass, every target is answered for the two documents alike (StoredExcerptsOf):
 // with the document's name before the pass, and with the version's cut after it; the drift lists
 // both documents at the version before the pass, and neither after it.
 //
 // Negative control: with replaceVersionRefs's owe queuing ClearExcerpts whatever the fleet holds,
-// as INFRA-7790 did, measured's writes update 50 rows each; with StoredExcerpts reading no owed
-// row, measured's stamped excerpts of version 1 are served while version 2 is owed.
+// measured's writes update 50 rows each; with StoredExcerptsOf reading no owed row, measured's
+// stamped excerpts of version 1 are served while version 2 is owed.
 func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -336,7 +336,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 }
 
 // A document owed whole (its owed row above its freshness) is read as owed by every read until a
-// record of either build ends it. StoredExcerpts serves none of its mentions, where the release
+// record of either build ends it. StoredExcerptsOf serves none of its mentions, where the release
 // before's read, which knows no owed row, serves their stamped excerpts. The drift lists it, in id
 // order among the documents that hold a null row, once where it holds a null row as well, within
 // the limit; it lists no document owed whole that holds no mention - one whose mentions are gone,
@@ -382,10 +382,10 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		return slices.Sorted(maps.Keys(storedExcerptsOf(t, database.Pool, mains, target)))
 	}
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{settledRow.id}) {
-		t.Errorf("StoredExcerpts serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
+		t.Errorf("StoredExcerptsOf serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
 	}
 	if got := served(false, "CORE-2"); len(got) != 0 {
-		t.Errorf("StoredExcerpts serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
+		t.Errorf("StoredExcerptsOf serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
 	}
 	if got := served(true, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
 		t.Errorf("the release before's read serves CORE-1 for %v, want each stamped row (%s, %s, %s): it reads no owed row, which is why a version owes the rows too while it lives",
@@ -458,7 +458,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 	}
 	requireFreshness(t, database.Pool, "the release before's record", previous.id, 2)
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
-		t.Errorf("after the records StoredExcerpts serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
+		t.Errorf("after the records StoredExcerptsOf serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
 	}
 	afterDue := due.Add(time.Second)
 	recordedListed := []ExcerptDrift{listed[0], listed[2], listed[4]}

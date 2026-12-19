@@ -470,7 +470,7 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 
 	excerpts := func(who model.Actor) []string {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, tx, who, "issue", "CORE-1")
+		stored, err := StoredExcerptsOf(ctx, tx, who, "issue", "CORE-1", []string{privateDocument, publicDocument})
 		if err != nil {
 			t.Fatalf("read the stored excerpts as %s: %v", who.ID, err)
 		}

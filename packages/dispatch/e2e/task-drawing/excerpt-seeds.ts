@@ -715,7 +715,7 @@ export interface CalloutMention extends SeededExcerpt {
  *  runes (`BlockExcerptRunes`), so the cut does not depend on which of the two it was cut from.
  *
  *  An unindexed callout is no node, so no block holds the mention and the document's own mention
- *  edge is listed with the cut stored on it (`documentMentionExcerpts`), which carries no proof of
+ *  edge is listed with the cut stored on it (`SetDocumentMentionExcerpts`), which carries no proof of
  *  its whole text. Its row stands for a cut an earlier build stored from live text that differed
  *  from the stamped version only past the cut: a real save of the stamped text stores the same cut
  *  and stamp byte for byte, and a read cannot tell the two rows apart. The comment keeps its node,

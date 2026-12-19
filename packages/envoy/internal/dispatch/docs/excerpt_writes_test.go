@@ -516,7 +516,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("unrendered upload left the owed row at %d, want 2", owed)
 	}
 	for _, target := range []string{"CORE-201", "CORE-202", "CORE-203"} {
-		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", target)
+		stored, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", target, []string{unrenderedDoc})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of %s: %v", target, err)
 		}
@@ -619,9 +619,9 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 // version 2's drains update none, and version 3's update the one row, once, with its excerpt.
 // Beside an earlier build (or main's column-only registration), each upload sets the 50 rows null,
 // as that release's does, and the drains write them again. On every side, every target is answered
-// alike (refs.StoredExcerpts, the read of the references routes), by its text: the document's name
-// between an upload and its drains, and the cut of the version once they ran, every row holding it
-// (assertStoredExcerptsEqualCut), the freshness at the version and the owed row gone.
+// alike (refs.StoredExcerptsOf, the read of the references routes), by its text: the document's
+// name between an upload and its drains, and the cut of the version once they ran, every row
+// holding it (assertStoredExcerptsEqualCut), the freshness at the version and the owed row gone.
 //
 // Negative control: with admit writing no server_process_excerpts_owed_by_document row, the head
 // process's registration fails on that missing row (registerProcess) before any upload, and
@@ -720,7 +720,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		t.Helper()
 		served := make(map[string]string, len(targets))
 		for _, target := range targets {
-			stored, err := refs.StoredExcerpts(ctx, s.database.Pool, model.Actor{}, "issue", target)
+			stored, err := refs.StoredExcerptsOf(ctx, s.database.Pool, model.Actor{}, "issue", target, []string{s.doc})
 			if err != nil {
 				t.Fatalf("%s: read the stored excerpts of %s: %v", s.name, target, err)
 			}
@@ -1263,7 +1263,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 						t.Fatalf("missing cut %v=%+v, want SQL NULL block and text", target, row)
 					}
 				}
-				gotRead, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+				gotRead, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, target.Kind, target.ID, []string{candidate, twin})
 				if err != nil {
 					t.Fatal(err)
 				}

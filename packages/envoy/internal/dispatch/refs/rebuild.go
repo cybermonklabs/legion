@@ -48,7 +48,7 @@ type Rebuild struct {
 // document mention's excerpt is cut from the document's tree, which only the document service
 // reads, so its reconciliation
 // (docs.Service.RunReferenceExcerptReconciliation) stores it. An edge that survives keeps its
-// payload, but StoredExcerpts hides it until the row has a current excerpt_version.
+// payload, but StoredExcerptsOf hides it until the row has a current excerpt_version.
 //
 // A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
 // stood when it was retired, since it takes no new version (docs' retiredWriteRefusal): the
