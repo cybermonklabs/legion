@@ -756,7 +756,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
 			// names the option of each call); no row here judges an age. The cancel is
 			// losingUpdateKV's escape from a loop that keeps losing past its bound.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+			client := setupNATS(t, bus.WithBucketReadTimeout(untilGiveUp(t)))
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx, cancel := context.WithCancel(testwait.Context(t))
