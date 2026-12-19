@@ -397,12 +397,14 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 
 // blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
 // server-owned attribute of a waiting block, or ci_check or ci_repo on a check that breaks a rule.
-// attributes is how many map items set can add to the block it lands on, none for the deletion of
-// a check's broken ci_check or ci_repo (repairDeleting), and bounded is false for a repair that
-// rewrites the block's content (decidedWording), which no count of attributes bounds, as
-// serverWrite.bounded says the same of a server write (addedStructs). event is the index in events
-// of the event the repair emits, -1 for none (emit). askRepair's repairs, an issue's ask-state
-// writes, go through applyLive (writeDocumentAskStates), which reads none of the three.
+// attributes is how many map items set can add to the block it lands on, none for a repair that
+// only deletes (repairDeleting): the deletion of a check's broken ci_check or ci_repo, and of the
+// stored attributes of an unreadable ask block (withoutStoredAskAttributes). bounded is false for
+// a repair that rewrites the block's content (decidedWording), which no count of attributes
+// bounds, as serverWrite.bounded says the same of a server write (addedStructs). event is the
+// index in events of the event the repair emits, -1 for none (emit). askRepair's repairs, an
+// issue's ask-state writes, go through applyLive (writeDocumentAskStates), which reads none of the
+// three.
 type blockRepair struct {
 	blockID    string
 	blockType  string
@@ -414,8 +416,9 @@ type blockRepair struct {
 }
 
 // addsStructs reports whether the repair can add a struct to the document it is written into
-// (addedStructs): every repair but the deletion of a check's broken ci_check or ci_repo
-// (repairDeleting).
+// (addedStructs): every repair but one that only deletes (repairDeleting) - the deletion of a
+// check's broken ci_check or ci_repo, and of the stored attributes of an unreadable ask block
+// (withoutStoredAskAttributes).
 func (repair blockRepair) addsStructs() bool {
 	return !repair.bounded || repair.attributes > 0
 }
