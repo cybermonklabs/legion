@@ -3,7 +3,7 @@
 A check that compares a change with its base, or that asks git which files the checkout tracks,
 read the checkout's .git, so it ran outside Bazel's sandbox and Bazel reused none of its results.
 This repository rule reads those facts from the checkout before the build, and a check holds the
-ones it reads as declared inputs (bazel/sh/git_facts.bzl's git_facts_test makes them a git
+ones it reads as declared inputs (bazel/tools/defs.bzl's git_facts_test makes them a git
 repository again in the check's own copy of its files): its key holds the facts' bytes, so it runs
 again where they change and its cached result stands where they do not. No fact holds the change
 base's commit id, which differs in every merge group while the bytes a check compares may not, so a
@@ -28,13 +28,15 @@ A git_facts repository holds, for what its attributes ask:
              package's file among them (BUILD.bazel and the like) fails, since it would hide the
              files below it from the repository's targets: a directory that holds one is named
              with archive;
-  tree.z     under `base`, with tree, the base's whole listing, `git ls-tree -r -z --full-tree`:
-             each entry's mode, type, object id and path, which a check's copy builds the base's
-             tree from (git diff of the base and the head needs no file's bytes);
-  archive.tar  under `base`, with archive, the base's files at those paths, links and modes kept,
-             as one tar whose bytes are those files' alone, for a check that builds the base or
-             reads its files; and with modules, modules/<p>, the base's bytes of those Go module
-             files, whose modules the target :archive_modules downloads (go_module_proxy);
+  tree.z     under `base`, with tree, the base's whole listing, or that of the entries scope
+             matches, in `git ls-tree -r -z --full-tree`'s form: each entry's mode, type, object id
+             and path, which a check's copy builds the base's tree from (git diff of the base and
+             the head needs no file's bytes);
+  archive.tar  under `base`, with archive or go_roots, the base's files at those paths, and at
+             each package directory go_roots import, links and modes kept, as one tar whose bytes
+             are those files' alone, for a check that builds the base or reads its files; and with
+             modules, modules/<p>, the base's bytes of those Go module files, whose modules the
+             target :archive_modules downloads (go_module_proxy);
   index.z    with index, the paths the checkout's git index holds, or those scope matches, each
              with its mode and object id (bazel/git-index.sh), so a check's copy makes HEAD of
              them without reading a file;
@@ -153,6 +155,7 @@ filegroup(
         if state == "base":
             reader = rctx.path(rctx.attr._range_reader)
             rctx.watch(reader)
+
             # The working tree's copy of the file, which the range compares with the base's.
             watched = rctx.attr.range_file
             rctx.watch(rctx.path(watched))
@@ -179,7 +182,7 @@ filegroup(
         for label in labels:
             build += _modules_build("range_modules_" + label, "range/modules/" + label, rctx.attr.range_modules)
     if not build:
-        fail("git_facts: name at least one fact: paths, tree, archive, index or range_file")
+        fail("git_facts: name at least one fact: paths, tree, archive, go_roots, index or range_file")
     rctx.file("state", state + "\n", executable = False)
     rctx.file("BUILD.bazel", 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")\n\n' + build, executable = False)
 

@@ -575,3 +575,14 @@ go_srcs(
         "@com_github_yuin_goldmark//text",
     ],
 )
+
+# The source files a build of this package's test binary reads: its own and those of every package
+# of this repository it imports, which gen:differential builds with the go tool (gen/differential.sh)
+# and so reruns only where one of them changes.
+# keep
+go_srcs(
+    name = "differential_go_srcs",
+    testonly = True,
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+    deps = [":pmdoc_test"],
+)

@@ -1,6 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -74,15 +73,6 @@ harness_test(
     ],
 )
 
-# The source files the differential's head build reads: pmdoc's test binary's, and those of every
-# package of this repository it imports (go_srcs), so the target reruns only where pmdoc or one of
-# them changes.
-go_srcs(
-    name = "differential_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test"],
-)
-
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
 # package: `bash gen/differential.sh --base-facts <state> --out <dir> --rendering-reported`, within
 # a 3-minute deadline, in the sandbox. The base is the envoy module's packages pmdoc imports at the
@@ -110,11 +100,11 @@ with_tools_test(
     ],
     data = [
         ":all_files",
-        ":differential_go_srcs",
         "//:bazel_pins",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc:differential_go_srcs",
         "//packages/proof-editor:srcs",
         "@envoy_base//:archive_modules",
         "@envoy_base//:base",
