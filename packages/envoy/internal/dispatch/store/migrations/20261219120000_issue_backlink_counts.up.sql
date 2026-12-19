@@ -1,5 +1,7 @@
--- 20261207084500_backlink_counts.up.sql — the tables of the issue's backlink count kept in the
--- background, and the triggers that mark, in the same transaction, every write of what it counts.
+-- 20261219120000_issue_backlink_counts.up.sql — the tables and the functions of the issue's
+-- backlink count kept in the background. The fourteen migrations after it, 20261219120001 to
+-- 20261219120014, create the triggers that run the functions and mark, in the same transaction,
+-- every write of what the count counts, one counted relation each.
 --
 -- Why it exists. The issue read counts what references the issue with refs.backlinkCountSQL
 -- inside the read, and on the largest issues of production that one statement takes hundreds of
@@ -7,7 +9,7 @@
 -- often than it is read, so it is kept in the background: each write leaves a mark naming what it
 -- changed, and a worker counts each named issue again after the write has committed, with the
 -- same statement, and stores the count. This migration makes the tables the worker and the read
--- keep that in, and the marks.
+-- keep that in, and the functions of the marks.
 --
 -- The tables:
 --
@@ -55,7 +57,8 @@
 -- The marks. The count reads 14 relations through its arms and the three SQL functions it
 -- calls (block_ref_listed, block_pointer_targets, user_threads_login, which reads none), and no
 -- view; none of them is partitioned. Each carries four triggers, named
--- issue_backlink_mark_<relation>_<event>:
+-- issue_backlink_mark_<relation>_<event>, which a migration of their own creates (What it locks,
+-- below):
 --
 --   - after insert, after update and after delete, for each statement, with the statement's
 --     transition rows (new_rows, old_rows); Postgres takes transition tables only on a trigger of
@@ -141,29 +144,43 @@
 -- Every name is written with its schema and every function the bodies call with pg_catalog, as
 -- 20261124011834 writes its own: these functions run under the caller's search_path.
 --
--- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
--- commit: a read of the table waits for nothing, and a write of it waits for the migration to
--- commit. The migration reads no row, so it holds those locks for as long as its catalog writes
--- take. The tables and the functions come first, since neither locks a table the server writes,
--- and the triggers after them, table by table in one fixed order, the store's lock order
--- (api/inbox_read.go's markInboxReadThreads, which store/storetest/lockstep/sites.go holds every
--- writer of the store to): graph_nodes first, since every writer writes a node before the row
--- that names it; then the rows that project it, in the order one write reaches them, issues,
--- issue_links, artifacts, document_blocks, block_refs, then each item's blocks before its block
--- refs (comment_blocks, comment_block_refs, message_blocks, message_block_refs, ask_blocks,
--- ask_block_refs), then refs, which a re-index replaces after the blocks (refs.replaceRefs after
--- refs.IndexBlocks); and graph_tuples last, since a tuple is appended after the event that causes
--- it. The migration still holds each table's lock while it waits for the next, so a writer that
--- takes two of these tables in another order closes a cycle with it. The lock_timeout below,
--- 500 ms, is shorter than deadlock_timeout (1 s by default), so against any such writer the
--- migration gives up first, before either deadlock check runs: it fails with 55P03 having applied
--- nothing, the writer finishes, and pgmigrate retries within its lock-timeout retry budget,
--- then at the next boot. An autovacuum of one of the 14 tables does not
--- hold up the migration's statements: before they run, pgmigrate takes SHARE UPDATE EXCLUSIVE on
--- each of the 14 under its first-lock bound (pgmigrate.FirstLockTimeout, 2 s), which is longer
--- than deadlock_timeout, so Postgres cancels a routine autovacuum that holds one, and once the
--- first lock is held no autovacuum holds up the statements. The seven new tables no other
--- session can reach before the commit.
+-- What it locks. This migration creates tables, an index on one of them and functions, and locks
+-- no existing table above ACCESS SHARE: its foreign keys reference a table it creates, and a
+-- function's creation takes no lock above ACCESS SHARE, so no reader or writer of the server
+-- waits for it. The seven new tables no other session can reach before the commit. It sets the
+-- lock_timeout every migration of the count sets, so a lock wait it meets anyway ends its attempt
+-- as theirs does.
+--
+-- Each counted relation's four triggers are a migration of their own after this one, in one fixed
+-- order, the store's lock order (api/inbox_read.go's markInboxReadThreads, which
+-- store/storetest/lockstep/sites.go holds every writer of the store to): graph_nodes first, since
+-- every writer writes a node before the row that names it; then the rows that project it, in the
+-- order one write reaches them, issues, issue_links, artifacts, document_blocks, block_refs, then
+-- each item's blocks before its block refs (comment_blocks, comment_block_refs, message_blocks,
+-- message_block_refs, ask_blocks, ask_block_refs), then refs, which a re-index replaces after the
+-- blocks (refs.replaceRefs after refs.IndexBlocks); and graph_tuples last, since a tuple is
+-- appended after the event that causes it. Each create trigger takes SHARE ROW EXCLUSIVE on its
+-- relation and holds it to the migration's commit: a read of the relation waits for nothing, and
+-- a write of it waits for that commit. The runner commits each migration in a transaction of its
+-- own, so no migration holds one counted relation's lock while it waits for another's: one
+-- transaction of a writer writes several of them, in an order of its own, and the release before
+-- serves while the migrations run, so one migration that held the lock of one while it waited for
+-- another's would wait on a writer that waits on it. Each sets a lock_timeout of
+-- 500 ms: while its request waits for a writer already in flight, every later writer of the
+-- relation queues behind it, so the bound keeps that queue to half a second, and the runner
+-- tries the migration again within its lock-timeout retry budget, then at the next boot. An
+-- autovacuum of the relation does not hold up the statements: before they run, pgmigrate takes
+-- SHARE UPDATE EXCLUSIVE on it under its first-lock bound (pgmigrate.FirstLockTimeout, 2 s), which
+-- is longer than deadlock_timeout, so Postgres cancels a routine autovacuum that holds it, and once
+-- the first lock is held no autovacuum holds up the statements. The store's
+-- TestTheBacklinkCountMigrationsLockOneTableEach and
+-- TestTheBacklinkCountMigrationsApplyBesideWritesInBothLockOrders hold the fifteen to this.
+--
+-- Between two of the fifteen, a write of a relation whose triggers exist is marked and a write of
+-- one whose triggers do not exist yet is not. No definition counts across that gap: a server of
+-- this release migrates before it serves, so it registers its definition once the last trigger
+-- exists, and that definition's fill counts every issue in snapshots taken after it (refs'
+-- backlink_fill.go), which hold every write the triggers did not mark.
 --
 -- During a roll and after one. The release before this one neither reads nor writes the new
 -- tables, and the triggers are the database's, so its writes are marked as well, and the next
@@ -1059,172 +1076,3 @@ language sql stable set enable_seqscan = off as $$
   select least((select pg_catalog.min(q.at) from public.issue_backlink_mark_queue q where q.definition_id = definition),
     (select pg_catalog.min(i.at) from public.issue_backlink_issue_marks i where i.definition_id = definition))
 $$;
-
--- The triggers, table by table in the order "What it locks" names (refs.backlinkMarkTriggers).
-create trigger issue_backlink_mark_graph_nodes_insert after insert on public.graph_nodes
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_graph_nodes();
-create trigger issue_backlink_mark_graph_nodes_update after update on public.graph_nodes
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_graph_nodes();
-create trigger issue_backlink_mark_graph_nodes_delete after delete on public.graph_nodes
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_graph_nodes();
-create trigger issue_backlink_mark_graph_nodes_truncate before truncate on public.graph_nodes
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_issues_insert after insert on public.issues
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_issues();
-create trigger issue_backlink_mark_issues_update after update on public.issues
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_issues();
-create trigger issue_backlink_mark_issues_delete after delete on public.issues
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_issues();
-create trigger issue_backlink_mark_issues_truncate before truncate on public.issues
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_issue_links_insert after insert on public.issue_links
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_issue_links();
-create trigger issue_backlink_mark_issue_links_update after update on public.issue_links
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_issue_links();
-create trigger issue_backlink_mark_issue_links_delete after delete on public.issue_links
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_issue_links();
-create trigger issue_backlink_mark_issue_links_truncate before truncate on public.issue_links
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_artifacts_insert after insert on public.artifacts
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_artifacts();
-create trigger issue_backlink_mark_artifacts_update after update on public.artifacts
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_artifacts();
-create trigger issue_backlink_mark_artifacts_delete after delete on public.artifacts
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_artifacts();
-create trigger issue_backlink_mark_artifacts_truncate before truncate on public.artifacts
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_document_blocks_insert after insert on public.document_blocks
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_document_blocks();
-create trigger issue_backlink_mark_document_blocks_update after update on public.document_blocks
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_document_blocks();
-create trigger issue_backlink_mark_document_blocks_delete after delete on public.document_blocks
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_document_blocks();
-create trigger issue_backlink_mark_document_blocks_truncate before truncate on public.document_blocks
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_block_refs_insert after insert on public.block_refs
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_block_refs();
-create trigger issue_backlink_mark_block_refs_update after update on public.block_refs
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_block_refs();
-create trigger issue_backlink_mark_block_refs_delete after delete on public.block_refs
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_block_refs();
-create trigger issue_backlink_mark_block_refs_truncate before truncate on public.block_refs
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_comment_blocks_insert after insert on public.comment_blocks
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_comment_blocks();
-create trigger issue_backlink_mark_comment_blocks_update after update on public.comment_blocks
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_comment_blocks();
-create trigger issue_backlink_mark_comment_blocks_delete after delete on public.comment_blocks
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_comment_blocks();
-create trigger issue_backlink_mark_comment_blocks_truncate before truncate on public.comment_blocks
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_comment_block_refs_insert after insert on public.comment_block_refs
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_comment_block_refs();
-create trigger issue_backlink_mark_comment_block_refs_update after update on public.comment_block_refs
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_comment_block_refs();
-create trigger issue_backlink_mark_comment_block_refs_delete after delete on public.comment_block_refs
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_comment_block_refs();
-create trigger issue_backlink_mark_comment_block_refs_truncate before truncate on public.comment_block_refs
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_message_blocks_insert after insert on public.message_blocks
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_message_blocks();
-create trigger issue_backlink_mark_message_blocks_update after update on public.message_blocks
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_message_blocks();
-create trigger issue_backlink_mark_message_blocks_delete after delete on public.message_blocks
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_message_blocks();
-create trigger issue_backlink_mark_message_blocks_truncate before truncate on public.message_blocks
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_message_block_refs_insert after insert on public.message_block_refs
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_message_block_refs();
-create trigger issue_backlink_mark_message_block_refs_update after update on public.message_block_refs
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_message_block_refs();
-create trigger issue_backlink_mark_message_block_refs_delete after delete on public.message_block_refs
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_message_block_refs();
-create trigger issue_backlink_mark_message_block_refs_truncate before truncate on public.message_block_refs
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_ask_blocks_insert after insert on public.ask_blocks
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_ask_blocks();
-create trigger issue_backlink_mark_ask_blocks_update after update on public.ask_blocks
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_ask_blocks();
-create trigger issue_backlink_mark_ask_blocks_delete after delete on public.ask_blocks
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_ask_blocks();
-create trigger issue_backlink_mark_ask_blocks_truncate before truncate on public.ask_blocks
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_ask_block_refs_insert after insert on public.ask_block_refs
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_ask_block_refs();
-create trigger issue_backlink_mark_ask_block_refs_update after update on public.ask_block_refs
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_ask_block_refs();
-create trigger issue_backlink_mark_ask_block_refs_delete after delete on public.ask_block_refs
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_ask_block_refs();
-create trigger issue_backlink_mark_ask_block_refs_truncate before truncate on public.ask_block_refs
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_refs_insert after insert on public.refs
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_refs();
-create trigger issue_backlink_mark_refs_update after update on public.refs
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_refs();
-create trigger issue_backlink_mark_refs_delete after delete on public.refs
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_refs();
-create trigger issue_backlink_mark_refs_truncate before truncate on public.refs
-  for each statement execute function public.issue_backlink_mark_truncate();
-
-create trigger issue_backlink_mark_graph_tuples_insert after insert on public.graph_tuples
-  referencing new table as new_rows
-  for each statement execute function public.issue_backlink_mark_graph_tuples();
-create trigger issue_backlink_mark_graph_tuples_update after update on public.graph_tuples
-  referencing old table as old_rows new table as new_rows
-  for each statement execute function public.issue_backlink_mark_graph_tuples();
-create trigger issue_backlink_mark_graph_tuples_delete after delete on public.graph_tuples
-  referencing old table as old_rows
-  for each statement execute function public.issue_backlink_mark_graph_tuples();
-create trigger issue_backlink_mark_graph_tuples_truncate before truncate on public.graph_tuples
-  for each statement execute function public.issue_backlink_mark_truncate();
