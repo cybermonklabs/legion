@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,8 +28,14 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
+	// The seed writes no people row for the reader, whom access.Resolve would therefore read as a
+	// credential of no member, seeing no project; a signed-in person sees every project the seed
+	// writes, none of which is private, so the read is made as a viewer that sees every project.
+	// TestMeInboxNoSlowerOnSeededCorpus reads the same corpus through the route, which resolves
+	// the signed-in reader's own viewer.
 	page, err := inbox.Read(ctx, database.Pool, inbox.Request{
-		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: inbox.StateInbox,
+		Reader: reader, Who: model.Actor{Kind: "user", ID: reader},
+		Viewer: access.VisibilityArgument(model.Viewer{Open: true, All: true}), State: inbox.StateInbox,
 		WaitingOn: inbox.WaitingOnMe, RewriteBound: time.Minute,
 	})
 	if err != nil {
