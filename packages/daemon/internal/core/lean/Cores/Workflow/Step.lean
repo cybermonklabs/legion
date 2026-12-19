@@ -1002,14 +1002,19 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
-  let st := consume st
   -- Who decides: the review Legion posted for the step's agent at the head its record holds, or a person with write
-  -- access (R27, "Who decides"). Legion's own posted at a head the pull request has left is set aside at that head,
-  -- and the round's undecided notice names it.
+  -- access (R27, "Who decides"). Only a review that decides is consumed: one that decides nothing (a person without
+  -- write access, a review the review App posted for another claim or for none) leaves the pull request's marks as they
+  -- were, so a deciding review submitted before it and delivered after it still decides (S3 rule sheet W1(c): "newer
+  -- than the newest deciding review already consumed"; R27: "Of two reviews that decide one run, the later one
+  -- decides"; the engine refused the author before it consumed, `workflow/review.go:1111-1127` and `:1159` at
+  -- 3e5132c7). Legion's own posted at a head the pull request has left is consumed and set aside at that head, and the
+  -- round's undecided notice names it (W1(a); LEGION 2026-12-18 22:53Z, `Witnesses/LinkedOldHead.lean`).
   if rv.byApp then
     let reviewer := reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
+      let st := consume st
       let why := s!"it was submitted at {rv.head}, not the head {pr.head}"
       if own then
         let row := rowAt st.s.rows t.id place Reviewer
@@ -1023,6 +1028,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
+  let st := consume st
   -- After the round, a request for changes resets the approval (R13 v117). At the merge it returns the task as R24
   -- says (A5(d); Q2: "that return leaves the merge, and the open retro keeps running"); before the merge its review step
   -- runs again at the merge (`resetApproval`); any other review decides nothing (N8). On work already on main it

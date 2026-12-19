@@ -77,6 +77,8 @@
       "Cores.Workflow.Faults.RoundEarlierRun",
       "Cores.Workflow.Witnesses.UntimedReview",
       "Cores.Workflow.Faults.UntimedReviewEarlier",
+      "Cores.Workflow.Witnesses.ConsumeDeciding",
+      "Cores.Workflow.Faults.ConsumeBeforeDecides",
       "Cores.Workflow.Faults.RoundMergeUnapproved",
       "Cores.Workflow.Faults.RoundToldTwice",
       "Cores.Workflow.Faults.RoundEndedWaits",
@@ -6487,6 +6489,36 @@
       "test": "TestLean_Faults_UntimedReviewEarlier_control"
     },
     {
+      "name": "Workflow.Witnesses.ConsumeDeciding.outsider_approval_then_app_decides",
+      "module": "Cores.Workflow.Witnesses.ConsumeDeciding",
+      "test": "TestLean_Witnesses_ConsumeDeciding_outsider_approval_then_app_decides"
+    },
+    {
+      "name": "Workflow.Witnesses.ConsumeDeciding.outsider_changes_then_app_decides",
+      "module": "Cores.Workflow.Witnesses.ConsumeDeciding",
+      "test": "TestLean_Witnesses_ConsumeDeciding_outsider_changes_then_app_decides"
+    },
+    {
+      "name": "Workflow.Witnesses.ConsumeDeciding.other_app_then_app_decides",
+      "module": "Cores.Workflow.Witnesses.ConsumeDeciding",
+      "test": "TestLean_Witnesses_ConsumeDeciding_other_app_then_app_decides"
+    },
+    {
+      "name": "Workflow.Witnesses.ConsumeDeciding.later_delivered_decides",
+      "module": "Cores.Workflow.Witnesses.ConsumeDeciding",
+      "test": "TestLean_Witnesses_ConsumeDeciding_later_delivered_decides"
+    },
+    {
+      "name": "Workflow.Faults.ConsumeBeforeDecides.fires",
+      "module": "Cores.Workflow.Faults.ConsumeBeforeDecides",
+      "test": "TestLean_Faults_ConsumeBeforeDecides_fires"
+    },
+    {
+      "name": "Workflow.Faults.ConsumeBeforeDecides.control",
+      "module": "Cores.Workflow.Faults.ConsumeBeforeDecides",
+      "test": "TestLean_Faults_ConsumeBeforeDecides_control"
+    },
+    {
       "name": "Workflow.Faults.RoundMergeUnapproved.fires_merge",
       "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
       "test": "TestLean_Faults_RoundMergeUnapproved_fires_merge"
@@ -10126,6 +10158,16 @@
       "test": "TestLean_Faults_UntimedReviewEarlier_refutes",
       "valid": "Workflow.Faults.UntimedReviewEarlier.copy_decides",
       "valid_test": "TestLean_Faults_UntimedReviewEarlier_copy_decides"
+    },
+    {
+      "id": "consume-before-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ConsumeBeforeDecides",
+      "refutes": "Workflow.Witnesses.ConsumeDeciding.LaterDeliveredDecides",
+      "witness": "Workflow.Faults.ConsumeBeforeDecides.refutes",
+      "test": "TestLean_Faults_ConsumeBeforeDecides_refutes",
+      "valid": "Workflow.Witnesses.ConsumeDeciding.later_delivered_decides",
+      "valid_test": "TestLean_Witnesses_ConsumeDeciding_later_delivered_decides"
     },
     {
       "id": "round-merge-told-on-no",
