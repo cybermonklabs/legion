@@ -1121,8 +1121,9 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // websearch_to_tsquery joins the words and phrases written side by side with AND and those on
 // either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
 // -gamma` for both words without gamma, and `alpha OR beta gamma` for alpha, or beta and gamma
-// together. This is Postgres's documented reading, not a rule of this package's, but for the one
-// rule searchWebsearchText adds: only OR in capitals is the operator, and an or is a word.
+// together. This is Postgres's documented reading, not a rule of this package's, but for the two
+// rules searchWebsearchText adds: a word with a colon is read whole (searchColonWordsText), and
+// only OR in capitals is the operator, so an or is a word.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
