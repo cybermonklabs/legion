@@ -972,11 +972,13 @@ DISPATCH_CLI = [
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# The tests that count their statements in the counted test binary (countedWalkBinary,
+# spec_form_terms_counted_test.go), which the declared go builds in the tree of the files its part
+# declares (source_tree): they run in api_norace_counted_test, in the sandbox. test_groups.bzl
+# names them too, in the race legs' groups, whose race build checks their answers and counts no
+# work (raceEnabled).
 NORACE_COUNTED = [
+    "TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
@@ -2519,14 +2521,14 @@ go_test_part(
     tags = ["resources:memory:1500"],
 )
 
-# Five of the seven tests the race build cannot run, in the plain build, at full size and on the
+# Five of the eight tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
 # (priority_read_fields_fill_test.go); the test of what that fill costs an append
 # (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1); and the
 # edits route's answer to an edit past the decode cap of 1 << 20 items
-# (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
+# (edit_decode_cap_plain_test.go). The other three, which read raceEnabled, run in
 # api_norace_counted_test.
 # keep
 go_test_part(
@@ -2547,8 +2549,9 @@ go_test_part(
     tags = ["resources:memory:2000"],
 )
 
-# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
-# builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
+# The counted tests in the plain build (NORACE_COUNTED), on api_test's Postgres: each counts its
+# work in the counted test binary that the declared go and module proxy build (countedWalkBinary,
+# spec_form_terms_counted_test.go)
 # in the tree of the module's files (source_tree). cpu:3: Bazel does not count the CPUs of the go
 # builds a test starts, and this part's processes held 2.93 cores at their 90th percentile over the
 # four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7 of run
