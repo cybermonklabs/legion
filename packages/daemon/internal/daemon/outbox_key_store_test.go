@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -466,5 +467,65 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
 	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
 		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
+	}
+}
+
+// The listener reports each publish it refused because no live session held the role
+// (roleholder.IsNoHolderReason), every few hundred milliseconds at hundreds of unheld roles. Such
+// a report queues nothing, whichever store published it, so the runner reads nothing of its store
+// for it: here the runner's pool is closed before a report under a key with a time, and the report
+// is still no error and queues nothing.
+func TestAReportOfAPublishTheListenerRefusedReadsNothingOfTheStore(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	raw, err := pgxpool.NewWithConfig(context.Background(), pool.Config())
+	if err != nil {
+		t.Fatalf("open a second pool on the store: %v", err)
+	}
+	closed := store.NewPool(raw)
+	closed.Close()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: closed,
+		dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	key := record.OutboxPublishKey(7, time.Now())
+	report := laneReport{"evt-unclaimed", "unclaimed", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, key, ""}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold the report of a publish the listener refused, under %s = %v; want nil: such a report is answered before any read of the store", key, err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 {
+		t.Fatalf("the report of a publish the listener refused queued %v; want nothing: its row retries on its own", got)
+	}
+	if line := logged.String(); !strings.Contains(line, "the listener refused its publish") || !strings.Contains(line, key) {
+		t.Fatalf("logged %q; want the debug line of a refused publish, naming %s", line, key)
+	}
+}
+
+// A report under a key with a time that this store never kept (another store's row of that id,
+// or a report later than the 72 hours a key is kept) queues nothing, and writes one debug line
+// naming the key, so an operator can find why the notice was not queued again.
+func TestAReportUnderAKeyThisStoreNeverKeptQueuesNothingAndSaysSoAtDebug(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
+		dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	key := record.OutboxPublishKey(7, time.Now())
+	report := laneReport{"evt-unkept", "delivery_failed", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, key, "ses_live"}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold the report under %s, a key this store never kept = %v; want nil", key, err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 {
+		t.Fatalf("the report under %s, a key this store never kept, queued %v; want nothing: it is another store's row", key, got)
+	}
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "level=DEBUG") || !strings.Contains(lines[0], "not a key this store kept") ||
+		!strings.Contains(lines[0], key) {
+		t.Fatalf("the report under %s, a key this store never kept, logged %q; want one debug line naming the key and saying it is not a key this store kept",
+			key, logged.String())
 	}
 }
