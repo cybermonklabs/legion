@@ -2144,6 +2144,7 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = {
+        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
         # The mergewindow harness's git runs in repositories of the test's own: no file of the
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -2557,10 +2558,11 @@ go_test_part(
 # The counted tests in the plain build (NORACE_COUNTED), on api_test's Postgres: each counts its
 # work in the counted test binary that the declared go and module proxy build (countedWalkBinary,
 # spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). cpu:3: Bazel does not count the CPUs of the go
-# builds a test starts, and this part's processes held 2.93 cores at their 90th percentile over the
-# four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7 of run
-# 49981496383, against 200 to 470 s in other runs).
+# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
+# the cipher-refgen api_test's env names (CIPHER_REFGEN). cpu:3: Bazel does not count the CPUs of
+# the go builds a test starts, and this part's processes held 2.93 cores at their 90th percentile
+# over the four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7
+# of run 49981496383, against 200 to 470 s in other runs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2570,7 +2572,10 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd/cipher-refgen",
+    ],
     deadline = 480,
     tags = [
         "cpu:3",
@@ -2625,12 +2630,9 @@ go_test_part(
     data = [
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 900,
-    env = {
-        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
-    },
+    env = {},
     services = [],
     tags = [],
 )
