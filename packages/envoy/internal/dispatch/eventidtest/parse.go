@@ -540,11 +540,18 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	for _, body := range bodies {
 		switch strings.ToLower(language) {
 		case "plpgsql":
-			var err error
 			if isDo {
-				err = w.readPLpgSQLBody(body)
-			} else if at := strings.Index(w.statement, body); at >= 0 {
-				err = w.readPLpgSQL(w.statement[:at]+rowtypeDeclarationsAsRecord(body)+w.statement[at+len(body):], body)
+				if err := w.readPLpgSQLBody(body); err != nil {
+					return err
+				}
+				continue
+			}
+			rewritten, err := rowtypeDeclarationsAsRecord(body)
+			if err != nil {
+				return err
+			}
+			if at := strings.Index(w.statement, body); at >= 0 {
+				err = w.readPLpgSQL(w.statement[:at]+rewritten+w.statement[at+len(body):], body)
 			} else {
 				err = w.readPLpgSQL(w.statement, body)
 			}
@@ -563,34 +570,77 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 }
 
 func (w *sqlWalker) readPLpgSQLBody(body string) error {
-	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$"+rowtypeDeclarationsAsRecord(body)+"$event_id_guard$", body)
+	rewritten, err := rowtypeDeclarationsAsRecord(body)
+	if err != nil {
+		return err
+	}
+	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$"+rewritten+"$event_id_guard$", body)
 }
 
-var (
-	declareSection = regexp.MustCompile(`(?is)\bdeclare\b(.*?)\bbegin\b`)
-	// A declaration `<name> <relation>%rowtype;` in unquoted identifiers, at the section's start
-	// or after the declaration before it.
-	rowtypeDeclaration = regexp.MustCompile(`(?i)(^|;)(\s*)([a-z_][a-z0-9_$]*)(\s+)(?:[a-z_][a-z0-9_$]*\.)?[a-z_][a-z0-9_$]*%rowtype(\s*;)`)
-)
-
-// rowtypeDeclarationsAsRecord declares each `<name> <relation>%rowtype;` of a DECLARE section as
-// `<name> record;` before libpg_query parses the routine. libpg_query reads a routine with no
-// catalog, so it takes a relation's row type for a scalar and refuses the whole routine at an
-// assignment to one of its fields; a record's fields resolve when the routine runs. The rewrite
-// refuses nothing and lets nothing pass: it changes no line break, no call and no default (the
-// declaration it rewrites ends at its type), and where it misses, libpg_query still refuses the
-// routine as unreadable.
-func rowtypeDeclarationsAsRecord(body string) string {
-	return declareSection.ReplaceAllStringFunc(body, func(section string) string {
-		keyword, declarations := section[:len("declare")], section[len("declare"):]
-		for {
-			rewritten := rowtypeDeclaration.ReplaceAllString(declarations, "${1}${2}${3}${4}record${5}")
-			if rewritten == declarations {
-				return keyword + declarations
-			}
-			declarations = rewritten
+// rowtypeDeclarationsAsRecord declares each variable of a relation's row type that has no default,
+// `<relation>%rowtype;`, as `record;` before libpg_query parses the routine. libpg_query reads a
+// routine with no catalog, so it takes a relation's row type for a scalar and refuses the whole
+// routine at an assignment to one of its fields, as in the real migration
+// 20261212052520_meaning_vectors.up.sql; a record's fields resolve when the routine runs. Only
+// tokens libpg_query's scanner reads outside strings and comments are rewritten, so no string the
+// walk reads changes, and each line break of the rewritten text is kept, so the parsed routine's
+// lines are the lines readRecordDefaults scans. A declaration with a default stays a scalar,
+// whose default the walk reads. A body the scanner cannot read is left as it is, for the parse and
+// readRecordDefaults to refuse; a scanner panic is returned.
+func rowtypeDeclarationsAsRecord(body string) (string, error) {
+	scan, err := scanWithRecovery(body)
+	if err != nil {
+		if isFatalParserError(err) {
+			return "", err
 		}
-	})
+		return body, nil
+	}
+	var tokens []*pganalyze.ScanToken
+	for _, token := range scan.GetTokens() {
+		switch token.GetToken() {
+		case pganalyze.Token_C_COMMENT, pganalyze.Token_SQL_COMMENT:
+		default:
+			tokens = append(tokens, token)
+		}
+	}
+	text := func(token *pganalyze.ScanToken) string {
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if start < 0 || end > len(body) || start > end {
+			return ""
+		}
+		return body[start:end]
+	}
+	isName := func(token *pganalyze.ScanToken) bool {
+		switch token.GetToken() {
+		case pganalyze.Token_IDENT, pganalyze.Token_UIDENT:
+			return true
+		}
+		return token.GetKeywordKind() != pganalyze.KeywordKind_NO_KEYWORD
+	}
+	var rewritten strings.Builder
+	written := 0
+	for index := 1; index+2 < len(tokens); index++ {
+		percent, rowtype, semicolon := tokens[index], tokens[index+1], tokens[index+2]
+		if percent.GetToken() != pganalyze.Token_ASCII_37 || rowtype.GetToken() != pganalyze.Token_IDENT ||
+			!strings.EqualFold(text(rowtype), "rowtype") || semicolon.GetToken() != pganalyze.Token_ASCII_59 ||
+			!isName(tokens[index-1]) {
+			continue
+		}
+		first := index - 1
+		for first >= 2 && tokens[first-1].GetToken() == pganalyze.Token_ASCII_46 && isName(tokens[first-2]) {
+			first -= 2
+		}
+		start, end := int(tokens[first].GetStart()), int(rowtype.GetEnd())
+		if start < written || end > len(body) {
+			continue
+		}
+		rewritten.WriteString(body[written:start])
+		rewritten.WriteString("record")
+		rewritten.WriteString(strings.Repeat("\n", strings.Count(body[start:end], "\n")))
+		written = end
+	}
+	rewritten.WriteString(body[written:])
+	return rewritten.String(), nil
 }
 
 // readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
