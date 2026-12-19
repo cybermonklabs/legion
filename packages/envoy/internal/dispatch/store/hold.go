@@ -1116,7 +1116,7 @@ func EndTry(ctx context.Context, tx pgx.Tx, keep bool, err error) error {
 // transaction's own lock_timeout and sets 1 ms, and rowTryRestore sets the kept one back, both
 // local to the transaction (tryStatement, WriteBatch.QueueTry).
 const (
-	rowTrySet     = `select set_config('dispatch.row_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '1ms', true)`
+	rowTrySet     = `select set_config('dispatch.row_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '40ms', true)`
 	rowTryRestore = `select set_config('lock_timeout', current_setting('dispatch.row_lock_timeout'), true)`
 )
 

@@ -1615,6 +1615,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 				}
 			}
 			rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
+			time.Sleep(50 * time.Millisecond)
 		} else {
 			rig.waitQueued(t, ctx, holder, backend, done, what)
 		}
@@ -1871,6 +1872,7 @@ func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder p
 		default:
 		}
 		held := r.locksHeld(t, ctx, backend)
+		time.Sleep(20 * time.Millisecond)
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
