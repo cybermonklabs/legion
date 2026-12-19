@@ -1978,6 +1978,7 @@ go_test(
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
+        "units16_cases_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
@@ -2083,6 +2084,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -2244,6 +2246,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
