@@ -85,8 +85,12 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 		if notices := r.waitArchitectNotices(stopped.key, "task-stopped", 1); notices[0].Payload != said {
 			t.Fatalf("%s's owner was told %q, want %q", stopped.key, notices[0].Payload, said)
 		}
-		// The notice rides the outbox: a second one would land after the first.
-		time.Sleep(liveSettle)
+		// The boot's fact queues every task-stopped notice in its own transaction (booted,
+		// stopLostRoles), and a notice's row leaves the outbox only once its run has ended: with no
+		// task-stopped notice of the issue left there, every one the boot queued has run to its end.
+		testwait.Eventually(t, "the task-stopped notices of "+stopped.key+" to leave the outbox", func() bool {
+			return noticeRowsOf(t, r.st.Pool(), stopped.key, "task-stopped") == 0
+		})
 		if notices := r.architectNotices(stopped.key, "task-stopped"); len(notices) != 1 {
 			t.Fatalf("%s's owner was told %d task-stopped notices, want one", stopped.key, len(notices))
 		}

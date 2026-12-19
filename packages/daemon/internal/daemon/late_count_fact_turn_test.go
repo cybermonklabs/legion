@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,8 +38,8 @@ import (
 // The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
 // transaction straight away, as before the fix). Then every count begins its transaction, takes a
 // connection and waits on the held lock, so this many connections queue on the lock at once and
-// the peak below is the number of counts, not one — which is the pool exhaustion this guards
-// against: a burst of ended launches holds every connection behind one long fact.
+// the number read below is the number of counts, not one — which is the pool exhaustion this
+// guards against: a burst of ended launches holds every connection behind one long fact.
 func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,6 +100,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 	}
 
 	var done sync.WaitGroup
+	started := make(chan string, counts)
 	for i := range counts {
 		token, err := claim.NewToken("legion", fmt.Sprintf("LEGION-%d", i+1), claim.RolePlanner)
 		if err != nil {
@@ -108,8 +110,13 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		done.Add(1)
 		go func() {
 			defer done.Done()
+			started <- goroutineHeader()
 			s.countLateFinal(key)
 		}()
+	}
+	counting := make([]string, 0, counts)
+	for range counts {
+		counting = append(counting, testwait.Receive(t, "a late count's goroutine to start", started))
 	}
 
 	// The mechanism is engaged once a count reaches the held lock.
@@ -117,18 +124,16 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		return factLockWaiters() >= 1
 	})
 
-	// Over a window, the turn keeps exactly one count holding a connection and waiting on the lock.
-	// Without the turn the other counts take connections and join the wait, so the peak is the count.
-	peak := 0
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if w := factLockWaiters(); w > peak {
-			peak = w
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if peak != 1 {
-		t.Fatalf("with %d late counts behind a held fact lock, %d pool connections were queued on the lock at once, want exactly 1: the turn keeps only its holder on a connection and the rest wait for the turn holding none", counts, peak)
+	// While the lock is held, a count either waits for the turn inside FactTurn or holds a
+	// connection queued on the lock, and none moves on until the lock is freed: once the two
+	// together are every count, the queue on the lock is read. The turn keeps exactly one count
+	// there; without the turn every count takes a connection and joins it.
+	queued := testwait.Until(t, fmt.Sprintf("each of the %d late counts to wait for the fact turn or on the held fact lock", counts), func() (int, bool) {
+		waiters := factLockWaiters()
+		return waiters, waitingForTheFactTurn(counting)+waiters == counts
+	})
+	if queued != 1 {
+		t.Fatalf("with %d late counts behind a held fact lock, %d pool connections were queued on the lock at once, want exactly 1: the turn keeps only its holder on a connection and the rest wait for the turn holding none", counts, queued)
 	}
 
 	// Freed, the counts take the lock in turn and finish; none is left holding a connection.
@@ -141,6 +146,31 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 	if w := factLockWaiters(); w != 0 {
 		t.Fatalf("%d pool connections still wait on the fact lock after the counts finished, want none", w)
 	}
+}
+
+// factTurnFrame is the frame a goroutine dump writes for a call of store.Pool.FactTurn.
+var factTurnFrame = frameOf((*store.Pool).FactTurn)
+
+// waitingForTheFactTurn is how many of the goroutines whose dumps start with one of headers
+// (goroutineHeader) are blocked in the select of store.Pool.FactTurn, waiting for the pool's fact
+// turn. The dump is of every goroutine of the test binary, so the headers keep the package's other
+// running tests out of the count.
+func waitingForTheFactTurn(headers []string) int {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	waiting := 0
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		for _, header := range headers {
+			if strings.HasPrefix(g, header+"select") && strings.Contains(g, factTurnFrame) {
+				waiting++
+			}
+		}
+	}
+	return waiting
 }
 
 // A daemon started after a final committed but its count did not must recover that count at boot.
