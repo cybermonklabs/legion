@@ -729,7 +729,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
 			{index: true}, {index: true, count: true},
-			{stored: true}, {stored: true, count: true},
+			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{counted: true},
 		} {
 			key.filters = plain
