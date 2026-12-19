@@ -9,6 +9,7 @@ import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
+import { saveWritingRulesSettings } from "../dispatch-session-state";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -287,6 +288,11 @@ beforeEach(() => {
   patchAnswer = undefined;
   createAnswer = undefined;
   stateDir = makeDirectory();
+  // The written-rules settings read is not what these tests count: the session holds them.
+  saveWritingRulesSettings(join(stateDir, "sessions", "ses-1"), {
+    readAt: new Date().toISOString(),
+    refusal: false,
+  });
   resetAdviceMemory();
 });
 
