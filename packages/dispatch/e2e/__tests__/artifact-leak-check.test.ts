@@ -520,7 +520,7 @@ test(
 );
 
 test(
-  "a trace.zip it cannot read whole exits 2, named on stderr: an encrypted entry, a zip64 size or another compression method",
+  "a trace.zip it cannot read whole exits 2, named on stderr with its reason: an encrypted entry, a zip64 size or another compression method",
   async () => {
     const network = `${JSON.stringify({ type: "resource-snapshot" })}\n`;
     const archives = [{ flags: 1 }, { zip64: true }, { method: 12 }].map((form, index) =>
@@ -534,13 +534,21 @@ test(
       {
         code: run.code,
         lines: run.lines,
-        named: run.stderr
+        refused: run.stderr
           .split("\n")
           .filter((line) => line !== "")
-          .map((line) => line.slice(0, line.indexOf(": cannot be read: "))),
+          .map((line) => line.split(": cannot be read: ")),
       },
       said(run)
-    ).toEqual({ code: 2, lines: [], named: archives });
+    ).toEqual({
+      code: 2,
+      lines: [],
+      refused: [
+        [archives[0], "the zip entry at byte 0 is encrypted"],
+        [archives[1], "the zip archive is a zip64 archive"],
+        [archives[2], "the zip entry at byte 0 is compressed by method 12"],
+      ],
+    });
   },
   rowLimit("short")
 );
