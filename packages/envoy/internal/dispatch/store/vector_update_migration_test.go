@@ -167,6 +167,10 @@ func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 		{name: "at 0.8.5 it moves to 0.8.7", version: "0.8.5", updated: true},
 		{name: "at 0.10.0 it stays", version: "0.10.0"},
 		{name: "at 0.8.10 it stays", version: "0.8.10"},
+		// 0.7.9 sorts below 0.8.7 and the server offers 0.8.7, but no update script of the server
+		// starts at 0.7.9, so no path leads from it: the block does nothing rather than fail every
+		// boot for an update that changes no query, and the database keeps the version it holds.
+		{name: "at 0.7.9, with no update path to 0.8.7, it stays", version: "0.7.9"},
 		{name: "at a version that is not three numbers it stays", version: "0.8.5rc1"},
 		{name: "with no vector there is none after it"},
 	} {

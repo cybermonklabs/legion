@@ -21,9 +21,13 @@
 --   sorts below '0.8.7' and '0.8.10' does too. A version that is not three such numbers is left
 --   as it is.
 --
--- - The server offers 0.8.7 (pg_available_extension_versions). A server whose pgvector is older,
---   such as a development server built before 0.8.7, has no update path to it, and the statement
---   would fail every boot there for a version that changes no query.
+-- - The server has an update path from that version to 0.8.7: pg_extension_update_paths, which
+--   reads the server's own update scripts, names one. A server whose pgvector is older, such as a
+--   development server built before 0.8.7, has none, nor has a server whose scripts do not start at
+--   the installed version. There the statement would fail every boot, for a version that changes
+--   no query, so the block does nothing instead, and the database keeps the version it holds.
+--   pg_extension_update_paths refuses an extension the server has no control file of, so the
+--   block first returns where pg_available_extensions has no vector.
 --
 -- Where any of the three fails, the block does nothing. So where vector is already 0.8.7 the block
 -- runs no alter: only the extension's owner or a superuser may run one (SQLSTATE 42501, "must be
@@ -49,8 +53,12 @@ begin
   if parts is null or parts >= array[0, 8, 7] then
     return;
   end if;
+  if not exists (select from pg_available_extensions where name = 'vector') then
+    return;
+  end if;
   if not exists (
-    select from pg_available_extension_versions where name = 'vector' and version = '0.8.7'
+    select from pg_extension_update_paths('vector')
+     where source = installed and target = '0.8.7' and path is not null
   ) then
     return;
   end if;
