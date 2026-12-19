@@ -663,6 +663,7 @@ filegroup(
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/image:all_files",
+        "//packages/daemon/image/go:all_files",
         "//packages/daemon/image/status:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
@@ -816,6 +817,7 @@ filegroup(
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
         "//packages/daemon/image:context_files",
+        "//packages/daemon/image/go:context_files",
         "//packages/daemon/image/status:context_files",
         "//packages/daemon/internal/admit:context_files",
         "//packages/daemon/internal/agenthistory:context_files",
@@ -966,16 +968,19 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "//scripts:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
+# worker image's warm module cache (//packages/daemon/image/go:worker_module_cache).
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
     ],
 )
 

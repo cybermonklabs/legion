@@ -621,6 +621,7 @@ filegroup(
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/image:all_files",
+        "//packages/daemon/image/go:all_files",
         "//packages/daemon/image/status:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
@@ -1283,7 +1284,8 @@ filegroup(
 )
 
 # The workspace files go list reads, for the test that runs it with the host go
-# (pg_source_walk_test), and the worker image's build, which copies them.
+# (pg_source_walk_test), and the worker image's builds: the Dockerfile's, which copies them, and its
+# warm module cache (//packages/daemon/image/go:worker_module_cache).
 # keep
 exports_files(
     [
@@ -1292,6 +1294,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
     ],
 )

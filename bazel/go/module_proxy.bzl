@@ -1,9 +1,9 @@
 """go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
 
-The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
-every module a go command of such a test downloads comes from this tree, which Bazel keys on the
-workspace and module files that name the modules and on the SDK (the host programs it also runs
-are named below).
+The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool)
+and of the worker image's warm module cache (packages/daemon/image/go): every module a go command
+of such a test downloads comes from this tree, which Bazel keys on the workspace and module files
+that name the modules and on the SDK (the host programs it also runs are named below).
 
 The tree is a build action's output, not a repository rule's. A repository is fetched while its
 BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
@@ -16,11 +16,15 @@ their workspace paths and runs module-proxy.sh over it, this repository's one Go
 which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a release commit's tree
 as well. It runs, with the SDK rules_go selects for go.work, `go mod download` in workspace mode at
 the root and, with GOWORK=off, in each directory holding a go.mod: the modules a build of the
-workspace reads, and those a build of one module alone reads. go verifies every module zip and
-go.mod it downloads against the go.sum entries of those files, or against sum.golang.org where they
-hold none; the downloader takes the sums as the tree held them before the download, fails where the
-download changed a go.mod, go.work or sums file, and fails where a module zip it kept has no `h1:` line of its module and
-version in them (go in module mode verifies such a zip against sum.golang.org and writes no sum),
+workspace reads, and those a build of one module alone reads. With workspace_only it runs the first
+alone, for a tree that holds what a build in the workspace reads and nothing more, as the image's
+cache does; drop_use names use directories of go.work it removes first (`go work edit -dropuse`),
+whose module files the srcs then need not hold. go verifies every module zip and go.mod it
+downloads against the go.sum entries of those files, or against sum.golang.org where they hold
+none; the downloader takes the sums as the tree held them before the download, fails where the
+download changed a go.mod, go.work or sums file, and fails where a module zip it kept has no `h1:`
+line of its module and version in them (go in module mode verifies such a zip against
+sum.golang.org and writes no sum),
 so the tree holds no module source the checked-in sums do not pin. A .mod file is held to its sum
 line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod and .zip files
 of the download cache, the form a GOPROXY serves, and writes each .info as {"Version":"<version>"}
@@ -41,7 +45,14 @@ go=$PWD/$1
 out=$PWD/$2
 pinned=$PWD/$3
 downloader=$PWD/$4
-shift 4
+reach=$5
+shift 5
+uses=()
+while [ "$1" != -- ]; do
+  uses+=("$1")
+  shift
+done
+shift
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for pair in "$@"; do
@@ -50,7 +61,7 @@ for pair in "$@"; do
   mkdir -p "${dest%/*}"
   cp "$src" "$dest"
 done
-bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy
+bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy workspace "$reach" "${uses[@]}"
 """
 
 def _go_module_proxy_impl(ctx):
@@ -61,6 +72,9 @@ def _go_module_proxy_impl(ctx):
     args.add(out.path)
     args.add(ctx.file._pinned)
     args.add(ctx.file._downloader)
+    args.add("workspace-only" if ctx.attr.workspace_only else "each-module")
+    args.add_all(ctx.attr.drop_use)
+    args.add("--")
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
@@ -80,7 +94,9 @@ def _go_module_proxy_impl(ctx):
 go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
+        "drop_use": attr.string_list(doc = "Use directories of go.work, as go.work writes them (./packages/envoy/infra), that the download leaves out, as `go work edit -dropuse` removes them: the srcs need not hold their module files."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+        "workspace_only": attr.bool(doc = "Download the workspace's modules alone, leaving out those only a build of one module with GOWORK=off reads."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },

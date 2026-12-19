@@ -1,0 +1,120 @@
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//bazel/go:defs.bzl", "all_files", "go_binary")
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//bazel/go:static_binaries.bzl", "static_binaries")
+load("//bazel/image:go_notices.bzl", "go_notices")
+
+# The worker image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+# The image's legion: cmd/legion linked with stamp keys of the image's own, which
+# packages/daemon/image/status writes. daemon-go's STABLE_DAEMON_CONTRACT_ORDER is not among them,
+# so a leg that stamps the image does not fetch the history .github/scripts/ci-leg.sh fetches for
+# that key.
+# keep
+go_binary(
+    name = "legion_image",
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    target_compatible_with = _LINUX_AMD64,
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_IMAGE_CONTRACT_ORDER}",
+        "main.piEnvoyVersion": "{STABLE_PI_ENVOY_VERSION}",
+        "main.piLegionVersion": "{STABLE_PI_LEGION_VERSION}",
+        "main.revision": "{STABLE_IMAGE_REVISION}",
+    },
+)
+
+# The three programs /opt/legion/bin holds, each linked with cgo off, by the names the image runs
+# them by.
+static_binaries(
+    name = "legion_binaries",
+    binaries = {
+        ":legion_image": "legion",
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//tools/moves/cmd/legion-carry": "legion-carry",
+    },
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The notices of each of the three, one go_notices for each, since a go_notices reads one Go
+# module. The daemon's names cmd/legion's own binary rather than :legion_image: go_notices takes a
+# binary's package from its label, and this package holds no Go file.
+go_notices(
+    name = "legion_go_notices",
+    binaries = ["//packages/daemon/cmd/legion"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+go_notices(
+    name = "agent_secrets_go_notices",
+    binaries = ["//packages/envoy/cmd/cipher"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+go_notices(
+    name = "legion_carry_go_notices",
+    binaries = ["//tools/moves/cmd/legion-carry"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# gopls at the release tools/pinned/gopls/go.mod pins, built alone from the modules of that go.mod
+# and go.sum, so the workspace's version choice does not raise its golang.org/x/tools. Its release
+# publishes no binary. //tools/notices-lock:notices_lock_check_test holds that release to the tag
+# of gopls's notices row.
+go_module_proxy(
+    name = "gopls_modules",
+    srcs = ["//tools:pinned_gopls"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+go_module_command(
+    name = "gopls",
+    srcs = ["//tools:pinned_gopls"],
+    package = "golang.org/x/tools/gopls",
+    proxy = ":gopls_modules",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# /usr/local/bin/gopls, root's, 0755: one of the tars packages/daemon/image's :toolchain_small
+# layer is composed from.
+pkg_tar(
+    name = "gopls_tar",
+    srcs = [":gopls"],
+    mode = "0755",
+    owner = "0.0",
+    package_dir = "/usr/local/bin",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The warm module cache the image ships at /home/legion/go/pkg/mod/cache/download: the modules a
+# build of the daemon, Envoy and tools modules in the workspace reads. packages/envoy/infra, which
+# the image neither copies nor builds, is dropped from go.work, and no module's own GOWORK=off
+# download runs, so the cache holds no module only infra or one module alone reads.
+go_module_proxy(
+    name = "worker_module_cache",
+    srcs = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    drop_use = ["./packages/envoy/infra"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+    workspace_only = True,
+)
+
+all_files()

@@ -21,7 +21,8 @@ exports_files(
 
 # The module files go.work names, for the test that runs go list with the host go
 # (pg_source_walk_test) and for //:go_work, the go.mod the model manifest's test validates, and the
-# two the worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
+# two the worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image),
+# and its warm module cache reads (//packages/daemon/image/go:worker_module_cache).
 # keep
 exports_files(
     [
@@ -31,6 +32,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
@@ -64,7 +66,10 @@ filegroup(
         "pinned/gopls/go.mod",
         "pinned/gopls/go.sum",
     ],
-    visibility = ["//packages/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
+    ],
 )
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of

@@ -72,10 +72,12 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds,
-    # internal/runtime/tmux in the curl-less legion its real-tmux tests run, and internal/api in the
-    # release-stamped legions this package's tests read (legion_release, legion_stray_stamp).
+    # internal/runtime/tmux in the curl-less legion its real-tmux tests run, internal/api in the
+    # release-stamped legions this package's tests read (legion_release, legion_stray_stamp), and
+    # packages/daemon/image/go in the worker image's stamped legion (legion_image).
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
     ],  # keep

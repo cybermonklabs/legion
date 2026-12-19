@@ -978,15 +978,17 @@ filegroup(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
 # for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it,
 # @go_module_proxy_envoy and @go_module_proxy_envoy_infra (MODULE.bazel), the trees of the modules
-# this module, and envoy-infra through its replace, build with.
+# this module, and envoy-infra through its replace, build with, and the worker image's warm module
+# cache (//packages/daemon/image/go:worker_module_cache).
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "@go_module_proxy_envoy//:__pkg__",
@@ -995,12 +997,13 @@ exports_files(
 )
 
 # The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the two
-# module trees above.
+# module trees and the worker image's module cache above.
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/image/go:__pkg__",
         "@go_module_proxy_envoy//:__pkg__",
         "@go_module_proxy_envoy_infra//:__pkg__",
     ],

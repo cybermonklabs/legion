@@ -4,15 +4,22 @@
 # (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and dispatch_release_source
 # (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
 #
-#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode>]
+#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode> [<reach> [<use>...]]]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
-# Both modes download the workspace's modules and each module's own: a build of the tree runs in
-# the workspace the tree carries, whose version choice can be higher than any one module's
-# requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
+# <reach> is each-module, the default, or workspace-only. Each-module downloads the workspace's
+# modules and each module's own: a build of the tree runs in the workspace the tree carries, whose
+# version choice can be higher than any one module's requirements, so a module-by-module download
+# alone leaves a build short of the zip it resolves, and a build of one module alone, with
+# GOWORK=off, reads that module's own choice. Workspace-only downloads the workspace's alone, for a
+# tree only builds in that workspace read (go_module_proxy's workspace_only).
+#
+# Each <use> is a use directory of go.work, as go.work writes it (./packages/envoy/infra), that the
+# download leaves out: `go work edit -dropuse` removes it from the tree's go.work, so the tree need
+# not hold that module's files.
 #
 # <mode> is workspace, the default, for a tree whose module files the caller can fix
 # (go_module_proxy, over this repository's own files): a download that changes a go.mod, go.work,
@@ -38,10 +45,19 @@ tree=$3
 out=$4
 who=$5
 mode=${6:-workspace}
+reach=${7:-each-module}
+shift "$(($# < 7 ? $# : 7))"
 case $mode in
 workspace | released) ;;
 *)
   echo "$who: mode is workspace or released, not $mode" >&2
+  exit 2
+  ;;
+esac
+case $reach in
+each-module | workspace-only) ;;
+*)
+  echo "$who: reach is each-module or workspace-only, not $reach" >&2
   exit 2
   ;;
 esac
@@ -50,29 +66,37 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 # Go's module cache holds directories without their write bit, which rm needs.
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
+export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
+  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
+
 # The module files as they stand, before any download: their paths and their bytes.
 module_files_of() {
   (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
     LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
+# Before the files are read, so the check below takes the edited go.work as the caller's, not as
+# one the download wrote.
+for use in "$@"; do
+  "$go" work edit -dropuse="$use" "$tree/go.work"
+done
 module_files_of > "$work/files-before"
 (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
   xargs -0 -r cat) > "$work/sums"
 
-export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
-  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
-  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
-
 cd "$tree"
 # A build of this tree runs in the workspace the tree carries, and the workspace's own version
 # choice can be higher than any one module's requirements, so both downloads run in both modes:
-# the workspace's, for what a build of the tree resolves, and each module's own.
+# the workspace's, for what a build of the tree resolves, and, but for workspace-only, each
+# module's own.
 if [ -f go.work ]; then
   "$go" mod download
 fi
-while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
-done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+if [ "$reach" = each-module ]; then
+  while IFS= read -r mod; do
+    (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
+  done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+fi
 
 module_files_of > "$work/files-after"
 if ! diff "$work/files-before" "$work/files-after" >&2; then
