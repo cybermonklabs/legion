@@ -154,8 +154,8 @@ var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listene
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
 // Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
-// listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
-// off, and Dispatch's set takes the CI lane off too.
+// listener that receives GitHub's webhook publishes. Each of those sets takes its own lanes off,
+// and Dispatch's set takes GitHub's lane and the CI lane off too.
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 func TestListenerPermissions(t *testing.T) {
@@ -374,9 +374,12 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
-// lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
-// the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call; for its CI intake's durable dispatch-ci it also holds the
+// create with no filter token, which a create of several filter subjects is sent on, and the pull
+// (CONSUMER.MSG.NEXT). Its publish deny is the base grant's with Dispatch's lane, GitHub's lane and
+// the CI lane taken off, envoy-dispatch publishing every event on its own lane and its CI repair
+// messages on GitHub's, then the listener's resume lane, which only a listener holding the session
+// consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -392,6 +395,12 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci.>",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -405,7 +414,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -551,7 +560,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
