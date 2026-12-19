@@ -123,6 +123,15 @@ def EarlierHolds (s : State) (i j : Nat) : Prop :=
 
 instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold EarlierHolds; infer_instance
 
+/-- Something holds the agent the held start at index `i` waits for: an occupant of the running steps, or an earlier
+held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
+def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
+
+/-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
+close's `AgentAvailable` leaves this (`Close.agentAvailable_blocked`), and the acts after it keep it. -/
+def HeldBlocked (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
+
 /-! ## M6: what an attesting task waits for in another task -/
 
 /-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
@@ -218,8 +227,10 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
   the deployment or a plan version to define its role again (LEGION 2026-12-19 04:37Z). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
-  /-- M2: each task that holds the held start's agent can move. -/
-  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
+  /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
+  it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
+  starts it before the next one), and each task that holds it can move. -/
+  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
