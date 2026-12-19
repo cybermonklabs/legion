@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
@@ -127,6 +128,13 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 				if msg.Subject != want.subject || item.Topic != msg.Subject || item.Source != "dispatch" ||
 					item.EventID != wantID || item.DedupeKey != wantID || sourceEventID(t, item) != want.id {
 					t.Fatalf("message %d on %s: subject %q, envelope %+v; want %s for %s", index, tc.filter, msg.Subject, item, want.subject, wantID)
+				}
+				// Each copy, the project subject's as well as the legacy one's, is one a reader of
+				// Dispatch's lane takes: its topic is the subject it is stored on, and its
+				// Nats-Msg-Id names that subject (laneaccept.MsgID).
+				if _, reason := laneaccept.Notification(msg.Subject, msg.Header, msg.Data); reason != laneaccept.OK {
+					t.Fatalf("message %d on %s: a reader of Dispatch's lane refuses the outbox's copy on %s (%s), Nats-Msg-Id %q",
+						index, tc.filter, msg.Subject, reason, msg.Header.Get(natsgo.MsgIdHdr))
 				}
 				if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 					t.Fatalf("acknowledge %s on %s: %v", wantID, tc.filter, err)
