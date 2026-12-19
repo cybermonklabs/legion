@@ -906,9 +906,10 @@ func deferMove(ctx context.Context, subject string, l line, from, at int64, stat
 
 // deferRelease leaves the rest of the release of l's task of subject, held before its retro at the
 // core's place at, to the start carrier of that place (Engine.ReleaseHeldStep); false, leaving it
-// to the caller, where ctx holds no queue.
-func deferRelease(ctx context.Context, subject string, l line, at int64) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: workflow.TaskRunning, release: true})
+// to the caller, where ctx holds no queue. state is where the release puts the task: a release into
+// verifying is the take of a merge already made, which runStarts leaves for the take to claim.
+func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
+	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
 }
 
 func deferTask(ctx context.Context, d deferred) bool {

@@ -111,6 +111,7 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
