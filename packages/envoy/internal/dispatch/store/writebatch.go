@@ -137,8 +137,8 @@ func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
 		last := b.batch.Len() - 1
 		b.batch.QueuedQueries, b.builds, b.cuts = b.batch.QueuedQueries[:last], b.builds[:last], b.cuts[:count-1]
 	} else {
+		// Control: the run's bound in the batch of its statements.
 		b.Queue("", rowTrySet)
-		b.cuts = append(b.cuts, b.batch.Len())
 	}
 	queued := b.Queue(what, sql, args...)
 	queued.query.Fn = func(results pgx.BatchResults) error {
