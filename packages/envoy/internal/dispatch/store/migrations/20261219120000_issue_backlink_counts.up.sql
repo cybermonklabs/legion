@@ -286,6 +286,13 @@ create table public.issue_backlink_count_reports (
 create function public.issue_backlink_mark_artifacts() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  -- c-page's tenth control (a scratch worktree of the head that never merges): 100 ms of extra
+  -- work on this function's first call on each connection only, kept by a session setting.
+  if coalesce(pg_catalog.current_setting('zz_ctl10.artifacts', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.artifacts', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_artifacts on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -333,6 +340,11 @@ end $$;
 create function public.issue_backlink_mark_ask_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.ask_block_refs', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.ask_block_refs', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_ask_block_refs on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -380,6 +392,11 @@ end $$;
 create function public.issue_backlink_mark_ask_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.ask_blocks', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.ask_blocks', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_ask_blocks on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -422,6 +439,11 @@ end $$;
 create function public.issue_backlink_mark_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.block_refs', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.block_refs', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_block_refs on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -469,6 +491,11 @@ end $$;
 create function public.issue_backlink_mark_comment_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.comment_block_refs', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.comment_block_refs', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_comment_block_refs on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -516,6 +543,11 @@ end $$;
 create function public.issue_backlink_mark_comment_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.comment_blocks', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.comment_blocks', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_comment_blocks on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -558,6 +590,11 @@ end $$;
 create function public.issue_backlink_mark_document_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.document_blocks', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.document_blocks', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_document_blocks on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -599,6 +636,11 @@ end $$;
 create function public.issue_backlink_mark_graph_nodes() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.graph_nodes', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.graph_nodes', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_graph_nodes on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -646,6 +688,11 @@ end $$;
 create function public.issue_backlink_mark_graph_tuples() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.graph_tuples', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.graph_tuples', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_graph_tuples on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -693,6 +740,11 @@ end $$;
 create function public.issue_backlink_mark_issue_links() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.issue_links', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.issue_links', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_issue_links on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -740,6 +792,11 @@ end $$;
 create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.issues', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.issues', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_issues on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -787,6 +844,11 @@ end $$;
 create function public.issue_backlink_mark_message_block_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.message_block_refs', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.message_block_refs', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_message_block_refs on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -834,6 +896,11 @@ end $$;
 create function public.issue_backlink_mark_message_blocks() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.message_blocks', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.message_blocks', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_message_blocks on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -876,6 +943,11 @@ end $$;
 create function public.issue_backlink_mark_refs() returns trigger
 language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.refs', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.refs', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_refs on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   if tg_op = 'INSERT' then
     insert into public.issue_backlink_marks (relation, op, issues, nodes)
     select tg_table_name, 'insert', m.issues, m.nodes
@@ -927,6 +999,11 @@ end $$;
 create function public.issue_backlink_mark_truncate() returns trigger
 language plpgsql as $$
 begin
+  if coalesce(pg_catalog.current_setting('zz_ctl10.truncate', true), '') = '' then
+    perform pg_catalog.set_config('zz_ctl10.truncate', 'yes', false);
+    raise log 'zz_ctl10 first call of issue_backlink_mark_truncate on this connection: 100 ms';
+    perform pg_catalog.pg_sleep(0.1);
+  end if;
   insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
   perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
