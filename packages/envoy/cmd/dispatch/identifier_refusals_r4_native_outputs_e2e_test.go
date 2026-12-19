@@ -3329,6 +3329,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		secondLine string
 		refusedMap map[string]string
 		allLines   []string
+		askCreated time.Time
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) destObs {
@@ -3356,6 +3357,16 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
 			`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1, $2)`, askOut.ID, badSess); err != nil {
 			t.Fatalf("%s seed lone-CR ask_followers: %v", role, err)
+		}
+		// The answer prints the ask the setup made before the window opened, so its creation time
+		// binds to the stored value each side read here, and its scope document to its counterpart.
+		var askCreated time.Time
+		if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT created_at FROM asks WHERE id = $1::uuid`, askOut.ID).Scan(&askCreated); err != nil {
+			t.Fatalf("%s read D10 ask created_at: %v", role, err)
+		}
+		var askScope *string
+		if err := eph.Stack.Pool.QueryRow(context.Background(), fieldRowAskScope, askOut.ID).Scan(&askScope); err != nil || askScope == nil {
+			t.Fatalf("%s read D10 ask scope: scope=%v err=%v", role, askScope, err)
 		}
 
 		start := time.Now().UTC()
@@ -3431,12 +3442,13 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 					Probes: r4OutputsMetricProbes(t, eph.Stack, r4OutputsPublishFailures),
 					Window: win,
 				},
-				ids: map[string][]string{"asks.id": {askOut.ID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}},
+				ids: map[string][]string{"asks.id": {askOut.ID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}, "artifacts.id": {*askScope}},
 			},
 			firstLine:  firstLine,
 			secondLine: secondLine,
 			refusedMap: refusedMap,
 			allLines:   lines,
+			askCreated: askCreated,
 		}
 	}
 
@@ -3478,9 +3490,56 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 	if bOut != nil {
 		bObs, bSide = &bOut.obs, &bOut.r4OutputsBackground
 	}
-	wb, bh := r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
-	bh.Permitted = perms
+	bindAsk := func(cfg *r4ComparisonConfig, l, r destObs) {
+		answer := cfg.AnswerConfigs["answer"]
+		answer.IDPaths = map[string]string{"$.id": "asks.id"}
+		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+		if answer.TimestampPaths == nil {
+			answer.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		answer.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "asks.created_at", LeftExpected: l.askCreated, RightExpected: r.askCreated, Preexisting: true}
+		answer.TimestampPaths["$.answer.at"] = identifierTimestampBinding{SourceColumn: "asks.answer.at"}
+		cfg.AnswerConfigs["answer"] = answer
+	}
+	left := wOut
+	if bOut != nil {
+		left = *bOut
+	}
+	configs := func() (wb, bh r4ComparisonConfig) {
+		wb, bh = r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
+		if bOut != nil {
+			bindAsk(&wb, wOut, *bOut)
+		}
+		bindAsk(&bh, left, hOut)
+		bh.Permitted = perms
+		return wb, bh
+	}
+	wb, bh := configs()
 	r4NativeAssertCompareTriple(t, "r4/outputs/destination/"+form.name, &wOut.obs, bObs, hOut.obs, wb, bh)
+	// The control changes the last seconds digit of the head answer's created_at, keeping its
+	// length, so only the binding to the setup ask's stored value can refuse it.
+	_, control := configs()
+	control.Control = true
+	moved := hOut.obs
+	moved.Answers = maps.Clone(hOut.obs.Answers)
+	answer := moved.Answers["answer"]
+	var printed struct {
+		CreatedAt string `json:"created_at"`
+	}
+	if err := json.Unmarshal(answer.Body, &printed); err != nil || len(printed.CreatedAt) < len("2006-01-02T15:04:05") {
+		t.Fatalf("r4/outputs/destination/%s: read the head answer's created_at %q: %v", form.name, printed.CreatedAt, err)
+	}
+	shifted := []byte(printed.CreatedAt)
+	shifted[18] = '0' + (shifted[18]-'0'+1)%10
+	quoted := []byte(`"created_at":"` + printed.CreatedAt + `"`)
+	if !bytes.Contains(answer.Body, quoted) {
+		t.Fatalf("r4/outputs/destination/%s: the head answer prints no %s", form.name, quoted)
+	}
+	answer.Body = bytes.Replace(answer.Body, quoted, []byte(`"created_at":"`+string(shifted)+`"`), 1)
+	moved.Answers["answer"] = answer
+	if res := compareR4BToH(left.obs, moved, control); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "$.created_at") }) {
+		t.Errorf("r4/outputs/destination/%s: an answer whose created_at is not the setup ask's stored value was not refused at $.created_at: %q", form.name, res.Differences)
+	}
 	if form.hasLoneCR {
 		r4NativeAssertNoLeakOnH(t, "r4/outputs/destination/"+form.name, nil, nil, hOut.allLines,
 			r4NativeLoneCRTokens("destination", form.value), nil)
