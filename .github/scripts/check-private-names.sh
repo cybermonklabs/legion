@@ -123,10 +123,11 @@
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
 # Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
-# under the broker's client, so the fourth rule runs too; a names run outside Actions with no list
-# names this command in its warning and on stdout, and a public-only run, in Actions or not, on
-# stdout:
-#   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
+# under the broker's client with public-only off, so the fourth rule runs too: a public-only run
+# handed the list exits 2, and the caller's shell may export PRIVATE_NAME_PUBLIC_ONLY=yes. A names
+# run outside Actions with no list names this command in its warning and on stdout, and a
+# public-only run, in Actions or not, on stdout:
+#   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
 # name, commits, issue comments, reviews and review comments, with the base branch's copy of this
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
@@ -143,7 +144,9 @@
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
-# tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
+# tests/pack-check.sh) in ci.yaml's test-arm64 job; over a window reading's printed lines before
+# ci-proof-reader.yaml's read job publishes them, through ci-test-results proof
+# (tools/bazelci/cmd/ci-test-results); and over a pull request's text through
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
 # a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
 # is edited); and in its tests, the Bazel tests check_private_names_test,
@@ -416,16 +419,21 @@ for target in "${targets[@]}"; do
 done
 
 # A run that checks no list says so on stdout, beside its verdict: a pass of the rules this script
-# spells is no pass of the list, and the notice or warning below is stderr's.
+# spells is no pass of the list, and the notice or warning below is stderr's. The command it names
+# runs the check with the list by hand, and turns public-only off, since a public-only run handed
+# the list exits 2.
+by_hand_command="agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no"
+by_hand_command+=" .github/scripts/check-private-names.sh [path...]"
 list_unchecked=''
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since this run"
   list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
-  list_unchecked+=" list check it: .github/workflows/private-names.yaml over a pull request's head and"
-  list_unchecked+=" text, docs-pages.yaml's site_names job over the built site, and the names jobs of"
-  list_unchecked+=" release.yaml and release-envoy-listener.yaml over what a release publishes. By hand,"
-  list_unchecked+=" run the check with the list:"
-  list_unchecked+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
+  list_unchecked+=" list check it: .github/workflows/private-names.yaml over a same-repository pull"
+  list_unchecked+=" request's head and text (not a fork's), docs-pages.yaml's site_names job over the"
+  list_unchecked+=" built site, the names jobs of release.yaml and release-envoy-listener.yaml over each"
+  list_unchecked+=" release's changelog entries, and release.yaml's claude_envoy_names job over the"
+  list_unchecked+=" packed Claude Code and Codex plugins too. By hand, run the check with the list:"
+  list_unchecked+=" $by_hand_command"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \
     "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
@@ -436,7 +444,7 @@ elif [ ${#terms[@]} -eq 0 ]; then
       local_list=''
       if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
         local_list=". Where a secrets broker holds the list under that name, run the check under it:"
-        local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
+        local_list+=" $by_hand_command"
       fi
       list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since it is"
       list_unchecked+=" unset or empty$local_list"

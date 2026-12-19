@@ -444,14 +444,21 @@ run_public_only_stdout() {
   PRIVATE_NAME_PUBLIC_ONLY=yes stdout_only=yes run_check_as pull_request '' "$@"
 }
 unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
-by_hand='agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
+by_hand='agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 root=$(fixture public-only-stdout)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 run_public_only_stdout "$root"
 check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
 check "its verdict line on stdout says the list was not checked" \
   "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
-check "names the jobs that check the list in Actions" "$(contains "$out" 'workflows/private-names\.yaml')"
+check "names private-names.yaml, over a same-repository pull request's head and text" \
+  "$(contains "$out" "workflows/private-names\.yaml over a same-repository pull request's head and text (not a fork's)")"
+check "names docs-pages.yaml's site_names job, over the built site" \
+  "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
+check "names the release workflows' names jobs, over each release's changelog entries" \
+  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over each release's changelog entries")"
+check "names claude_envoy_names, over the packed Claude Code and Codex plugins" \
+  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code and Codex plugins")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 run_public_only_stdout "$root" docs/notes.md

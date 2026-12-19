@@ -396,6 +396,8 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
+# The command that runs the check with the list from a secrets broker, public-only off.
+by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
@@ -409,7 +411,7 @@ check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "outside Actions, the warning names the command that reads the list from a secrets broker" \
-  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
+  "$(contains "$out" "$by_hand")"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
@@ -439,7 +441,6 @@ echo "case: an unset or empty list says on stdout that the deployment's own list
 root=$(fixture terms-unset-stdout)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
-by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 for event in pull_request pull_request_review; do
   stdout_only=yes run_check_as "$event" - "$root"
   check "$event, unset, over a term of the list: exits 0" "$(is "$status" 0)"
@@ -448,6 +449,7 @@ for event in pull_request pull_request_review; do
   check "$event, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
   stdout_only=yes run_check_as "$event" "" "$root"
   check "$event, empty: exits 0 and says so too" "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+  check "$event, empty: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
 done
 stdout_only=yes run_check_as - - "$root"
 check "outside Actions, unset, over a term of the list: exits 0" "$(is "$status" 0)"
