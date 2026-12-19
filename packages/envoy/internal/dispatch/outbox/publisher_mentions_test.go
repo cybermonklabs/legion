@@ -792,10 +792,15 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 			})
 			// The first attempt fails at the old claimant's topic, so it reaches no session: every
 			// destination of a batch is sent side by side (sendChains), so a failed issue topic
-			// would not keep the claimant's copy back.
+			// would not keep the claimant's copy back. Each attempt is one batch: a scan's wake
+			// from the owner it settles early starts another batch, which a slow machine starts
+			// past the attempt's one-second back-off, and that batch attempts the event again.
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
-			outbox := holding(t, Deps{Store: database, Publisher: publisher})
-			outbox.scan(ctx, unfenced{})
+			deps := Deps{Store: database, Publisher: publisher}
+			holder := holding(t, deps).instance
+			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
+				t.Fatalf("scan the first attempt's batch: %v", err)
+			}
 			if attempts, _ := nextAttempt(t, database, event.ID); attempts != 1 {
 				t.Fatalf("attempt_count = %d after the failed attempt, want 1", attempts)
 			}
@@ -805,7 +810,9 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
-			outbox.scan(ctx, unfenced{})
+			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
+				t.Fatalf("scan the retry's batch: %v", err)
+			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics of the retry = %#v, want %#v", got, tc.want)
 			}
