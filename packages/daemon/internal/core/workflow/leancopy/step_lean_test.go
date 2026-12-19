@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
@@ -46,14 +45,10 @@ func requireLean(tb testing.TB) {
 	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
 }
 
-// goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
-// around one of them.
-type goCore struct {
-	step     func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
-	recorded func(workflow.State, workflow.Report) bool
-}
+// goCore is the Go side of a comparison: workflow.Step, or a planted fault around it.
+type goCore func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
 
-var goWorkflow = goCore{workflow.Step, workflow.Recorded}
+var goWorkflow goCore = workflow.Step
 
 // disagreement is the first event after which Go and the copy answer differently, and the first field
 // of the next state, or else of an effect, where they do.
@@ -71,9 +66,8 @@ func (d *disagreement) String() string {
 }
 
 // compareWithLean applies events from start to Go and to lean, and answers the first event at which
-// they differ, or nil: first Recorded of its report against the state before it (the runner asks it
-// before it steps; leancopy.Recorded answers the copy's), then the encodings of the next state and
-// the effects. answered, where not nil, is given each event both agree on with Go's answer.
+// they differ, or nil: the encodings of the next state and the effects. answered, where not nil, is
+// given each event both agree on with Go's answer.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
@@ -81,29 +75,11 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 		return nil, err
 	}
 	defer h.Close()
-	rh, err := leancopy.Recorded.Load(leancopy.EncodeState(start))
-	if err != nil {
-		return nil, err
-	}
-	defer rh.Close()
 	s := start
 	for i, e := range events {
 		event := leancopy.EncodeEvent(e)
-		got, err := rh.Step(event)
-		if err != nil {
-			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
-		}
-		r := leancodec.NewReader(got)
-		leanRecorded := r.Bool()
-		if err := r.Done(); err != nil {
-			return nil, fmt.Errorf("events[%d] (%s): the copy's Recorded: %w", i, e.Kind, err)
-		}
-		if goRecorded := e.Kind == workflow.EventReport && core.recorded(s, e.Report); goRecorded != leanRecorded {
-			return &disagreement{event: i, kind: e.Kind, field: "Recorded", goValue: strconv.FormatBool(goRecorded),
-				leanValue: strconv.FormatBool(leanRecorded)}, nil
-		}
-		next, effects := core.step(s, e)
-		got, err = h.Step(event)
+		next, effects := core(s, e)
+		got, err := h.Step(event)
 		if err != nil {
 			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
 		}
@@ -2287,7 +2263,7 @@ var stepRules = []string{
 	"merged-forward refusal while the head's own ask holds the reporter",
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
-	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
+	"a merger's repeat refused already recorded by its receipt", "no receipt refusal of a merger's report that serves a run",
 	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
 	"taken failing report for a task waiting for attestation",
 	"settle moves a task waiting for attestation on", "settle ends a run that is over",
@@ -2688,15 +2664,16 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		if refused == "HANDOFF_HEAD_MERGED_FORWARD" && strings.Contains(refusedWords, "Wait for the daemon's message that this merge landed") {
 			seen["merged-forward refusal while the head's own ask holds the reporter"] = true
 		}
-		if !slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key }) &&
-			rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
+		// Rule 3's receipt: a merger's report that serves no run, whose receipt of this generation holds
+		// its completion, is refused HANDOFF_ALREADY_RECORDED; one that serves a run never is.
+		if rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
 			return m.Claim == rep.Claim && m.Commit == rep.Commit && m.Generation == before.Generation
 		}) {
-			switch recorded := workflow.Recorded(before, rep); {
-			case recorded && rep.Serving == 0:
-				seen["Recorded by the receipt of a merger's repeat"] = true
-			case !recorded && rep.Serving != 0 && rep.Write != workflow.WriteKeyReused && rep.Write != workflow.WriteFailed:
-				seen["Recorded not by a receipt for a merger's report that serves a run"] = true
+			switch {
+			case refused == "HANDOFF_ALREADY_RECORDED" && rep.Serving == 0:
+				seen["a merger's repeat refused already recorded by its receipt"] = true
+			case refused != "HANDOFF_ALREADY_RECORDED" && rep.Serving != 0:
+				seen["no receipt refusal of a merger's report that serves a run"] = true
 			}
 		}
 		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
@@ -4585,9 +4562,9 @@ func faultRun() (workflow.State, []workflow.Event) {
 	}
 }
 
-// recordedFaultRun is the planted Recorded fault's events: the merger's completion at verifying,
-// which keeps its receipt, then the same completion under another key, still serving its run.
-func recordedFaultRun() (workflow.State, []workflow.Event) {
+// receiptFaultRun is the planted receipt fault's events: the merger's completion at verifying, which
+// keeps its receipt, then the same completion under another key, still serving its run.
+func receiptFaultRun() (workflow.State, []workflow.Event) {
 	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
 	merger.Commit = "m1"
 	again := merger
@@ -4595,11 +4572,19 @@ func recordedFaultRun() (workflow.State, []workflow.Event) {
 	return caseVerifying(), []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, again)}
 }
 
-// servingIgnored is Recorded with the acceptance's mutant M4 in recoversByReceipt: a merger's report
-// that serves a run is taken for the repeat its receipt holds.
-func servingIgnored(s workflow.State, r workflow.Report) bool {
-	r.Serving = 0
-	return workflow.Recorded(s, r)
+// receiptServingIgnored is Step with the acceptance's mutant M4 in recoversByReceipt: a merger's
+// report that serves a run is taken for the repeat its receipt holds, so Step answers it as it
+// answers that repeat, the HANDOFF_ALREADY_RECORDED refusal of the report with Serving 0.
+func receiptServingIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind == workflow.EventReport && e.Report.Serving != 0 {
+		repeat := e
+		repeat.Report.Serving = 0
+		if next, effects := workflow.Step(s, repeat); len(effects) == 1 && effects[0].Kind == workflow.EffectRefuse &&
+			effects[0].Refuse.Code == "HANDOFF_ALREADY_RECORDED" {
+			return next, effects
+		}
+	}
+	return workflow.Step(s, e)
 }
 
 func passKeptOnReturn(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
@@ -4829,9 +4814,9 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
 		t.Fatalf("the Go step and the copy disagree on the planted faults' events before any fault: %v %v", d, err)
 	}
-	recordedStart, recordedEvents := recordedFaultRun()
-	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
-		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
+	receiptStart, receiptEvents := receiptFaultRun()
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, receiptStart, receiptEvents, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the planted receipt fault's events before any fault: %v %v", d, err)
 	}
 	settleStart := []workflow.Event{workflow.NewSettleStartAgain(300, "a", 1, 0, "")}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, gen0Start(), settleStart, nil); err != nil || d != nil {
@@ -4853,22 +4838,17 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	}{
 		{"lean_moved_at", leancopy.FaultMovedAt, goWorkflow, start, events, 1, "State.MovedAt"},
 		{"lean_moved_back", leancopy.FaultMovedBack, goWorkflow, start, events, 3, "effects[0].Owe.MovedBack"},
-		{"go_state_field", leancopy.Copy, goCore{passKeptOnReturn, workflow.Recorded}, start, events, 3, "State.Tasks[0].Pass"},
-		{"go_effect_field", leancopy.Copy, goCore{bodyDroppedFromOwedTask, workflow.Recorded}, start, events, 1,
-			"effects[0].Owe.Report.Body"},
-		{"go_recorded_serving", leancopy.Copy, goCore{workflow.Step, servingIgnored}, recordedStart, recordedEvents, 1, "Recorded"},
-		{"go_allocator_reset", leancopy.Copy, goCore{allocatorReset, workflow.Recorded}, start, events, 1, "State.LastEffect"},
-		{"go_effect_id", leancopy.Copy, goCore{effectIDShifted, workflow.Recorded}, start, events, 1, "effects[0].ID"},
-		{"go_resent_flag", leancopy.Copy, goCore{resentFlagDropped, workflow.Recorded}, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
-		{"go_merge_key", leancopy.Copy, goCore{mergeKeyDropped, workflow.Recorded}, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
-		{"go_agent_wait_since", leancopy.Copy, goCore{agentWaitSinceDropped, workflow.Recorded}, busyCase.start, busyCase.events, 0,
-			"effects[0].AgentWait.Since"},
-		{"go_from_agent_wait", leancopy.Copy, goCore{fromAgentWaitDropped, workflow.Recorded}, agentWaitStart(), available, 0,
-			"effects[1].Owe.FromAgentWait"},
-		{"go_started_waiter_kept", leancopy.Copy, goCore{startedWaiterKept, workflow.Recorded}, agentWaitStart(), available, 0,
-			"State.AgentWaiters[0]"},
-		{"go_run_end_skips_second", leancopy.Copy, goCore{runEndSkipsSecond, workflow.Recorded}, gen0Start(), settleStart, 0,
-			"State.LastEffect"},
+		{"go_state_field", leancopy.Copy, passKeptOnReturn, start, events, 3, "State.Tasks[0].Pass"},
+		{"go_effect_field", leancopy.Copy, bodyDroppedFromOwedTask, start, events, 1, "effects[0].Owe.Report.Body"},
+		{"go_receipt_serving", leancopy.Copy, receiptServingIgnored, receiptStart, receiptEvents, 1, "State.Applied[1].Key"},
+		{"go_allocator_reset", leancopy.Copy, allocatorReset, start, events, 1, "State.LastEffect"},
+		{"go_effect_id", leancopy.Copy, effectIDShifted, start, events, 1, "effects[0].ID"},
+		{"go_resent_flag", leancopy.Copy, resentFlagDropped, resentCase.start, resentCase.events, 0, "effects[0].Owe.Resent"},
+		{"go_merge_key", leancopy.Copy, mergeKeyDropped, mergeCase.start, mergeCase.events, 0, "effects[1].Merge.Repo"},
+		{"go_agent_wait_since", leancopy.Copy, agentWaitSinceDropped, busyCase.start, busyCase.events, 0, "effects[0].AgentWait.Since"},
+		{"go_from_agent_wait", leancopy.Copy, fromAgentWaitDropped, agentWaitStart(), available, 0, "effects[1].Owe.FromAgentWait"},
+		{"go_started_waiter_kept", leancopy.Copy, startedWaiterKept, agentWaitStart(), available, 0, "State.AgentWaiters[0]"},
+		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -4894,7 +4874,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			runs = append(runs, stepCase{name: fmt.Sprintf("seed %d", stepSeedBase+i), start: s, events: evs})
 		}
 		for _, c := range runs {
-			d, err := compareWithLean(leancopy.Copy, goCore{emptyForNil, workflow.Recorded}, c.start, c.events, nil)
+			d, err := compareWithLean(leancopy.Copy, emptyForNil, c.start, c.events, nil)
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
@@ -4918,7 +4898,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 				if d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil); err != nil || d != nil {
 					continue
 				}
-				d, err := compareWithLean(leancopy.Copy, goCore{revokeIgnoresOnMain, workflow.Recorded}, run.start, run.events, nil)
+				d, err := compareWithLean(leancopy.Copy, revokeIgnoresOnMain, run.start, run.events, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

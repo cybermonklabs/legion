@@ -600,20 +600,17 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
-/-- Every path of a report keeps only the input's open runs: a refusal and a repeat write none, a late report behind
-its role's entry owes again, and a taken report moves and settles its attestations. -/
+/-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
+entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
-  · rw [report_appliedSame h]; exact runsKept_same s
-  · rw [report_changedRetry h]; exact runsKept_refuse h0
-  · rw [report_writeFailed h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact runsKept_same s
+    · exact runsKept_refuse h0
     · split
       · exact runsKept_refuse h0
       · exact runsKept_refuse h0
