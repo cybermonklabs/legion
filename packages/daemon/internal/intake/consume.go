@@ -190,11 +190,12 @@ type ConsumerSpec struct {
 	// that ignored its context would hold the message, and the warning, for the whole of its own
 	// run.
 	//
-	// This comment describes the delivery mechanism in four parts. Every other site in this
-	// package that states the mechanism points here and states none of its own: each keeps its
-	// own window, its own measurement and its own point, and nothing more. Two sites are the
-	// exception, because they are where the mechanism was measured: the file comment of
-	// ackprogress_test.go and the second-delivery comment of cutcontext_test.go.
+	// This comment is where the delivery mechanism is written whole, in the four parts
+	// measured for dispatch://INFRA-1113. Every other site in this package that states the
+	// mechanism points here and states none of its own: each keeps its own window, its own
+	// measurement and its own point, and nothing more. Two sites are the exception, because
+	// they are where the mechanism was measured: the file comment of ackprogress_test.go and
+	// the second-delivery comment of cutcontext_test.go.
 	//
 	//   - The fetch batch of one defers a second delivery while the handler runs. This consumer
 	//     asks for one message at a time (consumerFetchBatch as jetstream.PullMaxMessages in
@@ -231,11 +232,9 @@ type ConsumerSpec struct {
 	//     server/consumer.go).
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
-	// Clock is the clock Consumers reads when it records a consumer opened or a message handled,
-	// when a message reaches its consumer (lagWatch), when Lag measures a stall and the oldest
-	// waiting message's age, and when a give-up or a replay records its time; Lag's reads
-	// (consumerLagBound, consumerOldestBound) and the Dispatch position's read of the stream's
-	// store (dispatchPosition, consumerOldestBound) are bounded on it. Nil is clock.Real.
+	// Clock is the consumers' clock: the time they record and judge lag and expiry by, and the
+	// clock their lag and position reads are bounded on, so a test can move both by hand. Nil is
+	// clock.Real.
 	Clock Clock
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
@@ -776,8 +775,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 }
 
 // Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
-// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock, clock.Real unless a test
-// names a clocktest.Fake.
+// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock.
 type Clock interface {
 	Now() time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
@@ -1022,9 +1020,9 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 
 // issueNames counts, for one durable consumer, the issue events it read named in the old form and
 // the ones whose name carries a key in neither form (subjectforms.IssueEventKey), while both forms
-// are read. A name in neither form is a fault: each is given up as a message that does not decode,
-// its give-up line at ERROR carrying the running count. An old-form name is not: Dispatch
-// publishes every issue event in the old
+// are read (dispatch://INFRA-3862). A name in neither form is a fault: each is given up as a
+// message that does not decode, its give-up line at ERROR carrying the running count. An old-form
+// name is not: Dispatch publishes every issue event in the old
 // form until its producers move, and every daemon hears every project's, so the first is logged at
 // INFO at once and then at most one each issueNameLogEvery, each line with the running count, which
 // is what tells an operator the old form is still read here without a line per event.
@@ -1052,7 +1050,8 @@ func (n *issueNames) legacyRead(now time.Time) (uint64, bool) {
 // DroppedSettlementsKept is how many checks settlements each line that names a dropped settlement
 // remembers having logged (RecentKeys): the consumer's for the decoder's refusals, by event id, and
 // the workflow engine's for the settlements it does not apply. One settlement delivered many times
-// writes one line, and a settlement forgotten past this bound, or after a restart, one more.
+// writes one line, and a settlement forgotten past this bound, or after a restart, one more
+// (dispatch://INFRA-4135 R6).
 const DroppedSettlementsKept = 4096
 
 // DispatchEventNotStoredLine is the warning that names a delivered Dispatch fact dropped because
@@ -1267,10 +1266,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 	// A checks settlement the decoder refused decodes to no fact and is acknowledged below as every
-	// such message is, so this line is all that is left of it: the field refused, and the head,
-	// generation and snapshot its payload gives, by which the listener's line that published the
-	// settlement is found. It is written once for each event id, so the same settlement delivered
-	// again writes no second line.
+	// such message is, so this line is all that is left of it (dispatch://INFRA-4135 R6): the
+	// field refused, and the head, generation and snapshot its payload gives, by which the
+	// listener's line that published the settlement is found. It is written once for each event
+	// id, so the same settlement delivered again writes no second line.
 	if decoded.Refused != nil && run.refused.Add(decoded.EventID) {
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)

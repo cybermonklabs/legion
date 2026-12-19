@@ -112,7 +112,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: redeliveredProject, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 10, redeliveredProject, log)
-	consumers, err := intake.OpenConsumers(requestContext(t), js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.Counted(pool), intake.ConsumerSpec{
 		Project: redeliveredProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the redelivery's consumers"),
@@ -447,7 +447,7 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 
 func streamSubjects(t *testing.T, stream jetstream.Stream) []string {
 	t.Helper()
-	info, err := stream.Info(requestContext(t))
+	info, err := stream.Info(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
 	}
@@ -456,7 +456,7 @@ func streamSubjects(t *testing.T, stream jetstream.Stream) []string {
 
 func setStreamSubjects(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, subjects []string) {
 	t.Helper()
-	ctx := requestContext(t)
+	ctx := testwait.Context(t)
 	info, err := stream.Info(ctx)
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
@@ -471,7 +471,7 @@ func setStreamSubjects(t *testing.T, js jetstream.JetStream, stream jetstream.St
 // storedOn counts the stream's messages on subject.
 func storedOn(t *testing.T, stream jetstream.Stream, subject string) uint64 {
 	t.Helper()
-	info, err := stream.Info(requestContext(t), jetstream.WithSubjectFilter(subject))
+	info, err := stream.Info(testwait.Context(t), jetstream.WithSubjectFilter(subject))
 	if err != nil {
 		t.Fatalf("read the stream's messages on %s: %v", subject, err)
 	}

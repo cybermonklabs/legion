@@ -115,11 +115,10 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	// requests bounds the row's own NATS requests (publishes, consumer info) and OpenConsumers'
-	// by the row's deadline, the test binary's deadline less 30 s (testwait.Remaining), in place
+	// by the row's deadline, the test binary's deadline less 30 s (testwait.Context), in place
 	// of the five seconds the client gives a request whose context has no deadline
 	// (nats.go's defaultAPITimeout), so a NATS server the machine holds is waited out.
-	requests, cancelRequests := context.WithTimeout(ctx, testwait.Remaining(t))
-	defer cancelRequests()
+	requests := testwait.Context(t)
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
 	direct := drainPool(t, dsn)
 	seedDrainProject(t, direct)

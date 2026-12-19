@@ -198,7 +198,7 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 
 // A message the consumer moved past is given up at the sweep's second pass at or below the floor,
 // so within two of its periods and one floor read of the move: at the production period that is
-// under the 5-minute bound.
+// under the 5 minutes R1 of dispatch://INFRA-1575 allows.
 func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 	t.Parallel()
 	if within := 2*failureSweepEvery + consumerLagBound; within >= 5*time.Minute {

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two forms of an issue event's name: the old form names the issue's
+// The two forms of an issue event's name (dispatch://INFRA-3862): the old form names the issue's
 // key alone, notifications.dispatch.issue.<KEY>.<type>, and the new one the key's project first,
 // notifications.dispatch.issue.<PROJECT>.<KEY>.<type>. The daemon reads both before any producer
 // moves to the new one, since a daemon that read only the old one would take every renamed event
@@ -100,6 +100,10 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 // message that does not decode: its give-up line at ERROR names its subject, its stream sequence
 // and the running count of such names, one given-up record holds it, and it is terminated. It
 // leaves the stream as a give-up does, never acknowledged in silence.
+//
+// Negative control, run when this was written: make decodeMessage answer a name in neither
+// form with no fact and no error, as the merge base did for a key it could not read; the wait for
+// the ERROR line times out, the name acknowledged with nothing logged.
 func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

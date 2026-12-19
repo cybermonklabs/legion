@@ -111,7 +111,7 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 // clock past it.
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
 	t.Parallel()
-	ctx := requestContext(t)
+	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	logs := &lockedBuffer{}
@@ -134,33 +134,26 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 		return position
 	}
 	position := func() DispatchConsumerPosition { return reading(consumers.DispatchPosition) }
-	// readingCut is reading against a stored-message get that never answers: the reading runs on
-	// a goroutine of its own until the get's bound, consumerOldestBound on the test's clock, is
-	// the one thing armed, and the clock then moves past that bound alone.
+	// readingCut is reading against a stored-message get that never answers: the get's bound,
+	// consumerOldestBound on the test's clock, is the one thing armed, and the clock moves past
+	// that bound alone.
 	readingCut := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
 		t.Helper()
 		bounded, cancel := rowRead(t)()
 		defer cancel()
 		type answer struct {
-			position DispatchConsumerPosition
-			err      error
+			Position DispatchConsumerPosition
+			Err      error
 		}
-		want := []time.Time{clock.Now().Add(consumerOldestBound)}
-		answered := make(chan answer, 1)
-		go func() {
-			position, err := read(bounded)
-			answered <- answer{position, err}
-		}()
-		testwait.Until(t, fmt.Sprintf("the stored-message get armed at its %s bound, %v", consumerOldestBound, want), func() ([]time.Time, bool) {
-			armed := clock.Armed()
-			return armed, slices.Equal(armed, want)
-		})
-		clock.Advance(consumerOldestBound)
-		got := testwait.Receive(t, "the reading once the clock passed the stored-message get's bound", answered)
-		if got.err != nil {
-			t.Fatalf("reading the Dispatch consumer's position: %v", got.err)
+		got := answerOnceArmed(t, clock, "the reading", fmt.Sprintf("the stored-message get armed at its %s bound", consumerOldestBound),
+			[]time.Time{clock.Now().Add(consumerOldestBound)}, func() answer {
+				position, err := read(bounded)
+				return answer{position, err}
+			})
+		if got.Err != nil {
+			t.Fatalf("reading the Dispatch consumer's position: %v", got.Err)
 		}
-		return got.position
+		return got.Position
 	}
 
 	publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
@@ -257,12 +250,12 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			return startConsume(t, js, spec, pool, factMarks())
 		}},
 		{"SetRepositories", func(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec, missing func()) func() {
-			consumers, err := OpenConsumers(requestContext(t), js, countedFixturePool(pool), spec)
+			consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			missing()
-			if err := consumers.SetRepositories(requestContext(t), capturedRepositories); err != nil {
+			if err := consumers.SetRepositories(testwait.Context(t), capturedRepositories); err != nil {
 				t.Fatalf("SetRepositories: %v", err)
 			}
 			return runConsumers(t, consumers, factMarks())
@@ -283,7 +276,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			stop()
 
 			defer reopen.open(t, js, pool, spec, func() {
-				if err := stream.DeleteConsumer(requestContext(t), github); err != nil {
+				if err := stream.DeleteConsumer(testwait.Context(t), github); err != nil {
 					t.Fatalf("delete the GitHub consumer: %v", err)
 				}
 				for number := 2; number <= 4; number++ {
@@ -304,7 +297,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			if line := logLine(logs.String(), "level=ERROR", "consumer="+github); line != "" {
 				t.Errorf("a consumer whose position the stream still holds logged an error: %s", line)
 			}
-			info, err := stream.Info(requestContext(t))
+			info, err := stream.Info(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("stream info: %v", err)
 			}
@@ -328,8 +321,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 // //packages/daemon/internal/intake:intake_test (race = "on") in a test-x86_64 leg of ci.yaml.
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
 	t.Parallel()
-	ctx := requestContext(t)
-	lagContext := testwait.Context(t)
+	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -393,7 +385,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 		for {
 			// The control: Lag read the waiting event's time, so it took oldestWaiting's GetMsg on
 			// the shared handle.
-			if got := consumers.Lag(lagContext)[0]; got.Name != dispatch || got.Waiting != 1 || !got.OldestAt.Equal(waiting.Time) || got.Unavailable != "" {
+			if got := consumers.Lag(ctx)[0]; got.Name != dispatch || got.Waiting != 1 || !got.OldestAt.Equal(waiting.Time) || got.Unavailable != "" {
 				return fmt.Errorf("Lag's first consumer = %+v, want %s with the one event waiting, the oldest stored at %s, and nothing unavailable",
 					got, dispatch, waiting.Time)
 			}
@@ -444,7 +436,7 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 		t.Fatalf("%d positions stored for a message acknowledged without a transaction, want none", positions)
 	}
 
-	if err := stream.DeleteConsumer(requestContext(t), github); err != nil {
+	if err := stream.DeleteConsumer(testwait.Context(t), github); err != nil {
 		t.Fatalf("delete the GitHub consumer: %v", err)
 	}
 	publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
@@ -520,7 +512,7 @@ func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 // waitDelivered waits until consumer has delivered and had acknowledged every message it has.
 func waitDelivered(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
-	ctx := requestContext(t)
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, consumer+" has every message delivered and acknowledged", func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
