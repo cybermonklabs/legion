@@ -140,39 +140,11 @@ func holdsFenceRun(own string) bool {
 // that line stands in code only while a fenced block opened at the top level holds it, since a
 // block opened inside a list item or a quote ends where a line leaves that container and an
 // indented block ends at a line carrying no indentation, and it is the one reading of where a code
-// block ends that this package makes. The fence's character and width are read off the line the
-// block it stands in opened on.
+// block ends that this package makes. The fence's character and width are the ones text's walk
+// read off that block's opening line (text.CodeAtOffsets).
 func fenceLeftOpen(body string) blockFence {
-	probe := body + "\nZ"
-	at := len(probe) - 1
-	for _, found := range text.CodeRanges(probe) {
-		if found.Block && found.Start <= at && at < found.End {
-			return fenceOpenedOn(probe, found.Start)
-		}
-	}
-	return blockFence{}
-}
-
-// fenceOpenedOn is the fence the line of body starting at start opens, or none where it opens
-// none: the run of backticks or tildes after the line's indentation, which text's fenceOpener
-// read as an opener where the code block it placed starts here.
-func fenceOpenedOn(body string, start int) blockFence {
-	end, _ := mentionLineEnd(body, start)
-	at := start
-	for at < end && (body[at] == ' ' || body[at] == '\t') {
-		at++
-	}
-	if at >= end || body[at] != '`' && body[at] != '~' {
-		return blockFence{}
-	}
-	char, width := body[at], 0
-	for at+width < end && body[at+width] == char {
-		width++
-	}
-	if width < 3 {
-		return blockFence{}
-	}
-	return blockFence{char: char, width: int32(width)}
+	at := text.CodeAtOffsets(body+"\nZ", []int{len(body) + 1})[0]
+	return blockFence{char: at.FenceChar, width: int32(at.FenceWidth)}
 }
 
 // frontMatterAfter reports whether the front matter the document opened is still open past the

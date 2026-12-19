@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -848,7 +849,7 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	t.Parallel()
 	blocks := []model.ArtifactBlock{{ID: "a", From: 0, To: 100}, {ID: "b", From: 10, To: 20}, {ID: "c", From: 30, To: 40}, {ID: "d", From: 120, To: 130}}
-	got := innermostBlocks(blocks, []int{5, 15, 20, 25, 35, 50, 110, 125, 200})
+	got := innermostBlocks(everyBlock(blocks), []int{5, 15, 20, 25, 35, 50, 110, 125, 200})
 	want := []int{0, 1, 0, 0, 2, 0, -1, 3, -1}
 	if !slices.Equal(got, want) {
 		t.Fatalf("innermostBlocks = %v, want %v", got, want)
@@ -918,12 +919,12 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 
 // A rendered version can repeat an id, and document_blocks holds one row per id: the first holder
 // is the node. An id Postgres cannot store in a text[] (empty, holding a NUL, or not UTF-8) is
-// no node, nor is one longer than text.MaxBlockIDBytes, which no key of the index can hold; those
-// are counted, with the longest one's bytes. An id at the bound is a node.
+// no node, nor is one longer than text.MaxBlockIDBytes, which no key of the index can hold.
+// An id at the bound is a node.
 func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	t.Parallel()
 	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)
-	got, long, longest := uniqueBlocks([]model.ArtifactBlock{
+	blocks := []model.ArtifactBlock{
 		{ID: "a", From: 0, To: 10},
 		{ID: "a", From: 20, To: 30},
 		{ID: "", From: 40, To: 50},
@@ -933,7 +934,8 @@ func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 		{ID: atBound, From: 78, To: 79},
 		{ID: strings.Repeat("f", 3200), From: 79, To: 80},
 		{ID: "b", From: 80, To: 90},
-	})
+	}
+	got := uniqueBlocks(blocks)
 	type node struct {
 		ID       string
 		From, To int
@@ -943,7 +945,60 @@ func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 		nodes[i] = node{block.ID, block.From, block.To}
 	}
 	want := []node{{"a", 0, 10}, {atBound, 78, 79}, {"b", 80, 90}}
-	if !slices.Equal(nodes, want) || long != 2 || longest != 3200 {
-		t.Fatalf("uniqueBlocks = %#v, %d long, longest %d; want %#v, 2 long, longest 3200", nodes, long, longest, want)
+	if !slices.Equal(nodes, want) {
+		t.Fatalf("uniqueBlocks = %#v, want %#v", nodes, want)
+	}
+	if long, longest, _ := blockBoundCounts(versionNodes{blocks: blocks}); long != 2 || longest != 3200 {
+		t.Fatalf("blockBoundCounts = %d long, longest %d; want 2 long, longest 3200", long, longest)
+	}
+}
+
+// A pointer at a block of the writing document names the block the index keys once the write is
+// indexed, read off the write's offsets: the first offset holding the id, whatever an offset after
+// it holds under the same id, and no block for an id the index cannot key (empty, holding a NUL,
+// not UTF-8 or past text.MaxBlockIDBytes), even where an offset holds it, nor for an id no offset
+// holds. A target named twice is answered once, and the targets come in another order than their
+// blocks. Such targets read nothing of the store: q is nil, which a read would panic on.
+func TestBlockTargetsOfTheWritingDocumentTakeTheFirstHolderOfEachID(t *testing.T) {
+	t.Parallel()
+	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)
+	pastBound := atBound + "x"
+	written := []pmdoc.BlockOffset{
+		{ID: "", Type: "paragraph"},
+		{ID: pastBound, Type: "plan_task"},
+		{ID: "x\x00", Type: "plan_task"},
+		{ID: "\xff", Type: "plan_task"},
+		{ID: "task", Type: "plan_task"},
+		{ID: atBound, Type: "requirement"},
+		{ID: "task", Type: "paragraph"},
+		{ID: "last", Type: "callout"},
+		{ID: atBound, Type: "paragraph"},
+		{ID: "last", Type: "paragraph"},
+	}
+	block := func(id string) text.Ref {
+		return text.Ref{Kind: "block", IssueKey: "CORE-1", ID: "spec", Block: id}
+	}
+	targets := []text.Ref{
+		block("last"), block("task"), block(pastBound), block("x\x00"), block("\xff"),
+		block(""), block("absent"), block("task"), block(atBound),
+	}
+	address := DocumentAddress{RefKey: "CORE-1/spec", IssueKey: "CORE-1"}
+	writing, found, err := BlockTargets(context.Background(), nil, "spec-artifact", address, written, targets)
+	if err != nil {
+		t.Fatalf("BlockTargets answered %v, want the writing document's targets resolved", err)
+	}
+	if want := (pmdoc.BlockWriting{Document: "CORE-1/spec", Issue: "CORE-1"}); !reflect.DeepEqual(writing, want) {
+		t.Errorf("BlockTargets writes at %#v, want %#v", writing, want)
+	}
+	target := func(typ string) pmdoc.BlockTarget {
+		return pmdoc.BlockTarget{Types: []string{typ}, Document: "CORE-1/spec", Issue: "CORE-1"}
+	}
+	want := map[string]pmdoc.BlockTarget{
+		"CORE-1/spec#last":       target("callout"),
+		"CORE-1/spec#task":       target("plan_task"),
+		"CORE-1/spec#" + atBound: target("requirement"),
+	}
+	if !reflect.DeepEqual(found, want) {
+		t.Errorf("BlockTargets finds %#v, want %#v", found, want)
 	}
 }

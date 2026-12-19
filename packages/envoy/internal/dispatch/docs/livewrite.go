@@ -114,7 +114,8 @@ type liveWrite struct {
 	// tree and markdown are the document as this transaction's latest operation left it,
 	// rendered once for the version its transaction may write - by applyLive, or by a margin
 	// write (applyMargin) that found none kept - and offsets each identified block's byte range
-	// in markdown from that same render. A later margin write, which leaves the fragment they
+	// in markdown from that same render, and layout that render's layout, nil where the operation
+	// rendered without one (a cold fork's). A later margin write, which leaves the fragment they
 	// describe as it was, reuses them rather than rendering again. They go with the fork when an
 	// operation that changed it fails (applyLive), so while tree is set markdown is also the
 	// rendering of the fork as the transaction's next operation finds it: that operation takes it
@@ -122,6 +123,7 @@ type liveWrite struct {
 	tree     *pmdoc.Node
 	markdown string
 	offsets  []pmdoc.BlockOffset
+	layout   *pmdoc.Layout
 	// forkMarkdown is the fork's rendering as the transaction's read of the document left it,
 	// known without rendering it: the room's rendering of the very state that read copied
 	// (warmFork says when that is exact), nil when nothing vouches for it - a cold fork's, and a
@@ -839,7 +841,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 // after the edit that built them had answered, beside the document's room.
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil, nil
 }
 
 // joinRead joins a read of artifactID to the calling transaction, as joinLiveWrite joins a write.

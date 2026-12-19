@@ -3,8 +3,6 @@ package text
 import (
 	"strings"
 	"unicode/utf8"
-
-	"github.com/pmezard/go-difflib/difflib"
 )
 
 const (
@@ -37,24 +35,10 @@ func UnifiedDiffCut(previous, current string, limit int) (string, bool) {
 	return diff[:strings.LastIndexByte(diff[:limit], '\n')+1], true
 }
 
+// wholeUnifiedDiff is the unified diff github.com/pmezard/go-difflib's GetUnifiedDiffString writes
+// from previous to current, each cut into lines by its SplitLines with its final line feed taken
+// off and the empty text holding none, with three lines of context, from "previous" to "current",
+// byte for byte (unifiedDiffOf).
 func wholeUnifiedDiff(previous, current string) string {
-	previousLines := []string{}
-	if previous != "" {
-		previousLines = difflib.SplitLines(strings.TrimSuffix(previous, "\n"))
-	}
-	currentLines := []string{}
-	if current != "" {
-		currentLines = difflib.SplitLines(strings.TrimSuffix(current, "\n"))
-	}
-	diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-		A:        previousLines,
-		B:        currentLines,
-		Context:  3,
-		FromFile: "previous",
-		ToFile:   "current",
-	})
-	if err != nil {
-		panic(err)
-	}
-	return diff
+	return unifiedDiffOf(previous, current)
 }
