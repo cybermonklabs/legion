@@ -5,9 +5,10 @@ import "fmt"
 // CoreOutage is the daemon's durable carrier of one composed-core outage obligation: the workflow
 // core's composed runner enqueues it inside the apply's transaction (it cannot make a blocking
 // Dispatch call under the fact lock), and the outbox's executor then opens or closes the project's
-// one outage issue through the dedicated Dispatch route, retrying on error and leaving the row
-// unspent where the project names no default assignee. It is keyed, with every other write of the
-// same obligation, by (Project, Item, Effect): the stable idempotency key
+// one outage issue through the dedicated Dispatch route. It retries a transient failure, waits while
+// the router answers the route is not there, ends the row on Dispatch's refusal for good, and leaves
+// the row unspent where the project names no default assignee. It is keyed, with every other
+// write of the same obligation, by (Project, Item, Effect): the stable idempotency key
 // core-outage:<project>:<item>:<effect> the route recovers a lost answer under.
 //
 // Action is "join" or "end". A join carries the obligation it adds and the last start error the
