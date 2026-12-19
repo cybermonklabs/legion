@@ -848,14 +848,16 @@ theorem kept_waitOnGitHub {Y : Stepping} (h : Kept rows ti T Y) : Kept rows ti T
   · exact kept_endRound h
 
 /-- The round after the review, at a task in no round: its wait on GitHub alone, which clears at most the task's
-round (`endRound`) and asks at most a read. -/
+round (`endRound`) and asks at most a read, or at a read of GitHub's merge state the end of its obligation alone. -/
 theorem roundAfter_kept (X : Stepping) (by_ : String) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
     Kept rows ti T (roundAfter X ti by_) := by
   have hrs : roundStands (X.s.tasks.getD ti default) = false :=
     roundStands_off ((standing_of_kept hX).trans hI)
   unfold roundAfter
   simp only [hrs, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure]
-  exact kept_waitOnGitHub hX
+  split
+  · exact kept_endRound hX
+  · exact kept_waitOnGitHub hX
 
 end ReviewAtImplementing
 

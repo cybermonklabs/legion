@@ -1053,6 +1053,9 @@ MODULES = {
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.Witnesses.Main9982",
     ],
+    "Cores.Workflow.Faults.ReadOnAnswer": [
+        "Cores.Workflow.Witnesses.MergeStateAnswer",
+    ],
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
@@ -1573,6 +1576,9 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.MergeStateAnswer": [
+        "Cores.Workflow.RoundObligation",
+    ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
     ],
@@ -1765,6 +1771,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.MergedSentBackS3",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
+            "Cores.Workflow.Faults.ReadOnAnswer",
             "Cores.Workflow.Faults.RerunReportRefused",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.RoundEarlierRun",
@@ -1819,6 +1826,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.HeldReview",
             "Cores.Workflow.Witnesses.LinkedOldHead",
+            "Cores.Workflow.Witnesses.MergeStateAnswer",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.RoundMembers",
             "Cores.Workflow.Witnesses.UntimedReview",

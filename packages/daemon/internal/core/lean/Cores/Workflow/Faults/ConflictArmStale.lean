@@ -53,6 +53,17 @@ theorem waitOnGitHub_tells_nothing (st : Stepping) (ti : Nat) :
     | (rcases hf with rfl | rfl <;> assumption)
     | (subst hf; assumption)
 
+/-- `endRound` adds at most a moot, no notice. -/
+theorem endRound_tells_nothing (st : Stepping) (ti : Nat) :
+    ∀ f ∈ (endRound st ti).effects.drop st.effects.length, f.kind ≠ EffectNotice := by
+  intro f hf
+  have hm : EffectMoot ≠ EffectNotice := by decide
+  rw [RoundObligation.endRound_effects] at hf
+  split at hf <;> simp at hf
+  all_goals first
+    | (subst hf; assumption)
+    | (rw [hf]; assumption)
+
 /-- A round stuck undecided on the task's own pull request, whose technical read the row defers to that pull request's
 head, waits: `stuckRound` changes nothing, where the reviewer's own answer did not cause it. -/
 theorem stuckRound_deferred (st : Stepping) (t : Task) (row : Row) (r : Round) (b : String)
@@ -80,11 +91,12 @@ theorem roundOpens_other (st : Stepping) (ti : Nat) (b : String) (w : StepRecord
   simp only [hb, Bool.false_eq_true, ↓reduceIte]
 
 /-- At a read whose answer is neither `MERGEABLE` nor `CONFLICTING`, the copy's `roundAfter` ends no deferral: it is
-the wait on GitHub after its input, or after the round settled from its input's reviewer's row. -/
+the end of the round obligation (`endRound`; a read of the merge state asks no read) after its input, or after the
+round settled from its input's reviewer's row. -/
 theorem roundAfter_unconfirmed (st : Stepping) (ti : Nat)
     (hm : (st.s.pullRequest.mergeability == MergeabilityMergeable) = false)
     (hc : (st.s.pullRequest.mergeability == MergeabilityConflicting) = false) :
-    ∃ Z, Workflow.roundAfter st ti CauseMergeState = waitOnGitHub Z ti ∧
+    ∃ Z, Workflow.roundAfter st ti CauseMergeState = endRound Z ti ∧
       (Z = st ∨ ∃ c n w, Z = settleRound st ti
         (rowAt st.s.rows (st.s.tasks.getD ti default).id (rolePlace (st.s.tasks.getD ti default) Reviewer) Reviewer)
         (summaryOf CauseMergeState) st.«at» c n w) := by
@@ -108,12 +120,12 @@ theorem copy_keeps : UnconfirmedKeepsDeferral Workflow.roundAfter := by
   rw [e] at hfm
   rcases hZ with hZ | ⟨c, n, w, hZ⟩
   · rw [hZ] at hfm
-    exact waitOnGitHub_tells_nothing st ti f hfm
+    exact endRound_tells_nothing st ti f hfm
   · rw [hZ, Round.settleRound_stuck st ti _ (summaryOf CauseMergeState) st.«at» c n w ho (by rw [hcause]; decide),
       stuckRound_deferred st (st.s.tasks.getD ti default) _ _ (summaryOf CauseMergeState) hcause hother
         (by decide) hd hf,
       roundOpens_other st ti (summaryOf CauseMergeState) w (by decide)] at hfm
-    exact waitOnGitHub_tells_nothing st ti f hfm
+    exact endRound_tells_nothing st ti f hfm
 
 /-! ## The planted fault -/
 
@@ -137,7 +149,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return waitOnGitHub st ti
+  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
 /-- The copy's `roundEvent`, through the planted `roundAfter`. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
@@ -205,6 +217,8 @@ theorem control :
 
 /-- info: 'Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitOnGitHub_tells_nothing
+/-- info: 'Workflow.Faults.ConflictArmStale.endRound_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endRound_tells_nothing
 /-- info: 'Workflow.Faults.ConflictArmStale.stuckRound_deferred' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stuckRound_deferred
 /-- info: 'Workflow.Faults.ConflictArmStale.roundOpens_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/

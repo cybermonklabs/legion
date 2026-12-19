@@ -1135,7 +1135,15 @@ concluded, ends that wait"), so the round tells its undecided notice once: the r
 `CONFLICTING` at the head the record holds conflicting (`conflictRound`) with the head's checks concluded. At a read of
 the merge state the event's pull request is the read's (`changeOn` put it in place), so its `mergeability` is this
 read's answer; the conflict the record already held is not enough, since a read that answers `UNKNOWN` keeps that mark
-and confirms nothing (the engine's `decide`, `workflow/review.go:310-329, 424`). -/
+and confirms nothing (the engine's `decide`, `workflow/review.go:310-329, 424`).
+
+GitHub's own answer asks no read (CoreDeletions, gap 9; the deleted engine's `askMergeState`, 3e5132c7
+`workflow/review.go:1926-1929`, which has no case for the read's own fact): at a read of the merge state the round's wait
+on GitHub still ends its obligation (`endRound`), and asks no `read_merge_state`. What a read answers is the daemon's
+ladder's to follow: it reads again on its own pacing while GitHub answers `unknown`, or `blocked` with part of the answer
+missing (`daemon/merge_state_reads.go:287-331` and `:345-353`, `classify.MergeAnswerIncomplete`), and the next fact of
+the issue asks again. An ask at each answer would restart the ladder at once (`mergeStateEnds`,
+`daemon/merge_state_reads.go:242-251`), so a round waiting on a `blocked` or `behind` head would read it without end. -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -1155,7 +1163,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return waitOnGitHub st ti
+  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
 /-- The widened `pull_request` event (S3). At implementing, a change of the task's own pull request is the implementing
 gate's, as before (`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then

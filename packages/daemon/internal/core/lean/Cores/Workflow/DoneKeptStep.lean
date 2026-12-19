@@ -128,19 +128,26 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub. -/
+stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
+(`endRound`). -/
 theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x)
     (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (roundAfter x ti by_) := by
+  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a
+      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
+    intro y hy
+    split
+    · exact KeepsPast.endRound hy
+    · exact KeepsPast.waitOnGitHub hy
   unfold Workflow.roundAfter
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact KeepsPast.waitOnGitHub h
-    | exact KeepsPast.waitOnGitHub (KeepsPast.settleRound h hti hst)
-    | exact KeepsPast.waitOnGitHub (KeepsPast.settleRound (KeepsPast.mk h rfl rfl) hti hst)
+  dsimp only [Id.run]
+  split
+  · split <;> first
+      | exact hT _ (KeepsPast.settleRound h hti hst)
+      | exact hT _ (KeepsPast.settleRound (KeepsPast.mk h rfl rfl) hti hst)
+  · exact hT _ h
 
 namespace DoneKept
 

@@ -54,7 +54,8 @@ var roundObligation = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundOb
 	"Workflow.RoundObligation.witness_running_keeps",
 	"Workflow.RoundObligation.rejoin_moots_episode",
 	"Workflow.RoundObligation.settle_moots_episode",
-	"Workflow.RoundObligation.witness_asked_then_rejoined")
+	"Workflow.RoundObligation.witness_asked_then_rejoined",
+	"Workflow.RoundObligation.roundAfter_answer_no_read")
 
 func TestLean_RoundObligation_openRound_no_round_while_waiting(t *testing.T) {
 	roundObligation.Check(t, "Workflow.RoundObligation.openRound_no_round_while_waiting")
@@ -134,6 +135,10 @@ func TestLean_RoundObligation_settle_moots_episode(t *testing.T) {
 
 func TestLean_RoundObligation_witness_asked_then_rejoined(t *testing.T) {
 	roundObligation.Check(t, "Workflow.RoundObligation.witness_asked_then_rejoined")
+}
+
+func TestLean_RoundObligation_roundAfter_answer_no_read(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.roundAfter_answer_no_read")
 }
 
 var roundObligationFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundObligation",
@@ -277,6 +282,7 @@ func TestLean_Witnesses_ConflictRead_mergeable_read_ends_deferral(t *testing.T) 
 
 var conflictArmStale = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ConflictArmStale",
 	"Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing",
+	"Workflow.Faults.ConflictArmStale.endRound_tells_nothing",
 	"Workflow.Faults.ConflictArmStale.stuckRound_deferred",
 	"Workflow.Faults.ConflictArmStale.roundOpens_other",
 	"Workflow.Faults.ConflictArmStale.roundAfter_unconfirmed",
@@ -288,6 +294,10 @@ var conflictArmStale = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults
 
 func TestLean_Faults_ConflictArmStale_waitOnGitHub_tells_nothing(t *testing.T) {
 	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing")
+}
+
+func TestLean_Faults_ConflictArmStale_endRound_tells_nothing(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.endRound_tells_nothing")
 }
 
 func TestLean_Faults_ConflictArmStale_stuckRound_deferred(t *testing.T) {
@@ -320,4 +330,52 @@ func TestLean_Faults_ConflictArmStale_control_here(t *testing.T) {
 
 func TestLean_Faults_ConflictArmStale_control(t *testing.T) {
 	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.control")
+}
+
+// GitHub's own answer asks no read (CoreDeletions gap 9): at a read of GitHub's merge state the round's wait on GitHub
+// ends its obligation and asks no read_merge_state; the daemon's ladder follows the answer on its own. The planted ask
+// at every fact is refuted by AnswerAsksNoRead, which the copy meets (copy_asks_none).
+
+var mergeStateAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergeStateAnswer",
+	"Workflow.Witnesses.MergeStateAnswer.blocked_asks_no_read",
+	"Workflow.Witnesses.MergeStateAnswer.behind_asks_no_read",
+	"Workflow.Witnesses.MergeStateAnswer.change_asks_read")
+
+func TestLean_Witnesses_MergeStateAnswer_blocked_asks_no_read(t *testing.T) {
+	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.blocked_asks_no_read")
+}
+
+func TestLean_Witnesses_MergeStateAnswer_behind_asks_no_read(t *testing.T) {
+	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.behind_asks_no_read")
+}
+
+func TestLean_Witnesses_MergeStateAnswer_change_asks_read(t *testing.T) {
+	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.change_asks_read")
+}
+
+var readOnAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadOnAnswer",
+	"Workflow.Faults.ReadOnAnswer.copy_asks_none",
+	"Workflow.Faults.ReadOnAnswer.fires",
+	"Workflow.Faults.ReadOnAnswer.refutes",
+	"Workflow.Faults.ReadOnAnswer.control_here",
+	"Workflow.Faults.ReadOnAnswer.control")
+
+func TestLean_Faults_ReadOnAnswer_copy_asks_none(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.copy_asks_none")
+}
+
+func TestLean_Faults_ReadOnAnswer_fires(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.fires")
+}
+
+func TestLean_Faults_ReadOnAnswer_refutes(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.refutes")
+}
+
+func TestLean_Faults_ReadOnAnswer_control_here(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.control_here")
+}
+
+func TestLean_Faults_ReadOnAnswer_control(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.control")
 }

@@ -676,17 +676,21 @@ end
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event settles from a stepping that made no task done since the step's input
-(`settleRound_reached`), then its wait on GitHub writes no task. -/
+(`settleRound_reached`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
+(`endRound`), writes no task. -/
 theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String} (h : NoNew s y)
     (hti : ti < y.s.tasks.length) : DoneSince s (roundAfter y ti by_) := by
-  have hw : ∀ z : Stepping, Reached s z → DoneSince s (waitOnGitHub z ti) := fun z ⟨a, ha, hk⟩ =>
-    ha.keeps (KeepsDone.waitOnGitHub hk)
+  have hT : ∀ z : Stepping, Reached s z →
+      DoneSince s (if (by_ == CauseMergeState) = true then endRound z ti else waitOnGitHub z ti) := by
+    intro z ⟨a, ha, hk⟩
+    split
+    · exact ha.keeps (KeepsDone.endRound hk)
+    · exact ha.keeps (KeepsDone.waitOnGitHub hk)
   unfold roundAfter
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact hw _ h.reached
-    | exact hw _ (settleRound_reached (NoNew.same h rfl rfl) hti)
+  dsimp only [Id.run]
+  split
+  · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
+  · exact hT _ h.reached
 
 /-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
 skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/

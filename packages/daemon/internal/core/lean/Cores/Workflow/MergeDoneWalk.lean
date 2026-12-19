@@ -1447,16 +1447,23 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub. -/
+stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
+(`endRound`). -/
 theorem KeepsMain.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMain a x)
     (hti : ti < x.s.tasks.length) : KeepsMain a (roundAfter x ti by_) := by
+  have hT : ∀ y : Stepping, KeepsMain a y → KeepsMain a
+      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
+    intro y hy
+    split
+    · exact KeepsMain.endRound hy
+    · exact KeepsMain.waitOnGitHub hy
   unfold Workflow.roundAfter
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact KeepsMain.waitOnGitHub h
-    | exact KeepsMain.waitOnGitHub (KeepsMain.settleRound h hti)
-    | exact KeepsMain.waitOnGitHub (KeepsMain.settleRound (KeepsMain.mk h rfl) hti)
+  dsimp only [Id.run]
+  split
+  · split <;> first
+      | exact hT _ (KeepsMain.settleRound h hti)
+      | exact hT _ (KeepsMain.settleRound (KeepsMain.mk h rfl) hti)
+  · exact hT _ h
 
 /-! S3: the functions of the widened `pull_request` event (the review event and the change). -/
 

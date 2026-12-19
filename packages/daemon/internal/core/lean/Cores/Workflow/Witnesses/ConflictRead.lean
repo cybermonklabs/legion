@@ -14,7 +14,9 @@ its review, its reviewer completed at `h2`, which the record holds conflicting, 
 GitHub's merge state (the report's `deferredStuck`). The record confirmed the conflict while a check of the head ran.
 
 - (a) `unknown_read_keeps_deferral`: a read that answers mergeability `UNKNOWN` and merge state `unknown`, the head's
-  checks concluded: the deferral stays, nobody is told, and the round asks GitHub's merge state again.
+  checks concluded: the deferral stays, nobody is told, and the round still waits on GitHub. The read asks no read of
+  its own (GitHub's own answer asks none, CoreDeletions gap 9): the daemon's ladder reads an `unknown` answer again on
+  its own pacing (`daemon/merge_state_reads.go:287-331`).
 - (b) `conflict_read_ends_deferral`: the read after it, which confirms the conflict (`CONFLICTING`, the head's checks
   concluded): the deferral ends, and the owner is told the round is stuck, once.
 - `mergeable_read_ends_deferral`: a read that answers `MERGEABLE` (the engine releases the conflict at the head) ends the
@@ -66,15 +68,15 @@ def notices (effects : List Effect) : List String :=
 def afterUnknown : State := (step before unknownRead).1
 
 /-- (a): the read that answers mergeability `UNKNOWN` and merge state `unknown`, with the head's checks concluded, at
-the head the record holds conflicting: the deferral stays, nobody is told, and the round still waits on GitHub and asks
-its merge state again. -/
+the head the record holds conflicting: the deferral stays, nobody is told, and the round still waits on GitHub. The
+step emits nothing: GitHub's own answer asks no read, and the daemon's ladder reads `unknown` again on its own. -/
 theorem unknown_read_keeps_deferral :
     let out := step before unknownRead
     (reviewerRow before).decision.deferred ≠ default ∧
       conflictRound out.1.pullRequest = true ∧ out.1.pullRequest.headChecks = HeadChecksConcluded ∧
       (reviewerRow out.1).decision.deferred = (reviewerRow before).decision.deferred ∧
       notices out.2 = [] ∧ roundWaits out.1 (out.1.tasks.getD 0 default) = true ∧
-      out.2.map (·.kind) = [EffectReadMergeState] := by
+      out.2 = [] := by
   decide +kernel
 
 /-- (b): the read after (a)'s, which confirms the conflict with the head's checks concluded: the deferral ends, the

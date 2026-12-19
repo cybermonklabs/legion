@@ -849,17 +849,22 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
 
 /-- The round after a pull request event keeps the invariant: a deferred technical read ended (rows), the round
 settled (`settleRound_keeps`), then its read of GitHub's merge state, the round obligation ended first
-(`waitOnGitHub_keeps`). -/
+(`waitOnGitHub_keeps`), or at a read of the merge state the end of the obligation alone (`endRound_keeps`). -/
 theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (roundAfter st ti by_).s := by
+  have hT : ∀ y : Stepping, AgentInv y.s →
+      AgentInv (if (by_ == CauseMergeState) = true then endRound y ti else waitOnGitHub y ti).s := by
+    intro y hy
+    split
+    · exact endRound_keeps _ _ hy
+    · exact waitOnGitHub_keeps _ _ hy
   unfold roundAfter
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact waitOnGitHub_keeps _ _ h
-    | exact waitOnGitHub_keeps _ _ (settleRound_keeps _ _ _ _ _ _ _ _ hti h)
-    | exact waitOnGitHub_keeps _ _ (settleRound_keeps _ _ _ _ _ _ _ _ hti
-        (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
+  dsimp only [Id.run]
+  split
+  · split <;> first
+      | exact hT _ (settleRound_keeps _ _ _ _ _ _ _ _ hti h)
+      | exact hT _ (settleRound_keeps _ _ _ _ _ _ _ _ hti (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
+  · exact hT _ h
 
 /-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review or the
 change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
