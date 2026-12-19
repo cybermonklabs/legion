@@ -800,8 +800,7 @@ theorem readmit_stalls :
     fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), hre,
-    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel,
-      fun h => absurd (h.2.2.2.2.2.2.2.1 ⟨rfl, rfl⟩) (by decide +kernel)⟩⟩
+    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
   refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
@@ -869,6 +868,49 @@ theorem readmit_agent_stalls :
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, by decide +kernel, rfl, trivial⟩
 
+/-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
+
+def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+
+/-- The start of `a`'s merge, as a held start would keep it. -/
+def mergeStart : Owe :=
+  { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
+
+/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
+def mergeHeld : AgentWaiter :=
+  { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
+    since := 100, episode := 1, childrenHeld := false, start := mergeStart }
+
+/-- Task `a` waits for its agent at its merge, its own pull request merged to main, no link holding the close; its start
+is owed at that place. -/
+def mergeWaiting : Task :=
+  { (default : Task) with
+    id := "a", line := [mergeOnly], «at» := 1, state := TaskRunning, wait := WaitAgent,
+    pullState := PullRequestMerged }
+
+def beforeMergeReadmit : State :=
+  { (default : State) with
+    generation := 3, owner := "L-1/architect", tasks := [mergeWaiting], runningAgentsKnown := true,
+    agentWaiters := [mergeHeld], lastEffect := 2,
+    owed := [{ effect := 1, claim := "m", task := "a", place := 1, role := Merger, entry := 0 }] }
+
+def mergeReadmitted : State :=
+  { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
+
+/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
+part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
+merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
+start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
+merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
+`NoMergeWaits` would have to deny. -/
+theorem readmit_needs_noMergeWaits :
+    ¬ NoMergeWaits beforeMergeReadmit ∧
+      (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧
+      NoHolds beforeMergeReadmit ∧ Ledger [] beforeMergeReadmit ∧ Readmitted beforeMergeReadmit mergeReadmitted ∧
+      ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted :=
+  ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
+    by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel⟩
+
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
 /-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -923,6 +965,10 @@ info: 'Workflow.Progress.Stalls.readmit_start_stalls' depends on axioms: [propex
 info: 'Workflow.Progress.Stalls.readmit_agent_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms readmit_agent_stalls
+/--
+info: 'Workflow.Progress.Stalls.readmit_needs_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms readmit_needs_noMergeWaits
 
 end Stalls
 end Progress
