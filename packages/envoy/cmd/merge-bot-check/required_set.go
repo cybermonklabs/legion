@@ -25,7 +25,6 @@ const (
 var cutoverChecks = map[string]int64{
 	"ci-ok":               githubActionsAppID,
 	"pr-title":            githubActionsAppID,
-	"private-names":       githubActionsAppID,
 	"merge-bot":           legionAppID,
 	"Legion verification": legionAppID,
 }
@@ -274,7 +273,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
 		}
 	}
-	for _, want := range []string{"ci-ok", "pr-title", "private-names", "merge-bot"} {
+	for _, want := range []string{"ci-ok", "pr-title", "merge-bot"} {
 		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == want }) {
 			out.fail("%s lacks required check %s", source, want)
 		}
