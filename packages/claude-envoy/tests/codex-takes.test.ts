@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -7,7 +7,7 @@ import { until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
-import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
@@ -46,10 +46,11 @@ const argument = process.argv.find((word) => word.startsWith('--message=')).slic
 
 /** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
  *  the message, which writes no transcript row, and keeps what its run wrote (`STAND_IN_RUN`),
- *  which `run` reads back. */
+ *  which `run` reads back, and `made` reads as the time of its client id where a run kept one. */
 async function storingCodex(directory: string): Promise<{
   readonly command: CodexCommand
   readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
+  readonly made: () => number | undefined
 }> {
   const binary = join(directory, "codex")
   const kept = join(directory, "queued-run.json")
@@ -65,6 +66,8 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId }));
   return {
     command: { executable: binary, codexHome: directory, env: {} },
     run: async () => JSON.parse(await readFile(kept, "utf8")),
+    made: () =>
+      existsSync(kept) ? uuidV7Time(JSON.parse(readFileSync(kept, "utf8")).clientId) : undefined,
   }
 }
 
@@ -98,15 +101,30 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const runs: { readonly argument: string; readonly clientId: string }[] = []
-  for (const messageId of ["first", "second"]) {
-    await takes.queue(
-      codex.command,
-      "thread",
-      { content: "identical body", take: { sessionId: "recipient", messageId } },
-      journal,
-    )
-    runs.push(await codex.run())
+  // The first clock read after the first run reads the millisecond that run made its id in, as on
+  // a host where a run exits within it: the second run's record must still start later.
+  const realNow = Date.now
+  let runMillisecondRead = false
+  Date.now = () => {
+    const made = runMillisecondRead ? undefined : codex.made()
+    if (made === undefined) return realNow()
+    runMillisecondRead = true
+    return made
   }
+  try {
+    for (const messageId of ["first", "second"]) {
+      await takes.queue(
+        codex.command,
+        "thread",
+        { content: "identical body", take: { sessionId: "recipient", messageId } },
+        journal,
+      )
+      runs.push(await codex.run())
+    }
+  } finally {
+    Date.now = realNow
+  }
+  expect(runMillisecondRead).toBe(true)
   const [first, second] = runs
   if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())

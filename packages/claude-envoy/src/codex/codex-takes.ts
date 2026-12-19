@@ -1,4 +1,5 @@
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
 import { type CodexCommand, fitArgument, queueMessage } from "./codex-cli"
@@ -38,7 +39,14 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       if (item.take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
-      await queueMessage(command, thread, argument)
+      try {
+        await queueMessage(command, thread, argument)
+      } finally {
+        // The run made its message's client id before it exited, and the next run's record starts
+        // at the millisecond it is kept: in the same millisecond, a row of this run would be read
+        // as the next run's (`inboxDeliveries`' `queued`).
+        await clockPast(Date.now())
+      }
     },
     observe(event) {
       if ((event.kind !== "user" && event.kind !== "event") || event.take === undefined) return
@@ -47,4 +55,9 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       })
     },
   }
+}
+
+/** Resolves once `Date.now()` reads later than `at`. */
+async function clockPast(at: number): Promise<void> {
+  while (Date.now() <= at) await delay(1)
 }

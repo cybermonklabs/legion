@@ -376,11 +376,12 @@ export function uuidV7Time(id: string): number | undefined {
  * the live process read. A user message is a queued one where a record of its very text names a
  * run that started at most `QUEUE_RUN_MAX_MS` before Codex made the message's version-7 client
  * id, and not after. The runs of one session never overlap: the delivery hands Codex one message
- * at a time and waits for each `codex queue` to exit (`./codex-delivery`, `./codex-cli`), and a
- * run makes its id after its record is kept. So of the records of one text, the latest that
- * started at or before the id was made is that message's run, also where two messages of the
- * same text were queued within `QUEUE_RUN_MAX_MS`. A person who types the same text gets an id of
- * another version.
+ * at a time and waits for each `codex queue` to exit (`./codex-delivery`, `./codex-cli`), a run
+ * makes its id after its record is kept, and the next run's record is kept in a later millisecond
+ * than the run's exit (`codexTakes`' `queue`), so later than the id. So of the records of one
+ * text, the latest that started at or before the id was made is that message's run, also where
+ * two messages of the same text were queued within `QUEUE_RUN_MAX_MS`. A person who types the
+ * same text gets an id of another version.
  */
 export function inboxDeliveries(directory: string): CodexDeliveries {
   return {
