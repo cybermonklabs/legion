@@ -295,12 +295,14 @@ harness_test(
 # rules_distroless runs no package's install script, and ca-certificates' writes the bundle, so an
 # image takes /etc/ssl/certs/ca-certificates.crt from rules_distroless's cacerts. Its bundle of each
 # release's ca-certificates is held to the one that release's update-ca-certificates writes
-# (testdata/ca-certificates-<release>.crt).
+# (testdata/ca-certificates-<release>.crt). That testdata is fixed, and the relock moves the date of
+# the release's snapshot source, so each package is a row of its own at the build the testdata was
+# written from (MODULE.bazel), not a set resolved from that source.
 [
     (
         cacerts(
             name = "cacerts_" + release,
-            package = "@cacerts_%s//ca-certificates:data" % release,
+            package = "@cacerts_%s//:data" % release,
         ),
         genrule(
             name = "cacerts_%s_bundle" % release,
