@@ -613,8 +613,9 @@ both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited 
   stored result, `Repeat`, before it loads or steps anything (`corerun/apply.go:198-206`), and a report spends its key
   exactly where the step added it to `applied` (`Spent`, `workflowcore.go:198-212`). The loader leaves `applied` empty
   (`load.go:34-37`). So no step meets a key `applied` holds, and the retry against `applied` (`step.go:81-86`) is gone.
-- The write: `ReportOf` sets `write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
-  refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values. -/
+- The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
+  refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
+  `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
