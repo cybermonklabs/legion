@@ -1332,9 +1332,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext), and the caller's viewer is read once inside it
-	// for every layer, the handler and the request store (viewRequest).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(s.viewRequest(handler))))
+	// GitHub tagged as the API's (routeContext).
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1482,6 +1481,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
+	// The caller's viewer, read once for every layer inside, the handler and the request store
+	// (viewRequest). It is read just outside the prefix layer, the first layer that reads a row,
+	// and inside the checks that read none, so a request they refuse, an undeclared query key
+	// among them (R4), is refused before this layer resolves its caller and writes none of the
+	// bookkeeping a resolution can write (the people row a sign-in records, a membership's
+	// confirmation). The as_of gate outside reads the viewer of its one statement itself.
+	handler = s.viewRequest(handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
@@ -2580,9 +2586,11 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			return
 		}
 		// The database's present time, read once a request. The context carries no cut yet, so
-		// the store sends the statement as it is written.
+		// the store sends the statement as it is written, under the caller's viewer, which this
+		// gate reads since it runs outside the layer that reads it for the row (viewRequest).
+		r, viewer, _, _ := s.requestViewerOf(r)
 		var now time.Time
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(store.WithViewer(r.Context(), viewer), `select now()`).Scan(&now); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}

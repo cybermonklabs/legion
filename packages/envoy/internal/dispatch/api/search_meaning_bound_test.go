@@ -2061,10 +2061,13 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newHedgeWorld(t, 100*time.Millisecond)
-			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
+			// Set only once that search has answered: it can run past the hedge too, and a keyword
+			// read it left running would reach the holds below as if the hedge of the search they
+			// hold had started it, and let that search answer before its own hedge.
+			w.served.keepLosingKeywordRead = row.keep
 			endSearchStatementsAt(t, w.served, time.Hour)
 			logged := captureLog(t)
 
