@@ -1661,6 +1661,14 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
 				writer.name, step.name, running, step.name, step.at)
 		}
+		// A write stopped at a node row or a tuple append writes the node and tuple store, which it
+		// does in one graph transaction (INFRA-8072 R1), whose open took its heads before either:
+		// its transaction holds the lock the open's insert into graph_transactions took.
+		if (step.order == nodeStep || step.order == tupleStep) && !step.beforeGraphOpen &&
+			!slices.ContainsFunc(held, func(lock tableLock) bool { return lock.table == "graph_transactions" }) {
+			t.Errorf("%s held at %s writes the store outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds %v)",
+				writer.name, step.name, held)
+		}
 		for position, other := range writer.steps {
 			for _, lock := range other.takes {
 				if first[lock] != position || position == index {
