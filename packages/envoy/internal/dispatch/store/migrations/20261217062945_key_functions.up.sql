@@ -28,9 +28,11 @@
 --   the suggestion find no issue to lock, wait, read the committed project and hold nothing, so a
 --   move committing before it would leave it on the old key. The order closes no cycle: the
 --   exclusive takers of a name lock (slice 4k's re-reads after an issue's insert, a project's insert,
---   and a document's insert, rename or removal) hold no committed issue row the suggestion locks: an
---   issue's insert holds only its own uncommitted row, which the suggestion's for key share cannot
---   see; a project's insert holds a project row; a document's holds an artifact row; and a move
+--   and a document's insert, rename or removal) hold no committed issue row in a mode the
+--   suggestion's for key share waits on: an issue's insert holds only its own uncommitted row, which
+--   the suggestion's for key share cannot see; a project's insert holds no issue row; a document's
+--   insert holds its issue for key share, through its foreign key's check, which conflicts with no
+--   other key share, and its rename or removal takes no issue row lock; and a move
 --   changes no ref_key, so it takes no name lock. Only an issue's delete that cascaded to its
 --   documents would hold an issue row while it took a name lock, and no statement deletes an issue.
 -- - dispatch_keys_of_word_question() keeps a row with a project keyed by that column and owns a row
@@ -74,7 +76,8 @@
 --   store.TestASuggestionWrittenBesideItsTargetsWriteTakesItsKey holds both locks in both orders.
 -- - Slice 4k calls dispatch_session_of_item, dispatch_share_item_session_keys, dispatch_item_name
 --   and dispatch_share_item_name from its own citation triggers and makes none of them again, so
---   the rule for each is written once.
+--   the rule for each is written once; its dispatch_share_item_targets takes the same name lock for
+--   a list of items.
 --
 -- Each issue-keyed function but the unlocked one reads the issue it keys from `for key share`, as a
 -- foreign key's check does, so a first insert and an issue's move to another project serialize. A
