@@ -32,105 +32,76 @@ bun_test(
     git_index = True,
 )
 
-# The collab file's generator of other writers' typing beside a structural edit, at 1,500 seeds:
-# :bun_test runs its first 60 and its stated self-tests, and the merge group runs seeds 61 to
-# 1,500 here before each merge. Pull requests leave it out by its tag. Its script is bun test
+# The collab file's generators at more seeds than :bun_test plays: the merge group runs each target
+# here before each merge, and pull requests leave it out by its tag. Each script is bun test
 # itself, with the package script's timeout and preload, since that script names every test
-# directory.
-bun_test(
-    name = "bun_test_structural_carry_sweep",
-    timeout = "long",
-    srcs = ["tests/structural-carry-collab.test.ts"],
-    bun_args = [
-        "--timeout",
-        "47000",
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
-        "tests/structural-carry-collab.test.ts",
-        "-t",
-        # One word with no space and $$ for $: Bazel tokenizes args and expands Make variables.
-        "generated:.other.writers.type.beside.*seed.[0-9]+$$",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = {
-        "STRUCTURAL_CARRY_SEEDS": "1500",
-        "STRUCTURAL_CARRY_SEEDS_FROM": "61",
-    },
-    script = None,
-    tags = ["merge-group-placement"],
-)
-
-# The collab file's other writers' generator with each reconnect's answer from a server process
-# that writes no marker, at 1,500 seeds: :bun_test runs the seeds of its first 60, of its stated and
-# pinned seeds and 278 in which a page reconnects, and the merge group runs those of seeds 61 to
-# 1,500 here before each merge, in a target of its own, so the target above runs no longer. Its 715
-# rows took 197 s, in batches on a pod of 2.5 CPUs: more than half the moderate budget, so it takes
-# the long one, 900 s.
-bun_test(
-    name = "bun_test_structural_carry_no_marker_sweep",
-    timeout = "long",
-    srcs = ["tests/structural-carry-collab.test.ts"],
-    bun_args = [
-        "--timeout",
-        "47000",
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
-        "tests/structural-carry-collab.test.ts",
-        "-t",
-        "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main$$",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = {
-        "STRUCTURAL_CARRY_SEEDS": "1500",
-        "STRUCTURAL_CARRY_SEEDS_FROM": "61",
-    },
-    script = None,
-    tags = ["merge-group-placement"],
-)
-
-# The collab file's break generator at 1,150 seeds: :bun_test runs its first 150 and its pinned
-# seeds, and the merge group runs seeds 151 to 1,150 here before each merge, leaving out the
-# pinned 1038 and 1040, which :bun_test plays, as the target above does for the other writers'
-# generator.
-bun_test(
-    name = "bun_test_structural_carry_break_sweep",
-    timeout = "long",
-    srcs = ["tests/structural-carry-collab.test.ts"],
-    bun_args = [
-        "--timeout",
-        "47000",
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
-        "tests/structural-carry-collab.test.ts",
-        "-t",
-        "generated:.Bob.deletes.letters.and.inserts.or.deletes.hard.breaks.*seed.[0-9]+$$",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = {
-        "STRUCTURAL_CARRY_BREAK_SEEDS": "1150",
-        "STRUCTURAL_CARRY_BREAK_SEEDS_FROM": "151",
-    },
-    script = None,
-    tags = ["merge-group-placement"],
-)
+# directory, and runs the rows its filter names, one word with no space and $$ for $, since Bazel
+# tokenizes args and expands Make variables.
+[
+    bun_test(
+        name = name,
+        timeout = "long",
+        srcs = ["tests/structural-carry-collab.test.ts"],
+        bun_args = [
+            "--timeout",
+            "47000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "tests/structural-carry-collab.test.ts",
+            "-t",
+            rows,
+        ],
+        data = glob(
+            ["**"],
+            exclude = ["**/*.test.ts"],
+        ) + [
+            "//packages/contracts:srcs",
+            "//packages/test-fixtures:srcs",
+        ],
+        env = env,
+        script = None,
+        tags = ["merge-group-placement"],
+    )
+    for name, rows, env in [
+        # The generator of other writers' typing beside a structural edit, at 1,500 seeds:
+        # :bun_test runs its first 60 and its stated self-tests, and this target seeds 61 to 1,500.
+        (
+            "bun_test_structural_carry_sweep",
+            "generated:.other.writers.type.beside.*seed.[0-9]+$$",
+            {
+                "STRUCTURAL_CARRY_SEEDS": "1500",
+                "STRUCTURAL_CARRY_SEEDS_FROM": "61",
+            },
+        ),
+        # The other writers' generator with each reconnect's answer from a server process that
+        # writes no marker, with nothing before the answer and no drop, the one delivery its
+        # marker-off rows cover, at 1,500 seeds: :bun_test runs the seeds of its first 60, of its
+        # stated and pinned seeds and 278 in which a page reconnects, and this target those of seeds
+        # 61 to 1,500, in a target of its own, so the target above runs no longer. Its 715 rows took
+        # 197 s, in batches on a pod of 2.5 CPUs: more than half the moderate budget, so it takes
+        # the long one, 900 s. The saw generator's marker-off seeds run only in :bun_test, in no
+        # sweep.
+        (
+            "bun_test_structural_carry_no_marker_sweep",
+            "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main.past.the.run.with.nothing.replaced$$",
+            {
+                "STRUCTURAL_CARRY_SEEDS": "1500",
+                "STRUCTURAL_CARRY_SEEDS_FROM": "61",
+            },
+        ),
+        # The break generator at 1,150 seeds: :bun_test runs its first 150 and its pinned seeds,
+        # and this target seeds 151 to 1,150, leaving out the pinned 1038 and 1040, which
+        # :bun_test plays, as the other writers' targets leave out theirs.
+        (
+            "bun_test_structural_carry_break_sweep",
+            "generated:.Bob.deletes.letters.and.inserts.or.deletes.hard.breaks.*seed.[0-9]+$$",
+            {
+                "STRUCTURAL_CARRY_BREAK_SEEDS": "1150",
+                "STRUCTURAL_CARRY_BREAK_SEEDS_FROM": "151",
+            },
+        ),
+    ]
+]
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
 # tsconfig.json, which takes src/, tests/ and scripts/).

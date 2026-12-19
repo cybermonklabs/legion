@@ -13,7 +13,6 @@ import {
 import {
   answerStartFault,
   mainResults,
-  type RowExpectation,
   resultFailures,
   rowExpectation,
 } from "../witness/expectations";
@@ -23,6 +22,7 @@ import { pageOrigin } from "../witness/page-origin";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
+import type { RowExpectation } from "../witness/row-expectation";
 import { pageProcessOf, rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
 
 function named(id: string): WitnessCase {

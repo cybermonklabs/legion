@@ -1,10 +1,11 @@
 /**
  * The answer-start marker (`DOCUMENT_ANSWER_START_MESSAGE`) as the page's connection reads it
  * (`readAnswerFrame`, `../src/transport.ts`), as the Hocuspocus provider applies it, and as a page of
- * the release before reads it.
+ * the release before reads it; and the open of the connection's socket, which it tells its series
+ * of (`createDocumentConnection`).
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   HocuspocusProvider,
   HocuspocusProviderWebsocket,
@@ -25,8 +26,8 @@ import {
 } from "lib0/encoding";
 import { messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
-import { AnswerSeries } from "../src/answer-series";
-import { readAnswerFrame } from "../src/transport";
+import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import { createDocumentConnection, readAnswerFrame } from "../src/transport";
 
 const NAME = "the document";
 const PROVIDER = { name: "the provider" };
@@ -138,5 +139,57 @@ describe("the answer-start marker", () => {
     const readsAsRefusal = (payload: string) =>
       payload.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX);
     expect(readsAsRefusal(DOCUMENT_ANSWER_START_MESSAGE)).toBe(false);
+  });
+});
+
+describe("the page's connection", () => {
+  test("tells its series of the socket it opens, as that socket opens, before the server reads a frame from it (`AnswerSeries.socketOpened`)", async () => {
+    const told: [unknown, unknown][] = [];
+    const original = AnswerSeries.prototype.socketOpened;
+    const opened = spyOn(AnswerSeries.prototype, "socketOpened").mockImplementation(function (
+      this: AnswerSeries,
+      socket: unknown
+    ) {
+      told.push([this, socket]);
+      original.call(this, socket);
+    });
+    const firstFrame = Promise.withResolvers<void>();
+    const server = Bun.serve({
+      fetch: (request, at) =>
+        at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
+      hostname: "127.0.0.1",
+      port: 0,
+      websocket: { message: () => firstFrame.resolve() },
+    });
+    const connection = createDocumentConnection({
+      artifactId: "the socket's open",
+      callbacks: {
+        deleteCount: undefined,
+        onAdmission: () => {},
+        onDeletedSinceOpened: () => {},
+        onOutsideSchema: () => {},
+        onPending: () => {},
+        onStatus: () => {},
+        onSynced: () => {},
+        onUpdateRefused: () => {},
+        schemaCreatable: 0,
+        schemaVersion: 1,
+        writer: { document: undefined, login: undefined },
+      },
+      reconnectDelayMs: () => 0,
+      url: `ws://127.0.0.1:${server.port}`,
+    });
+    try {
+      await firstFrame.promise;
+      expect(told).toHaveLength(1);
+      const [[series, socket]] = told;
+      expect(series).toBe(answerSeriesOf(connection.doc));
+      expect(socket).toBeInstanceOf(WebSocket);
+      expect((socket as WebSocket).readyState).toBe(WebSocket.OPEN);
+    } finally {
+      connection.destroy();
+      await server.stop(true);
+      opened.mockRestore();
+    }
   });
 });

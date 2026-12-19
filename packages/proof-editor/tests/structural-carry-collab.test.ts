@@ -1492,6 +1492,20 @@ function expectHeld(room: Room, unitId: string, held: Held): void {
   expect(findElement(room.server, unitId)).toBeUndefined();
 }
 
+/** Turns every page's structural carry off, as at main. */
+function carryOff(room: Room): void {
+  for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+}
+
+/**
+ * How a play departs from the head's: `marker`, where false, is a server process that writes no
+ * answer-start marker; `carry`, where false, turns every page's carry off (`carryOff`), as at main.
+ */
+interface MarkerAndCarry {
+  readonly carry?: boolean;
+  readonly marker?: boolean;
+}
+
 /**
  * Plays a row with every page's structural carry and again with none, as at main, and expects the
  * carry's reading, the same on every page and the server, no worse than main's against `trace`,
@@ -1511,7 +1525,7 @@ async function expectNoWorseThanMain(
   const reading = async (main: boolean): Promise<string[]> => {
     let looks: string[] = [];
     await withRoom(markdown, options, async (room) => {
-      if (main) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+      if (main) carryOff(room);
       const unitId = textblockId(room.bob.view.state.doc, unitText);
       await play(room, unitId);
       await room.settle();
@@ -3153,7 +3167,7 @@ describe("a letter Bob deleted is placed by the one way Alice's copy embeds in h
  * as it read them before it read what the series' earlier messages added (`answerReading`), or
  * what an answer whose socket closed before its last part brought (`AnswerSeries.droppedCopies`).
  */
-async function withoutTheSeries(run: () => Promise<void>): Promise<void> {
+async function withoutTheSeries(run: () => Promise<unknown>): Promise<void> {
   const reads = carryRead.answerReading;
   const lift = spyOn(carryRead, "answerReading").mockImplementation((...args) => ({
     ...reads(...args),
@@ -3183,7 +3197,7 @@ function carryClients(page: Page): ReadonlySet<number> {
  * Runs `run` with what a series recorded dropped at its socket's close, a control: the next
  * connection's series begins with nothing, as before a series kept its set.
  */
-async function withoutTheKeptSet(run: () => Promise<void>): Promise<void> {
+async function withoutTheKeptSet(run: () => Promise<unknown>): Promise<void> {
   const drop = spyOn(AnswerSeries.prototype, "socketClosed").mockImplementation(function (
     this: AnswerSeries
   ) {
@@ -3201,7 +3215,7 @@ async function withoutTheKeptSet(run: () => Promise<void>): Promise<void> {
  * message of an answer that came with no marker brought, a control: as before the page withheld
  * it (`AnswerSeries.unmarkedCopies`).
  */
-async function withoutTheUnmarkedRule(run: () => Promise<void>): Promise<void> {
+async function withoutTheUnmarkedRule(run: () => Promise<unknown>): Promise<void> {
   const rule = spyOn(AnswerSeries.prototype, "unmarkedCopies").mockReturnValue(undefined);
   try {
     await run();
@@ -3215,7 +3229,7 @@ async function withoutTheUnmarkedRule(run: () => Promise<void>): Promise<void> {
  * whose socket closed before its last part brought, a control: as before the page withheld it
  * (`AnswerSeries.droppedCopies`).
  */
-async function withoutTheDroppedRule(run: () => Promise<void>): Promise<void> {
+async function withoutTheDroppedRule(run: () => Promise<unknown>): Promise<void> {
   const rule = spyOn(AnswerSeries.prototype, "droppedCopies").mockReturnValue(undefined);
   try {
     await run();
@@ -3229,7 +3243,7 @@ async function withoutTheDroppedRule(run: () => Promise<void>): Promise<void> {
  * a control: as before the page read that open as the other socket's close
  * (`AnswerSeries.socketOpened`).
  */
-async function withoutTheCloseAtOpen(run: () => Promise<void>): Promise<void> {
+async function withoutTheCloseAtOpen(run: () => Promise<unknown>): Promise<void> {
   const open = spyOn(AnswerSeries.prototype, "socketOpened").mockImplementation(function (
     this: AnswerSeries
   ) {
@@ -3283,7 +3297,7 @@ async function withTheSeriesFromTheSyncStep1<T>(run: () => Promise<T>): Promise<
  * The carry plans of every page while `run` runs, in order: each that carries, deletes or keeps
  * a record, as JSON without the live element it names.
  */
-async function plansOf(run: () => Promise<void>): Promise<string[]> {
+async function plansOf(run: () => Promise<unknown>): Promise<string[]> {
   const planner = spyOn(carryPlanner, "planCarry");
   try {
     await run();
@@ -3372,21 +3386,20 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
   for (const { steps, unitText, edits, kept, alone, atMain } of ROWS) {
     /**
      * Plays the row on `initial`, Bob reconnecting as `reconnects` does, and expects `held` where
-     * given; the server process writes the answer-start marker unless `marker` is false, and every
-     * page's carry is off where `carry` is false, as at main. Answers what every page and the
-     * server read of the unit. The clock starts at one moment in every play, so two plays log
-     * Bob's delete at one time.
+     * given, with the `MarkerAndCarry` controls. Answers what every page and the server read of
+     * the unit. The clock starts at one moment in every play, so two plays log Bob's delete at one
+     * time.
      */
     const readsOf = async (
       initial: Node,
       reconnects: (room: Room) => Promise<void>,
       held: readonly [string, readonly string[], string] | undefined,
-      { carry = true, marker = true }: { readonly carry?: boolean; readonly marker?: boolean } = {}
+      { carry = true, marker = true }: MarkerAndCarry = {}
     ) => {
       let read: string[][] = [];
       await withRoom(initial, { ...OPTIONS, marker }, async (room) => {
         setSystemTime(new Date("2026-12-01T00:00:00Z"));
-        if (!carry) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+        if (!carry) carryOff(room);
         const unitId = textblockId(room.bob.view.state.doc, unitText);
         await edits(room, unitId);
         await reconnects(room);
@@ -3400,9 +3413,6 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       });
       return read;
     };
-    const play = async (...args: Parameters<typeof readsOf>): Promise<void> => {
-      await readsOf(...args);
-    };
     const reconnecting = (answer: Answer) => async (room: Room) => {
       room.reconnect(room.bob, answer);
       await room.settle();
@@ -3413,20 +3423,28 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       readsOf(seed(), reconnects, undefined, { carry: false, marker });
     /** Whether a carry planned for the replaced item reads otherwise than main. */
     const carryShows = alone[0] !== atMain[0];
+    /**
+     * Whether the play with the marker reads otherwise than main, so that a marker-off row's play
+     * with it is a control that can fail: in the k shape both read xmy, look for look, and both
+     * plan nothing for the item.
+     */
+    const markerShows = kept[0] !== atMain[0];
     test(`${steps}; Bob reconnects, the answer as ygo cuts it: ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
-      const cut = await plansOf(() => play(initial, reconnecting("as ygo cuts it"), kept));
-      expect(cut).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const cut = await plansOf(() => readsOf(initial, reconnecting("as ygo cuts it"), kept));
+      expect(cut).toEqual(
+        await plansOf(() => readsOf(initial, reconnecting("in one frame"), kept))
+      );
       const alonePlans = await plansOf(() =>
-        withoutTheSeries(() => play(initial, reconnecting("as ygo cuts it"), alone))
+        withoutTheSeries(() => readsOf(initial, reconnecting("as ygo cuts it"), alone))
       );
       expect(cut).not.toEqual(alonePlans);
     });
     test(`${steps}; Bob reconnects, the answer in one frame (a control): ${kept[2]}`, async () => {
-      await play(seed(), reconnecting("in one frame"), kept);
+      await readsOf(seed(), reconnecting("in one frame"), kept);
     });
     test(`${steps}; Bob reconnects, the answer as ygo cuts it, each message read alone (a control): ${alone[2]}`, async () => {
-      await withoutTheSeries(() => play(seed(), reconnecting("as ygo cuts it"), alone));
+      await withoutTheSeries(() => readsOf(seed(), reconnecting("as ygo cuts it"), alone));
     });
     test(`${steps}; Bob reconnects, the answer as ygo cuts it, and he types q in last between its messages: his q stays, ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
@@ -3438,8 +3456,10 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         await room.settle();
         expectHeld(room, lastId, { text: "lastq" });
       };
-      const cut = await plansOf(() => play(initial, between, kept));
-      expect(cut).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const cut = await plansOf(() => readsOf(initial, between, kept));
+      expect(cut).toEqual(
+        await plansOf(() => readsOf(initial, reconnecting("in one frame"), kept))
+      );
     });
     /**
      * Bob reconnects, and his socket drops after the answer's first message; he reconnects. An
@@ -3454,14 +3474,16 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
     };
     test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, read with what the series kept at its socket's close: ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
-      const read = await plansOf(() => play(initial, dropping, kept));
-      expect(read).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const read = await plansOf(() => readsOf(initial, dropping, kept));
+      expect(read).toEqual(
+        await plansOf(() => readsOf(initial, reconnecting("in one frame"), kept))
+      );
     });
     test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, with what the series recorded dropped at its socket's close (a control): ${alone[2]}, planned as with each message read alone`, async () => {
       const initial = seed();
-      const read = await plansOf(() => withoutTheKeptSet(() => play(initial, dropping, alone)));
+      const read = await plansOf(() => withoutTheKeptSet(() => readsOf(initial, dropping, alone)));
       expect(read).toEqual(
-        await plansOf(() => withoutTheSeries(() => play(initial, dropping, alone)))
+        await plansOf(() => withoutTheSeries(() => readsOf(initial, dropping, alone)))
       );
     });
     /**
@@ -3481,14 +3503,18 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       "Bob reconnects, and his socket stalls after the answer's first message, which brings Alice's copy; his next socket opens before the stalled one's close, which comes after his next SyncStep1, and the next connection's answer brings the delete alone";
     test(`${steps}; ${STALLS}, read with what the series kept as the next socket opened: ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
-      const read = await plansOf(() => play(initial, stalling, kept));
-      expect(read).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const read = await plansOf(() => readsOf(initial, stalling, kept));
+      expect(read).toEqual(
+        await plansOf(() => readsOf(initial, reconnecting("in one frame"), kept))
+      );
     });
     test(`${steps}; ${STALLS}, with that open ending the series and keeping nothing (a control): ${alone[2]}, planned as where his socket drops and the series keeps nothing at its close`, async () => {
       const initial = seed();
-      const read = await plansOf(() => withoutTheCloseAtOpen(() => play(initial, stalling, alone)));
+      const read = await plansOf(() =>
+        withoutTheCloseAtOpen(() => readsOf(initial, stalling, alone))
+      );
       expect(read).toEqual(
-        await plansOf(() => withoutTheKeptSet(() => play(initial, dropping, alone)))
+        await plansOf(() => withoutTheKeptSet(() => readsOf(initial, dropping, alone)))
       );
     });
     if (carryShows) {
@@ -3547,7 +3573,7 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         test(`${steps}; ${delivery}: ${atMain[2]}; with a carry planned for it (a control), ${alone[2]}`, async () => {
           const read = await readsOf(seed(), reconnects, atMain);
           expect(read).toEqual(await atMainOf(reconnects));
-          await withoutTheDroppedRule(() => play(seed(), reconnects, alone));
+          await withoutTheDroppedRule(() => readsOf(seed(), reconnects, alone));
         });
       }
     }
@@ -3563,8 +3589,10 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
     };
     test(`${steps}; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; nothing else comes, so the series stays open, and the delete comes as a live Update: it reads with what the series added, ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
-      const open = await plansOf(() => play(initial, heldBack, kept));
-      expect(open).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const open = await plansOf(() => readsOf(initial, heldBack, kept));
+      expect(open).toEqual(
+        await plansOf(() => readsOf(initial, reconnecting("in one frame"), kept))
+      );
     });
     const UNMARKED = [
       ["the answer as ygo cuts it", reconnecting("as ygo cuts it")],
@@ -3578,12 +3606,12 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       ],
     ] as const;
     for (const [delivery, reconnects] of UNMARKED) {
-      test(`${steps}; Bob reconnects to a server process that writes no marker, ${delivery}: no series runs, and the message that deletes the item, read alone, plans no carry for it, since an earlier message of that answer brought its copy: ${atMain[2]}; with the marker (a control), ${kept[2]}${carryShows ? `; with a carry planned for it (a control), ${alone[2]}` : ""}`, async () => {
+      test(`${steps}; Bob reconnects to a server process that writes no marker, ${delivery}: no series runs, and the message that deletes the item, read alone, plans no carry for it, since an earlier message of that answer brought its copy: ${atMain[2]}${markerShows ? `; with the marker (a control), ${kept[2]}` : ""}${carryShows ? `; with a carry planned for it (a control), ${alone[2]}` : ""}`, async () => {
         const read = await readsOf(seed(), reconnects, atMain, { marker: false });
         expect(read).toEqual(await atMainOf(reconnects, false));
-        await play(seed(), reconnects, kept);
+        if (markerShows) await readsOf(seed(), reconnects, kept);
         if (carryShows) {
-          await withoutTheUnmarkedRule(() => play(seed(), reconnects, alone, { marker: false }));
+          await withoutTheUnmarkedRule(() => readsOf(seed(), reconnects, alone, { marker: false }));
         }
       });
     }
@@ -4434,20 +4462,17 @@ describe("where the answer begins: ygo joins a reconnecting page's socket to the
    * `dropped`, Bob's socket first drops after the answer's first part; he reconnects, the room
    * encodes his answer and then gets her q, whose broadcast reaches him after his SyncStep1 and
    * before the answer's marker. Else he reconnects, the answer in one frame, and her q comes after
-   * it. The server process writes the answer-start marker unless `marker` is false, and every
-   * page's carry is off where `carry` is false, as at main. Answers what every page and the server
-   * read.
+   * it, with the `MarkerAndCarry` controls. Answers what every page and the server read.
    */
   const carolTypesQAfterD = async (
     intoCopy: boolean,
     dropped: boolean,
-    marker = true,
-    carry = true
+    { carry = true, marker = true }: MarkerAndCarry = {}
   ) => {
     let looks: string[][] = [];
     await withRoom(seed("xdy"), { ...OPTIONS, marker }, async (room) => {
       setSystemTime(new Date("2026-12-01T00:00:00Z"));
-      if (!carry) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+      if (!carry) carryOff(room);
       const { bob, carol } = room;
       if (carol === undefined) throw new Error("the room has no Carol");
       const unitId = textblockId(bob.view.state.doc, "xdy");
@@ -4498,9 +4523,9 @@ describe("where the answer begins: ygo joins a reconnecting page's socket to the
   ] as const;
   for (const [intoCopy, shape, carolTypes] of INTO) {
     test(`${shape}; Bob reconnects to a server process that writes no marker, and his socket drops after the answer's first part, which brings Alice's copy; Bob reconnects, the room encodes his answer, ${carolTypes}, so the room gets her q, and its broadcast reaches him after his SyncStep1 and before the answer: no series runs, and each message reads alone: every page and the server read xdqy, ${intoCopy ? "as at main: his d comes back" : "so his d comes back, as at main, and her q stands, which main loses"}`, async () => {
-      const read = await carolTypesQAfterD(intoCopy, true, false);
+      const read = await carolTypesQAfterD(intoCopy, true, { marker: false });
       expect(read).toEqual(XDQY);
-      const main = await carolTypesQAfterD(intoCopy, true, false, false);
+      const main = await carolTypesQAfterD(intoCopy, true, { carry: false, marker: false });
       const carols = "q (by human:carol)";
       expect(
         intoCopy ? read : read.map((looks) => looks.filter((each) => each !== carols))
@@ -8072,21 +8097,18 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
   /**
    * What a control adds to a play: `answer` is how a reconnect's state answer reaches Bob, as ygo
    * cuts it unless it says otherwise; `before` is what the room sends before it, as the seed
-   * chooses unless the row says otherwise, with no drop where the row gives it; `marker`, where
-   * false, is a server process that writes no answer-start marker; `main` turns every page's carry
-   * off before Alice's writes, as at main.
+   * chooses unless the row says otherwise, with no drop where the row gives it; `marker` and
+   * `carry` as `MarkerAndCarry` says, the carry turned off before Alice's writes.
    */
-  interface SawControls {
+  interface SawControls extends MarkerAndCarry {
     readonly answer?: Answer;
     readonly before?: BeforeTheAnswer;
-    readonly main?: boolean;
-    readonly marker?: boolean;
   }
   /** Plays seed `run`, with Alice's structural edit or without it, with the test-only `controls`. */
   async function sawPlay(
     run: number,
     structural: boolean,
-    { answer, before, main = false, marker = true }: SawControls = {}
+    { answer, before, carry = true, marker = true }: SawControls = {}
   ): Promise<SawPlayed> {
     let played: SawPlayed | undefined;
     const { breakAts, clients, deletes, later, order, relay, replaces, undoneAt, via, word, yAt } =
@@ -8137,7 +8159,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       room.sync();
       await room.settle();
       const replaced = watchReplacement(room, bob, unitId, () => undefined);
-      if (main) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+      if (!carry) carryOff(room);
       const shared = new Set(liveTokens(alice.doc, unitId).map(({ id }) => id));
       const breakIds = liveTokens(alice.doc, unitId)
         .filter(({ letter }) => letter === undefined)
@@ -8385,10 +8407,21 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     if (drawSaw(run).via !== "a reconnect") continue;
     test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and every surface reads as at main`, async () => {
       const unmarked = { before: "nothing", marker: false } as const;
-      const main = await sawPlay(run, true, { ...unmarked, main: true });
+      const main = await sawPlay(run, true, { ...unmarked, carry: false });
       expect(looks(await sawPlay(run, true, unmarked))).toEqual(looks(main));
     });
   }
+  test("seed 28, a reconnect whose answer ygo cuts into messages, with nothing before it and no drop, from a server process that writes no marker, with the carry of a message read alone planned for an element whose copy an earlier message of that answer brought (a control): every surface reads bc<hardbreak>dfg, where main reads bcdfg", async () => {
+    expect(drawSaw(28).via).toBe("a reconnect");
+    const unmarked = { before: "nothing", marker: false } as const;
+    let lifted: SawPlayed | undefined;
+    await withoutTheUnmarkedRule(async () => {
+      lifted = await sawPlay(28, true, unmarked);
+    });
+    const main = await sawPlay(28, true, { ...unmarked, carry: false });
+    expect(lifted?.reads.map(textFrom)).toEqual(Array(3).fill("bc<hardbreak>dfg"));
+    expect(main.reads.map(textFrom)).toEqual(Array(3).fill("bcdfg"));
+  });
   test("seed 92, whose reconnect brings the last batch's updates and an awareness frame before the answer, reads bcdf, a break, Yg, and fails where the carry puts Bob's carried Y at the start of the text: reading the reconnect's frames as the room relayed them excuses no misplaced letter (a control)", async () => {
     const { failures, head, scenario } = await sawRun(92);
     expect(failures).toEqual([]);
@@ -9429,7 +9462,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     await withRoom(seed, options, async (room) => {
       const { alice, bob, carol } = room;
       const bobsClients = carryClients(bob);
-      if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+      if (mode === "main") carryOff(room);
       const unitId = textblockId(bob.view.state.doc, unitText);
       // Where, in the seed every page has, a letter typed before the race stands that
       // y-prosemirror's diff wrote away from its caret, by place.
@@ -12546,11 +12579,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   }
 
   /**
-   * Seeds :bun_test runs past its count with each reconnect reading its answer from a server
-   * process that writes no marker (`seedRuns`): 278, which reads worse than main where the carry
-   * plans for an element whose copy such an answer brought.
+   * The marker-off mode: each reconnect reads its answer from a server process that writes no
+   * marker, with nothing before the answer and no drop, and no other delivery. Seeds :bun_test
+   * runs past its count in it (`seedRuns`): 278, which reads worse than main where the carry plans
+   * for an element whose copy such an answer brought. The saw generator's marker-off seeds run
+   * only in :bun_test, in no sweep.
    */
   const UNMARKED_PINNED: readonly number[] = [278];
+  const NO_MARKER = { before: "nothing", marker: false } as const;
   // A seed in which no page reconnects reads no answer, so no marker changes it.
   const unmarkedSeeds = seedRuns("STRUCTURAL_CARRY", 60, [
     ...STATED.map(([run]) => run),
@@ -12561,17 +12597,37 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return via === "a reconnect" || carolSees === "neither";
   });
   for (const run of unmarkedSeeds) {
-    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and no surface reads worse than main`, async () => {
-      const { head, verdict, worse } = await judgeSeed(run, undefined, {
-        before: "nothing",
-        marker: false,
-      });
+    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, no letter Alice typed after her edit is lost, and no surface reads worse than main past the run with nothing replaced`, async () => {
+      const { head, verdict, worse } = await judgeSeed(run, undefined, NO_MARKER);
+      const report = [...head.report, `verdict: ${verdict}`].join("\n");
+      // main never deletes a letter Alice typed after her edit, so each one lost is worse.
+      expect(
+        [...head.reads].flatMap(([surface, read]) =>
+          head.laterLost(read).map((id) => `${id} lost on ${surface}`)
+        ),
+        report
+      ).toEqual([]);
       expect(
         worse.filter((each) => each.startsWith("(1)")),
-        [...head.report, `verdict: ${verdict}`].join("\n")
+        report
       ).toEqual([]);
     });
   }
+  test("seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, with the carry of a message read alone planned for an element whose copy an earlier message of that answer brought (a control): it reads worse than main past the run with nothing replaced, the judge's verdict (b)", async () => {
+    let verdict = "";
+    let worse: readonly string[] = [];
+    let report = "";
+    await withoutTheUnmarkedRule(async () => {
+      const judged = await judgeSeed(278, undefined, NO_MARKER);
+      ({ verdict, worse } = judged);
+      report = [...judged.head.report, `verdict: ${verdict}`].join("\n");
+    });
+    expect(verdict, report).toStartWith("(b) worse than main");
+    expect(
+      worse.some((each) => each.startsWith("(1)")),
+      report
+    ).toBe(true);
+  });
 
   for (const [run, without, before] of STATED) {
     test(`seed ${run}${before === undefined ? "" : `, with ${before} before the answer,`} needs ${without}: without it, the carry's run misses the trace further`, async () => {
@@ -12723,6 +12779,60 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.head.refusalFaults).toEqual([]);
     expect(control.verdict).toBe("pass");
   });
+  // y-prosemirror's diff sets a typed letter's marks by place, on an equal neighbour, and a delete of
+  // that neighbour takes them with or without a structural edit, which no carry can tell apart.
+  test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface, Alice's strong look lost where main keeps it, and the generated check judges it as at main: y-prosemirror's diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, and the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
+    const unmarked = { before: "nothing", marker: false } as const;
+    const head = await judgeSeed(278, undefined, unmarked);
+    const main = await play(278, "main", undefined, unmarked);
+    const seed = (letter: string) => `${letter} (by human:seed)`;
+    const alice = (letter: string) => `${letter} (by human:alice)`;
+    const carol = (letter: string) => `${letter} (emphasis, by human:carol)`;
+    const strong = "b (by human:alice, strong)";
+    const itemsOf = (played: Played) =>
+      [...played.reads].map(([surface, read]) => [surface, read.map(({ id }) => id).join(" ")]);
+    expect(looksOf(head.head)).toEqual(
+      onEvery(
+        head.head,
+        [seed("a"), BREAK, alice("b"), seed("b"), alice("b"), alice("c")].join("|")
+      )
+    );
+    expect(itemsOf(head.head)).toEqual(onEvery(head.head, "3:11 4:2 4:6 4:9 4:12 4:13"));
+    expect(looksOf(main)).toEqual(
+      onEvery(
+        main,
+        [seed("a"), seed("c"), strong, alice("b"), seed("b"), alice("b"), alice("c")].join("|")
+      )
+    );
+    expect(itemsOf(main)).toEqual(onEvery(main, "3:11 3:12 3:15 3:18 3:30 3:34 3:21"));
+    expect([...main.deletedItems]).toEqual(["3:12", "3:15"]);
+    expect(looksOf(head.bare)).toEqual(
+      onEvery(
+        head.bare,
+        [
+          seed("a"),
+          carol("c"),
+          carol("b"),
+          carol("Q"),
+          seed("b"),
+          seed("b"),
+          alice("b"),
+          alice("c"),
+          BREAK,
+        ].join("|")
+      )
+    );
+    const lost = worseThanMain(head.head, main);
+    expect([...lost.values()]).toEqual(
+      [...head.head.reads.keys()].map(
+        (surface) => `lost where main keeps it: ${strong} 0, at main 1, on ${surface}`
+      )
+    );
+    const kept = keptOf(head.head, head.bare);
+    expect([...lost.keys()].filter((miss) => beyondBare(kept.head, kept.bare, miss))).toEqual([]);
+    expect(head.worse).toEqual([]);
+    expect(head.verdict).toBe("(c) as at main, Carol or Bob's Undo");
+  });
   test(`seed 4, ${LIVE}, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main: the answer's marker begins its series after that batch; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main`, async () => {
     expect([beforeTheAnswerOf(4), dropsFirstOf(4)]).toEqual(["the last batch's updates", true]);
     const head = await judgeSeed(4);
@@ -12751,7 +12861,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict).toBe("(b) worse than main, Carol or Bob's Undo");
   });
 
-  test("seed 72, with its own delivery, nothing before the answer, no drop and the marker, reads a a a a a, a break, a on every surface, in the seed's look, Alice's three times, the seed's, then the seed's after the break, as the answer in one frame, the copy 2:20 of the letter Bob deleted back: Yjs's format cleanup after the answer's first part deletes his format items 4:0 and 4:1, and the series records it as part of that part, so the SyncStep2 reads his a 2:0 in the seed's look, as the one frame does, and the around rule refuses that delete; with the cleanup unrecorded (a control), the SyncStep2 reads 2:0 in Alice's look, and the count rule deletes 2:20", async () => {
+  test("seed 72, with its own delivery, nothing before the answer, no drop and the marker, reads a a a a a, a break, a on every surface, in the seed's look, Alice's three times, the seed's, then the seed's after the break, item for item as the answer in one frame, the copy 2:20 of the letter Bob deleted back; with Yjs's format cleanup after the answer's first part unrecorded as part of that part (a control), every surface reads a a a a, a break, a, the copy 2:20 deleted, unlike the answer in one frame", async () => {
     expect([beforeTheAnswerOf(72), dropsFirstOf(72)]).toEqual(["nothing", false]);
     const seed = "a (by human:seed)";
     const alice = "a (by human:alice)";
@@ -12773,6 +12883,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         onEvery(control.head, [seed, alice, alice, alice, BREAK, seed].join("|"))
       );
       expect(looksOf(control.head)).not.toEqual(looksOf(one));
+      expect(itemsOf(control.head)).toEqual(onEvery(control.head, "2:12 2:15 2:16 2:17 2:22 2:26"));
     } finally {
       unrecorded.mockRestore();
     }

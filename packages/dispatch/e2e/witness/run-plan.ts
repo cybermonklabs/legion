@@ -3,8 +3,8 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { type DispatchProcess, harnessProcessCount } from "../harness-processes";
 import type { Page } from "../test";
 import type { OrderId, WitnessCase, WitnessStep, Writer } from "./cases";
-import type { RowExpectation } from "./expectations";
 import type { ProducerTrial, RepairPromotion } from "./record";
+import type { RowExpectation } from "./row-expectation";
 /** How each order makes its sequence, as "Two-process orders" says it. */
 export const orderHow: Readonly<Record<OrderId, string>> = {
   "a-first": "release A's held frames, wait for A's process's append, then release B's",
