@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // text_trees, the stored display trees (texttrees), is partitioned by range of display-tree version
@@ -28,11 +29,14 @@ import (
 // none of its rows and leaves no dead tuple for a vacuum: deleting a version of 2.3M trees row by row
 // read 8.3M blocks, and the vacuums of its TOAST read 11M more and wrote 63-75 GB of WAL.
 
+// TextTreePartitionLockKey ("TTREPART") serializes the ensures of text_trees' version partitions
+// (EnsureTextTreePartition): without it, two sessions making one version's partition at once both
+// create the table and one fails on pg_type's unique key. A repair of a detach-pending partition
+// holds it at session level (withTextTreePartitionKeyHeld). Exported for a test that holds it to
+// keep a boot's repair waiting.
+const TextTreePartitionLockKey int64 = 0x5454524550415254
+
 const (
-	// textTreePartitionLockKey ("TTREPART") serializes the ensures of text_trees' version
-	// partitions (EnsureTextTreePartition): without it, two sessions making one version's partition
-	// at once both create the table and one fails on pg_type's unique key.
-	textTreePartitionLockKey int64 = 0x5454524550415254
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
 	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
 	// detach or FINALIZE in another process holds for at most textTreeDetachTimeout. The boot tries
@@ -70,7 +74,7 @@ const (
 )
 
 // ErrTextTreePartitionRepairBusy is what a repair of a detach-pending partition answers when another
-// session holds textTreePartitionLockKey: another process is repairing it, or changing the
+// session holds TextTreePartitionLockKey: another process is repairing it, or changing the
 // partitions. The repair is skipped; its caller - the boot, which tries again within its window, or
 // the fill pass, whose next pass does - tries again later.
 var ErrTextTreePartitionRepairBusy = errors.New("another session holds the display tree partition key, repairing a pending partition or changing the partitions; try again")
@@ -245,19 +249,19 @@ func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(c
 		return err
 	}
 	pool.textTreeVersions().forget(version)
-	if err := ensureTextTreePartition(ctx, pool, version, false); err != nil {
+	if err := ensureTextTreePartition(ctx, pool, version); err != nil {
 		return err
 	}
 	return insert(ctx)
 }
 
-// ensureTextTreePartitionOnce is the ensure without repair for a version pool's set of ensured
-// versions does not hold, and nothing for one it holds.
+// ensureTextTreePartitionOnce is the plain ensure (ensureTextTreePartition) for a version pool's
+// set of ensured versions does not hold, and nothing for one it holds.
 func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) error {
 	if pool.textTreeVersions().holds(version) {
 		return nil
 	}
-	return ensureTextTreePartition(ctx, pool, version, false)
+	return ensureTextTreePartition(ctx, pool, version)
 }
 
 // errTextTreeNameHeld rolls an ensure's transaction back when a standalone table holds the name of
@@ -293,48 +297,68 @@ func coveringTextTreePartition(partitions []TextTreePartition, version int) (Tex
 
 // EnsureTextTreePartition makes text_trees_v<version>, attached for version to version+1, unless an
 // attached partition covers version already, and records version in pool's set of ensured versions.
-// It repairs a detach-pending partition (below), so only the boot and the fill pass call it, work
-// that is already single and off the request path; a store ensures without repair (InsertTextTrees).
+// It is the plain ensure (ensureTextTreePartition, below) with the repair of a detach-pending
+// partition on top, so only the boot and the fill pass call it, work that is already single and off
+// the request path; a store runs the plain ensure alone (InsertTextTrees).
+//
+// Where only a partition whose detach is pending covers version - a newer build's retention was
+// interrupted detaching it, and a rollback brought back a build at that version - the plain ensure
+// answers so, and this finishes the detach and attaches the same table again with its rows
+// (attachPendingTextTreePartitionAgain, retention's own step for a pending partition its bound
+// keeps), and runs the plain ensure again: at most textTreeRepairsPerEnsure repairs, after which it
+// answers the plain ensure's last error. Where another session holds the partition key, it skips the
+// repair and answers ErrTextTreePartitionRepairBusy.
+func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
+	return ensureTextTreePartitionRepairing(ctx, pool, version, attachPendingTextTreePartitionAgain)
+}
+
+// textTreeRepairsPerEnsure bounds the repairs one EnsureTextTreePartition runs, so a partition left
+// pending again after each - a newer build's retention interrupted again each time - ends the
+// ensure with the plain ensure's error instead of a loop. Each repair is followed by a plain ensure
+// of up to three tries.
+const textTreeRepairsPerEnsure = 3
+
+// ensureTextTreePartitionRepairing is EnsureTextTreePartition with the repair it runs on a pending
+// partition, repair.
+func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version int, repair func(context.Context, *Pool, TextTreePartition) error) error {
+	for repairs := 0; ; repairs++ {
+		err := ensureTextTreePartition(ctx, pool, version)
+		var pending textTreePendingError
+		if !errors.As(err, &pending) || repairs == textTreeRepairsPerEnsure {
+			return err
+		}
+		if err := repair(ctx, pool, pending.partition); err != nil {
+			return fmt.Errorf("make the partition of display tree version %d: %s covers it, and its detach is pending: %w", version, pending.partition.Name, err)
+		}
+	}
+}
+
+// ensureTextTreePartition is the plain ensure, which a store runs: it records version in pool's set
+// of ensured versions where an attached partition covers it or once it has made one. Where only a
+// pending partition covers version it answers at once with an error wrapping textTreePendingError,
+// naming the partition, taking no key and running no FINALIZE.
 //
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
-// version. Otherwise it runs under textTreePartitionLockKey (withTextTreePartitionKey) and makes the
+// version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
 // table with `create table ... (like public.text_trees including all)` and attaches it, which takes
 // SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts with it - and ACCESS
 // EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not used: it takes ACCESS
 // EXCLUSIVE on text_trees.
 //
-// Where only a partition whose detach is pending covers version - a newer build's retention was
-// interrupted detaching it, and a rollback brought back a build at that version - it finishes the
-// detach and attaches the same table again with its rows (attachPendingTextTreePartitionAgain,
-// retention's own step for a pending partition its bound keeps), and starts again. Where another
-// session holds the partition key, it skips the repair and answers ErrTextTreePartitionRepairBusy.
-//
 // A standalone table of the partition's name - retention detached it and its pass ended before the
 // DROP, and a rollback needs the version again - holds rows that are a cache: the ensure rolls its
 // transaction back, drops that table under the guard (guardedDropTextTreePartition) holding no
-// connection meanwhile, and starts again.
-func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
-	return ensureTextTreePartition(ctx, pool, version, true)
-}
-
-// ensureTextTreePartition is EnsureTextTreePartition where repair is true. Where it is false, as
-// for a store, a version only a pending partition covers is answered at once with an error that
-// names the partition, taking no key and running no FINALIZE.
-func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, repair bool) error {
+// connection meanwhile, and starts again, at most three tries.
+func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionTry(ctx, pool, version, name)
-		var pending textTreePendingError
 		switch {
 		case err == nil:
 			pool.textTreeVersions().add(version)
 			return nil
-		case errors.As(err, &pending) && !repair:
+		case errors.As(err, new(textTreePendingError)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
-		case errors.As(err, &pending):
-			if err := attachPendingTextTreePartitionAgain(ctx, pool, pending.partition); err != nil {
-				return fmt.Errorf("make the partition of display tree version %d: %s covers it, and its detach is pending: %w", version, pending.partition.Name, err)
-			}
 		case errors.Is(err, errTextTreeNameHeld):
 			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
 				return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
@@ -370,7 +394,7 @@ type txBeginner interface {
 }
 
 // withTextTreePartitionKey runs inTx in one transaction of db under a lock_timeout of
-// textTreeEnsureLockTimeout, after it takes textTreePartitionLockKey and reads the partitions of
+// textTreeEnsureLockTimeout, after it takes TextTreePartitionLockKey and reads the partitions of
 // text_trees, which it passes to inTx; an error of inTx rolls the transaction back. The transaction
 // is READ COMMITTED, the pool's default: under REPEATABLE READ the catalog read would use a
 // snapshot taken before the key's wait, and miss a partition the key's last holder made. On a
@@ -381,7 +405,7 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, textTreePartitionLockKey); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, TextTreePartitionLockKey); err != nil {
 			return fmt.Errorf("take the partition key: %w", err)
 		}
 		partitions, err := TextTreePartitions(ctx, tx)
@@ -393,21 +417,22 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 }
 
 // withTextTreePartitionKeyHeld runs fn on one connection of pool while that connection holds
-// textTreePartitionLockKey at session level, taken with pg_try_advisory_lock: one repair at a time
+// TextTreePartitionLockKey at session level, taken with pg_try_advisory_lock: one repair at a time
 // across processes. Where another session holds the key it runs nothing and answers
 // ErrTextTreePartitionRepairBusy.
 //
 // The key and the connection are given back in a defer, so an early return or a panic in fn never
 // hands the pool a connection that still holds the key: duty.FreeSessionLock unlocks, and returns
 // the connection only once Postgres answers that it was freed, and otherwise closes it, which ends
-// the session and the key with it. A try that fails closes its connection instead of releasing it:
+// the session and the key with it. A try that fails closes its connection out of the pool instead
+// of releasing it (closeAndDrop, bounded at pgmigrate.LockTimeout like the store's own lock waits):
 // Postgres may have granted the key before the statement failed, and an unlock could not tell that
 // session from one that never took it, as Store.inMigrationLockTx says of the migration key.
 func withTextTreePartitionKeyHeld(ctx context.Context, pool *Pool, fn func(conn *pgxpool.Conn) error) error {
 	return holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, fn)
 }
 
-// textTreePartitionKeyTry takes textTreePartitionLockKey at session level if no session holds it.
+// textTreePartitionKeyTry takes TextTreePartitionLockKey at session level if no session holds it.
 const textTreePartitionKeyTry = "select pg_try_advisory_lock($1)"
 
 // holdTextTreePartitionKey is withTextTreePartitionKeyHeld with the statement that tries the key,
@@ -418,11 +443,8 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 		return err
 	}
 	var held bool
-	if err := conn.QueryRow(ctx, try, textTreePartitionLockKey).Scan(&held); err != nil {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = conn.Conn().Close(closeCtx)
-		conn.Release()
+	if err := conn.QueryRow(ctx, try, TextTreePartitionLockKey).Scan(&held); err != nil {
+		closeAndDrop(ctx, conn, pgmigrate.LockTimeout)
 		return fmt.Errorf("take the partition key: %w", err)
 	}
 	if !held {
@@ -430,7 +452,7 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 		return ErrTextTreePartitionRepairBusy
 	}
 	defer func() {
-		if freeErr := duty.FreeSessionLock(conn, keyUnlock, textTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
+		if freeErr := duty.FreeSessionLock(conn, keyUnlock, TextTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
 			err = errors.Join(err, fmt.Errorf("release the partition key: %w", freeErr))
 		}
 	}()

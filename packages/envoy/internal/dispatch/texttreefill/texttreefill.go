@@ -36,6 +36,7 @@ package texttreefill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -389,10 +390,14 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 	// The partition of this build's version is made, and repaired where a newer build's retention
 	// left it detach-pending, before the pass's first store: a store never repairs one
 	// (store.InsertTextTrees), since its FINALIZE waits for every older snapshot in the database.
-	// A repair another process holds the partition key for ends this pass; the next one tries
-	// again.
+	// A repair another process holds the partition key for ends this pass, logged at INFO as an
+	// expected skip: that process repairs the partition, and the next pass tries again.
 	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
-		if ctx.Err() == nil {
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, store.ErrTextTreePartitionRepairBusy):
+			pace.logger.Info("dispatch: display tree fill skipped its pass: another process holds the display tree partition key, repairing the partition of its version", "error", err, "version", version)
+		default:
 			pace.logger.Error("dispatch: display tree fill could not make the partition of its version", "error", err, "version", version)
 		}
 		return

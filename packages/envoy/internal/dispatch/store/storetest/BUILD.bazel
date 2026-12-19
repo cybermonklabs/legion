@@ -57,6 +57,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "text_tree_partitions.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",

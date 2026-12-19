@@ -2,9 +2,9 @@ package texttreefill
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"reflect"
 	"slices"
@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A recorded other build determines the bound; without one, retention keeps two table versions.
@@ -553,46 +553,6 @@ func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	}
 }
 
-// leavePending starts a concurrent detach of the partition name and ends it while the detach waits
-// for a transaction that holds a lock on text_trees, after its first step committed: the partition
-// is left pending, as a newer build's retention leaves it when its detach runs past its statement
-// timeout or its pod stops.
-func leavePending(t *testing.T, database *store.Store, name string) {
-	t.Helper()
-	ctx := context.Background()
-	connect := func() *pgx.Conn {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		return conn
-	}
-	holder, detacher := connect(), connect()
-	held, err := holder.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := held.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
-		t.Fatalf("hold a lock on text_trees: %v", err)
-	}
-	if _, err := detacher.Exec(ctx, `set statement_timeout = '1s'`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
-	}
-	if err := held.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if p, found := partitionCalled(t, database, name); !found || !p.DetachPending {
-		t.Fatalf("control: %s is %+v (found %t) after the interrupted detach, want its detach pending", name, p, found)
-	}
-}
-
 // partitionCalled is the partition of text_trees named name, and whether there is one.
 func partitionCalled(t *testing.T, database *store.Store, name string) (store.TextTreePartition, bool) {
 	t.Helper()
@@ -628,7 +588,7 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	seed(t, database, fmt.Sprintf(`update text_tree_builds set version = %d where build_commit = 'newer'`, now+1))
 	bodies := seedBroadcasts(t, database, 3)
 	partition := fmt.Sprintf("text_trees_v%d", now)
-	leavePending(t, database, partition)
+	storetest.LeaveTextTreePartitionPending(t, database, partition)
 
 	pass(ctx, database.Pool, unpaced(), "current")
 	if p, found := partitionCalled(t, database, partition); !found || p.DetachPending || p.From != now || p.To != now+1 {
@@ -642,6 +602,76 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 			t.Errorf("no tree of %q at version %d after the first pass", body, now)
 		}
 	}
+}
+
+// passLog runs one pass on database and answers the lines it logged, each decoded.
+func passLog(t *testing.T, database *store.Store) []map[string]any {
+	t.Helper()
+	var logs logtest.Buffer
+	pace := unpaced()
+	pace.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	pass(context.Background(), database.Pool, pace, "current")
+	return logtest.JSONLines(t, logs.String())
+}
+
+// A fill pass whose version only a detach-pending partition covers, while another process holds
+// the partition key to repair it, skips its pass and logs that at INFO, not ERROR: the other
+// process repairs the partition, and the next pass tries again. The control is a real failure,
+// logged at ERROR by the same capture: a pass whose ensure times out on a lock on text_trees.
+func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
+	ctx := context.Background()
+	database, _ := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, now); err != nil {
+		t.Fatalf("make the partition of version %d: %v", now, err)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", now))
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	lines := passLog(t, database)
+	skips := 0
+	for _, line := range lines {
+		msg, _ := line["msg"].(string)
+		switch {
+		case line["level"] == "ERROR":
+			t.Errorf("the pass beside another process's repair logged %q at ERROR, want its skip at INFO", msg)
+		case line["level"] == "INFO" && strings.Contains(msg, "skipped its pass"):
+			skips++
+		}
+	}
+	if skips != 1 {
+		t.Errorf("the pass beside another process's repair logged %d skips at INFO, want 1: %v", skips, lines)
+	}
+
+	control, _ := openFill(t)
+	locker, err := pgx.ConnectConfig(ctx, control.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Close(context.Background()) })
+	held, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `lock table only public.text_trees in share update exclusive mode`); err != nil {
+		t.Fatalf("control: hold text_trees: %v", err)
+	}
+	failed := 0
+	for _, line := range passLog(t, control) {
+		if line["level"] == "ERROR" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("control: a pass whose ensure timed out on a lock on text_trees logged %d lines at ERROR, want 1", failed)
+	}
+	_ = held.Rollback(ctx)
 }
 
 // The retention bound's fallback, the two newest versions text_trees holds, reads through the
@@ -669,7 +699,7 @@ func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *te
 	if got := bound(); got != 10 {
 		t.Errorf("with rows at 9, 10 and 11 the bound of a build at 11 is %d, want 10", got)
 	}
-	leavePending(t, database, "text_trees_v11")
+	storetest.LeaveTextTreePartitionPending(t, database, "text_trees_v11")
 	if got := bound(); got != 9 {
 		t.Errorf("with text_trees_v11 pending the bound of a build at 11 is %d, want 9", got)
 	}
