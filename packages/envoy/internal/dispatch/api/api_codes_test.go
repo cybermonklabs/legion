@@ -193,8 +193,8 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 // answer 500), and none builds an errorBody but writeVersionedError, the writer writeError and
 // writeErrorAt write through, and testHookFailure, the test hooks' writer. A
 // refusal written with a body of its own through WriteJSON, its code named through refusalPair
-// (by the callers of refusalPair, writeV2DecodeError, writeHandlerError and writeClaimError among
-// them) or through the code's own name (the router's API_V1_ENDED), and the routes package's
+// (by the callers of refusalPair, writeV2DecodeError and writeHandlerError among them) or through
+// the code's own name (the router's API_V1_ENDED), and the routes package's
 // writeCodeError, which takes its code as a string, make no literal it reads.
 func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
 	t.Parallel()

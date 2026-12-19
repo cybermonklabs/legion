@@ -967,9 +967,9 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The capability check's tests (capability_check_test.go), each serving its requests from servers
-# on clones of one filled fixture, and judgeStep's (capability_judge_test.go): they run in
-# api_capability_test, a part of their own, so their time is measured apart from the rest of the
-# package's; api_test skips them.
+# on clones of one filled fixture, judgeStep's (capability_judge_test.go) and each family's test of
+# the verdict matrix (capability_matrix_<family>_test.go): they run in api_capability_test, a part
+# of their own, so their time is measured apart from the rest of the package's; api_test skips them.
 CAPABILITY = [
     "TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict",
     "TestACallWithoutItsProseIsJudged",
@@ -980,6 +980,7 @@ CAPABILITY = [
     "TestAReadOnlyTokenIsDeniedEachWriteStep",
     "TestAnIdempotencyKeyOnACapabilityCheckStoresNothing",
     "TestAnUnreadableTargetIsAtCallAndToldNothingMore",
+    "TestCapabilityMatrixIssues",
     "TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction",
     "TestJudgeStepRunsTheChecksInTheCallsOrder",
     "TestThePatchStillLocksTheControllerBindingItRechecks",
@@ -1167,6 +1168,8 @@ go_test(
         "capability_check_test.go",
         "capability_judge_source_test.go",
         "capability_judge_test.go",
+        "capability_matrix_issues_test.go",
+        "capability_matrix_test.go",
         "capability_rule_census_test.go",
         "check_constraints_test.go",
         "check_states_ci_test.go",
@@ -2606,6 +2609,7 @@ go_test_part(
         anchored([
             "TestCopyLockComesBeforeEveryPendingRowAndEvent",
             "TestCopyLockOrderGuardFollowsTheLockTakers",
+            "TestEveryCensusRuleHasAMatrixState",
             "TestEveryEnvoyReviewHolderIsInTheApprovalInventory",
             "TestEveryEnvoyReviewSelectIsInTheApprovalInventory",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",

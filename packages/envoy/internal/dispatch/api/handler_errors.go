@@ -180,6 +180,21 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.body(code))
 		return
 	}
+	// A claim its holder keeps carries the claim itself beside its words (claimConflict).
+	var claimed *claimConflict
+	if errors.As(err, &claimed) {
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		return
+	}
+	// An unforced create that nearly copies an open issue names the candidates
+	// (nearCopyRefusal, issue_create.go).
+	var duplicate *possibleDuplicateError
+	if errors.As(err, &duplicate) {
+		code, status := refusalPair(r, apicode.PossibleDuplicate)
+		WriteJSON(w, status, duplicate.body(code))
+		return
+	}
 	// A request refused for a deleted document names who deleted it and when
 	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
 	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading
@@ -460,7 +475,6 @@ func init() {
 	for _, writer := range []any{
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
-		(*server).writeClaimError,
 		(*server).writeEnvoyError,
 		(*server).writeIDPrefixError,
 		(*server).writeSessionGroupError,

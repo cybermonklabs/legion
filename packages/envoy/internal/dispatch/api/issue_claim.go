@@ -145,28 +145,13 @@ func (c *claimConflict) Error() string {
 }
 
 // issueClaimedError is the 409 body POST and DELETE /api/v1/issues/{key}/claim, and PUT and DELETE
-// /api/v2/issues/{key}/claim, answer a request the issue's claim refused: ISSUE_CLAIMED, and the
+// /api/v2/issues/{key}/claim, answer a request the issue's claim refused: ISSUE_CLAIMED, whose
+// body carries the claim itself (writeHandlerError's branch of *claimConflict), and the
 // CLAIM_CONTENDED a bounded cycle ends on.
 type issueClaimedError struct {
 	Claim *model.IssueClaim `json:"claim"`
 	Code  string            `json:"code"`
 	Error string            `json:"error"`
-}
-
-// writeClaimError answers a claim refusal: the 409 ISSUE_CLAIMED body carries the claim
-// itself, and every other failure follows the usual handler mapping.
-func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *claimConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
-			Code:  code,
-			Error: conflict.Error(),
-		})
-		return
-	}
-	s.writeHandlerError(w, r, err)
 }
 
 // holderLiveness is what the listener answered about the claim's holder, read with no
@@ -733,7 +718,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if err != nil {
-		s.writeClaimError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if applied.event.ID != 0 {
@@ -777,11 +762,8 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 	key := r.PathValue("key")
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
-		if before.ClosedAt != nil {
-			return claimChange{}, errorf(apicode.IssueClosed, "issue is closed")
-		}
-		if blocked := claimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
-			return claimChange{}, blocked
+		if err := claimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
+			return claimChange{}, err
 		}
 		if before.Claim != nil && before.Claim.Actor.SameAs(actor) {
 			// This session already holds it: the claim keeps the time work started, and
@@ -805,6 +787,16 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			changed:   true,
 		}, nil
 	})
+}
+
+// claimTakeRefusal is the claim's refusal of actor's take of before, which a capability check of
+// the claim makes too: a closed issue, 409 ISSUE_CLOSED, then the taking rule (claimBlockedBy)
+// with what the caller judged.
+func claimTakeRefusal(before model.Issue, actor model.Actor, rule personRule, judged judgement, now time.Time) error {
+	if before.ClosedAt != nil {
+		return errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return claimBlockedBy(before.Claim, actor, rule, judged, now)
 }
 
 // answerContendedClaim ends the bounded cycle: the holder changed twice while this request

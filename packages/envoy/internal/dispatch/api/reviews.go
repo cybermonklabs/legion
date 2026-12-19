@@ -623,7 +623,7 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state, lockedSpecTerms)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -864,7 +864,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if open != nil {
 		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
-	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
+	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest, unlockedSpecTerms)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

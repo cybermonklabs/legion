@@ -440,12 +440,21 @@ func (r *specFormRefusal) body(code string) specFormError {
 // approval (specform.ActApproval) judges in the transaction that writes it, and it takes the lock
 // of each root's list before it reads that list (lockSpecTerms).
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	lock := unlockedSpecTerms
+	if act == specform.ActApproval {
+		lock = lockedSpecTerms
+	}
+	return f.specFormUnder(ctx, q, documents, act, lock)
+}
+
+// specFormUnder is specFormOf with the lock of each root's list taken where lock says so.
+func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act, lock specTermsLock) (specFormResult, error) {
 	var result specFormResult
 	if len(f.roots) == 0 && act != actRead {
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: act == specform.ActApproval,
+		form: f, q: q, lock: lock == lockedSpecTerms,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
@@ -484,11 +493,23 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 	return result, nil
 }
 
-// refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
-// of act when a text of a document in scope breaks the form. It has two call sites: the opening or
-// hand-back of an approval request, and an approval in a person's name (approvalDocuments).
-func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.specFormOf(ctx, tx, documents, act)
+// specTermsLock is whether a judgment takes the lock of each root's list of terms before it reads
+// the list (lockSpecTerms): a person's approval, which writes in its transaction what it decides
+// against the list, takes it; a capability check of that approval reads the list with no lock, as
+// it takes none, and every other judgment writes nothing against the list.
+type specTermsLock bool
+
+const (
+	lockedSpecTerms   specTermsLock = true
+	unlockedSpecTerms specTermsLock = false
+)
+
+// refuseSpecForm judges documents on q (specFormUnder, under lock) and answers the judgment, with
+// a *specFormRefusal of act when a text of a document in scope breaks the form. It has two call
+// sites: the opening or hand-back of an approval request, and an approval in a person's name
+// (approvalDocuments); a capability check of either calls it on its read-only transaction.
+func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act, lock specTermsLock) (specFormResult, error) {
+	result, err := f.specFormUnder(ctx, q, documents, act, lock)
 	if err != nil {
 		return specFormResult{}, err
 	}
@@ -509,7 +530,7 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 // review route and her answer to an approval request write a review of each document it returns
 // (queueApprovalReviews), and the carry of an approval in her name asks it before it answers the
 // request or writes its own review (carryBreaksForm).
-func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string, lock specTermsLock) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -525,7 +546,7 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 		}
 	}
 	if state == "approved" {
-		if _, err := f.refuseSpecForm(ctx, tx, documents, specform.ActApproval); err != nil {
+		if _, err := f.refuseSpecForm(ctx, q, documents, specform.ActApproval, lock); err != nil {
 			return nil, err
 		}
 	}
@@ -538,7 +559,7 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 // same request is. A document that no root covers reads nothing more. NewSpecForm sets it as the
 // gate of the process's document service.
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
-	_, err := f.approvalDocuments(ctx, tx, request, document, "approved")
+	_, err := f.approvalDocuments(ctx, tx, request, document, "approved", lockedSpecTerms)
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
 		return true, nil

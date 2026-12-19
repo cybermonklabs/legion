@@ -2634,13 +2634,37 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+	if err := personScopeRefusal(actor.Credential); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
+	sent := requestSessionSent(r)
+	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
+		warnOfALoneCR(r, "session", sent)
+	}
+	person, err := actingPersonOf(actor, sent)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	return person, true
+}
+
+// personScopeRefusal is actingPerson's refusal of a credential that does not hold the `person`
+// scope, which a capability check of a write that acts for a person makes too: 403
+// OAUTH_SCOPE_REQUIRED under the challenge of that scope (missingScopeError).
+func personScopeRefusal(credential *model.Credential) error {
+	if credential.Holds(model.ScopePerson) {
+		return nil
+	}
+	return missingScopeError(model.ScopePerson, fmt.Sprintf(
+		"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+}
+
+// actingPersonOf is actingPerson's decision for actor, whose credential personScopeRefusal has
+// passed, and sent, the session parameter as the request sent it (requestSessionSent): the person
+// it acts for, or its refusal of a parameter naming another session than the credential proved.
+func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
 	credential := actor.Credential
 	person := actor.ID
 	if actor.Owner != nil {
@@ -2648,15 +2672,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
-		sent := requestSessionSent(r)
-		warnOfALoneCR(r, "session", sent)
 		session := credential.Session
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch,
+				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-				return model.Actor{}, false
 			}
 			session = named
 		}
@@ -2672,7 +2693,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, nil
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the
@@ -2752,12 +2773,22 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	if !actor.Credential.Holds(scope) {
-		refuseMissingScope(w, r, scope, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this field requires", scope))
+	if err := fieldScopeRefusal(actor.Credential, scope); err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+// fieldScopeRefusal is requireCallerScope's refusal of credential, which a capability check of a
+// write that sets such a field makes too: 403 OAUTH_SCOPE_REQUIRED under the challenge of scope
+// (missingScopeError), and nil where credential holds scope.
+func fieldScopeRefusal(credential *model.Credential, scope string) error {
+	if credential.Holds(scope) {
+		return nil
+	}
+	return missingScopeError(scope, fmt.Sprintf(
+		"this request's credential does not hold the %s scope, which this field requires", scope))
 }
 
 // capExceededError names how far a text field is over its cap so one trim lands:

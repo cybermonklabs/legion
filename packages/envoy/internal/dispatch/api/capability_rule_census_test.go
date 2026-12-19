@@ -99,7 +99,7 @@ const censusJudgeStepReach = "judgeStep"
 // call. It counts no not-found: a read that finds no row (pgx.ErrNoRows, answered 404) is a
 // target's answer, which judgeStep reads itself, so the census leaves that error out of the
 // refusals of other packages too; an access predicate's not-found counts as a rule except where it
-// is the read of a target readStepTargets judges (createIssueFrom's access.CredentialCovers check
+// is the read of a target readStepTargets judges (readIssueCreate's access.CredentialCovers check
 // of the body-named project), and a function's own 404 for a body-named row readStepTargets judges
 // is left out too (FindNodeUnderIssue's 404 NOT_FOUND, for a lens's on and triggered_by), each a
 // site stop of capabilityCensusStops with that reason. TestTheCapabilityRuleCensusSeesAPlantedRule
@@ -121,6 +121,189 @@ func TestEveryRuleAMappedWriteRunsIsJudgedByTheCapabilityRoute(t *testing.T) {
 			"a rule of routeLayers is judgeStep's. A stop the walk shows goes into capabilityCensusStops with its reason.",
 			strings.Join(lines, "\n\t"))
 	}
+}
+
+// TestEveryCensusRuleHasAMatrixState holds the verdict matrix (capability_matrix_test.go) to the
+// census: each rule the walk reaches from a covered route's handler, outside every stop, that the
+// route's judge does not name at-call has a state in a family's capabilityMatrixStates literal,
+// read from the source of the capability_matrix_<family>_test.go files: a case of a tool bound to
+// that route whose state makes the rule refuse, or why no fixture can produce its refusal, or the
+// binding whose fixed body no planned step's inputs reach its branch from. The rules of routeLayers
+// are the credential classes' own, which each case meets for every class. Each case a state names
+// is one a family declares.
+func TestEveryCensusRuleHasAMatrixState(t *testing.T) {
+	t.Parallel()
+	graph := copyLockGraph(t)
+	stops, _ := capabilityCensusStops(graph)
+	inventory := ruleInventory(graph, capabilityCensusRows(t, graph), stops)
+	reach, _ := judgeReach(graph, stops)
+	states, cases, lines := capabilityMatrixSource(t)
+	bound := map[string][]string{}
+	for tool, bindings := range goingToolRoutesV2 {
+		for _, binding := range bindings {
+			bound[tool] = append(bound[tool], binding.Method+" "+binding.Pattern)
+		}
+	}
+	for _, route := range slices.Sorted(maps.Keys(inventory)) {
+		for _, rule := range inventory[route] {
+			if _, named := reach[route].atCall[rule.function]; rule.origin != censusFromHandler || named {
+				continue
+			}
+			state, held := states[rule.function]
+			asks := slices.ContainsFunc(state.cases, func(named string) bool {
+				tool, _, _ := strings.Cut(named, "/")
+				return slices.Contains(bound[tool], route)
+			})
+			switch {
+			case !held:
+				lines = append(lines, fmt.Sprintf("%s: %s has no state in a capabilityMatrixStates literal", route, rule.function))
+			case state.noFixture == "" && state.noInput == "" && !asks:
+				lines = append(lines, fmt.Sprintf("%s: the states of %s (%s) ask no tool bound to this route", route, rule.function, strings.Join(state.cases, ", ")))
+			}
+		}
+	}
+	for _, rule := range slices.Sorted(maps.Keys(states)) {
+		for _, named := range states[rule].cases {
+			if !cases[named] {
+				lines = append(lines, fmt.Sprintf("the state of %s names %s, which no capabilityMatrixCase literal declares", rule, named))
+			}
+		}
+	}
+	slices.Sort(lines)
+	if lines = slices.Compact(lines); len(lines) > 0 {
+		t.Fatalf("a census rule of a mapped route has no state in the verdict matrix:\n\t%s\n"+
+			"Give it a case whose state makes it refuse, in its family's capability_matrix_<family>_test.go, and name that case "+
+			"in the family's capabilityMatrixStates, or name there why no fixture can produce its refusal (noFixture) or the "+
+			"binding whose fixed body no planned step's inputs reach it from (noInput).", strings.Join(lines, "\n\t"))
+	}
+}
+
+// capabilityMatrixSource reads every capabilityMatrixStates literal of the capability_matrix_*
+// test files, merged by rule (a rule two families' literals name takes the cases of both), every
+// "<tool>/<state>" of their capabilityMatrixCase literals, and each part of either it cannot read.
+func capabilityMatrixSource(t *testing.T) (map[string]capabilityMatrixState, map[string]bool, []string) {
+	t.Helper()
+	paths, err := filepath.Glob("capability_matrix_*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]capabilityMatrixState{}
+	cases := map[string]bool{}
+	var faults []string
+	files := token.NewFileSet()
+	for _, path := range paths {
+		file, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unread := func(node ast.Node, what string) {
+			faults = append(faults, fmt.Sprintf("%s: %s, which the matrix's census reads only as string literals", files.Position(node.Pos()), what))
+		}
+		readCase := func(literal *ast.CompositeLit) {
+			fields := literalFields(literal)
+			tool, toolRead := stringOf(fields["tool"])
+			state, stateRead := stringOf(fields["state"])
+			if !toolRead || !stateRead {
+				unread(literal, "a capabilityMatrixCase whose tool or state is not written")
+				return
+			}
+			cases[tool+"/"+state] = true
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			if array, ok := literal.Type.(*ast.ArrayType); ok && identName(array.Elt) == "capabilityMatrixCase" {
+				for _, element := range literal.Elts {
+					if each, ok := element.(*ast.CompositeLit); ok {
+						readCase(each)
+					}
+				}
+				return false
+			}
+			switch identName(literal.Type) {
+			case "capabilityMatrixCase":
+				readCase(literal)
+				return false
+			case "capabilityMatrixStates":
+				for _, element := range literal.Elts {
+					pair, paired := element.(*ast.KeyValueExpr)
+					value, valued := ast.Node(nil), false
+					if paired {
+						value, valued = pair.Value.(*ast.CompositeLit)
+					}
+					rule, named := "", false
+					if paired {
+						rule, named = stringOf(pair.Key)
+					}
+					if !named || !valued {
+						unread(element, "a capabilityMatrixStates entry whose rule or state is not written")
+						continue
+					}
+					fields := literalFields(value.(*ast.CompositeLit))
+					state := states[rule]
+					if listed, ok := fields["cases"].(*ast.CompositeLit); ok {
+						for _, each := range listed.Elts {
+							named, read := stringOf(each)
+							if !read {
+								unread(each, "a case of "+rule+" that is not written")
+								continue
+							}
+							state.cases = append(state.cases, named)
+						}
+					}
+					for name, reason := range map[string]*string{"noFixture": &state.noFixture, "noInput": &state.noInput} {
+						if fields[name] == nil {
+							continue
+						}
+						if *reason, named = stringOf(fields[name]); !named {
+							unread(fields[name], "a "+name+" of "+rule+" that is not written")
+						}
+					}
+					states[rule] = state
+				}
+				return false
+			}
+			return true
+		})
+	}
+	return states, cases, faults
+}
+
+// literalFields is each keyed field of literal by its name.
+func literalFields(literal *ast.CompositeLit) map[string]ast.Expr {
+	fields := map[string]ast.Expr{}
+	for _, element := range literal.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			fields[identName(pair.Key)] = pair.Value
+		}
+	}
+	return fields
+}
+
+// identName is the name expression is written as, "" for any other expression.
+func identName(expression ast.Expr) string {
+	if ident, ok := expression.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
+}
+
+// stringOf is the value of a string literal, or of string literals joined with +, and false for any
+// other expression.
+func stringOf(expression ast.Expr) (string, bool) {
+	if joined, ok := expression.(*ast.BinaryExpr); ok && joined.Op == token.ADD {
+		left, leftRead := stringOf(joined.X)
+		right, rightRead := stringOf(joined.Y)
+		return left + right, leftRead && rightRead
+	}
+	literal, ok := expression.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(literal.Value)
+	return value, err == nil
 }
 
 // capabilityCensusRows is the table's row of each route the census covers, named by those routes
@@ -237,6 +420,8 @@ var capabilityCensusWalkStops = map[string]string{
 	"docs.LoggedError":                   "it renders an error for the operator's log line, and refuses nothing",
 	"api.server.readThroughPullRequests": "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged",
 	"api.scanSearchRows":                 "it reads search hits into an answer's body, as the related-item check of a write's advice does after its commit, and refuses nothing",
+	"api.storedMarkdown":                 "the near-copy gate's reading of a spec as the store would hold it: markdown the parse or the render refuses is handed back as it came, so it refuses nothing",
+	"api.readDocumentBlocks":             "the advice's count of a document's blocks: markdown the parse refuses leaves the count out of the advice, so it refuses nothing",
 }
 
 // capabilityCensusSiteStops are the refusals of the server the census does not count, by the
@@ -256,7 +441,7 @@ var capabilityCensusSiteStops = map[string]map[string]string{
 	},
 	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": censusKeyedReason},
 	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": censusKeyedReason},
-	"api.server.createIssueFrom": {
+	"api.server.readIssueCreate": {
 		"access.CredentialCovers": "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable",
 	},
 	"api.FindNodeUnderIssue": {
@@ -307,8 +492,11 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"DELETE /api/v2/comments/{id}":         censusRunOnlyWrites,
 	"PATCH /api/v2/messages/{id}":          censusRunOnlyWrites,
 	"DELETE /api/v2/messages/{id}":         censusRunOnlyWrites,
-	"POST /api/v2/issues/{key}/comments":   censusCommentNodeWrites,
-	"POST /api/v2/artifacts/{id}/comments": censusCommentNodeWrites,
+	"POST /api/v2/issues/{key}/comments":   withStops(censusCommentNodeWrites, censusAnchorWrites),
+	"POST /api/v2/issues":                  censusIssueCreateStops,
+	"POST /api/v2/artifacts/{id}/comments": withStops(censusCommentNodeWrites, censusAnchorWrites),
+	"POST /api/v2/issues/{key}/asks":       censusAnchorWrites,
+	"POST /api/v2/artifacts/{id}/asks":     censusAnchorWrites,
 	"PUT /api/v2/asks/{id}/state": {
 		"graphstore.QueueCaused":          {reason: censusAskTransitionReason},
 		"asks.Settled.Queue":              {reason: censusAskTransitionReason},
@@ -332,6 +520,26 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 		"docs.Service.NamedVersion":   {reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", atCall: "docs.Service.AcceptSuggestion"},
 		"docs.Service.SuggestionKind": {reason: "stored state: both branches ignore its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, which no write of this server produces"},
 	},
+}
+
+// withStops is the union of each route stop map of stops, a later map's stop in place of an
+// earlier one's of the same function.
+func withStops(stops ...map[string]routeStop) map[string]routeStop {
+	union := map[string]routeStop{}
+	for _, each := range stops {
+		maps.Copy(union, each)
+	}
+	return union
+}
+
+// censusAnchorWrites are the live-document entries an anchored comment or ask reaches past the one
+// the judge names at-call for its anchor (resolveAnchor): a quote's mark (docs.Service.MarkQuote)
+// or a mark it names (docs.Service.VerifyMark), and the join and the snapshot that follow either.
+var censusAnchorWrites = map[string]routeStop{
+	"docs.Service.JoinWrite": {reason: "the join of a mark's write to the document, which the write reaches only after docs.Service.VerifyMark, named at-call on an anchor that names a mark",
+		atCall: "docs.Service.VerifyMark"},
+	"docs.Service.SnapshotVersion": {reason: "the anchor's snapshot, which the write reaches only after docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it",
+		atCall: "docs.Service.MarkQuote"},
 }
 
 // censusRunOnlyWrites are the run-only graph writes graphstore.PlanChangedForRun plans, directly
@@ -375,6 +583,22 @@ var censusIssuePatchStops = func() map[string]routeStop {
 const censusReopenSpecFormReason = "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec: a breach leaves the request resolved, " +
 	"with the findings as its reason, and the reopen still answers 200, and the reads beneath it refuse only a version a request names that no row holds and " +
 	"stored text the parser refuses, stored state no write of this server produces"
+
+// censusIssueCreateStops are the entries and rules of POST /api/v2/issues that no input of a step
+// and no row a write of this server stores can make refuse: the nodes the server builds for the
+// issue and its spec, the spec's document work, which a create with no spec runs over an empty
+// document and a create with one reaches only past SeedText, which the judge names at-call, and the
+// existence read of the issue its advances name, which the create inserted before.
+var censusIssueCreateStops = map[string]routeStop{
+	"graphstore.QueueNodes": {reason: censusIssueCreateNodesReason},
+	"graphstore.QueueCaused": {reason: censusIssueCreateNodesReason + "; and the spec's block index, which holds no block for a create with no spec, " +
+		"and which a create with one reaches only past docs.Service.SeedText, which the judge names at-call"},
+	"docs.Ledger.Commit":                   {reason: "it commits the spec's version, an empty document for a create with no spec, which it cannot refuse; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
+	"docs.Service.IndexDocumentReferences": {reason: "it indexes the spec's references, none for a create with no spec; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
+	"api.requireIssueForAdvances":          {reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
+}
+
+const censusIssueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
 
 // censusCommentNodeWrites are the graph writes of a comment: its author node, and its own node,
 // whose visibility the going tool sets no input for (dispatch_comment and dispatch_suggest declare

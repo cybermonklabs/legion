@@ -606,7 +606,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var keys []string
 	if query.Ref != nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
+		named, err := issueRefKeys(r.Context(), s.deps.Store.Pool, *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

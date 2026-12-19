@@ -66,37 +66,44 @@ const (
 )
 
 // documentOwnerFromRequest is the project document the path's {id} names and the owner its asks,
-// comments, events and subscribers hang from, a deleted document answered as deleted says: an
-// issue's document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an
-// agent's conversation 400 ARTIFACT_AGENT_OWNED.
+// comments, events and subscribers hang from, a deleted document answered as deleted says
+// (documentOwnerOf), in r's version.
 func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request, deleted deletedDocument) (model.Artifact, owner, error) {
-	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
+	return s.documentOwnerOf(ctx, q, r.PathValue("id"), requestAPIVersion(r), deleted)
+}
+
+// documentOwnerOf is the project document id names and the owner its asks, comments, events and
+// subscribers hang from, read on q, a deleted document answered as deleted says: an issue's
+// document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an agent's
+// conversation 400 ARTIFACT_AGENT_OWNED, each worded for version (refuseNoProjectDocument).
+func (s *server) documentOwnerOf(ctx context.Context, q queryer, id string, version apiVersion, deleted deletedDocument) (model.Artifact, owner, error) {
+	artifact, err := s.loadArtifact(ctx, q, id)
 	if err == nil && deleted == refusesDeleted {
 		err = artifactDeletedError(artifact)
 	}
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
-	if err := refuseNoProjectDocument(r, artifact); err != nil {
+	if err := refuseNoProjectDocument(version, artifact); err != nil {
 		return model.Artifact{}, owner{}, err
 	}
 	return artifact, documentOwner(artifact.ID), nil
 }
 
 // refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
-// for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
-// agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
-// of the artifact it loads, and the subscriber lists and removals of the artifact they read
-// (pathDocument). Each of those reads answers a document hidden from its caller as one that does not
-// exist (withinSeenDocument), so an issue's key reaches no caller there that does not see the
-// issue's project.
-func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
+// for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue under version's
+// prefix, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session.
+// documentOwnerOf asks it of the artifact it loads, and the subscriber lists and removals of the
+// artifact they read (pathDocument). Each of those reads answers a document hidden from its caller
+// as one that does not exist (withinSeenDocument), so an issue's key reaches no caller there that
+// does not see the issue's project.
+func refuseNoProjectDocument(version apiVersion, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
 			apicode.ArtifactLinked,
 			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
-			versionPrefix(requestAPIVersion(r)),
+			versionPrefix(version),
 			*artifact.IssueKey,
 		)
 	}
@@ -208,8 +215,9 @@ func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	}
 }
 
-// pooledOwnerRead reads through q, the pool, for a check made before any transaction opens. It
-// locks nothing, so a write on a busy owner waits for that lock once rather than twice.
+// pooledOwnerRead reads through q, with no lock: the pool, for a check made before any
+// transaction opens, or a capability check's read-only transaction (openOwnerRefusal). It locks
+// nothing, so a write on a busy owner waits for that lock once rather than twice.
 func pooledOwnerRead(q queryer) ownerRead {
 	return func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
 		return q.QueryRow(ctx, sql, args...).Scan(dest...)
@@ -281,7 +289,16 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool), refusesDeleted)
+	return openOwnerRefusal(ctx, s.deps.Store.Pool, owner, write)
+}
+
+// openOwnerRefusal is the refusal lockOwnerForWrite makes of owner for write, read on q with no
+// lock (pooledOwnerRead): an owner ownerStatus refuses, a deleted project document among them,
+// and a closed issue where write is refusedWhenClosed (refuseClosed). refuseOwnerBeforeResolving
+// asks it on the pool, and a capability check of a write that takes the owner's lock on the
+// check's transaction.
+func openOwnerRefusal(ctx context.Context, q queryer, owner owner, write closedWrite) error {
+	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(q), refusesDeleted)
 	if err != nil {
 		return err
 	}

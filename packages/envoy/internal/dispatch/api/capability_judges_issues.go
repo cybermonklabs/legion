@@ -6,7 +6,11 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -14,7 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareCapabilityJudge("PATCH /api/v2/issues/{key}", (*server).judgeIssuePatch)
+var (
+	_ = declareCapabilityJudge("PATCH /api/v2/issues/{key}", (*server).judgeIssuePatch)
+	_ = declareCapabilityJudge("POST /api/v2/issues", (*server).judgeIssueCreate)
+	_ = declareCapabilityJudge("PUT /api/v2/issues/{key}/claim", (*server).judgeIssueClaim)
+	_ = declareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", (*server).judgeIssueRelease)
+)
 
 // judgeIssuePatch judges a step of PATCH /api/v2/issues/{key} as patchIssueV2 answers it: a body
 // that sets a status-change option is the status change changeIssueStatusFrom makes
@@ -345,4 +354,152 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		}
 	}
 	return nil, nil
+}
+
+// judgeIssueCreate judges a step of POST /api/v2/issues as createIssueFrom answers it: its writer
+// and the issue-create scope, then every rule it reads before its near-copy gate
+// (readIssueCreate). An import Dispatch already holds is answered with that issue and writes
+// nothing. The near-copy gate of an unforced create that imports nothing is at-call: its search
+// runs in a transaction of its own under its own statement_timeout, lets the create in when that
+// bound ends, and refuses only once a row it writes lands, so no read on the check's transaction
+// judges it. Past the gate, the rules the write runs in its transaction (judgeIssueCreateWrite).
+func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	input := step.decoded.body.(createIssueInput)
+	writer, err := issueWriterOf(caller, input.Actor)
+	if err != nil {
+		return nil, err
+	}
+	input.Project = strings.TrimSpace(input.Project)
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project); err != nil {
+		return nil, err
+	}
+	create, err := s.readIssueCreate(ctx, q, writer, input)
+	if err != nil || create.existing != "" {
+		return nil, err
+	}
+	if input.External == "" && !input.Force {
+		return ruleAtCallOf(apicode.PossibleDuplicate,
+			"the near-copy gate searches the project in a read of its own, which the call alone makes", nearCopyRefusal), nil
+	}
+	return s.judgeIssueCreateWrite(ctx, q, writer, input, create)
+}
+
+// judgeIssueCreateWrite judges the rules createIssueFrom runs in its transaction, in its order,
+// read on q with no lock: the lock step's check of the parent and the targets
+// (lockIssueDependencyWrite), the parent's read, the p0 checks and the depth cap. The spec's
+// document work is at-call where the body holds a spec, since only the write seeds it through
+// the document service. Then the parent-status rule, the blocked_by targets with the number the
+// new issue takes, the advanced priorities and the components. The wait-path check of a create
+// with blockers and a parent reads the parent link the write writes, so it is at-call.
+func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer issueWriter, input createIssueInput, create issueCreate) (*ruleAtCall, error) {
+	parentKey, waits, callerProject := create.parentKey, create.waits, writer.callerProject
+	if len(waits.targets) > 0 || parentKey != "" {
+		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, waits, parentKey); err != nil {
+			return nil, err
+		}
+	}
+	if parentKey != "" {
+		if _, _, err := readCreateParent(ctx, q, callerProject, parentKey); err != nil {
+			return nil, err
+		}
+	}
+	var number int
+	if err := q.QueryRow(ctx, `select next_number from projects where key = $1`, input.Project).Scan(&number); err != nil {
+		return nil, err
+	}
+	if _, err := refuseP0WithoutScope(ctx, q, writer, input.Project, create.priority, nil); err != nil {
+		return nil, err
+	}
+	if parentKey != "" {
+		if create.priority == nil {
+			if _, err := refuseNewChildP0WithoutScope(ctx, q, writer, input.Project, parentKey); err != nil {
+				return nil, err
+			}
+		}
+		if err := refuseParentTooDeep(ctx, q, "", parentKey); err != nil {
+			return nil, err
+		}
+	}
+	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+		return ruleAtCallOf(apicode.InvalidMarkdown,
+			"the spec is seeded into the issue's document by the document service, which only the call itself writes", (*docs.Service).SeedText), nil
+	}
+	if parentKey != "" && s.deps.ParentStatusRule.On() {
+		if err := createParentStatusConflict(ctx, q, createParentStatusSelect, parentKey); err != nil {
+			return nil, err
+		}
+	}
+	key := fmt.Sprintf("%s-%d", input.Project, number)
+	if err := refuseBlockedByTargets(ctx, q, key, input.Project, callerProject, waits); err != nil {
+		return nil, err
+	}
+	if len(waits.targets) > 0 {
+		if parentKey != "" {
+			return ruleAtCallOf(apicode.DependencyCycle,
+				"the write checks the wait path of its blockers through the parent link it writes, which only the write itself reads", assertNoWaitPath), nil
+		}
+		if err := assertBlockersLeaveNoWaitPath(ctx, q, key, waits.targets); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range create.advances {
+		if err := requireLivePriority(ctx, q, id); err != nil {
+			return nil, err
+		}
+	}
+	if create.componentsProvided {
+		if err := componentsInputRefusal(ctx, q, input.Project, *create.components); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// judgeIssueClaim judges a step of PUT /api/v2/issues/{key}/claim as claimIssueAs answers it: its
+// writer, the person scope a forced claim needs (fieldScopeRefusal), then the taking rule on the
+// issue as it stands (judgeClaimTake).
+func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	input := step.decoded.body.(claimIssueInput)
+	writer, err := issueWriterOf(caller, input.Actor)
+	if err != nil {
+		return nil, err
+	}
+	if input.Force {
+		if err := fieldScopeRefusal(caller.credential, model.ScopePerson); err != nil {
+			return nil, err
+		}
+	}
+	before, err := s.loadIssue(ctx, q, step.path.PathValue("key"))
+	if err != nil {
+		return nil, err
+	}
+	return claimAtCall(claimTakeRefusal(before, writer.actor, personRule{override: input.Force, forcible: true}, judgement{holder: before.Claim}, time.Now()))
+}
+
+// judgeIssueRelease judges a step of DELETE /api/v2/issues/{key}/claim as releaseIssueClaimAs
+// answers it: its writer, then, on an issue someone holds, the taking rule, which a credential
+// holding the person scope passes.
+func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	writer, err := issueWriterOf(caller, step.decoded.body.(actorInput).Actor)
+	if err != nil {
+		return nil, err
+	}
+	before, err := s.loadIssue(ctx, q, step.path.PathValue("key"))
+	if err != nil || before.Claim == nil {
+		return nil, err
+	}
+	rule := personRule{override: caller.credential.Holds(model.ScopePerson)}
+	return claimAtCall(claimBlockedBy(before.Claim, writer.actor, rule, judgement{holder: before.Claim}, time.Now()))
+}
+
+// claimAtCall is a claim step's verdict of the taking rule's answer err, judged with no liveness
+// fetched: a claim a person holds is refused by the stored claim alone, as the call refuses it,
+// and one a session holds is decided by that session's liveness, which only the Envoy listener
+// answers and no transaction may wrap, so it is at-call.
+func claimAtCall(err error) (*ruleAtCall, error) {
+	if errors.Is(err, errHolderUnjudged) {
+		return ruleAtCallOf(apicode.IssueClaimed,
+			"a session holds the claim, and only its liveness, which the Envoy listener answers, decides whether it keeps it", claimBlockedBy), nil
+	}
+	return nil, err
 }
