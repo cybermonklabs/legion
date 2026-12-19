@@ -519,8 +519,10 @@ class Routes(unittest.TestCase):
         self.assertEqual(started_jobs(document, group, MOST), Shape.STARTED["merge group"])
         # The control: test-arm64 without the gate starts its legs, and the graph checks, on a run
         # that tests nothing.
-        broken = mutate(("  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (",
-                         "  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && ("))
+        broken = mutate(("  test-arm64:\n    needs: [gate, targets]\n    if: >-\n      ${{ !cancelled()\n"
+                         "      && needs.targets.result == 'success'\n      && needs.gate.outputs.tests != 'none'\n",
+                         "  test-arm64:\n    needs: [gate, targets]\n    if: >-\n      ${{ !cancelled()\n"
+                         "      && needs.targets.result == 'success'\n"))
         self.assertEqual(self.graph_check_invocations(broken, case, tiny, tests="none"), [("test-arm64", 1, GRAPH_COMMAND)])
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
@@ -581,22 +583,22 @@ class Routes(unittest.TestCase):
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64') }}", ") }}")], "named test-arm64 on a branch"),
             ("test-x86_64 forgets the release",
-             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}",
+             [("|| inputs.job == 'test-x86_64'\n      || (inputs.two-builds-previous != '' && inputs.job == '')) }}",
                "|| inputs.job == 'test-x86_64') }}")], "release at a tag"),
             ("ci-ok without the train",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
+             [(f"|| {TRAIN_CLAUSE}\n      || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
             ("ci-ok without the merge bot's dispatch",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
+             [(f"|| {TRAIN_CLAUSE}\n      || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
              "merge bot staging on its staging ref"),
             ("test-browser without the merge bot's dispatch",
-             [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser') }}", "|| inputs.job == 'test-browser') }}")],
+             [(f"|| {BOT_CLAUSE}\n      || inputs.job == 'test-browser') }}", "|| inputs.job == 'test-browser') }}")],
              "merge bot staging on a merge group's ref"),
             ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
+             [("    if: >-\n      (github.event_name == 'merge_group' && github.run_attempt == '1')\n      || github.event_name == 'schedule'",
+               "    if: >-\n      github.event_name == 'merge_group'\n      || github.event_name == 'schedule'")], "merge group re-run"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
+             [("    if: >-\n      (github.event_name == 'merge_group' && github.run_attempt == '1')\n      || github.event_name == 'schedule'",
+               "    if: >-\n      github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
             ("private-names off the merge bot's dispatch",
              [(f" || {PRIVATE_NAMES_BOT}\n", "\n")], "merge bot staging on its staging ref"),
             ("private-names on the merge bot's re-run",
@@ -1643,7 +1645,7 @@ class Verdict(unittest.TestCase):
                     if step.get("name") == "Judge every job of this run")
         return runs(step, Evaluator(case.context(document), **status), f"ci-ok judge {case.name}")
 
-    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name"
+    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled())\n      && !(github.event.label.name"
     JUDGE_IF = "- name: Judge every job of this run\n        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}\n"
 
     def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
