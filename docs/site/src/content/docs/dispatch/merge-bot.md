@@ -77,8 +77,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
   change list that fails holds the write until a later step reads it. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
-  push carries the grant's placeholder through the proxy, which swaps in the token, and the bot
-  reads the push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  push carries the grant's placeholder through the proxy, which swaps in the token, and the
+  conflict worker's pushes and fetches for the bot go through the proxy too; the bot reads the
+  push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a
@@ -642,9 +643,10 @@ from the operation descriptions and response schemas:
   that day, oldest written first. An entry names its `staging` (empty for a `drained` row), its
   `action`, `main_before` (the commit the bot read before its post), `layers` (each layer bottom
   first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
-  `refused_reason` (GitHub's refusal of the merge, or its failure of a stack merge), `intended_at`
-  (when the bot wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without
-  merge bot records answers 404 `FEATURE_OFF`.
+  `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged
+  outside the landing: …`, why a merge the bot found is not its own), `intended_at` (when the bot
+  wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without merge bot
+  records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
