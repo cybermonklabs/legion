@@ -17,6 +17,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { holdNotifications } from "../../__tests__/commits";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -1039,6 +1040,72 @@ test("a refused keyboard move whose read draws the card in a collapsed cell give
     patchIssue.mockRestore();
   }
 });
+
+// The app tells React of a cache write a task after it (`main.tsx` installs
+// `oneTaskNotifications`), so the read after a refusal draws after the move's promise has
+// settled. `holdNotifications` gives these rows that order; the setup tells each write at once.
+for (const [what, answered, column] of [
+  ["someone else moved the card to Testing", "testing", "testing"],
+  ["the card is where the refusal put it", "todo", "todo"],
+] as const) {
+  test(`a refused keyboard move's focus follows the card through the read after the refusal (${what})`, async () => {
+    const user = userEvent.setup();
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+    const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, keyboardIssues);
+    const restoreRemoval = blurOnRemoval();
+    let held: { tell: () => void } | undefined;
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      await waitFor(() =>
+        expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      );
+      // The read after the refusal stays on the wire until the refusal's draw is done.
+      const read = Promise.withResolvers<IssueSummary[]>();
+      const readsBefore = listIssues.mock.calls.length;
+      listIssues.mockImplementation(() => read.promise);
+      held = holdNotifications();
+      await act(async () => {
+        refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+      });
+      await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(readsBefore));
+      // The task that tells React of the refusal's write: the card is drawn back in Todo.
+      held.tell();
+      held = undefined;
+      const todo = within(board).getByRole("region", { name: "Todo" });
+      await waitFor(() =>
+        expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      );
+      held = holdNotifications();
+      await act(async () => {
+        read.resolve(
+          keyboardIssues.map((entry) =>
+            entry.key === "CORE-2" ? { ...entry, status: answered } : entry
+          )
+        );
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      // The move's promise settles here, before the task that tells React of the read's answer.
+      await act(async () => {
+        await afterFrameAndTasks();
+      });
+      held.tell();
+      held = undefined;
+      await act(async () => {
+        await afterFrameAndTasks();
+      });
+      expect(boardFocus()).toBe(`CORE-2 Bravo in ${column}`);
+    } finally {
+      held?.tell();
+      restoreRemoval();
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
 
 // A choice of the rule's question writes the status, and the card's place goes as a PATCH of its
 // own. That PATCH refused leaves the status Dispatch wrote, so the read that follows draws the
