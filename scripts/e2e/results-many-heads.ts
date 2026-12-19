@@ -1676,6 +1676,15 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
   );
+  // normalizeAnswer moves only the order of a URL's query parameters: a value that differs still
+  // fails the comparison of a head read with its baseline.
+  const failedUrl = "GET https://api.github.test/repos/o/r/commits/c0ffee/check-runs";
+  plant(
+    "a CI detail whose GitHub URL differs in a query value, not only in its order",
+    { detail: `${failedUrl}?filter=all&per_page=99&page=1: 500` },
+    (value) => answerDiff(value, { detail: `${failedUrl}?filter=all&page=1&per_page=100: 500` }),
+    (problem) => problem.startsWith("$.detail")
+  );
   // The base's own table where it holds the unknown bearer's refusal, else the table every row
   // must answer; the head's is the same table with that one row answered 200.
   const kept = loadCell("c7-base")?.credentials ?? [];
