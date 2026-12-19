@@ -84,9 +84,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
+<<<<<<< d5f5fa71e9f2ae46ee6e8e06088f17ea045bbaea
 		// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
 		// completed_at through the reader the window reconcile reads the CI records with.
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
+=======
+		// merge-group cancel (mergecancel.RecordEvent). A test process ends each intake's try to
+		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
+		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels, takeDeadline)
+>>>>>>> 99c41da9e0d0238d6d47dd79ef4fdcb4b5a7b7de
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -99,7 +106,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
