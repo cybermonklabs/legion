@@ -673,6 +673,13 @@ theorem Ph.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} 
   ok_unfold [Workflow.mootOwed]
   repeat' ph_step
 
+/-- A task's leaving of its place (`leftFrom`, LEGION 2026-12-19 04:37:14Z) moots starts owed to it there. -/
+theorem Ph.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Ph st) : Ph (leftFrom st t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact Ph.mootOwed h
+  · exact h
+
 theorem Ph.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h : Ph st) :
     Ph (closeOwed st m outcome) := by
   ok_unfold [Workflow.closeOwed]

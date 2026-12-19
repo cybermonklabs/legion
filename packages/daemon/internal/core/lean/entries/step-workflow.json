@@ -7001,6 +7001,36 @@
       "test": "TestLean_ProgressEntry_enter_keeps"
     },
     {
+      "name": "Workflow.ProgressEntry.leaves_keeps",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_leaves_keeps"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_leaves",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_leaves"
+    },
+    {
+      "name": "Workflow.ProgressEntry.leavesFor_keeps",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_leavesFor_keeps"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_leavesFor",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_leavesFor"
+    },
+    {
+      "name": "Workflow.ProgressEntry.leftFrom_keeps",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_leftFrom_keeps"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_leftFrom",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_leftFrom"
+    },
+    {
       "name": "Workflow.ProgressEntry.toInt_add_one",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_toInt_add_one"

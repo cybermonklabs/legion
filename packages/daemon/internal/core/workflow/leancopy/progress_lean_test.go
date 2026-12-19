@@ -595,6 +595,12 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.grows_enter",
 	"Workflow.ProgressEntry.enterRest_keeps",
 	"Workflow.ProgressEntry.enter_keeps",
+	"Workflow.ProgressEntry.leaves_keeps",
+	"Workflow.ProgressEntry.grows_leaves",
+	"Workflow.ProgressEntry.leavesFor_keeps",
+	"Workflow.ProgressEntry.grows_leavesFor",
+	"Workflow.ProgressEntry.leftFrom_keeps",
+	"Workflow.ProgressEntry.grows_leftFrom",
 	"Workflow.ProgressEntry.toInt_add_one",
 	"Workflow.ProgressEntry.len_pos_of_stepAt",
 	"Workflow.ProgressEntry.stepAt_next",
@@ -662,6 +668,30 @@ func TestLean_ProgressEntry_enterRest_keeps(t *testing.T) {
 
 func TestLean_ProgressEntry_enter_keeps(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.enter_keeps")
+}
+
+func TestLean_ProgressEntry_leaves_keeps(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.leaves_keeps")
+}
+
+func TestLean_ProgressEntry_grows_leaves(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_leaves")
+}
+
+func TestLean_ProgressEntry_leavesFor_keeps(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.leavesFor_keeps")
+}
+
+func TestLean_ProgressEntry_grows_leavesFor(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_leavesFor")
+}
+
+func TestLean_ProgressEntry_leftFrom_keeps(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.leftFrom_keeps")
+}
+
+func TestLean_ProgressEntry_grows_leftFrom(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_leftFrom")
 }
 
 func TestLean_ProgressEntry_toInt_add_one(t *testing.T) {

@@ -375,6 +375,48 @@ theorem passAttested_held_keeps {P Q : List (String × Int64)} {st : Stepping} (
 
 theorem grows_tasks (E : Stepping) (ts : List Task) : Grows E { E with s.tasks := ts } := grows_of_eq rfl rfl
 
+/-! ## A task's leaving of its place -/
+
+/-- A task's leaving of its place (`Leaves`; LEGION's decision of 2026-12-19 04:37:14Z, #10082 design row 3: each start
+still owed to it there is mooted, no longer wanted) keeps the invariant with that task at that place exempt: it
+withdraws only starts owed to it there, and the move that follows writes the task. -/
+theorem leaves_keeps {P : List (String × Int64)} {B : Stepping} (h : Keeps P B) (id : String) (place : Int64) :
+    Keeps ((id, place) :: P) (Leaves B id place) := by
+  rw [← mootOwed_leaves]
+  refine mootOwed_keeps (h.mono fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
+  intro o _ hm t _ hid hat _
+  left
+  simp only [Bool.and_eq_true, beq_iff_eq] at hm
+  rw [hid, hat, hm.1, hm.2]
+  exact List.mem_cons_self
+
+theorem grows_leaves (B : Stepping) (id : String) (place : Int64) : Grows B (Leaves B id place) := by
+  rw [← mootOwed_leaves]
+  exact grows_mootOwed _ _ _
+
+/-- A return of `T` to `d` leaves `T`'s place where `d` is another place (`LeavesFor`): as `leaves_keeps`. -/
+theorem leavesFor_keeps {P : List (String × Int64)} {B : Stepping} (h : Keeps P B) (T : Task) (d : Int64) :
+    Keeps ((T.id, T.«at») :: P) (LeavesFor B T d) := by
+  unfold LeavesFor
+  split
+  · exact h.mono fun x hx => List.mem_cons_of_mem _ hx
+  · exact leaves_keeps h T.id T.«at»
+
+theorem grows_leavesFor (B : Stepping) (T : Task) (d : Int64) : Grows B (LeavesFor B T d) := by
+  unfold LeavesFor
+  split
+  · exact Grows.refl _
+  · exact grows_leaves _ _ _
+
+theorem leftFrom_keeps {P : List (String × Int64)} {B : Stepping} (h : Keeps P B) (T : Task) (d : Int64) :
+    Keeps ((T.id, T.«at») :: P) (leftFrom B T d) := by
+  rw [leftFrom_leavesFor]
+  exact leavesFor_keeps h T d
+
+theorem grows_leftFrom (B : Stepping) (T : Task) (d : Int64) : Grows B (leftFrom B T d) := by
+  rw [leftFrom_leavesFor]
+  exact grows_leavesFor B T d
+
 /-- `moveOn` only adds effects. -/
 theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
     Grows st (moveOn st ti carried ended worked) := by
@@ -383,10 +425,11 @@ theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
   · rw [moveOn_through hheld]
     dsimp only
     generalize (passAttested st ti).2 = B at hp
+    have hL := hp.trans (grows_leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at»)
     split
-    · exact (((hp.trans (grows_forgetRunningAgent B _)).trans (grows_tasks _ _)).trans
+    · exact (((hL.trans (grows_forgetRunningAgent _ _)).trans (grows_tasks _ _)).trans
         (grows_tellEnded _ _)).trans (grows_emit _ _)
-    · exact ((hp.trans (grows_tasks B _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    · exact ((hL.trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
   · rw [moveOn_held hheld]
     split
     · exact hp
@@ -426,26 +469,40 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       rcases hT with hT | hT
       · exact len_pos_of_stepAt hT.2
       · exact hT.2.2
+    -- the task leaves its place first: each start owed to it there is mooted (LEGION 2026-12-19 04:37:14Z)
+    have hL : Keeps ((T.id, T.«at») :: P) (Leaves B T'.id T'.«at») :=
+      (leaves_keeps hpa T'.id T'.«at»).mono fun x hx => by
+        rcases List.mem_cons.mp hx with rfl | hx
+        · rw [hid', hat']; exact List.mem_cons_self
+        · exact hx
+    generalize hLdef : Leaves B T'.id T'.«at» = L at hL ⊢
+    have hLt : L.s.tasks = B.s.tasks := by rw [← hLdef]; rfl
+    have hLa : L.s.attests = B.s.attests := by rw [← hLdef]; rfl
+    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hiB
+    have hTL : L.s.tasks.getD ti default = T' := by rw [hLt]; exact hT'
+    have hT'mL : T' ∈ L.s.tasks := by rw [hLt]; exact hT'm
+    rw [← hLt]
     split
     · rename_i hend
       refine emit_keeps (tellEnded_keeps ?_ ended) _
-      rcases hpa with hbB | hIB
-      · exact Or.inl (hbB.grows ((grows_forgetRunningAgent B T'.id).trans (grows_of_eq rfl rfl)))
+      rcases hL with hbB | hIB
+      · exact Or.inl (hbB.grows ((grows_forgetRunningAgent L T'.id).trans (grows_of_eq rfl rfl)))
       have hcB := (invAt_iff.mp hIB).1
-      have hFt : (forgetRunningAgent B T'.id).s.tasks = B.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
-      have e : B.s.tasks.set ti { T' with state := doneState B.s T' } =
-          putTask (forgetRunningAgent B T'.id).s.tasks ti { T' with state := doneState B.s T' } := by
+      have hFt : (forgetRunningAgent L T'.id).s.tasks = L.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
+      have e : L.s.tasks.set ti { T' with state := doneState B.s T' } =
+          putTask (forgetRunningAgent L T'.id).s.tasks ti { T' with state := doneState B.s T' } := by
         rw [hFt]; rfl
       rw [e]
-      have hgetF : (forgetRunningAgent B T'.id).s.tasks.getD ti default = T' := by rw [hFt, hT']
-      have hgone := forgetRunningAgent_gone B T'.id hcB.contract.parts.2.1 hcB.occupants.1
-      have hatF : (forgetRunningAgent B T'.id).s.attests = B.s.attests := by
-        obtain ⟨ra, hra⟩ := forgetRunningAgent_eq B T'.id
+      have hgetF : (forgetRunningAgent L T'.id).s.tasks.getD ti default = T' := by rw [hFt, hTL]
+      have hgone := forgetRunningAgent_gone L T'.id hcB.contract.parts.2.1 hcB.occupants.1
+      have hatF : (forgetRunningAgent L T'.id).s.attests = B.s.attests := by
+        obtain ⟨ra, hra⟩ := forgetRunningAgent_eq L T'.id
         rw [hra]
-      refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiB) _
+        exact hLa
+      refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
         (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
-        refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'm).2.2.2⟩ <;> dsimp only <;>
+        refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
       · intro _ o ho hid
@@ -478,18 +535,18 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         rw [hat', hl']
         exact hlt
       have hK1 : Keeps ((({ T' with «at» := T'.«at» + 1 } : Task).id, ({ T' with «at» := T'.«at» + 1 } : Task).«at») ::
-          (T.id, T.«at») :: P) { B with s.tasks := putTask B.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
-        refine putTask_keeps hpa hiB _ (by rw [hT']) (by rw [hT']) (by rw [hT']) ?_ ?_ ?_ ?_
+          (T.id, T.«at») :: P) { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
+        refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro hIB
-          refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'm).2.2.2⟩ <;>
+          refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
           exact Or.inl ⟨⟨by dsimp only; rw [hst', hrunT.1], hw'⟩, hnext⟩
         · intro x hx _
           exact List.mem_cons_of_mem _ hx
-      refine enter_keeps hK1 (by simpa [putTask] using hiB) (getD_putTask_self hiB _)
+      refine enter_keeps hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _)
         (by dsimp only; rw [hst', hrunT.1]) hw' hnext List.mem_cons_self ?_ false carried "" ended
       intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
@@ -687,7 +744,7 @@ theorem grows_inputTail (st : Stepping) (id : String) (input : Task) (why : Fail
 theorem grows_returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Grows st (returnInput st id place why carried) := by
   rw [Rows.returnInput_eq]
-  exact grows_inputTail _ _ _ _ _
+  exact (grows_leftFrom _ _ _).trans (grows_inputTail _ _ _ _ _)
 
 /-- `inputTail` keeps the invariant: the input, written running at a step waiting for nothing and exempt, is entered
 (`enter_keeps`); the failure marks keep every field the invariant reads. -/
@@ -715,10 +772,10 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   · exact absurd rfl hne
   · exact hPQ x hx hne
 
-/-- `returnInput` keeps the invariant: the input of `id`, at the index `taskIndex` finds, is put running at `place`, a
-step of its line, waiting for nothing, and entered moved back; its exemptions leave the list. Where no task has the id
-(`taskIndex` then answers index 0), the task there is the one returned, and the exemptions of the absent id stand for
-no task. -/
+/-- `returnInput` keeps the invariant: the input of `id`, at the index `taskIndex` finds, leaves its place (`leftFrom`:
+each start owed to it there is mooted, LEGION 2026-12-19 04:37:14Z), is put running at `place`, a step of its line,
+waiting for nothing, and entered moved back; its exemptions leave the list. Where no task has the id (`taskIndex` then
+answers index 0), the task there is the one returned, and the exemptions of the absent id stand for no task. -/
 theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (id : String)
     (place : Int64) (why : FailedInput) (carried : Handoff)
     (hi : (taskIndex st.s.tasks id).1 < st.s.tasks.length)
@@ -744,7 +801,15 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
       · have hx' := List.mem_filter.mp hx
         exact hPQ x hx'.1 (by simpa using hx'.2)
   obtain ⟨P', hK, hPQ'⟩ := hP'
-  exact inputTail_keeps hK id _ why carried hk hi rfl rfl rfl rfl rfl rfl hplace hPQ'
+  have hLK := leftFrom_keeps hK (st.s.tasks.getD k default) place
+  have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks := by
+    rw [leftFrom_leavesFor]; exact LeavesFor_tasks _ _ _
+  refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    fun x hx hne => ?_
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  · exact hPQ' x hx hne
 
 /-! ## `returnInputs` -/
 
@@ -893,7 +958,7 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
     · rw [returnWork_zero he h0]; exact Grows.refl _
     · rw [returnWork_back he h0]
-      exact ((grows_tasks _ _).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -901,8 +966,9 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     · exact (grows_returnAttested st ti carried).trans (grows_emit _ _)
 
 /-- `returnWork` keeps the invariant: where `returnAttested` returns failed inputs the task waits for its attestation
-(carried); else the task is put running at its return place, a step of its line, waiting for nothing, and entered
-moved back (`enter_keeps`). Its exemptions leave the list. -/
+(carried); else the task leaves its place where it returns to another (`LeavesFor`: each start owed to it there is
+mooted, LEGION 2026-12-19 04:37:14Z), is put running at its return place, a step of its line, waiting for nothing, and
+entered moved back (`enter_keeps`). Its exemptions leave the list. -/
 theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
@@ -931,23 +997,31 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         · exact hT.2
         · rename_i hne
           exact returnTarget_step hne
-    have hK1 : Keeps ((T.id, targetOf T returnTo) :: P)
-        { st with
-          s.tasks := putTask st.s.tasks ti
+    have hLv := leavesFor_keeps h T (targetOf T returnTo)
+    generalize hLdef : LeavesFor st T (targetOf T returnTo) = L at hLv ⊢
+    have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
+    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
+    have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT0
+    rw [← hLt]
+    have hK1 : Keeps ((T.id, targetOf T returnTo) :: (T.id, T.«at») :: P)
+        { L with
+          s.tasks := putTask L.s.tasks ti
             { T with
               wait := ""
               «at» := targetOf T returnTo
               pass := T.pass + 1 } } := by
-      refine putTask_keeps h hi _ (by rw [hT0]) (by rw [hT0]) (by rw [hT0]) ?_ ?_ ?_
+      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
         refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
-    refine enter_keeps hK1 (by simpa [putTask] using hi) (getD_putTask_self hi _) hT.1 rfl htarget
+    refine enter_keeps hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _) hT.1 rfl htarget
       List.mem_cons_self ?_ true carried reason ended
     intro x hx hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
     rcases List.mem_cons.mp hx with rfl | hx
     · exact absurd rfl hne
     · exact hPQ x hx hne
@@ -978,6 +1052,18 @@ info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [
 #guard_msgs in #print axioms enterRest_keeps
 /-- info: 'Workflow.ProgressEntry.enter_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enter_keeps
+/-- info: 'Workflow.ProgressEntry.leaves_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leaves_keeps
+/-- info: 'Workflow.ProgressEntry.grows_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_leaves
+/-- info: 'Workflow.ProgressEntry.leavesFor_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leavesFor_keeps
+/-- info: 'Workflow.ProgressEntry.grows_leavesFor' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_leavesFor
+/-- info: 'Workflow.ProgressEntry.leftFrom_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms leftFrom_keeps
+/-- info: 'Workflow.ProgressEntry.grows_leftFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_leftFrom
 /-- info: 'Workflow.ProgressEntry.toInt_add_one' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms toInt_add_one
 /-- info: 'Workflow.ProgressEntry.len_pos_of_stepAt' depends on axioms: [propext, Quot.sound] -/
