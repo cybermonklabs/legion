@@ -241,8 +241,7 @@ const readLeftoversSQL = `select
 	coalesce((select array_agg(c.relname::text order by c.relname)
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass($1) and c.relname <> $2
-		  and not (` + searchIndexReadable + `)
-		  and pg_get_indexdef(i.indexrelid) = format($3, c.relname)), '{}'),
+		  and c.relname like $2 || '\_cc%' and $3::text is not null), '{}'),
 	coalesce((select array_agg(format('pid %s, %s, index %s', p.pid, coalesce(p.phase, 'phase unreadable'),
 			coalesce(p.index_relid::regclass::text, 'unreadable')) order by p.pid)
 		from pg_stat_progress_create_index p
