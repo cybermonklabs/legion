@@ -65,7 +65,7 @@ func intakeHoldName(durable string) string { return "delivery-intake-" + durable
 // the one process that delivers from it hands each push of a branch to its importer (PushImports).
 // The intake takes the row before its NATS client has connected (attempt takes the hold before its
 // first call to NATS), renews it every intakeHoldRenew while the database answers, whether NATS
-// answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
+// answers or not, and lapses it when it stops; a dead holder's row lapses intakeHoldTTL after its
 // last renewal. A live row so says that a process runs the intake that would hand a push over, not
 // that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
 // covers waits for the importer's one-hour cover, which bounds the lag

@@ -3003,9 +3003,9 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 // A process starts its delivery intakes before it joins the registry of live server processes, so
 // a process that waits for admission (processes.Register: a live peer refuses its signing keys)
 // can already deliver from both durables. A deploy that stops it in that wait stops its intakes
-// too: each hold is released, not left to lapse with the stopped process's deliver subject as its
-// token, and the process standing by takes each durable over within one bind interval. The peer
-// that refuses it has no GitHub App, so its intakes take nothing.
+// too: each hold is lapsed at once, not left to run out its TTL with the stopped process's deliver
+// subject as its token, and the process standing by takes each durable over within one bind
+// interval. The peer that refuses it has no GitHub App, so its intakes take nothing.
 func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T) {
 	t.Parallel()
 	// Three Dispatch processes at once: the peer, the process waiting for admission and the standby.

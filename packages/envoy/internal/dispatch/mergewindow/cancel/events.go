@@ -84,7 +84,7 @@ const (
 	insertEvent = `
 		insert into merge_group_cancel_events (delivery_key, source_guid, repo, workflow, action,
 			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at, stream_seq)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12, nullif($13, 0))
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12, nullif($13::bigint, 0))
 		on conflict (delivery_key, workflow) do nothing`
 	// reopenEvent opens again an event a pass decided failed or handed off, due at the repeated
 	// delivery's receipt, with no reads and no decision, unless the delivery's stream sequence ($5,
@@ -96,14 +96,14 @@ const (
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
-			decided_at = null, outcome = null, stream_seq = coalesce(nullif($5, 0), stream_seq)
+			decided_at = null, outcome = null, stream_seq = coalesce(nullif($5::bigint, 0), stream_seq)
 		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')
-			and ($5 = 0 or stream_seq is null or stream_seq < $5)`
+			and ($5::bigint = 0 or stream_seq is null or stream_seq < $5::bigint)`
 	// seenEvent raises the greatest stream sequence an event has recorded to the delivery's ($3), for
 	// a repeated delivery that left the event as it stands.
 	seenEvent = `
-		update merge_group_cancel_events set stream_seq = greatest(stream_seq, $3)
-		where delivery_key = $1 and workflow = $2 and $3 > 0`
+		update merge_group_cancel_events set stream_seq = greatest(stream_seq, $3::bigint)
+		where delivery_key = $1 and workflow = $2 and $3::bigint > 0`
 )
 
 // RecordEvent records d, received at receivedAt, in one transaction with a notification on

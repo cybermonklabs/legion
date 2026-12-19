@@ -127,8 +127,9 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	}
 }
 
-// A stream replay hands the intake a message it has handled before, and a GitHub redelivery reaches
-// the stream as a new message: the delivery's stream sequence (Delivery.StreamSeq) tells them apart.
+// A stream replay, or a NATS redelivery, hands the intake a message it has handled before, under the
+// stream sequence it had; a message of the same webhook at a higher sequence is a new one: the
+// delivery's stream sequence (Delivery.StreamSeq) tells them apart.
 // A message at or below the greatest sequence the event has recorded leaves a decided event as it
 // stands; one above it opens a failed or handed-off event again, as before. A delivery that names no
 // sequence reopens as before too.
@@ -163,10 +164,10 @@ func TestAReplayedMergeGroupMessageLeavesADecidedEventAndARedeliveryReopensIt(t 
 		}
 	}
 	if got := record(t, pool, carried(20), at(10)); got != cancel.EventReopened {
-		t.Fatalf("a redelivery at stream sequence 20 of the failed event = %s, want reopened", got)
+		t.Fatalf("a delivery at stream sequence 20, above the failed event's, = %s, want reopened", got)
 	}
 	if got := record(t, pool, carried(30), at(11)); got != cancel.EventUnchanged {
-		t.Fatalf("a redelivery at stream sequence 30 of the open event = %s, want unchanged", got)
+		t.Fatalf("a delivery at stream sequence 30 of the open event = %s, want unchanged", got)
 	}
 	fail(12)
 	if got := record(t, pool, carried(30), at(15)); got != cancel.EventUnchanged {
@@ -174,6 +175,33 @@ func TestAReplayedMergeGroupMessageLeavesADecidedEventAndARedeliveryReopensIt(t 
 	}
 	if got := record(t, pool, carried(0), at(16)); got != cancel.EventReopened {
 		t.Fatalf("a delivery that names no stream sequence of the failed event = %s, want reopened", got)
+	}
+}
+
+// A merge-group event keeps a stream sequence past the int32 range: a stream's sequence outgrows
+// 2,147,483,647, and each statement takes it as a bigint (insertEvent, reopenEvent, seenEvent). A
+// replay at that sequence leaves the failed event as it stands, and a message one above it opens the
+// event again.
+func TestAMergeGroupEventKeepsAStreamSequencePastTheInt32Range(t *testing.T) {
+	t.Parallel()
+	pool, ctx := openPool(t)
+	const seq = uint64(1) << 31
+	d := delivery("guid-past-int32")
+	d.StreamSeq = seq
+	if got := record(t, pool, d, at(0)); got != cancel.EventInserted {
+		t.Fatalf("the first delivery at stream sequence %d = %s, want inserted", seq, got)
+	}
+	claimed := claim(t, pool, at(1))
+	if err := cancel.Decide(ctx, pool, claimed.ID, claimed.Owner, at(2), cancel.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+	if got := record(t, pool, d, at(5)); got != cancel.EventUnchanged {
+		t.Fatalf("a replay at stream sequence %d of the failed event = %s, want unchanged", seq, got)
+	}
+	next := d
+	next.StreamSeq = seq + 1
+	if got := record(t, pool, next, at(10)); got != cancel.EventReopened {
+		t.Fatalf("a delivery at stream sequence %d, above the failed event's, = %s, want reopened", next.StreamSeq, got)
 	}
 }
 

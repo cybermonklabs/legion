@@ -143,8 +143,10 @@ type Delivery struct {
 	// IssuedAt is when the listener made the envelope.
 	IssuedAt time.Time
 	// StreamSeq is the stream sequence of the NATS message that carried the delivery, 0 where the
-	// caller knows none. A stream replay hands the intake a message it has handled before, under the
-	// sequence it had; a GitHub redelivery reaches the stream as a new message, under a higher one.
+	// caller knows none. A stream replay, or a NATS redelivery of a message the intake did not
+	// acknowledge, hands the intake a message it has handled before, under the sequence it had; a
+	// GitHub redelivery of the webhook within Retention never reaches the stream, which drops it as
+	// a repeated message.
 	StreamSeq uint64
 }
 

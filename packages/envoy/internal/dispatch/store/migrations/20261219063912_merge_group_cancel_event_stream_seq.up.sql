@@ -1,10 +1,13 @@
 -- stream_seq is the greatest stream sequence of a NATS message that carried a merge-group event's
--- delivery to the intake (cancel.RecordEvent, cancel.Delivery.StreamSeq). A stream replay hands the
--- intake a message it has handled before, under the sequence it had, and a GitHub redelivery
--- reaches the stream as a new message, under a higher one: a delivery at or below stream_seq leaves
--- an event decided failed or handed off as it stands, and one above it opens the event again, as
--- every repeated delivery did before. Null is a sequence no delivery named, as every row written
--- before this column has; a delivery that names none reopens as before.
+-- delivery to the intake (cancel.RecordEvent, cancel.Delivery.StreamSeq). A stream replay, or a NATS
+-- redelivery of a message the intake did not acknowledge, hands the intake a message it has handled
+-- before, under the sequence it had; a GitHub redelivery of the webhook within 72 hours never
+-- reaches the stream, which drops it under its repeated message id. A delivery at or below
+-- stream_seq leaves an event decided failed or handed off as it stands, and one above it opens the
+-- event again, as every repeated delivery did before. Null is a sequence no delivery named, as every
+-- row written before this column has; a delivery that names none reopens as before. A stream
+-- created again starts its sequences over, so a delivery there can read as a replay and leave a
+-- decided event as it stands; no message is lost.
 --
 -- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
 -- merge_group_cancel_events only for the catalog write. The release before this one names its

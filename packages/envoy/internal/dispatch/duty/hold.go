@@ -86,8 +86,9 @@ const (
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
 	// database runs after the row lapsed, by Lapse or at its TTL, finds no row and leaves the name
 	// free. It carries the holder's mark ($4, SetMark) into the row, and leaves the row's mark as
-	// it stands where the holder has set none (0).
-	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3), mark = coalesce(nullif($4, 0), mark)
+	// it stands where the holder has set none (0). $4 is cast to bigint: Postgres would type it
+	// from the literal 0 as integer, and refuse any mark past 2,147,483,647.
+	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3), mark = coalesce(nullif($4::bigint, 0), mark)
 		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// setHoldToken writes the token and its write id ($5) only while the row is this holder's and
 	// records the id of a write $4 names (SetToken): a statement the hold gave up on that the

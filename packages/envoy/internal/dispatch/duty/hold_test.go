@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -733,6 +734,28 @@ func TestAHoldsMarkReachesItsRowWithItsRenewalAndOutlivesTheHold(t *testing.T) {
 	if got := mark(database.Pool); got != 42 {
 		t.Fatalf("the mark after a renewal of a holder that set none = %d, want 42", got)
 	}
+}
+
+// A hold's mark past the int32 range reaches its row: a stream's sequence outgrows 2,147,483,647,
+// and the renewal sends the mark as a bigint (renewHold). The hold renews on a fake clock the test
+// moves to its first renewal; its TTL outlasts the run, so no span of the wall clock lapses the row.
+func TestAHoldsMarkPastTheInt32RangeReachesItsRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fake := clocktest.New(tickDue)
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: fake}
+	hold := mustTakeHold(t, database.Pool, uuid.New(), opts)
+	const mark = int64(math.MaxInt32) + 1
+	hold.SetMark(mark)
+	fake.AwaitArmedAt(t, "the hold's first renewal", tickDue.Add(opts.Renew))
+	fake.Set(tickDue.Add(opts.Renew))
+	testwait.Until(t, "the hold's renewal to carry a mark past the int32 range into the row", func() (int64, bool) {
+		got, err := duty.HoldMark(context.Background(), database.Pool, holdName)
+		if err != nil {
+			t.Fatalf("read the hold's mark: %v", err)
+		}
+		return got, got == mark
+	})
 }
 
 // A renewal whose transaction began before the lapse, and whose statement reads the row only after
