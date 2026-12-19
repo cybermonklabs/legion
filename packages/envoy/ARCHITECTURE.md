@@ -65,7 +65,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
-  Dispatch reads a recorded agent or role name through `internal/dispatch/subjectnames`.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
