@@ -823,25 +823,27 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
         CREATE TABLE ${at}.e2e_tables (
           ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
           row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
-          rows bigint NOT NULL);
+          rows bigint NOT NULL, scenario text NOT NULL);
         CREATE TABLE ${at}.e2e_sequences (
           seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
         FOR snap IN
-          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name
+          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
+                 coalesce(max(member.scenario), 'true') AS scenario
             FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
             GROUP BY member.rel, c.relname ORDER BY c.relname
         LOOP
           position := position + 1;
-          EXECUTE format('SELECT count(*) FROM %s', snap.rel) INTO held;
+          EXECUTE format('SELECT count(*) FROM %s WHERE %s', snap.rel, snap.scenario) INTO held;
           IF held > 0 THEN
-            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s', '${at}', snap.name, snap.rel);
+            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s WHERE %s', '${at}', snap.name,
+              snap.rel, snap.scenario);
           END IF;
           INSERT INTO ${at}.e2e_tables
             SELECT position, snap.rel::text, snap.name,
                    CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
                    snap.row_locked,
                    string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
-                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held
+                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
               FROM pg_attribute a
               WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
                 AND a.attgenerated = '';
@@ -895,9 +897,9 @@ export function restoreStatements(
     body: `
         -- Each part's LOG line names the tables that took 2 ms or more of it, the record that says
         -- which tables a block's restore pays for.
-        FOR snap IN SELECT rel FROM ${at}.e2e_tables ORDER BY ord LOOP
+        FOR snap IN SELECT rel, scenario FROM ${at}.e2e_tables ORDER BY ord LOOP
           table_start := clock_timestamp();
-          EXECUTE format('DELETE FROM %s', snap.rel);
+          EXECUTE format('DELETE FROM %s WHERE %s', snap.rel, snap.scenario);
           GET DIAGNOSTICS moved = ROW_COUNT;
           table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
           IF table_ms >= 2 THEN
@@ -971,14 +973,17 @@ export async function snapshotDifference(schema: string, table: string): Promise
   if (rel === undefined || columns === undefined || copy === undefined) {
     throw new Error(`The snapshot ${schema} holds no table ${table}`);
   }
+  const scenario = await sql(`SELECT scenario FROM ${at}.e2e_tables WHERE name = ${quoted(table)}`);
   const snapshot = copy === "" ? `(SELECT ${columns} FROM ${rel} WHERE false)` : copy;
   const differing = await sql(
     `SELECT coalesce(string_agg(side || ' ' || line, E'\\n' ORDER BY side, line), '') FROM (
        SELECT 'live' AS side, row(d.*)::text AS line
-         FROM (SELECT ${columns} FROM ${rel} EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
+         FROM (SELECT ${columns} FROM ${rel} WHERE ${scenario}
+               EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
        UNION ALL
        SELECT 'snapshot', row(d.*)::text
-         FROM (SELECT ${columns} FROM ${snapshot} s EXCEPT ALL SELECT ${columns} FROM ${rel}) d) x`
+         FROM (SELECT ${columns} FROM ${snapshot} s
+               EXCEPT ALL SELECT ${columns} FROM ${rel} WHERE ${scenario}) d) x`
   );
   return differing === "" ? [] : differing.split("\n");
 }

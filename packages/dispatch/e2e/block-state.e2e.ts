@@ -100,15 +100,19 @@ function stateSeed(at: number): BlockSeed<{
   };
 }
 
-/** The coverage route's counts, as alice reads them; any answer but 200 fails by name. */
-async function coverage(): Promise<{ readonly total: number; readonly issue: number }> {
+/** The coverage route's `total` and `kinds.issue` (`model.SearchCoverage`), as alice reads them,
+ *  as JSON without any `*_seconds` field: those are ages, such as `oldest_lacking_seconds`, which
+ *  move with the clock whatever the counts hold. Any answer but 200 fails by name. */
+async function coverage(): Promise<string> {
   const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
     headers: await userHeaders("alice"),
   });
   const body = await response.text();
   expect(response.status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
-  const { kinds, total } = JSON.parse(body) as { total: number; kinds: { issue: number } };
-  return { issue: kinds.issue, total };
+  const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
+  return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
+    key.endsWith("_seconds") ? undefined : value
+  );
 }
 
 /** Bob's replies list, without `as_of`, the moment the server read it, which differs on every
@@ -120,7 +124,7 @@ async function bobReplies(): Promise<string> {
 
 /** What the first row read, which the rows after it compare. */
 const first: {
-  coverage?: { readonly total: number; readonly issue: number };
+  coverage?: string;
   created?: string;
   eventId?: number;
   replies?: string;

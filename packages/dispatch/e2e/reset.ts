@@ -388,7 +388,11 @@ const storeDeletes = [
     table: "graph_nodes",
     keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
   },
-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+].map(({ table, keep }) => ({
+  scenario: `NOT (${keep})`,
+  table,
+  rows: `${table} WHERE NOT (${keep})`,
+}));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
 // that value names a place in the event log this reset restarts. The suggestion outcome sweep's
@@ -504,17 +508,24 @@ const kept: Readonly<Record<string, string>> = {
 export const keptTables: readonly string[] = Object.keys(kept);
 
 /** The tables a block's snapshot holds (`snapshotBlock`, e2e/harness-postgres.ts), as a query of
- *  one row each, `rel regclass` and `row_locked boolean`: every table this reset empties, deletes
- *  rows from or writes back - its closure (`truncated`), the partitioned tables of `rowLocked`
- *  (with `row_locked` true, which the restore locks as the reset does), the store's two tables and
- *  the write-backs (`scopedTables`) - and the tables of `kept` named in `restored`, the derived
- *  tables whose ordinary triggers do not fire for the restore (`keptClasses`). */
+ *  one row each, `rel regclass`, `row_locked boolean` and `scenario text`: every table this reset
+ *  empties, deletes rows from or writes back - its closure (`truncated`), the partitioned tables of
+ *  `rowLocked` (with `row_locked` true, which the restore locks as the reset does), the store's two
+ *  tables and the write-backs (`scopedTables`) - and the tables of `kept` named in `restored`, the
+ *  derived tables whose ordinary triggers do not fire for the restore (`keptClasses`). `scenario`
+ *  is null for a table the snapshot holds whole, and for the store's two tables the rows the reset
+ *  deletes (`storeDeletes`): the rows the migration seeded, which no scenario writes and the reset
+ *  keeps, stay out of the snapshot and the restore, as they stay out of the reset. They were the
+ *  largest table of every restore when the restore wrote them: `graph_tuples`' 925 seeded rows
+ *  took 14 of a 29 ms reload in block-state.e2e.ts (INFRA-8839 B0's run
+ *  bj-20261219t043854-6b48b18f-67d9, each worker's `postgres.log`). */
 export function snapshotSetQuery(restored: readonly string[] = restoredKeptTables): string {
   return `${truncated()}
-        SELECT rel, false AS row_locked FROM truncated
-        UNION SELECT unnest(ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]), false
-        UNION SELECT unnest(${recordedTables(rowLocked)}), true
-        UNION SELECT unnest(${recordedTables(restored)}), false`;
+        SELECT rel, false AS row_locked, NULL::text AS scenario FROM truncated
+        UNION SELECT unnest(ARRAY[${rewrites.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[]), false, NULL
+${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::regclass, false, ${sqlLiteral(entry.scenario)}`).join("\n")}
+        UNION SELECT unnest(${recordedTables(rowLocked)}), true, NULL
+        UNION SELECT unnest(${recordedTables(restored)}), false, NULL`;
 }
 
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it

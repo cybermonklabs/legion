@@ -199,7 +199,8 @@ test("a worker asks the run for its stack's states and gets the run's failure wh
 
 /** The toy schema's snapshot set: every table but `kept_server`, with `vectors` locked as the
  *  reset locks its partitioned tables. */
-const toySet = `SELECT c.oid::regclass AS rel, c.relname = 'vectors' AS row_locked
+const toySet = `SELECT c.oid::regclass AS rel, c.relname = 'vectors' AS row_locked,
+    CASE WHEN c.relname = 'nodes' THEN 'NOT (kind = ''schema'')' END AS scenario
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
     AND c.relname NOT IN ('kept_server', 'schema_migrations')`;
@@ -229,11 +230,16 @@ test.skipIf(!live)(
       "insert into threads (id, read) values (1, 0)",
       "insert into steps (note) values ('seeded')",
       "insert into events (note) values ('first')",
-      "insert into kept_server values (1)"
+      "insert into kept_server values (1)",
+      // A store table: the migration's rows (kind 'schema') stay out of the snapshot and the
+      // restore, as the reset keeps them; a scenario's rows go back.
+      "create table nodes (kind text not null, id int primary key)",
+      "insert into nodes values ('schema', 1), ('scenario', 2)"
     );
     const schema = "e2e_block_00000000000000aa";
     await snapshotBlock(schema, toySet);
     expect(await snapshotRowCount(schema, "steps")).toBe(1);
+    expect(await snapshotRowCount(schema, "nodes")).toBe(1);
     // A row's writes: new rows under each key, the seeded ones changed, a sequence moved on, and
     // the server's own table written.
     await sql(
@@ -241,10 +247,11 @@ test.skipIf(!live)(
       "update threads set read = 1",
       "insert into steps (note) values ('row')",
       "insert into events (note) values ('row')",
-      "update kept_server set beat = 2"
+      "update kept_server set beat = 2",
+      "insert into nodes values ('scenario', 3)"
     );
     await restoreBlock(schema);
-    for (const table of ["asks", "comments", "threads", "steps", "events", "counts"]) {
+    for (const table of ["asks", "comments", "threads", "steps", "events", "counts", "nodes"]) {
       expect(`${table}: ${(await snapshotDifference(schema, table)).join("; ")}`).toBe(
         `${table}: `
       );
@@ -261,5 +268,8 @@ test.skipIf(!live)(
       )
     ).toBe("2");
     expect(await sql("select beat from kept_server")).toBe("2");
+    expect(await sql("select string_agg(kind || id, ' ' order by id) from nodes")).toBe(
+      "schema1 scenario2"
+    );
   }
 );
