@@ -75,7 +75,6 @@ packages/daemon/internal/daemon/late_count_fact_turn_test.go 1
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1
 packages/daemon/internal/daemon/listener_credential_test.go 1
 packages/daemon/internal/daemon/live_agent_proof_test.go 1
-packages/daemon/internal/daemon/lost_role_test.go 1
 packages/daemon/internal/daemon/merge_state_batches_test.go 6
 packages/daemon/internal/daemon/merge_state_gate_test.go 1
 packages/daemon/internal/daemon/merge_state_reads_test.go 4
@@ -114,7 +113,6 @@ packages/daemon/internal/daemon/review_reads_test.go 1
 packages/daemon/internal/daemon/rig_smoke_live_test.go 1
 packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go 18
 packages/daemon/internal/daemon/role_profile_live_test.go 10
-packages/daemon/internal/daemon/roles_live_test.go 2
 packages/daemon/internal/daemon/session_conflicts_test.go 2
 packages/daemon/internal/daemon/shared_review_live_test.go 1
 packages/daemon/internal/daemon/step_models_live_test.go 1
