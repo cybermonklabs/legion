@@ -665,14 +665,12 @@ var (
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
 
-// namingABlock is the predicate that finds the rows of the target's table anchored on the document
-// bound to $1 whose anchor names a block id: the text comparison its block id index (blockIndex,
-// migrations 0127 and 0128) leads with, and that index's partial predicate, which a stored empty
-// id meets too. The text comparison reads the rows the anchor reads of anchoredOn read, a
-// lower-case document id, and no other.
-func (t anchorTarget) namingABlock() string {
-	return `anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null`
-}
+// namingABlock is the predicate that finds the rows of an anchor table anchored on the document
+// bound to $1 whose anchor names a block id: the text comparison either table's block id index
+// (anchorTarget.blockIndex, migrations 0127 and 0128) leads with, and that index's partial
+// predicate, which a stored empty id meets too. The text comparison reads the rows the anchor
+// reads of anchorTarget.anchoredOn read, a lower-case document id, and no other.
+const namingABlock = `anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null`
 
 // anchoredOn is the predicate that finds the rows of the target's table anchored on the document
 // bound to $1: `anchor is not null`, the text comparison the anchor reads of the release before

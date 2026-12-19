@@ -58,7 +58,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 // closedAnchoredRowsQuery is the statement anchoredMarks runs over target's closed rows: every row
 // anchored on the document bound to $1 whose anchor names a block id and that is no longer open,
 // with the rows this transaction closes ($2, uuid[]) and without the rows it reopens ($3), oldest
-// first, through the table's block id index (anchorTarget.namingABlock), with the mark type the
+// first, through the table's block id index (namingABlock), with the mark type the
 // open read answers with, so one walk can look for a closed row's mark as it looks for an open
 // one's. A refresh changes a closed row's block id alone, so it reads only the rows that name one.
 //
@@ -71,7 +71,7 @@ func closedAnchoredRowsQuery(target anchorTarget) string {
 			from %s
 			where %s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])
 			order by created_at, id
-		`, commentMarkType(target.table), target.table, target.namingABlock(), target.open)
+		`, commentMarkType(target.table), target.table, namingABlock, target.open)
 }
 
 // anchoredMarks lists artifactID's anchored rows as the transaction sees them: the open ones - the
@@ -243,8 +243,8 @@ const (
 //     where it is the first holder of its id in document order, which every read of the id
 //     reaches. A block whose id another block before it holds - a peer's split that left one id
 //     on both halves until the settlement repairs it - and a block that carries no id yet give
-//     none, and the row takes none. A mark across top-level blocks lies in no block and gives way
-//     to the next candidate;
+//     none, and the row takes none. A mark across top-level blocks lies in no block, and the
+//     candidate is the row's own id;
 //   - where an upload decided the row, its own id where the upload keeps its block standing for
 //     its own, and none where it does not;
 //   - otherwise the row's own id, which is all a closed row whose mark a write removed has: no

@@ -217,19 +217,11 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 	if err != nil {
 		return "", err
 	}
-	var record markRecord
-	var ids map[string]struct{}
-	if hit, found := pmdoc.FindMarks(tree, []pmdoc.MarkRef{ref})[ref]; found {
-		blocks, held, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{hit.Range})
-		if err != nil {
-			return "", err
-		}
-		record, ids = markRecord{kind: markFound, at: blocks[0]}, held
+	anchored, err := readAnchored(tree, MarkKind(ref.Type), ref.ID)
+	if errors.Is(err, ErrAnchorMissing) {
+		return "", nil
 	}
-	if block := anchorBlockAfter(record, false, nil, ids); block != nil {
-		return *block, nil
-	}
-	return "", nil
+	return anchored.BlockID, err
 }
 
 // ErrAnchorArtifactSpellingFillGone is the rewrite's record not being there to read: the one row

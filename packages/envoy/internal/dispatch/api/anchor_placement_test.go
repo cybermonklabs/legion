@@ -991,10 +991,16 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "Q\n")
 
-		rig.requireComment(t, "after an upload left the resolved orphan no block of its own", comment.ID,
-			placement{quote: "Q", orphaned: true})
-		rig.requireCleared(t, "after an upload left the resolved orphan no block of its own",
-			"comments", comment.ID, first)
+		// A closed row takes the clear's rule on an upload too: no block of the upload stands for
+		// the first of two equal paragraphs, but the uploaded Q holds its id, so the resolved
+		// orphan keeps it.
+		if kept := rig.blockID(t, "Q"); kept != first {
+			t.Fatalf("the uploaded Q holds the id %q, want %q, the first paragraph's", kept, first)
+		}
+		rig.requireComment(t, "after an upload whose one paragraph holds the resolved orphan's block id", comment.ID,
+			placement{quote: "Q", orphaned: true, block: new(first), anchorBlock: first})
+		rig.requireCleared(t, "after an upload whose one paragraph holds the resolved orphan's block id",
+			"comments", comment.ID, "")
 	})
 
 	t.Run("a resolved row with an empty block id", func(t *testing.T) {
@@ -1281,10 +1287,16 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		peer.barrier(t)
 		rig.upload(t, "Intro.\n\nAlpha\n\nOutro.\n")
 
+		// The upload takes the resolved comment's mark out with the half that held it, and a closed
+		// row whose mark is gone keeps the id it holds while a block holds it, as the uploaded
+		// Alpha does.
+		if kept := rig.blockID(t, "Alpha"); kept != held {
+			t.Fatalf("the uploaded Alpha holds the id %q, want %q, the paragraph's own", kept, held)
+		}
 		rig.requireComment(t, "after an upload that deleted the half holding the resolved comment's mark",
-			comment.ID, placement{quote: "beta"})
+			comment.ID, placement{quote: "beta", block: new(held), anchorBlock: held})
 		rig.requireCleared(t, "after an upload that deleted the half holding the resolved comment's mark",
-			"comments", comment.ID, held)
+			"comments", comment.ID, "")
 	})
 
 	t.Run("a peer's split, then the resolve before the settlement", func(t *testing.T) {

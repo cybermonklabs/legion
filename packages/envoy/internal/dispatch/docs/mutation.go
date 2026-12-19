@@ -1082,11 +1082,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if !joined {
 		return "", errUnjoined
 	}
-	// The anchored rows of the document this upload decides: the open ones, whose marks it writes
-	// again where its text leaves a place for them, and the closed ones that name a block id - a
-	// resolved comment, an ask no longer open - whose marks it writes again in no case and whose
-	// block ids it keeps only while the block each mark lay in stands in its text (uploadAnchors).
-	anchors, closed, err := s.anchoredMarks(ctx, tx, artifactID)
+	// The open anchored rows of the document, whose marks this upload writes again where its text
+	// leaves a place for them (uploadAnchors). It writes a closed row's mark - a resolved comment's,
+	// an ask's no longer open - again in no case, and the write's refresh gives that row the
+	// clear's rule (anchorBlockAfter).
+	anchors, _, err := s.anchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -1199,18 +1199,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			attrs pmdoc.MarkAttrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
-		// What the refresh of this write reads for each row the upload leaves the document
+		// What the refresh of this write reads for each open row the upload leaves the document
 		// holding no mark of: whether the upload keeps the row's block standing for its own
 		// (liveWrite.removedMarkBlocks, anchorBlockAfter).
 		var decided map[pmdoc.MarkRef]markRecord
-		if !repairing && len(anchors)+len(closed) > 0 {
+		if !repairing && len(anchors) > 0 {
 			// One walk reads every row's mark, where one per row would make an upload cost the
 			// document once per anchored row.
-			rows := make([]anchoredMark, 0, len(anchors)+len(closed))
-			rows = append(rows, anchors...)
-			rows = append(rows, closed...)
-			keys := make([]pmdoc.MarkRef, len(rows))
-			for index, row := range rows {
+			keys := make([]pmdoc.MarkRef, len(anchors))
+			for index, row := range anchors {
 				keys[index] = row.markRef()
 			}
 			marks := pmdoc.FindMarks(current, keys)
@@ -1223,7 +1220,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
 			var places map[pmdoc.MarkRef]pmdoc.Range
-			if places, decided, err = upload.decide(rows, marks); err != nil {
+			if places, decided, err = upload.decide(anchors, marks); err != nil {
 				return err
 			}
 			for index, mark := range anchors {
@@ -1328,9 +1325,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	return canonical, nil
 }
 
-// uploadAnchors is what an upload reads to decide the anchored rows of the document it replaces:
-// the live document and the tree it uploads, a quote finder over each, and the block of the
-// upload standing in for each live block, as the upload's own parse aligned the two
+// uploadAnchors is what an upload reads to decide the open anchored rows of the document it
+// replaces: the live document and the tree it uploads, a quote finder over each, and the block of
+// the upload standing in for each live block, as the upload's own parse aligned the two
 // (pmdoc.StandIns).
 type uploadAnchors struct {
 	live, target         *pmdoc.Node
@@ -1338,8 +1335,8 @@ type uploadAnchors struct {
 	stands               map[*pmdoc.Node]*pmdoc.Node
 }
 
-// decide answers, for every anchored row of the document, what the upload leaves it: places
-// holds the range an open row's mark is written again over, for each row the upload leaves a
+// decide answers, for every open anchored row of the document (rows), what the upload leaves it:
+// places holds the range a row's mark is written again over, for each row the upload leaves a
 // place for, and decided what the upload knows of the mark of each row it leaves the document
 // holding no mark of, which the refresh of the same write reads (liveWrite.removedMarkBlocks,
 // anchorBlockAfter): kept, where the upload keeps the row's block standing for its own
@@ -1358,11 +1355,11 @@ type uploadAnchors struct {
 // upload holds that id now: the upload's carry can give it to a block that stands for another.
 //
 // A row the live document holds no mark of - one a peer's update took the mark of before the
-// settlement, and every closed row, which an upload marks again in no case - keeps its block id
-// only where one live block holds that id and the block standing for that one holds it after the
-// carry. A closed row whose mark the document does hold is decided by the block that mark lies
-// in, which is that row's block (spec: a closed anchor whose mark is found takes its block id by
-// the rules of an open one), and keeps its id only where that block's stand-in holds it.
+// settlement - keeps its block id only where one live block holds that id and the block standing
+// for that one holds it after the carry. A closed row - a resolved comment, an ask no longer open
+// - is not among rows: the upload writes its mark again in no case, and the write's refresh gives
+// it the clear's rule whether the live document held its mark or not (anchorBlockAfter), so it
+// keeps its block id while a block of the document holds that id, and takes none otherwise.
 func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
 	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]markRecord, error,
 ) {
@@ -1386,7 +1383,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 	for _, row := range rows {
 		ref := row.markRef()
 		found, ok := marks[ref]
-		if row.closed || !ok {
+		if !ok {
 			continue
 		}
 		if _, placed := places[ref]; placed {
@@ -1417,7 +1414,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		if _, read := decided[ref]; read {
 			continue
 		}
-		decided[ref] = u.keptBlock(row, blocks, at, stands, holders)
+		decided[ref] = u.keptBlock(row, at, stands, holders)
 	}
 	return places, decided, nil
 }
@@ -1505,11 +1502,11 @@ func followsIn(order map[*pmdoc.Node]int, previous, next *pmdoc.Node) bool {
 	return textblock && after && at == before+1
 }
 
-// keptBlock is what the upload knows of the mark of one row it leaves the document holding no
-// mark of: kept (markKeptByUpload) where the block the row's id names has a stand-in in the upload
-// that holds that id, and lost (markLostByUpload) where it has none. An empty id names no block,
-// so there is nothing to lose: such a row keeps what it holds.
-func (u uploadAnchors) keptBlock(row anchoredMark, blocks [][]pmdoc.BlockSpan, at map[pmdoc.MarkRef]int,
+// keptBlock is what the upload knows of the mark of one open row it leaves the document holding
+// no mark of: kept (markKeptByUpload) where the block the row's id names has a stand-in in the
+// upload that holds that id, and lost (markLostByUpload) where it has none. An empty id names no
+// block, so there is nothing to lose: such a row keeps what it holds.
+func (u uploadAnchors) keptBlock(row anchoredMark, at map[pmdoc.MarkRef]int,
 	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
 ) markRecord {
 	kept, lost := markRecord{kind: markKeptByUpload}, markRecord{kind: markLostByUpload}
@@ -1521,15 +1518,11 @@ func (u uploadAnchors) keptBlock(row anchoredMark, blocks [][]pmdoc.BlockSpan, a
 		return kept
 	}
 	// at holds a place for the mark of each row the live document holds one of, and for no other.
-	index, found := at[row.markRef()]
+	_, found := at[row.markRef()]
 	var block *pmdoc.Node
 	switch {
-	case found && row.closed && len(blocks[index]) == 1:
-		// The block the mark lies in is a closed row's own block, whatever id the row holds.
-		block = blocks[index][0].Node
 	case found:
-		// An open row the upload leaves no place for loses its block id, and a closed row whose
-		// mark lies across blocks has no one block to be decided by.
+		// A row the upload leaves no place for loses its block id.
 		return lost
 	case len(holders[id]) == 1:
 		block = holders[id][0]

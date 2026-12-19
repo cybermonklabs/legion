@@ -915,3 +915,100 @@ func repeatTheCalloutID(t *testing.T, service *Service, artifactID string) {
 		return tree
 	})
 }
+
+// An upload writes no closed anchor's mark again - a resolved comment's, an ask's no longer open -
+// and gives the row the clear's rule: it keeps its block id while a block of the document holds
+// that id, and takes none otherwise, whether the live document still held its mark or a peer had
+// taken it before. The stand-in rule an open anchor's block follows would clear the id here: of
+// two equal live paragraphs and one uploaded, no block stands for either, though the uploaded one
+// keeps the first one's id.
+func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, closed := range []struct {
+		name, table, insert string
+		kind                MarkKind
+	}{
+		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: `
+			insert into comments (id, issue_key, author, body, anchor, resolved, resolved_by, resolved_at)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Resolved comment', $2, true,
+				'{"kind":"user","id":"alice"}', now())
+		`},
+		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: `
+			insert into asks (id, issue_key, author, question, anchor, state, answer)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered', '{"text":"Yes."}')
+		`},
+	} {
+		for _, mark := range []struct {
+			name   string
+			marked bool
+		}{
+			{name: "its mark already gone", marked: false},
+			{name: "its mark removed by the upload", marked: true},
+		} {
+			t.Run(closed.name+", "+mark.name, func(t *testing.T) {
+				t.Parallel()
+				service, artifactID := newUploadOccurrenceService(t, "Same.\n\nSame.\n")
+				live := liveTree(t, service, artifactID)
+				first, second := live.Children[0].ID(), live.Children[1].ID()
+				if first == "" || first == second {
+					t.Fatalf("the two paragraphs hold the ids %q and %q, want an id of each one's own", first, second)
+				}
+				const id = "00000000-0000-4000-8000-0000000000d1"
+				if mark.marked {
+					anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+						Kind: closed.kind, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
+					}, "Same.", new(0))
+					if err != nil {
+						t.Fatalf("mark the first Same. with %s: %v", closed.name, err)
+					}
+					if anchored.BlockID != first {
+						t.Fatalf("the mark of %s lies in the block %q, want the first Same.'s %q", closed.name, anchored.BlockID, first)
+					}
+				}
+				encoded, err := json.Marshal(map[string]any{
+					"artifact_id": artifactID, "mark_id": id, "version": 1,
+					"quote": "Same.", "orphaned": !mark.marked, "block_id": first,
+				})
+				if err != nil {
+					t.Fatalf("encode the anchor of %s: %v", closed.name, err)
+				}
+				ctx := context.Background()
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the insert of %s: %v", closed.name, err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, closed.insert, id, encoded); err != nil {
+					t.Fatalf("insert %s: %v", closed.name, err)
+				}
+				if closed.table == "asks" {
+					// An ask's refresh builds its event from the event that opened it.
+					if _, err := service.events.Append(ctx, tx, model.Event{
+						IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+						Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+					}); err != nil {
+						t.Fatalf("append the event that opened %s: %v", closed.name, err)
+					}
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit %s: %v", closed.name, err)
+				}
+
+				uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
+
+				after := liveTree(t, service, artifactID)
+				if ids := blockIDsOfTree(after); len(after.Children) != 2 || after.Children[0].ID() != first {
+					t.Fatalf("the upload left\n%s\nunder the ids %v, want the uploaded Same. first, holding the first live Same.'s id %q",
+						treeMarkdown(after), ids, first)
+				}
+				if _, _, found := pmdoc.FindMark(after, string(closed.kind), id); found {
+					t.Errorf("the upload wrote the mark of %s again, want no mark", closed.name)
+				}
+				if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != first || cleared != "" {
+					t.Errorf("%s names the block %q and records cleared_block_id %q after the upload, want %q, which the uploaded Same. holds, and no clear",
+						closed.name, block, cleared, first)
+				}
+			})
+		}
+	}
+}
