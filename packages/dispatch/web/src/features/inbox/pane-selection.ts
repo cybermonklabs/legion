@@ -1,12 +1,4 @@
-import {
-  createContext,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
@@ -168,17 +160,6 @@ export interface PaneSelectionOptions {
   snoozing: ReadonlySet<string>;
 }
 
-/** A change of the row the Inbox's column or reading view shows, as one object, so what is done
- *  once for a selection can be known by it: `at` is when it changed, on `performance.now()`'s
- *  clock. */
-export interface InboxSelection {
-  readonly at: number;
-}
-
-/** The selection whose row the Inbox draws below it (`PaneSelection.selection`); undefined under
- *  no Inbox selection, as in the drawer's cards and a surface's own test. */
-export const InboxSelectionContext = createContext<InboxSelection | undefined>(undefined);
-
 export interface PaneSelection {
   /** Leaves the row's reading view for the list, below the column's width: back through the
    *  history entry `open` pushed where the entry says it did, else to the address with no
@@ -191,9 +172,6 @@ export interface PaneSelection {
    *  then A) has its text holders built again, tagged for this selection
    *  (`InboxOpenGenerationContext`). */
   generation: string;
-  /** Minted with `generation`: when `id` last changed, one object for that selection
-   *  (`InboxSelectionContext`). */
-  selection: InboxSelection;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -430,17 +408,9 @@ export function usePaneSelection({
    *  the selection. Below it, a row the column picked by itself is no row the reader opened:
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
-  const [generation, setGeneration] = useState(() => ({
-    count: 0,
-    id: openId,
-    selection: { at: performance.now() },
-  }));
+  const [generation, setGeneration] = useState(() => ({ count: 0, id: openId }));
   if (generation.id !== openId) {
-    setGeneration({
-      count: generation.count + 1,
-      id: openId,
-      selection: { at: performance.now() },
-    });
+    setGeneration({ count: generation.count + 1, id: openId });
   }
   /** Whether the bar's hand-off acts on the row shown rather than on the row holding the focus:
    *  beside the column, and below it while a reading view is open. */
@@ -985,7 +955,6 @@ export function usePaneSelection({
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
     selectedNow,
     selectedRow,
-    selection: generation.selection,
     settleBarSnooze,
     showing,
     snoozeFromBar,
