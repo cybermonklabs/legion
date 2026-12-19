@@ -1106,9 +1106,13 @@ def waitOnGitHub (st : Stepping) (ti : Nat) : Stepping :=
 
 /-- After a pull-request event, the round of the task at `ti` settles where it stands (INFRA-3570 spec v109, R27; the
 engine's re-ask of the round at each fact), with `by_` the fact's summary, and its wait on GitHub follows (N1). A read
-of GitHub's merge state that GitHub would merge from, or that confirms the conflict with the head's checks concluded,
-ends a deferred technical read first (R27, "A report at a conflicting head"), so the round tells its undecided notice
-once. -/
+of GitHub's merge state ends a deferred technical read first where the read itself answers it (R27, "A report at a
+conflicting head": "A read that GitHub would merge from, or one that confirms the conflict once the head's checks
+concluded, ends that wait"), so the round tells its undecided notice once: the read answers `MERGEABLE`, or it answers
+`CONFLICTING` at the head the record holds conflicting (`conflictRound`) with the head's checks concluded. At a read of
+the merge state the event's pull request is the read's (`changeOn` put it in place), so its `mergeability` is this
+read's answer; the conflict the record already held is not enough, since a read that answers `UNKNOWN` keeps that mark
+and confirms nothing (the engine's `decide`, `workflow/review.go:310-329, 424`). -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -1117,7 +1121,8 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
     if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable || conflictRound pr && pr.headChecks == HeadChecksConcluded) then
+        (pr.mergeability == MergeabilityMergeable ||
+          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
     let (word, writer) := handoffOf Reviewing

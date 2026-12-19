@@ -17,6 +17,11 @@ def MergeStateBlocked : String := "blocked"
 def MergeStateUnknown : String := "unknown"
 def MergeabilityUnknown : String := "UNKNOWN"
 def MergeabilityMergeable : String := "MERGEABLE"
+/-- GitHub's answer that the head conflicts with its base: the record's `MergeabilityConflicting`
+(`internal/record/record_pull_request.go:477`). A read of the merge state carries it in the pull request's
+`mergeability`: the engine writes the read's `Mergeable` there (`workflow/review.go:371`), and the core's carrier reads
+it from the record (`corerun/workflowcore/load.go:704`). -/
+def MergeabilityConflicting : String := "CONFLICTING"
 def HeadChecksRunning : String := "running"
 
 def noCommit : String := "0000000000000000000000000000000000000000"

@@ -101,6 +101,8 @@
       "Cores.Workflow.Faults.RerunReportRefused",
       "Cores.Workflow.RoundObligation",
       "Cores.Workflow.Faults.RoundObligation",
+      "Cores.Workflow.Witnesses.ConflictRead",
+      "Cores.Workflow.Faults.ConflictArmStale",
       "Cores.Acceptance.Workflow.AwaitForgedStart",
       "Cores.Acceptance.Workflow.B1Closed",
       "Cores.Acceptance.Workflow.B3Closed",
@@ -7478,6 +7480,56 @@
       "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_control_running_here"
     },
     {
+      "name": "Workflow.Witnesses.ConflictRead.unknown_read_keeps_deferral",
+      "module": "Cores.Workflow.Witnesses.ConflictRead",
+      "test": "TestLean_Witnesses_ConflictRead_unknown_read_keeps_deferral"
+    },
+    {
+      "name": "Workflow.Witnesses.ConflictRead.conflict_read_ends_deferral",
+      "module": "Cores.Workflow.Witnesses.ConflictRead",
+      "test": "TestLean_Witnesses_ConflictRead_conflict_read_ends_deferral"
+    },
+    {
+      "name": "Workflow.Witnesses.ConflictRead.mergeable_read_ends_deferral",
+      "module": "Cores.Workflow.Witnesses.ConflictRead",
+      "test": "TestLean_Witnesses_ConflictRead_mergeable_read_ends_deferral"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_waitOnGitHub_tells_nothing"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.stuckRound_deferred",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_stuckRound_deferred"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.roundOpens_other",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_roundOpens_other"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.roundAfter_unconfirmed",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_roundAfter_unconfirmed"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.fires",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_fires"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.control_here",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ConflictArmStale.control",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "test": "TestLean_Faults_ConflictArmStale_control"
+    },
+    {
       "name": "Workflow.SettleAttest.before_first_step_not_rejoined",
       "module": "Cores.Workflow.SettleAttest",
       "test": "TestLean_SettleAttest_before_first_step_not_rejoined"
@@ -10307,6 +10359,16 @@
       "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_refutes_pull",
       "valid": "Workflow.Faults.RoundObligation.control_pull",
       "valid_test": "TestLean_Faults_RoundObligation_control_pull"
+    },
+    {
+      "id": "conflict-arm-stale",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ConflictArmStale",
+      "refutes": "Workflow.Faults.ConflictArmStale.UnconfirmedKeepsDeferral",
+      "witness": "Workflow.Faults.ConflictArmStale.refutes",
+      "test": "TestLean_Faults_ConflictArmStale_refutes",
+      "valid": "Workflow.Faults.ConflictArmStale.copy_keeps",
+      "valid_test": "TestLean_Faults_ConflictArmStale_copy_keeps"
     },
     {
       "id": "c-receipt-repeat-answered-nothing",

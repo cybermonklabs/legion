@@ -178,7 +178,8 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
     if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable || conflictRound pr && pr.headChecks == HeadChecksConcluded) then
+        (pr.mergeability == MergeabilityMergeable ||
+          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
     let (word, writer) := handoffOf Reviewing
@@ -294,7 +295,8 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
     if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable || conflictRound pr && pr.headChecks == HeadChecksConcluded) then
+        (pr.mergeability == MergeabilityMergeable ||
+          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
     let (word, writer) := handoffOf Reviewing

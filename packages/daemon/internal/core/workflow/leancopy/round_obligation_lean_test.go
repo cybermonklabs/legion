@@ -252,3 +252,72 @@ func TestLean_Faults_RoundObligation_KeptAfterDecision_control_pull_here(t *test
 func TestLean_Faults_RoundObligation_KeptAfterDecision_control_running_here(t *testing.T) {
 	roundObligationFaults.Check(t, "Workflow.Faults.RoundObligation.KeptAfterDecision.control_running_here")
 }
+
+// The conflict arm of a deferred technical read (INFRA-3570's review round, "A report at a conflicting head"): the
+// read's own answer ends the deferral, MERGEABLE or a confirmed CONFLICTING with the head's checks concluded; a read
+// that answers UNKNOWN at a head the record holds conflicting ends nothing. The planted arm of before is refuted by
+// UnconfirmedKeepsDeferral, which the copy meets (copy_keeps).
+
+var conflictRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ConflictRead",
+	"Workflow.Witnesses.ConflictRead.unknown_read_keeps_deferral",
+	"Workflow.Witnesses.ConflictRead.conflict_read_ends_deferral",
+	"Workflow.Witnesses.ConflictRead.mergeable_read_ends_deferral")
+
+func TestLean_Witnesses_ConflictRead_unknown_read_keeps_deferral(t *testing.T) {
+	conflictRead.Check(t, "Workflow.Witnesses.ConflictRead.unknown_read_keeps_deferral")
+}
+
+func TestLean_Witnesses_ConflictRead_conflict_read_ends_deferral(t *testing.T) {
+	conflictRead.Check(t, "Workflow.Witnesses.ConflictRead.conflict_read_ends_deferral")
+}
+
+func TestLean_Witnesses_ConflictRead_mergeable_read_ends_deferral(t *testing.T) {
+	conflictRead.Check(t, "Workflow.Witnesses.ConflictRead.mergeable_read_ends_deferral")
+}
+
+var conflictArmStale = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ConflictArmStale",
+	"Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing",
+	"Workflow.Faults.ConflictArmStale.stuckRound_deferred",
+	"Workflow.Faults.ConflictArmStale.roundOpens_other",
+	"Workflow.Faults.ConflictArmStale.roundAfter_unconfirmed",
+	"Workflow.Faults.ConflictArmStale.copy_keeps",
+	"Workflow.Faults.ConflictArmStale.fires",
+	"Workflow.Faults.ConflictArmStale.refutes",
+	"Workflow.Faults.ConflictArmStale.control_here",
+	"Workflow.Faults.ConflictArmStale.control")
+
+func TestLean_Faults_ConflictArmStale_waitOnGitHub_tells_nothing(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing")
+}
+
+func TestLean_Faults_ConflictArmStale_stuckRound_deferred(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.stuckRound_deferred")
+}
+
+func TestLean_Faults_ConflictArmStale_roundOpens_other(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.roundOpens_other")
+}
+
+func TestLean_Faults_ConflictArmStale_roundAfter_unconfirmed(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.roundAfter_unconfirmed")
+}
+
+func TestLean_Faults_ConflictArmStale_copy_keeps(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.copy_keeps")
+}
+
+func TestLean_Faults_ConflictArmStale_fires(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.fires")
+}
+
+func TestLean_Faults_ConflictArmStale_refutes(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.refutes")
+}
+
+func TestLean_Faults_ConflictArmStale_control_here(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.control_here")
+}
+
+func TestLean_Faults_ConflictArmStale_control(t *testing.T) {
+	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.control")
+}

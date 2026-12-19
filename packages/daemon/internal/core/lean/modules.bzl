@@ -843,6 +843,10 @@ MODULES = {
     "Cores.Workflow.Faults.Compare": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Faults.ConflictArmStale": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.ConflictRead",
+    ],
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
     ],
@@ -1509,6 +1513,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.ApprovalBool": [
         "Cores.Workflow.Witnesses.Round",
     ],
+    "Cores.Workflow.Witnesses.ConflictRead": [
+        "Cores.Workflow.RoundObligation",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1710,6 +1717,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.ClarifySilent",
+            "Cores.Workflow.Faults.ConflictArmStale",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
@@ -1767,6 +1775,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.StepKeepsMerge",
             "Cores.Workflow.Witnesses.ApprovalBool",
+            "Cores.Workflow.Witnesses.ConflictRead",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.HeldReview",
             "Cores.Workflow.Witnesses.LinkedOldHead",
