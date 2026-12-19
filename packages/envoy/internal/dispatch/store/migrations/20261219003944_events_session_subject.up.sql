@@ -13,5 +13,6 @@
 -- SHARE UPDATE EXCLUSIVE, which holds off no ordinary read or write of events. A failed build leaves
 -- an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again
 -- on the next attempt; its .down.sql drops it by hand.
-create index concurrently if not exists events_session_subject on events (public.dispatch_session_subject_of_event(type, payload))
-	where num_nonnulls(project_key, issue_key, artifact_id) = 0 and public.dispatch_session_subject_of_event(type, payload) is not null;
+create index concurrently if not exists events_session_subject
+	on events (public.dispatch_session_subject_of_event(project_key, issue_key, artifact_id, type, payload))
+	where public.dispatch_session_subject_of_event(project_key, issue_key, artifact_id, type, payload) is not null;

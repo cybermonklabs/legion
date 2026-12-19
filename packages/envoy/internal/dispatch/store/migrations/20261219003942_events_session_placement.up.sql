@@ -66,14 +66,12 @@ begin
   select k.project_key, k.owner, k.parties into key_project, key_owner, key_parties
   from public.dispatch_session_owner(session) k;
   update public.events e set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
-    where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
-      and public.dispatch_session_subject_of_event(e.type, e.payload) = session
+    where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) = session
       and (e.subject_project, e.subject_owner, e.subject_parties) is distinct from (key_project, key_owner, key_parties);
   update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
     where x.event_id in (
         select e.id from public.events e
-        where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
-          and public.dispatch_session_subject_of_event(e.type, e.payload) = session)
+        where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) = session)
       and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
 end $$;
 revoke execute on function public.dispatch_rekey_session_subject_events(text) from public;

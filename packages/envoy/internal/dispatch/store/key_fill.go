@@ -334,21 +334,18 @@ func eventSubjectMismatch(project, owner, parties string) string {
 }
 
 // eventParents joins, for an event e, the issue i, the document a and its key d, the key r of the
-// document a references.published event of no owner names in its payload (read only where the
-// payload holds an id), and the session's key s of an event that is a session's own, which
-// eventSubjectMismatch reads.
+// document a references.published event of no owner names in its payload
+// (dispatch_document_reference_of_event), and the session's key s of an event that is a session's
+// own (dispatch_session_subject_of_event), which eventSubjectMismatch reads.
 const eventParents = `left join public.issues i on i.key = e.issue_key
 			left join public.artifacts a on a.id = e.artifact_id
 			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true
 			left join lateral (select true as found, k.project_key, k.owner, k.parties
 				from public.artifacts ra cross join lateral public.dispatch_document_owner(ra.project_key, ra.session_id) k
-				where e.type = 'references.published' and num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
-					and ra.id = case when e.payload ->> 'artifact_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-						then (e.payload ->> 'artifact_id')::uuid end) r on true
+				where ra.id = public.dispatch_document_reference_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)) r on true
 			left join lateral (select true as found, k.project_key, k.owner, k.parties
-				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.type, e.payload)) k
-				where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
-					and public.dispatch_session_subject_of_event(e.type, e.payload) is not null) s on true`
+				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)) k
+				where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) is not null) s on true`
 
 var eventsCensus = `select count(*) from public.events e
 			` + eventParents + `

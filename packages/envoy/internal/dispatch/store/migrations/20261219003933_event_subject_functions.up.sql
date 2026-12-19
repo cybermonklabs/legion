@@ -32,12 +32,15 @@
 --   (events.lockEventOwner, store's owner row locks) take the shared lock before that row too.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
--- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the
---   session's own event of, as user_agent_state.updated is: the session its payload names (target
---   session:<id>, else session_id), for every kind but message.*, whose subject is its message's,
---   and the kinds whose subject is the deployment or a document. It reads no row, so it is immutable
---   and runs as its caller, and events_session_subject (20261219003944) indexes it for a session's
---   re-key (dispatch_rekey_session_subject_events, 20261219003942) and the key census.
+-- - dispatch_session_subject_of_event(project_key, issue_key, artifact_id, type, payload) is the
+--   session an event is the session's own event of, as user_agent_state.updated is: for an event of
+--   no owner column, the session its payload names (target session:<id>, else session_id), for every
+--   kind but message.*, whose subject is its message's, and the kinds whose subject is the
+--   deployment or a document. dispatch_document_reference_of_event, with the same arguments, is the
+--   document a references.published event of no owner column names in its payload. Each reads no
+--   row, so it is immutable and runs as its caller; they are the one place each payload rule is
+--   written, for the key, the lock, the re-keys (20261219003940, 20261219003942), the indexes
+--   (20261219003944, 20261219003945) and the key census.
 --
 -- Each other function runs as its owner (security definer) with search_path pinned, so it reads the
 -- true rows past every policy, and revokes EXECUTE from PUBLIC and grants it to dispatch_app
@@ -48,15 +51,28 @@
 -- migrations after this one create their triggers. Rollback is an image rollback; the functions
 -- stay with the columns they fill.
 
-create function public.dispatch_session_subject_of_event(event_type text, event_payload jsonb) returns text
+create function public.dispatch_session_subject_of_event(event_project_key text, event_issue_key text, event_artifact_id uuid,
+	event_type text, event_payload jsonb) returns text
 language sql immutable parallel safe
 as $$
   select case
-    when event_type like 'message.%'
+    when num_nonnulls(event_project_key, event_issue_key, event_artifact_id) > 0
+      or event_type like 'message.%'
       or event_type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated', 'references.published')
       then null
     when event_payload ->> 'target' like 'session:_%' then substr(event_payload ->> 'target', 9)
     else nullif(event_payload ->> 'session_id', '')
+  end
+$$;
+
+create function public.dispatch_document_reference_of_event(event_project_key text, event_issue_key text, event_artifact_id uuid,
+	event_type text, event_payload jsonb) returns uuid
+language sql immutable parallel safe
+as $$
+  select case
+    when num_nonnulls(event_project_key, event_issue_key, event_artifact_id) = 0 and event_type = 'references.published'
+      and event_payload ->> 'artifact_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then (event_payload ->> 'artifact_id')::uuid
   end
 $$;
 
@@ -116,6 +132,7 @@ language plpgsql stable security definer set search_path = pg_catalog, public
 as $$
 declare
   uuid_form constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  named_document uuid;
   named_message text;
   named_session text;
 begin
@@ -139,15 +156,22 @@ begin
     return;
   end if;
   named_message := coalesce(event_payload ->> 'message_id', event_payload ->> 'id');
-  if event_type = 'references.published' and event_payload ->> 'artifact_id' ~* uuid_form then
+  named_document := public.dispatch_document_reference_of_event(null, null, null, event_type, event_payload);
+  if named_document is not null then
     select s.subject_project, s.subject_owner, s.subject_parties into subject_project, subject_owner, subject_parties
-    from public.dispatch_subject_of_event(null, null, (event_payload ->> 'artifact_id')::uuid, null, null) s;
+    from public.dispatch_subject_of_event(null, null, named_document, null, null) s;
   elsif event_type like 'message.%' and named_message ~* uuid_form then
     select s.project_key, s.owner, s.parties into subject_project, subject_owner, subject_parties
     from public.messages m
     cross join lateral public.dispatch_subject_of_message(m.issue_key, m.author, m.target, m.in_reply_to) s
     where m.id = named_message::uuid;
   end if;
+  -- A message.* event whose message row is not found takes the session its payload names: the
+  -- narrower audience, as the rule before this one gave such an event (the target session's
+  -- content visibility), where the deployment would open it to every full member. No release
+  -- deletes a message, and a message's events follow its own re-key (slice 6k). A
+  -- references.published event of a document that is gone names no session, so it falls to the
+  -- deployment below.
   if subject_project is null and subject_owner is null then
     named_session := case when event_payload ->> 'target' like 'session:_%' then substr(event_payload ->> 'target', 9)
       else nullif(event_payload ->> 'session_id', '') end;
@@ -171,21 +195,18 @@ create function public.dispatch_lock_event_session(event_project_key text, event
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
-  uuid_form constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  document uuid;
   session text;
 begin
-  if event_project_key is not null or event_issue_key is not null then
-    return;
-  end if;
-  if event_artifact_id is not null then
-    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = event_artifact_id;
-  elsif event_type = 'references.published' and event_payload ->> 'artifact_id' ~* uuid_form then
-    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a
-    where a.id = (event_payload ->> 'artifact_id')::uuid;
+  document := coalesce(event_artifact_id,
+    public.dispatch_document_reference_of_event(event_project_key, event_issue_key, event_artifact_id, event_type, event_payload));
+  if document is not null then
+    perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = document;
   else
-    session := public.dispatch_session_subject_of_event(event_type, event_payload);
+    session := public.dispatch_session_subject_of_event(event_project_key, event_issue_key, event_artifact_id, event_type,
+      event_payload);
     if session is not null then
-      perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(session));
+      perform public.dispatch_share_session_key(null, session);
     end if;
   end if;
 end $$;
