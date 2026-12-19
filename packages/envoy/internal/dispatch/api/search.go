@@ -4018,7 +4018,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			arguments = searchBM25StatementArguments(arguments, read)
 			broadened = read.broadened
 		}
-		return searchEndedAt(queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
+		return searchEndedAt(queryWithin(ctx, tx, store.StatementTimeoutSetting(bound), func(rows pgx.Rows) (err error) {
 			response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 			return err
 		}, statement, arguments...), bound)
