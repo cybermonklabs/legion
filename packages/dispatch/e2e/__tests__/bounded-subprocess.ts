@@ -358,7 +358,8 @@ async function procTextYielding(pid: number | string, file: ProcFile): Promise<s
  *  So a process whose environ reads empty is `unknown`, and a kill reads again while such a
  *  process may be one it has to kill, where it stands in this process's cgroup (`ownUnknown`).
  *  It is not `unknown` where its state is `Z`, where its flags carry `kernelThread`, or where its
- *  two stats record its environment at the same nonzero place and one of two things holds.
+ *  two stats record one start time (so the number named one process at both reads) and its
+ *  environment at the same nonzero place, and one of two things holds.
  *  Either the environment's end stands past its start: one program held the process from before
  *  the environ was read to after it, and its environment, which holds at least one byte, could
  *  not be read, so it never will be. Or its start and end stand at one address and the second
@@ -396,6 +397,7 @@ function listedOf(
   const [start, end] = [Number(fields[environmentStart]), Number(fields[environmentEnd])];
   const held =
     after !== undefined &&
+    after[19] === fields[19] &&
     start > 0 &&
     Number(after[environmentStart]) === start &&
     Number(after[environmentEnd]) === end;
