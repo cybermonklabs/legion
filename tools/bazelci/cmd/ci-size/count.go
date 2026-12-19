@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"go/build/constraint"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -31,6 +32,7 @@ type counter struct {
 	unresolvedPrograms []string
 	extra              []ciruns.Unresolved
 	own                testOwn
+	stepTestFiles      map[string]bool
 	lineCache          map[string]int
 }
 
@@ -74,6 +76,15 @@ func hasSuffix(s string, suffixes ...string) bool {
 	return false
 }
 
+// test says whether a test runner selects f as a test: a _test.go file that a go_test or a harness's
+// go test runs, or another file that the inventory, a test rule or a step_test holds.
+func (c *counter) test(f string) bool {
+	if strings.HasSuffix(f, "_test.go") {
+		return c.own.goTests[f]
+	}
+	return c.inv.test(f) || c.own.files[f] || c.stepTestFiles[f]
+}
+
 func (c *counter) add(kind, f, reason string) {
 	c.counted[f] = true
 	c.rows = append(c.rows, row{kind, c.lines(f), f, reason})
@@ -112,6 +123,9 @@ func (c *counter) count() error {
 			}
 		}
 	}
+	c.own = c.graph.tests(g)
+	var testPrograms map[string]bool
+	c.stepTestFiles, testPrograms = c.stepTests()
 	c.walkSteps(c.w, func(u ciruns.Use) {
 		if why := otherCode(u); why != "" {
 			file, _, _ := strings.Cut(u.Where, "#")
@@ -120,11 +134,10 @@ func (c *counter) count() error {
 		}
 	})
 	c.release, c.shared, c.unchecked = releaseCode(g, c.prRuns, c.w.Found)
-	c.own = c.graph.tests(g)
-	stepTestFiles, testPrograms := c.stepTests()
+	// A step that names a test without running it does not make it CI code.
 	ran := func(f string) bool {
 		_, pr := c.prRuns[f]
-		return pr || c.w.Found[f] != nil
+		return pr && !c.test(f) || c.w.Found[f] != nil
 	}
 	for _, f := range g.Files {
 		if !strings.HasPrefix(f, ".github/") {
@@ -136,11 +149,7 @@ func (c *counter) count() error {
 		switch {
 		case ran(f):
 			c.add(c.kind(f), f, "under .github/")
-		case strings.HasSuffix(f, "_test.go") && c.own.goTests[f]:
-			c.skip(f, "", "test")
-		case strings.HasSuffix(f, "_test.go"):
-			c.add(c.kind(f), f, "under .github/")
-		case c.inv.test(f) || c.own.files[f] || stepTestFiles[f]:
+		case c.test(f):
 			c.skip(f, "", "test")
 		case f == ".github/scripts/with-legion-base.sh":
 			c.skip(f, "", "runner")
@@ -149,9 +158,14 @@ func (c *counter) count() error {
 		}
 	}
 	setB := map[string]string{}
+	tests := maps.Clone(c.stepTestFiles)
 	for f, src := range c.prRuns {
-		if !strings.HasPrefix(f, ".github/") && !strings.Contains(f, "/node_modules/") && c.w.Runnable(f) && (!c.w.Selected[f] || c.w.Found[f] != nil) {
+		switch {
+		case strings.HasPrefix(f, ".github/") || strings.Contains(f, "/node_modules/") || !c.w.Runnable(f):
+		case c.w.Found[f] != nil || !c.w.Selected[f] && !c.test(f):
 			setB[f] = "runs <- " + src
+		case c.test(f):
+			tests[f] = true
 		}
 	}
 	for f, r := range c.w.Found {
@@ -170,7 +184,7 @@ func (c *counter) count() error {
 	for _, f := range sortedMap(setB) {
 		c.add("outside", f, setB[f])
 	}
-	for _, f := range sortedMap(stepTestFiles) {
+	for _, f := range sortedMap(tests) {
 		if !c.counted[f] && !strings.HasPrefix(f, ".github/") {
 			c.skip(f, "", "test")
 		}
@@ -180,7 +194,8 @@ func (c *counter) count() error {
 
 // walkSteps follows, in w, the steps of the workflows that run on pull requests and merge groups
 // and of the workflows and actions they run, then each shell file under .github/ that a step runs
-// and their text did not reach.
+// and their text did not reach, but no test: their text only names it, so what it runs is the
+// test's.
 func (c *counter) walkSteps(w *ciruns.Walk, use func(ciruns.Use)) {
 	code := map[string]bool{}
 	for _, wf := range c.g.Workflows {
@@ -200,7 +215,7 @@ func (c *counter) walkSteps(w *ciruns.Walk, use func(ciruns.Use)) {
 		}
 	}
 	for _, f := range sortedMap(c.prRuns) {
-		if strings.HasPrefix(f, ".github/") && w.IsShell(f) && !w.Followed(f) {
+		if strings.HasPrefix(f, ".github/") && w.IsShell(f) && !w.Followed(f) && !c.test(f) {
 			w.Add(f, "run by a step ("+c.prRuns[f]+")")
 		}
 	}
