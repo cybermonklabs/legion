@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,5 +114,112 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	want := expectedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
 	if got, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held || got != want {
 		t.Errorf("the drain left the comment's row %+v (held %v); want %+v", got, held, want)
+	}
+}
+
+// holdTheSearchItemsLock begins a transaction on database that holds the search items lock as a
+// fill batch holds it (store's fillSearchItemsBatch), for the test to commit.
+func holdTheSearchItemsLock(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`); err != nil {
+		t.Fatalf("take the search items lock as a fill batch does: %v", err)
+	}
+	return holder
+}
+
+// The drain a search makes where no worker runs, and a seeded database's, waits for the search
+// items lock whoever holds it, and writes what the live tables hold once it has the lock: it must
+// see the queue empty, whoever else drains it (store.DrainSearchItemsQueue). The test's
+// transaction holds the lock with a comment's change queued. The drain, on a connection of its
+// own, queues behind that transaction rather than answer. The comment changes again while it
+// waits; once the test commits, the drain takes the queue and writes the comment's newest text.
+//
+// Negative control: a drain that skips, rather than waits, while another writer holds the lock
+// answers at once, having taken no queue row.
+func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	key := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "store the comment", []searchItemsStatement{insertSearchComment(key.id, "The comment as first written.")})
+	drainSearchItems(t, ctx, database)
+	searchItemsCommit(t, database, "change the comment before the lock is held", []searchItemsStatement{
+		searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, key.id, "The comment changed once."),
+	})
+	holder := holdTheSearchItemsLock(t, database)
+
+	drain, drainPID := oneConnectionStore(t, Deps{Store: database})
+	type drained struct {
+		taken int
+		err   error
+	}
+	answered := make(chan drained, 1)
+	go func() {
+		taken, err := drain.DrainSearchItemsQueue(ctx)
+		answered <- drained{taken, err}
+	}()
+	if got, early := storetest.WaitForQueuedBehind(t, holder, drainPID, answered); early {
+		t.Fatalf("the drain answered (took %d queue rows, %v) while a writer held the search items lock; want it to wait", got.taken, got.err)
+	}
+	searchItemsCommit(t, database, "change the comment while the drain waits", []searchItemsStatement{
+		searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, key.id, "The comment changed twice, the newer read."),
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the search items lock go: %v", err)
+	}
+	got := testwait.Receive(t, "the drain to answer once the search items lock goes", answered)
+	if got.err != nil || got.taken == 0 {
+		t.Fatalf("the drain took %d queue rows, %v, once the lock went; want the comment's", got.taken, got.err)
+	}
+	want := expectedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
+	stored, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
+	if !held || stored != want || !strings.Contains(stored.text, "newer read") {
+		t.Errorf("the drain left the comment's row %+v (held %v); want the newest text, %+v", stored, held, want)
+	}
+}
+
+// A search where no worker runs drains the queue before it reads (drainSearchItemsBeforeSearch),
+// and that drain waits for the search items lock whoever holds it, so the search reads every write
+// committed before its drain took the lock, as the live tables hold it then. The test's
+// transaction holds the lock. A keyword search for a word no item holds yet, sent through a handler
+// of one connection, queues behind that transaction rather than answer. While it waits, an edit
+// gives a comment that word; once the test commits, the search answers 200 and finds the comment
+// by it.
+//
+// Negative control: a drain that skips, rather than waits, while another writer holds the lock lets
+// the search answer at once, without the comment.
+func TestASearchWaitsForTheSearchItemsLockAndFindsTheNewerRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newSearchIndexWorld(t, "SRLKW")
+	if w.served.deps.SearchItemsWorkerRuns {
+		t.Fatal("the test server runs a search items worker, so its search drains nothing")
+	}
+	comment := w.searchAtCutWorld.comment(t, "The comment the search waits to read.")
+	holder := holdTheSearchItemsLock(t, w.database)
+
+	handler, pid := oneConnectionHandler(t, w.served.deps)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- searchRequestOn(t, handler, "/api/v1/search", w.query("platypus", "true")) }()
+	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("the search answered %d %s while a writer held the search items lock; want its drain to wait", response.Code, response.Body)
+	}
+	w.edit(t, "/api/v1/comments/"+comment, "The platypus is the newer read the search finds.")
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the search items lock go: %v", err)
+	}
+	response := testwait.Receive(t, "the search to answer once the search items lock goes", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search answered %d %s once the lock went; want 200", response.Code, response.Body)
+	}
+	if answer := decodeBody[searchIndexAnswer](t, response); !answer.has("comment", comment) {
+		t.Fatalf("the search lacks comment %s by the word its edit gave it while the search waited: %+v", comment, answer)
 	}
 }
