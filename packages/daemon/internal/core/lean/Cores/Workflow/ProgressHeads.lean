@@ -6469,7 +6469,8 @@ theorem ownMergeOnMain_rejoins :
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, ?_, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩⟩
+  · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩
+      (by decide +kernel)⟩
     unfold MergedToMain
     decide +kernel
   · unfold Contract
@@ -6857,10 +6858,10 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1 h2 h3} :
       HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2 h3)
-  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
+      HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
   | runEnd {s r h1 h2} : HeadsNarrowed (EngineWrite.runEnd s r h1 h2)
-  | gitHub {s s' h0 h1} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1)
+  | gitHub {s s' h0 h1 h2} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1 h2)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)
   | ancestry {s tasks h1} : HeadsNarrowed (EngineWrite.ancestry s tasks h1)
   | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16} :
@@ -6883,8 +6884,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
-  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12} :
+      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12)
   | versionChange {s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
       HeadsNarrowed (EngineWrite.versionChange s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | versionKept {s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :

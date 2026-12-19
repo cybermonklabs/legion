@@ -29,10 +29,11 @@ clear): the clear, then its close.
   engine's `gitHub` now asks
   `KeepsBranchMerge` (`Fact.lean` at 5ce6fcd8, pending LEGION's 23:31Z merger-no-pull-refused), which this write
   breaks: the named gap is what keeps the write out of the registered writes.
-- `control`: the engine's `treeClear` leaves `m`'s start owed to its fact (`memberStarts`, `new_owes`); the fact that
-  gives it by the engine's start of `m`'s merger run (`EngineWrite.startRun`; a merge's start is never handed to the
-  core, `StartMatches`) meets the registered contract and leaves `m` its run's report (M3; no owe: the copy owes only
-  through the core's events); `control_progress`: every open task of its result has a next move.
+- `control`: the engine's `treeClear` keeps `m`'s pull request, `m` standing at its merge (LEGION 2026-12-19
+  09:35:20Z), and leaves `m`'s start owed to its fact (`memberStarts`, `new_owes`); the fact that gives it by the
+  engine's start of `m`'s merger run (`EngineWrite.startRun`; a merge's start is never handed to the core,
+  `StartMatches`) meets the registered contract and leaves `m` its run's report (M3; no owe: the copy owes only through
+  the core's events); `control_progress`: every open task of its result has a next move.
 -/
 
 namespace Workflow.Faults.ProgressTreeClearStall
@@ -63,12 +64,31 @@ local macro "kdecide" : tactic => `(tactic| (
 
 /-! ## The plant -/
 
-/-- A tree member's clear before LEGION's ruling of 2026-12-18 23:37Z: `EngineWrite.treeClear`'s premises
-(`Fact.lean`, G25), leaving no start to its fact. -/
+/-- The rows of a cleared generation before LEGION's ruling of 2026-12-19 09:35:20Z: their completion kept. -/
+def OldClearedRows (rows : List Row) : Prop :=
+  ∀ w ∈ rows, w.commit = "" ∧ w.verdict = "" ∧ w.summary = "" ∧ w.record = "" ∧ w.version = 0 ∧ w.report = "" ∧
+    w.session = "" ∧ w.decision = default ∧ w.reviewedHead = "" ∧ w.reviews = []
+
+/-- The issue's pull requests across a clear before LEGION's ruling of 2026-12-19 09:35:20Z: a pull request not open
+deleted, whether or not a task stands at its merge. -/
+def OldClearedPulls (s s' : State) : Prop :=
+  PullCleared s.pullRequest s'.pullRequest ∧
+    ∀ p' ∈ s'.linked, ∃ p ∈ s.linked, p' = { p with decision := p'.decision, mergeForward := p'.mergeForward,
+                                                    checks := p'.checks, headChecks := p'.headChecks }
+
+/-- A task's own pull request across a clear before LEGION's ruling of 2026-12-19 09:35:20Z. -/
+def OldTaskPullCleared (t t' : Task) : Prop :=
+  t' = { t with pullState := "", pullHead := "", pullMergeForward := default, pullMergedIntoIssueBase := false } ∨
+    t.pullState = PullRequestOpen ∧ t' = { t with pullMergeForward := default }
+
+/-- A tree member's clear before LEGION's ruling of 2026-12-18 23:37Z: `EngineWrite.treeClear`'s premises as they
+stood then (`Fact.lean`, G25; before 2026-12-19 09:35:20Z a pull request not open was deleted and the rows kept their
+completion), leaving no start to its fact. -/
 def OldTreeClear (s s' : State) : Prop :=
-  ClearedRows s'.rows ∧ ClearedPulls s s' ∧ (∀ r ∈ s'.runs, r.given = false) ∧ s'.runs.length = s.runs.length ∧
+  OldClearedRows s'.rows ∧ OldClearedPulls s s' ∧ (∀ r ∈ s'.runs, r.given = false) ∧
+    s'.runs.length = s.runs.length ∧
     (∀ k, k < s.runs.length → s'.runs.getD k default = { s.runs.getD k default with given := false }) ∧
-    s'.tasks.length = s.tasks.length ∧ (∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k)) ∧
+    s'.tasks.length = s.tasks.length ∧ (∀ k, k < s.tasks.length → OldTaskPullCleared (taskAt s k) (taskAt s' k)) ∧
     s' = { s with rows := s'.rows, runs := s'.runs, pullRequest := s'.pullRequest, linked := s'.linked,
                   tasks := s'.tasks, closeHeld := s'.closeHeld }
 
@@ -106,14 +126,16 @@ theorem before_moves : NextMove (fun _ => True) ghBefore mergingM :=
     trivial
 
 /-- The clear empties no task's own pull request it did not have: `m`'s is empty already. -/
-theorem pulls_cleared : ∀ k, k < ghBefore.tasks.length → TaskPullCleared (taskAt ghBefore k) (taskAt tcAfter k) := by
+theorem pulls_cleared :
+    ∀ k, k < ghBefore.tasks.length → OldTaskPullCleared (taskAt ghBefore k) (taskAt tcAfter k) := by
   intro k hk
   obtain rfl : k = 0 := by have hk1 : k < 1 := hk; omega
   exact Or.inl rfl
 
 theorem clear_old : OldTreeClear ghBefore tcAfter := by
   unfold OldTreeClear
-  exact ⟨by kdecide, by kdecide, by kdecide, rfl, fun k hk => absurd hk (Nat.not_lt_zero k), rfl, pulls_cleared, rfl⟩
+  exact ⟨by unfold OldClearedRows; decide +kernel, by unfold OldClearedPulls PullCleared; decide +kernel, by kdecide,
+    rfl, fun k hk => absurd hk (Nat.not_lt_zero k), rfl, pulls_cleared, rfl⟩
 
 def acts : List Act := [.write tcAfter]
 
@@ -177,7 +199,7 @@ theorem refutes_of (W : State → State → List (String × Int64) → List (Str
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
   exact hn ((h (fun _ => True) ghBefore acts 101 [] before_inv hK (acts_ok W hW) hL).2
-    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout mergingM ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old clear, for every invariant of the evidence
@@ -220,14 +242,19 @@ theorem gap_blocks : ¬ KeepsBranchMerge ghBefore tcAfter := by
   unfold KeepsBranchMerge
   decide +kernel
 
-/-! ## The control: the engine's clear (PR-9, member scope) -/
+/-! ## The control: the engine's clear (PR-9, member scope; LEGION 2026-12-19 09:35:20Z) -/
 
-/-- The engine's clear leaves `m`'s start owed to its fact: `m` runs at its merge with no owe and no open run. -/
-theorem new_owes : memberStarts tcAfter = [("m", 1)] := by decide +kernel
+/-- The engine's clear refuses the plant's write: `m` stands at its merge, so its pull request is kept. -/
+theorem new_refuses : ¬ ClearedPulls ghBefore tcAfter := by kdecide
 
-theorem new_write : EngineWrite ghBefore tcAfter [("m", 1)] [] := by
-  have h := EngineWrite.treeClear ghBefore tcAfter (by kdecide) (by kdecide) (by kdecide) rfl
-    (fun k hk => absurd hk (Nat.not_lt_zero k)) rfl pulls_cleared rfl
+/-- The engine's clear keeps `m`'s pull request, which holds no merge forward, decision or checks, so it writes
+`ghBefore` again; it leaves `m`'s start owed to its fact: `m` runs at its merge with no owe and no open run. -/
+theorem new_owes : memberStarts ghBefore = [("m", 1)] := by decide +kernel
+
+theorem new_write : EngineWrite ghBefore ghBefore [("m", 1)] [] := by
+  have h := EngineWrite.treeClear ghBefore ghBefore (by kdecide) (by kdecide) (by kdecide) rfl
+    (fun k hk => absurd hk (Nat.not_lt_zero k)) rfl
+    (fun k hk => by obtain rfl : k = 0 := (by have hk1 : k < 1 := hk; omega); exact Or.inl rfl) rfl
   rw [new_owes] at h
   exact h
 
@@ -238,13 +265,14 @@ def mergerOpen : OpenRun :=
 def mergerRun : Run := { (default : Run) with task := "m", place := 1, role := Merger, claim := "mer", entry := 1 }
 
 /-- The engine's start of `m`'s merger run. -/
-def started : State := startWrite tcAfter mergerOpen mergerRun []
+def started : State := startWrite ghBefore mergerOpen mergerRun []
 
-theorem start_write : EngineWrite tcAfter started [] [("m", 1)] :=
-  EngineWrite.startRun tcAfter mergerOpen mergerRun [] rfl (by decide +kernel) rfl rfl rfl rfl rfl
-    (fun _ => by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel)
+theorem start_write : EngineWrite ghBefore started [] [("m", 1)] :=
+  EngineWrite.startRun ghBefore mergerOpen mergerRun [] rfl (by decide +kernel) rfl rfl rfl rfl rfl
+    (fun _ => by decide +kernel) (Or.inl (by decide +kernel)) (by unfold StartsStep; decide +kernel)
+    (by decide +kernel)
 
-def newActs : List Act := [.write tcAfter, .write started]
+def newActs : List Act := [.write ghBefore, .write started]
 
 /-- The state the fact leaves with the engine's clear and the start it owes. -/
 def copied : State := factOf step ghBefore newActs 101 []
@@ -298,6 +326,8 @@ info: 'Workflow.Faults.ProgressTreeClearStall.refutes_old_github' depends on axi
 #guard_msgs in #print axioms refutes_old_github
 /-- info: 'Workflow.Faults.ProgressTreeClearStall.gap_blocks' depends on axioms: [propext] -/
 #guard_msgs in #print axioms gap_blocks
+/-- info: 'Workflow.Faults.ProgressTreeClearStall.new_refuses' depends on axioms: [propext] -/
+#guard_msgs in #print axioms new_refuses
 /--
 info: 'Workflow.Faults.ProgressTreeClearStall.new_write' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

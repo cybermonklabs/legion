@@ -69,7 +69,7 @@ theorem midU_acts : CloseActs step s1 midU := by
   refine ⟨CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel), ?_⟩
   refine ⟨CloseAct.startRun x1 runU runURow _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (Or.inl rfl), ?_⟩
+    (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel), ?_⟩
   exact ⟨CloseAct.snapshot x2 [occU], trivial⟩
 
 /-- **With no acts the release starts `a`**: its wait ends and its start is owed. -/

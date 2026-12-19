@@ -16,8 +16,8 @@ which wants agents, has an open task with no next move (`¬ Progressing`). Every
 - `cx_mergeAtClosedPull`: the merge at rest while the issue holds no pull request (neither open, merged nor closed), a
   state of `Inv` the close leaves with no next move. The merger's report while the issue holds no pull request is
   refused now (`merger_report_refused`, merger-no-pull-refused; that route planted in `Faults/MergeAtClosedPull.lean`),
-  but one fact still reaches it: the merger's report taken while the pull request is open, then GitHub's write emptying
-  the unmerged pull request (`fact_mergeAtClosedPull`), so `factKeepsProgress_false : ¬ FactKeepsProgress step`.
+  and so is GitHub's write emptying the pull request of a task at its merge (`gitHub_clear_refused`, LEGION
+  2026-12-19 05:29:34Z); `fact_mergeAtClosedPull` is that route before the rule.
 - `cx_finishedAttesterVerifying` (a done attester while a task verifies: the rerun's guard (a)),
   `cx_ownAttestationStale` (one implementing task, which the stale-evidence rerun skips) and `cx_workNotStandingImpl`
   (a wait whose work does not stand, of a task that implements).
@@ -256,16 +256,15 @@ def mergerReport : Report :=
 /-- The close leaves the merge at rest as it is. -/
 theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] = mergeAtRest := by decide +kernel
 
-/-- **Copy defect (the merge at rest on a pull request the record does not hold).** Task `m` stands idle at its merge,
-the merger's run is open at that place in the generation, its row is completed, and the issue's own pull request is
-neither open, nor merged, nor closed. The close changes nothing: the settle keeps the run (its task stands idle at its
-place, `runOver`), no pass of the settle moves a task idle at its merge, and no agent waits. No case of `NextMove` reads
-the configuration: the report is taken (M3 needs it owed), M8 needs the pull request open, M7's merge notices need it
-merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. The merger's
-report while the issue holds no pull request is refused now (`merger_report_refused`), but a fact reaches the
-configuration another way: the merger's report taken while the pull request is open, then GitHub's write emptying the
-unmerged pull request, which `GitHubWrite` admits (`ClearEarlierRunPullRequest`, `workflow/pullrequest.go:1751-1766`)
-(`fact_mergeAtClosedPull`). -/
+/-- **The merge at rest on a pull request the record does not hold.** Task `m` stands idle at its merge, the merger's
+run is open at that place in the generation, its row is completed, and the issue's own pull request is neither open,
+nor merged, nor closed. The close changes nothing: the settle keeps the run (its task stands idle at its place,
+`runOver`), no pass of the settle moves a task idle at its merge, and no agent waits. No case of `NextMove` reads the
+configuration: the report is taken (M3 needs it owed), M8 needs the pull request open, M7's merge notices need it
+merged, and its close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z) needs it closed. The
+merger's report while the issue holds no pull request is refused now (`merger_report_refused`), and so is GitHub's
+write emptying the pull request of a task at its merge (`gitHub_clear_refused`; the route before that rule,
+`fact_mergeAtClosedPull`). -/
 theorem cx_mergeAtClosedPull :
     Inv mergeAtRest ∧ Inv (closeFact step mergeAtRest 300 []) ∧ CloseOK step 300 [] mergeAtRest ∧
       Kept (closeFact step mergeAtRest 300 []) ∧ ¬ NoMergeAtClosedPull (closeFact step mergeAtRest 300 []) ∧
@@ -280,9 +279,8 @@ theorem cx_mergeAtClosedPull :
 /-- **The merger's report while the issue holds no pull request is refused** (merger-no-pull-refused, merged into
 `infra-6532/progress-b` at f790b3b4). From `mergeOwed`, which keeps the invariant and where task `m` has M3 (its report
 is owed), the merger's report is refused (`MERGE_NO_PULL_REQUEST`): it writes no row and no task, so `m`'s report stays
-owed. At `infra-6532/progress-b` 35ed9316 the copy took it, and the fact's close left `mergeAtRest`
-(`fact_mergeAtClosedPull`, and `factKeepsProgress_false` from it); the route is planted against that copy in
-`Faults/MergeAtClosedPull.lean`. -/
+owed. At `infra-6532/progress-b` 35ed9316 the copy took it, and the fact's close left `mergeAtRest`; the route is
+planted against that copy in `Faults/MergeAtClosedPull.lean`. -/
 theorem merger_report_refused :
     Inv mergeOwed ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
       (step mergeOwed (NewReport 200 mergerReport)).1.rows = [] ∧
@@ -311,37 +309,32 @@ and task as they were. -/
 theorem pullCleared_write : GitHubWrite mergeTaken (pullCleared mergeTaken) :=
   ⟨fun h => absurd h.1 (by decide +kernel), fun _ _ _ => rfl, rfl, fun _ _ => ⟨rfl, id⟩, rfl⟩
 
-/-- **A fact reaches the merge at rest on a pull request the record does not hold.** From `mergeOwedOpen`, which keeps
-the invariant and where `m` has M3 (its report is owed), the merger's report is taken (its row completed, no effect:
-the pull request is open, so `MERGE_NO_PULL_REQUEST` does not refuse it), GitHub's write empties the unmerged pull
-request (`pullCleared_write`), and the close leaves `m` idle at its merge with its report taken and no pull request, so
-with no next move. -/
+/-- **The control: the GitHub write keeps the own pull request of a task at its merge** (LEGION 2026-12-19 05:29:34Z,
+`GitHubKeepsOwn`, a premise of `EngineWrite.gitHub`): `m` runs at its merge and its pull request is open, so the
+write that empties it is no GitHub write of the copy. -/
+theorem gitHub_clear_refused : ¬ GitHubKeepsOwn mergeTaken (pullCleared mergeTaken) := by decide +kernel
+
+/-- **The route before the own-row rule** (restated: before LEGION's ruling of 2026-12-19 05:29:34Z it was a fact of
+the copy, `FactActs step 300 [] mergeOwedOpen [] clearFact`, from which `factKeepsProgress_false` followed). From
+`mergeOwedOpen`, which keeps the invariant and where `m` has M3 (its report is owed), the merger's report is taken
+(its row completed: the pull request is open, so `MERGE_NO_PULL_REQUEST` does not refuse it); GitHub's write emptying
+the unmerged pull request meets the write's other premises (`KeepsBranchMerge`, `GitHubWrite`) but not the own-row
+rule (`gitHub_clear_refused`); its state, which the close leaves, has `m` idle at its merge with its report taken and
+no pull request, so with no next move. -/
 theorem fact_mergeAtClosedPull :
     Inv mergeOwedOpen ∧ NextMove (fun _ => True) mergeOwedOpen mergeTask ∧
-      FactActs step 300 [] mergeOwedOpen [] clearFact ∧
+      (step mergeOwedOpen (NewReport 200 mergerReport)).1 = mergeTaken ∧
+      KeepsBranchMerge mergeTaken (pullCleared mergeTaken) ∧ GitHubWrite mergeTaken (pullCleared mergeTaken) ∧
+      ¬ GitHubKeepsOwn mergeTaken (pullCleared mergeTaken) ∧
       factOf step mergeOwedOpen clearFact 300 [] = pullCleared mergeTaken ∧
-      Inv (factOf step mergeOwedOpen clearFact 300 []) ∧
-      ¬ NoMergeAtClosedPull (factOf step mergeOwedOpen clearFact 300 []) ∧
-      ¬ Progressing (fun _ => True) (factOf step mergeOwedOpen clearFact 300 []) := by
-  have hf : factOf step mergeOwedOpen clearFact 300 [] = pullCleared mergeTaken := by decide +kernel
-  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), ?_, hf, ?_, ?_, ?_⟩
-  · refine ⟨trivial, by decide +kernel, by decide +kernel, trivial, _, [],
-      EngineWrite.gitHub mergeTaken (pullCleared mergeTaken) (fun _ h _ => absurd h (by decide +kernel))
-        pullCleared_write, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
-  · rw [hf]; inv_dec (fun _ => 0)
-  · rw [hf]; decide +kernel
-  · rw [hf]
-    exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel) (by decide +kernel))
-
-/-- **Progress over a fact is false over the copy**: the merger's report while the pull request is open, then GitHub's
-write emptying it (`fact_mergeAtClosedPull`), its close with no engine acts (`mid = []`). -/
-theorem factKeepsProgress_false : ¬ FactKeepsProgress step := by
-  intro h
-  obtain ⟨hI, -, hF, -, -, -, hP⟩ := fact_mergeAtClosedPull
-  exact hP (h (fun _ => True) mergeOwedOpen clearFact 300 [] hI hF (fun _ _ _ => trivial)).2
+      Inv (pullCleared mergeTaken) ∧ ¬ NoMergeAtClosedPull (pullCleared mergeTaken) ∧
+      ¬ Progressing (fun _ => True) (pullCleared mergeTaken) := by
+  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), rfl,
+    fun _ h _ => absurd h (by decide +kernel), pullCleared_write, gitHub_clear_refused, by decide +kernel,
+    by inv_dec (fun _ => 0), by decide +kernel, ?_⟩
+  exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## A pull request that moved after the pass: the copy returns the task -/
 
@@ -821,8 +814,8 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms pullCleared_write
 /-- info: 'Workflow.Progress.Close.Cx.fact_mergeAtClosedPull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fact_mergeAtClosedPull
-/-- info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms factKeepsProgress_false
+/-- info: 'Workflow.Progress.Close.Cx.gitHub_clear_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gitHub_clear_refused
 /-- info: 'Workflow.Progress.Close.Cx.pullMoved_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullMoved_control
 /-- info: 'Workflow.Progress.Close.Cx.pullMoved_answer_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

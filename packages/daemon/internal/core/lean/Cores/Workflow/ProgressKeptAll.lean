@@ -2,11 +2,12 @@ import Cores.Workflow.ProgressKept
 import Cores.Workflow.ProgressHeads
 import Cores.Workflow.ProgressSelfCoveredStep9
 import Cores.Workflow.ProgressJoinedHeadWrites
+import Cores.Workflow.ProgressPullKeptFact
 
 /-!
 # The evidence's invariants and the loads a fact reads, together (INFRA-6532)
 
-The guarantee (`ProgressStated.lean`) assumes of its start state, beside the invariant `Inv`, four invariants of the
+The guarantee (`ProgressStated.lean`) assumes of its start state, beside the invariant `Inv`, five invariants of the
 evidence and the plan that every fact keeps, and of each fact the contracts of the loader and of the events it reads.
 
 `KeptAll s`: `Kept` (every pass records a read head, no passed task merges; `ProgressKept.lean`); the issue out of the
@@ -36,6 +37,10 @@ proofs' act contracts, and the shape of the lines the fact leaves:
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
   `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741`;
   `corerun/workflowcore/line.go:34-43, 174-176`), each step of its role's phase (`plan.RunsAs`, `plan.go:554-561`).
+- `pulls` and `closePulls`: `ActsPullOf` for the acts and for the close's acts (`ProgressPullKept.lean`): each report's
+  row, read through its role's entry run at a role its task gives no place, of its task (`ReportOwnRun`); each own pull
+  request event's state one the record writes (`PullRecorded`); after each write the pull request's state, the lines'
+  merges and the open runs' roles as the loader reads them (`PullLoaded`).
 - `readsCommit`: each report of the acts and of the close's acts whose read names a head names its commit as that head
   (`JoinedHead.ReadsCommit`, an input contract: `api/attestation.go:67`, `api/handoff.go:548, 576-581`).
 
@@ -43,8 +48,9 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 
 `factOf_keptAll` and `runFacts_keptAll`: every fact, and every prefix of a run, keeps `KeptAll`. `excluded_of_stated`:
 on a state in the workflow that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions
-(`Close.StatedExcluded`) give all of `Close.Excluded`: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`,
-`¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`.
+(`Close.StatedExcluded`) give all of `Close.Excluded`: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`,
+`HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
+`SelfCovStep.excludes_of_frame`.
 -/
 
 namespace Workflow
@@ -59,6 +65,7 @@ structure KeptAll (s : State) : Prop where
   starts : s.outOfWorkflow = true ∨ Heads.StartsKept s
   frame : SelfFrame s
   joinedHead : s.outOfWorkflow = true ∨ JoinedHead.JoinedHeadKept s
+  pull : PullKept s
 
 /-- `KeptAll`'s two heads fields are `Heads.HeadsInv`. -/
 theorem KeptAll.headsInv {s : State} (h : KeptAll s) : Heads.HeadsInv s := by
@@ -94,6 +101,8 @@ structure FactLoads (stepFn : State → Event → State × List Effect) (s : Sta
   heads : ActsHeadsOf stepFn s acts
   closeHeads : ActsHeadsOf stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1 mid
   shapes : ∀ u ∈ (factOf stepFn s acts «at» mid).tasks, Heads.Shape u
+  pulls : ActsPullOf stepFn s acts
+  closePulls : ActsPullOf stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1 mid
   readsCommit : JoinedHead.ReadsCommit acts ∧ JoinedHead.ReadsCommit mid
 
 /-- The loads of each fact of a run, from the state the facts before it left. -/
@@ -113,7 +122,9 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid :
     (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
     hL.contract hL.readsCommit
   exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,
-    SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.imp id And.left⟩
+    SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.imp id And.left,
+    PullKeptFact.factOf_pullKept h.pull hN hF (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
+      hL.pulls hL.closePulls⟩
 
 /-- **Every prefix of a run of facts keeps `KeptAll`.** -/
 theorem runFacts_keptAll :
@@ -144,12 +155,13 @@ theorem FactsLoads.toFactsOKN :
   | (_acts, _at, _mid) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
 /-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
-whose lines have the shape: `HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests,
-`Carried`), `¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
+whose lines have the shape: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `HeadsRecorded` by
+`Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`), `¬ OwnAttestationStale` and
+`¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
 theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
     (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s :=
-  ⟨hX.mergeAtClosedPull, (SelfCovStep.excludes_of_frame h.frame).1, (SelfCovStep.excludes_of_frame h.frame).2,
-    hX.finishedAttesterUncovered, hX.workNotStanding,
+  ⟨noMergeAtClosedPull_of_pullKept h.pull, (SelfCovStep.excludes_of_frame h.frame).1,
+    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding,
     Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
       fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
 
@@ -212,8 +224,8 @@ instance (s : State) : Decidable (Kept s) :=
 noncomputable instance (s : State) : Decidable (KeptAll s) :=
   decidable_of_iff (Kept s ∧ (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧
       (s.outOfWorkflow = true ∨ Heads.StartsKept s) ∧ SelfFrame s ∧
-      (s.outOfWorkflow = true ∨ JoinedHead.JoinedHeadKept s))
-    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
+      (s.outOfWorkflow = true ∨ JoinedHead.JoinedHeadKept s) ∧ PullKept s)
+    ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
 
 end Progress
 

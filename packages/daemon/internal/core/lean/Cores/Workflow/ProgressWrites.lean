@@ -2248,9 +2248,10 @@ theorem ledger_replan {P : List (String × Int64)} {s : State} {tasks : List Tas
         (by rw [e1]; exact hkt) hat hst hw hr0 (hstep hr')
 
 /-- **A tree member's clear** (`EngineWrite.treeClear`): it writes rows, runs, pull requests and each task's own pull
-request alone; the issue's pull request is left unmerged, so no idle task at its merge reads a merge; an idle task at a
-step with no owed start and no open run, which its cleared pull request may have carried, is a start the clear leaves
-owed to the fact (`memberStarts`, PR-9's member scope). -/
+request alone; the issue's pull request is either left unmerged, or kept as it stood where a task stands at its merge
+(LEGION 2026-12-19 09:35:20Z), with a close held still held, so every idle task at its merge reads its merge as it did;
+an idle task at a step with no owed start and no open run, which its cleared pull request may have carried, is a start
+the clear leaves owed to the fact (`memberStarts`, PR-9's member scope). -/
 theorem ledger_treeClear {P : List (String × Int64)} {s s' : State}
     (hpulls : ClearedPulls s s') (hlen : s'.tasks.length = s.tasks.length)
     (hpull : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
@@ -2261,10 +2262,17 @@ theorem ledger_treeClear {P : List (String × Int64)} {s s' : State}
   have ha : s'.ownArchitect = s.ownArchitect := by rw [heq]
   have hat : s'.attests = s.attests := by rw [heq]
   have hw : s'.agentWaiters = s.agentWaiters := by rw [heq]
-  have hst : s'.pullRequest.state ≠ PullRequestMerged := by
-    rcases hpulls.1 with h | ⟨ho, h⟩
-    · rw [h]; decide
-    · rw [h]; show s.pullRequest.state ≠ _; rw [ho]; decide
+  have hmq : MergeHeld s → MergeHeld s' := by
+    intro hm hm'
+    rcases hpulls.1 with ⟨-, h⟩ | ⟨-, h | ⟨ho, h⟩⟩
+    · rw [h] at hm' ⊢
+      rcases hm hm' with h1 | h1
+      · exact Or.inl h1
+      · exact Or.inr (hpulls.2.2 h1)
+    · rw [h] at hm'; exact absurd hm' (by decide)
+    · rw [h] at hm'
+      have h2 : s.pullRequest.state = PullRequestMerged := hm'
+      rw [ho] at h2; exact absurd h2 (by decide)
   have hS : ∀ k, Same (s'.tasks.getD k default) (s.tasks.getD k default) := by
     intro k
     by_cases hk : k < s.tasks.length
@@ -2284,7 +2292,7 @@ theorem ledger_treeClear {P : List (String × Int64)} {s s' : State}
   rw [hT.1, hT.2.2.1] at hnP
   have hC := Ledger.carried hL hu0 hnP
   have hLoc := ((carried_iff s _).1 hC).1
-  refine carried_frame hT hat (fun _ _ _ hm => absurd hm hst) (fun hi _ => ?_) (fun _ _ i hi => ?_) hC
+  refine carried_frame hT hat (fun _ _ => hmq) (fun hi _ => ?_) (fun _ _ i hi => ?_) hC
   · have hit : Idle (s'.tasks.getD k default) := hT.idle.2 hi
     rcases hLoc.running hi.1 with hs | ⟨h0, -⟩
     · have hs' : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
@@ -2742,11 +2750,14 @@ theorem replan_route_refused :
 /-- A tree member's clear: `m`'s pull request cleared. -/
 def tcAfter : State := { ghBefore with pullRequest := default }
 
-/-- **A tree member's clear breaks the ledger.** From `ghBefore`, which keeps the invariant and `Kept`, the clear of
-the generation empties the issue's pull request, merged into another issue's branch, which `m`, idle at its merge,
-carried; the written state meets the contract, holds no hold and its running steps. -/
+/-- **A tree member's clear broke the ledger before LEGION's ruling of 2026-12-19 09:35:20Z.** From `ghBefore`, which
+keeps the invariant and `Kept`, the clear of the generation as it stood (`PullCleared`: a pull request not open
+deleted) empties the issue's pull request, merged into another issue's branch, which `m`, idle at its merge, carried;
+the written state meets the contract, holds no hold and its running steps. The clear now keeps the own pull request of
+a task standing at its merge, so it refuses the write (`¬ ClearedPulls`; the control `treeClear_route_owed`). -/
 theorem treeClear_route_breaks :
-    Inv ghBefore ∧ Kept ghBefore ∧ ClearedRows tcAfter.rows ∧ ClearedPulls ghBefore tcAfter ∧
+    Inv ghBefore ∧ Kept ghBefore ∧ ClearedRows tcAfter.rows ∧ PullCleared ghBefore.pullRequest tcAfter.pullRequest ∧
+      ¬ ClearedPulls ghBefore tcAfter ∧
       (∀ r ∈ tcAfter.runs, r.given = false) ∧ tcAfter.runs.length = ghBefore.runs.length ∧
       (∀ k, k < ghBefore.runs.length →
         tcAfter.runs.getD k default = { ghBefore.runs.getD k default with given := false }) ∧
@@ -2756,8 +2767,8 @@ theorem treeClear_route_breaks :
                                 linked := tcAfter.linked, tasks := tcAfter.tasks, closeHeld := tcAfter.closeHeld } ∧
       Contract tcAfter ∧ NoHolds tcAfter ∧ Occupants tcAfter ∧ ¬ Ledger [] tcAfter := by
   refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel),
-    fun w hw => absurd hw List.not_mem_nil,
-    ⟨Or.inl rfl, fun p hp => absurd hp List.not_mem_nil⟩, fun r hr => absurd hr List.not_mem_nil, rfl,
+    fun w hw => absurd hw List.not_mem_nil, Or.inl rfl,
+    by unfold ClearedPulls PullCleared; decide +kernel, fun r hr => absurd hr List.not_mem_nil, rfl,
     fun k hk => absurd hk (Nat.not_lt_zero k), rfl, fun k hk => ?k, rfl,
     ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_⟩
   case k =>
@@ -2765,9 +2776,13 @@ theorem treeClear_route_breaks :
     exact Or.inl rfl
   all_goals first | (unfold Ledger; decide +kernel) | inv_decide
 
-/-- The control: the tree member's clear now owes `m`'s start to the fact (`memberStarts`), and the ledger holds. -/
-theorem treeClear_route_owed : memberStarts tcAfter = [("m", 1)] ∧ Ledger (memberStarts tcAfter) tcAfter := by
-  refine ⟨?_, ?_⟩
+/-- **The control: the clear keeps `m`'s pull request** (LEGION 2026-12-19 09:35:20Z). The clear of the generation
+keeps the own pull request of `m`, standing at its merge, so its result is `ghBefore`'s: it meets the clear's premises
+on its pull requests, it leaves `m`'s start owed to the fact (`memberStarts`), and the ledger holds. -/
+theorem treeClear_route_owed :
+    ClearedPulls ghBefore ghBefore ∧ memberStarts ghBefore = [("m", 1)] ∧ Ledger (memberStarts ghBefore) ghBefore := by
+  refine ⟨?_, ?_, ?_⟩
+  · unfold ClearedPulls PullCleared; decide +kernel
   · unfold memberStarts; decide +kernel
   · unfold Ledger memberStarts; decide +kernel
 

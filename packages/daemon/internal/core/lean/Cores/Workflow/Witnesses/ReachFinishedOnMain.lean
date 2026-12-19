@@ -269,7 +269,7 @@ def r2 : State := factOf step r1 (acts2 r1) 300 []
 set_option maxRecDepth 100000 in
 theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
   refine ⟨trivial, _, [], EngineWrite.gitHub r1 (mergedB r1) (fun _ h _ => absurd h (by decide +kernel))
-    ⟨fun h => h, fun _ _ _ => rfl, by decide +kernel, by decide +kernel, rfl⟩, by contract_dec rank,
+    ⟨fun h => h, fun _ _ _ => rfl, by decide +kernel, by decide +kernel, rfl⟩ (by decide +kernel), by contract_dec rank,
     by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
 
@@ -316,7 +316,8 @@ def r3 : State := factOf step r2 (acts3 r2) 420 []
 theorem acts3_ok : FactActs step 420 [] r2 [] (acts3 r2) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)],
     .startRun r2 aRun aRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl) (by decide +kernel),
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
+      (by unfold StartsStep; decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
@@ -396,7 +397,8 @@ theorem acts5_ok : FactActs step 610 [] r4 [] (acts5 r4) := by
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)],
     .startRun _ cRun cRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl) (by decide +kernel),
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
+      (by unfold StartsStep; decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 

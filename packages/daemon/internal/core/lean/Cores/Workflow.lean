@@ -209,6 +209,9 @@ import Cores.Workflow.MergeOnMainRules
 import Cores.Workflow.Faults.MergeOnMainOwesMerger
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
 import Cores.Workflow.VersionRules
 import Cores.Workflow.Faults.VersionStartsEnded
 import Cores.Workflow.Faults.CarriedJoinReadsHead
