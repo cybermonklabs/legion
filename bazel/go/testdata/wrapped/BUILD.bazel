@@ -13,11 +13,11 @@ go_srcs(
     deps = [":service_pipeline_test"],
 )
 
-# Two shell service owners of one harness: the sandbox exits of the first keep it external and
-# still run it in the sandbox (no-sandbox alone would keep it out: bazel/go/services.bzl's
-# service_test_tags), and the second, with none, is cacheable (shell_service_contract).
+# Two shell service owners of one harness: the sandbox exits of the first keep it external, and
+# the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,
@@ -31,6 +31,7 @@ harness_test(
 
 harness_test(
     name = "no_exit_service_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,

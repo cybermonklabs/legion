@@ -77,7 +77,8 @@ import (
 // every request, as a model's own latency. A step's start read is made before its prompt reaches
 // the pane. So this puts the read more than the comparator's two seconds from the first response of
 // the turn that prompt starts. The pane's response before the read is kept away from it by the
-// completion that makes the read, which waits for the pane to go quiet (awaitQuiet).
+// completion that makes the read, which waits for the pane to have nothing left to answer
+// (awaitSettled).
 const stepModelsAnswerDelay = 3 * time.Second
 
 // stepModelsReply is the text a stand-in answers a turn it makes no call in, the tool's result
@@ -89,6 +90,10 @@ const stepModelsReply = "Standing by for the daemon's next task."
 // subagent is told by deepWorkerSystemLine instead. Oh My Pi puts that line in the system prompt of
 // a `task` subagent of the deep-worker agent and nowhere else (busy_relaunch_live_test.go).
 const stepModelsSubagentMarker = "STEP-MODELS-SUBAGENT"
+
+// stepModelsSubagentReport is what each subagent this chain starts answers, and so the report its
+// harness hands the agent's own conversation once it ends.
+const stepModelsSubagentReport = "The subagent ran the scratch check and reports that it printed nothing."
 
 // stepModelsCaptureMarker is the one prompt of a capture run (captureClaude). That prompt starts
 // the run's one turn as a task of the daemon's starts a step of a pane.
@@ -129,10 +134,10 @@ func (s servedResponse) main() bool {
 //
 //   - ended: a text block and a shell call under one id, then a subagent call. Then the call of the
 //     `legion` tool that completes the step with its report, answered only once the issue's other
-//     pane has gone quiet (awaitQuiet). Then the text that ends the turn after the tool's result.
-//     The end read comes as the third response's call is applied. The fourth waits three seconds,
-//     so it ends after that read. The record answers the three calls of the set model and none of
-//     the subagent's.
+//     pane has nothing left to answer (awaitSettled). Then the text that ends the turn after the
+//     tool's result. The end read comes as the third response's call is applied. The fourth waits
+//     three seconds, so it ends after that read. The record answers the three calls of the set
+//     model and none of the subagent's.
 //   - stopped: the first two as above, then the `legion` tool's declare_wait, the one declaration
 //     of a phase worker that waits, which keeps the phase reminder from starting another turn, and
 //     then the text that ends the turn. The architect ends the step over the daemon's route while
@@ -191,12 +196,14 @@ type stepModelsStandin struct {
 	inTurn             bool
 	list               []servedResponse
 	// asking is how many Messages requests this stand-in holds unanswered, and answered when it
-	// last ended an answer of any kind. subagents is how many subagent responses it served, and
-	// notices how many of Claude Code's background-task notices (claudeBackgroundNotice) the
-	// requests of its agent's own conversation carried. They are what tells the driver, and the
-	// partner's completion, that the pane has settled (settled).
+	// last ended an answer of any kind. running is how many of the subagents its answers started
+	// have not yet reported to the agent's own conversation; subagents is how many subagent responses
+	// it served, and notices how many of Claude Code's background-task notices (claudeBackgroundNotice)
+	// the requests of its agent's own conversation carried. They are what tells the driver, and the
+	// partner's completion, that the pane has nothing left to answer (settled).
 	asking             int
 	answered           time.Time
+	running            int
 	subagents, notices int
 }
 
@@ -270,6 +277,14 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}()
 	turn := readStepModelsTurn([]byte(body))
 	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
+	// Both harnesses run a subagent in the background, and hand its report to the agent's own
+	// conversation in a message of their own once it ends: Claude Code's task notification, Oh My
+	// Pi's async result. Each carries the report the subagent's answer below gives.
+	if turn.reports > 0 {
+		s.mu.Lock()
+		s.running = max(0, s.running-turn.reports)
+		s.mu.Unlock()
+	}
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
@@ -281,14 +296,14 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 
 	var answer stepModelsAnswer
-	var turnEnded, completes bool
+	var turnEnded, completes, startsSubagent bool
 	step := -1
 	switch {
 	case served.Subagent:
 		// A subagent's request is answered with one text that ends it, whatever the role's step is
 		// doing. A subagent is no turn of the agent's own conversation, and no count of a record
 		// names it.
-		answer = s.text("The subagent ran the scratch check and reports that it printed nothing.")
+		answer = s.text(stepModelsSubagentReport)
 	case served.Side:
 		// The plugin's own `<btw>` question, an upkeep call, or a call of another model. It is
 		// answered as the plugins' own pane harness answers a side question, and counted by no
@@ -309,14 +324,25 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 				return
 			}
 		}
-		answer, turnEnded = s.answerAt(turn.tools, script, place, report)
+		answer, turnEnded, startsSubagent = s.answerAt(turn.tools, script, place, report)
 	}
 
 	// The same wait before every answer, a model's own latency. So a read made before a prompt is
 	// more than the comparator's two seconds from the response that prompt earns.
 	time.Sleep(stepModelsAnswerDelay)
-	if completes && partner != nil && !s.awaitQuiet(req.Context(), partner) {
+	// The daemon makes the start read of the partner's next step as it applies this completion, and
+	// that read must lie more than the comparator's two seconds from every response of the partner's
+	// own too. The daemon hands a ready task over at once, while the partner may still be in its
+	// turn, and the partner answers turns of its own after its step's turn, such as the one its
+	// subagent's report starts, at moments the machine's speed decides. So the completion waits
+	// until the partner has nothing left to answer.
+	if completes && partner != nil && !partner.awaitSettled(req.Context(), s.stopped) {
 		return
+	}
+	if startsSubagent {
+		s.mu.Lock()
+		s.running++
+		s.mu.Unlock()
 	}
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
@@ -364,29 +390,6 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, b
 	}
 }
 
-// awaitQuiet holds the answer that completes a step until partner has held no request and ended
-// no answer for stepModelsAnswerDelay, and says whether to answer: the run's end answers at once,
-// and the request's own end not at all. The completion starts partner's step, and the daemon reads
-// partner's calls for that step's start as it applies the completion. The daemon hands a ready
-// task over at once, while the other agent may still be in its turn, and Claude Code starts a turn
-// of its own after that one when its background subagent finishes. Without the hold, that turn's
-// response ends within the comparator's two seconds of the start read, and the comparator takes
-// no step of partner's. stopTask holds an end read the same way.
-func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
-	poll := time.NewTicker(100 * time.Millisecond)
-	defer poll.Stop()
-	for !partner.settled(stepModelsAnswerDelay) {
-		select {
-		case <-poll.C:
-		case <-s.stopped:
-			return true
-		case <-asked.Done():
-			return false
-		}
-	}
-	return true
-}
-
 // stepModelsAnswer writes one response to w and answers its id.
 type stepModelsAnswer func(w http.ResponseWriter) string
 
@@ -402,30 +405,31 @@ func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepMo
 
 // answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
 // a turn that is no step's; report is what an ended step's completion carries. It also says
-// whether it is the text that ends the turn of a step another fact ends.
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
+// whether it is the text that ends the turn of a step another fact ends, and whether it starts the
+// step's subagent.
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report string) (answer stepModelsAnswer, stoppedTurnEnded, subagent bool) {
 	switch {
 	case place == 1:
 		// One response of two content blocks under one id: what the turn is about to do, and the
 		// shell call it makes. A reader that counts blocks rather than responses counts this twice.
 		return s.blocks("tool_use",
 			anthropicText("I will run the scratch check of this step."),
-			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false
+			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false, false
 	case place == 2:
 		return s.blocks("tool_use",
-			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false
+			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, true
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it.", "report": report}
 		if script.verdict != "" {
 			completion["verdict"] = script.verdict
 		}
-		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), false
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), false, false
 	case place == 3:
 		wait := map[string]any{"op": "declare_wait", "waiting_on": "the architect's stop of this step",
 			"wake_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
-		return s.blocks("tool_use", stepModelsToolUse(s.name+"-wait", s.toolName(offered, 2), s.input(wait))), false
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-wait", s.toolName(offered, 2), s.input(wait))), false, false
 	default:
-		return s.text(stepModelsReply), place == 4 && !script.ended
+		return s.text(stepModelsReply), place == 4 && !script.ended, false
 	}
 }
 
@@ -482,19 +486,34 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 	return s.step, script, s.inStep
 }
 
-// settled says whether this stand-in holds no request and has answered none for at least d, and
-// whether, on a Claude Code pane, each subagent its steps started has had its background-task
-// notice. A notice still to come is a request the stand-in answers stepModelsAnswerDelay later,
-// while the pane is quiet.
-func (s *stepModelsStandin) settled(d time.Duration) bool {
+// settled says whether this stand-in has nothing left to answer: it holds no request, has answered
+// none for stepModelsAnswerDelay, every subagent its answers started has reported, and, on a Claude
+// Code pane, each subagent its steps started has had its background-task notice, so no turn of its
+// pane's own is still to come.
+func (s *stepModelsStandin) settled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owed := s.harness == runtime.BackendClaude && s.notices < s.subagents
-	return s.asking == 0 && time.Since(s.answered) >= d && !owed
+	return s.asking == 0 && s.running == 0 && !owed && time.Since(s.answered) >= stepModelsAnswerDelay
 }
 
-// pairWith makes partner the stand-in whose quiet this one's completions wait for (awaitQuiet).
-// It takes the lock ServeHTTP reads partner under, since the server already serves.
+// awaitSettled waits until this stand-in has settled, and says whether it did: the request's end
+// lets it go with false, and the run's end with true, as a held answer goes.
+func (s *stepModelsStandin) awaitSettled(asked context.Context, stopped <-chan struct{}) bool {
+	for !s.settled() {
+		select {
+		case <-asked.Done():
+			return false
+		case <-stopped:
+			return true
+		case <-time.After(testwait.Poll):
+		}
+	}
+	return true
+}
+
+// pairWith makes partner the stand-in whose settling this one's completions wait for
+// (awaitSettled). It takes the lock ServeHTTP reads partner under, since the server already serves.
 func (s *stepModelsStandin) pairWith(partner *stepModelsStandin) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -518,8 +537,8 @@ func (s *stepModelsStandin) where() string {
 		last = append(last, fmt.Sprintf("{place %d of step %d, subagent %t, side %t, asked %q: %s}",
 			served.Place, served.Step, served.Subagent, served.Side, served.Asked, served.Turn))
 	}
-	return fmt.Sprintf("%s started %d of %d steps, served %d responses, last at place %d of step %d (turn open %t), the last answered %s",
-		s.token, s.next, len(s.steps), len(s.list), s.inStep, s.step+1, s.inTurn, strings.Join(last, " "))
+	return fmt.Sprintf("%s started %d of %d steps, served %d responses, last at place %d of step %d (turn open %t), %d subagents not reported, the last answered %s",
+		s.token, s.next, len(s.steps), len(s.list), s.inStep, s.step+1, s.inTurn, s.running, strings.Join(last, " "))
 }
 
 // mainResponsesBetween is how many responses of the agent's own conversation this stand-in served
@@ -544,6 +563,9 @@ type stepModelsTurn struct {
 	model, system, firstUser, text string
 	tools                          []string
 	continues, side                bool
+	// reports is how many subagent reports (stepModelsSubagentReport) what asks for this answer
+	// carries.
+	reports int
 	// shape says what asked for this answer. It holds the roles of the messages after the last
 	// assistant message, the type of each of their blocks, and the start of their text.
 	shape string
@@ -577,6 +599,9 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	blocks := turnOf(request)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
+	for _, block := range blocks {
+		turn.reports += strings.Count(block.Text, stepModelsSubagentReport) + strings.Count(string(block.Content), stepModelsSubagentReport)
+	}
 	turn.shape = stepModelsShape(request, blocks, turn.text)
 	return turn
 }
@@ -721,6 +746,32 @@ func TestTheStandInGivesEachResponseItsOwnID(t *testing.T) {
 			t.Fatalf("the response names the model %q; want the served model %q", response.model, standinModel("omp"))
 		}
 	})
+}
+
+// TestAStandInSettlesOnlyOnceEverySubagentHasReported holds a step-models stand-in to waiting for
+// the report of every subagent its answers started before it reads as settled. A Claude Code
+// subagent that ends inside the turn that started it hands its report to the pane after that turn,
+// at a moment the machine's speed decides. Until then the pane holds no request and answers
+// nothing, so a stand-in that read that quiet as settled would let the peer's completion make its
+// start read beside the response of the report's turn.
+func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
+	t.Parallel()
+	quietSince := time.Now().Add(-2 * stepModelsAnswerDelay)
+	s := &stepModelsStandin{answered: quietSince, running: 1}
+	if s.settled() {
+		t.Fatalf("a stand-in quiet since %s, holding no request, with one subagent not reported, reads as settled; "+
+			"the turn that subagent's report starts is still to come", quietSince.Format(time.RFC3339Nano))
+	}
+	settled := make(chan bool, 1)
+	go func() { settled <- s.awaitSettled(t.Context(), make(chan struct{})) }()
+	// The report arrives, as readStepModelsTurn counts it in the turn that carries it, and the
+	// stand-in has been quiet long enough since.
+	s.mu.Lock()
+	s.running = 0
+	s.mu.Unlock()
+	if !<-settled {
+		t.Fatal("awaitSettled answered false once every subagent had reported and the stand-in was quiet")
+	}
 }
 
 // ---- the run: two issues, four driven panes, both real harnesses --------------------------------
@@ -1094,13 +1145,32 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
+// claudeEnvoyEnv is a Bazel test's variable naming the runfile of the claude-envoy plugin its target
+// declares (//packages/claude-envoy:plugin, the same scripts/build.ts --out).
+const claudeEnvoyEnv = "LEGION_TEST_BUILD_CLAUDE_ENVOY"
+
 // buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
-// checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
-// resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
-// overrides.environ carries.
+// checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it, or copies
+// the one a Bazel test declares (claudeEnvoyEnv) into real, writable files: a runfiles tree holds
+// links, and the test's directory must be removable. The daemon resolves it from
+// LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which overrides.environ
+// carries.
 func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
 	out := filepath.Join(work, "claude-envoy")
+	declared, _, err := testbin.Runfile(claudeEnvoyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declared != "" {
+		if output, err := exec.Command("cp", "-RL", declared, out).CombinedOutput(); err != nil {
+			t.Fatalf("copy the claude-envoy plugin %s into %s: %v\n%s", declared, out, err, output)
+		}
+		if output, err := exec.Command("chmod", "-R", "u+w", out).CombinedOutput(); err != nil {
+			t.Fatalf("make the copy %s writable: %v\n%s", out, err, output)
+		}
+		return out
+	}
 	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
 	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
@@ -1729,7 +1799,7 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 	}
 	pane := r.panes[other]
 	r.await(string(other)+"'s stand-in to settle before "+string(token)+"'s step completes", stepModelsWait, func() bool {
-		return pane.settled(stepModelsAnswerDelay)
+		return pane.settled()
 	})
 }
 
@@ -1750,26 +1820,34 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has settled for three seconds (settled): no
-// request held, no answer ended in that time and no notice turn owed. So the end read is more than
-// the comparator's two seconds from the claim's last response. That includes the turn Claude Code
-// starts of its own when the step's background subagent ends, after the claim has gone idle.
+// sits idle. The stop also waits until its stand-in has nothing left to answer (settled). So the
+// end read is more than the comparator's two seconds from the claim's last response. That includes
+// a turn its harness starts of its own after the step's turn, such as the one its subagent's report
+// starts after the claim has gone idle.
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
-	r.await(string(event.token)+" to sit idle with its stand-in settled", stepModelsWait, func() bool {
+	var state string
+	// Each question reads the operator's claim listing from the daemon's store, so it is asked at
+	// the 50 ms the driver's other waits on the claims take (liveAgentProof.await), not at Poll.
+	settled := testwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
+		state = held.State
 		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
-		return idle && pane.settled(stepModelsAnswerDelay)
+		return idle && pane.settled()
 	})
+	if !settled {
+		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+			stepModelsWait, event.token, state, pane.where())
+	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
 		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
 	if status != http.StatusOK {
 		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
 	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
+		event.token, event.step+1, issue.key, stepModelsTask)
 }
 
 // readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,
@@ -1778,7 +1856,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
-		out, code := r.personsShell().bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+		out, code := r.personsShell().bun(nil, personsDispatchCLI(r.t, r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
 		if code != 0 {
 			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)

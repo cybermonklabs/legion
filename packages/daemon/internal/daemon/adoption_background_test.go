@@ -258,15 +258,16 @@ func (r *backgroundRig) requireTesterSent(when string) {
 	}
 }
 
-// The daemon answers supervise's Deps.IssueBackgroundWork from every claim of the issue whose
-// process may run, the asking claim's own included (claimBackgroundWork). A report of background
-// work running holds the tester's phase task, adopting and sending nothing, until a later report of
-// the same launch says nothing runs; the next trigger then adopts and sends the task. The report
-// holds whatever turns its claim took after it was read: an Oh My Pi pane sends nothing new while
-// its set of jobs is unchanged, so a turn an Envoy message starts after the job's report moves the
-// claim's last turn past that report, and nothing replaces it. That later turn ends an hour before
-// the task arrives, so the hold is not the grace a turn's end gets.
-func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) {
+// The daemon answers supervise's Deps.IssueBackgroundWork from the adopting claim's own report
+// alone (claimBackgroundWork). A report of the tester's own background work running holds its
+// phase task, adopting and sending nothing, until a later report of the same launch says nothing
+// runs; the next trigger then adopts and sends the task. The report holds whatever turns its claim
+// took after it was read: an Oh My Pi pane sends nothing new while its set of jobs is unchanged, so
+// a turn an Envoy message starts after the job's report moves the claim's last turn past that
+// report, and nothing replaces it. That later turn ends an hour before the task arrives, so the
+// hold is not the grace a turn's end gets. The implementer's report of its own job running, with
+// or without a later turn, holds nothing of the tester's: the task goes at once.
+func TestAPhaseTaskWaitsForTheBackgroundWorkOfItsOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -298,7 +299,11 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 			}
 
 			rig.deliverTesterTask()
-			rig.requireHeld("the reported job still ran")
+			if tc.holder != claim.RoleTester {
+				rig.requireTesterSent("beside the implementer's job, which holds no other claim's phase task")
+				return
+			}
+			rig.requireHeld("the tester's own job still ran")
 
 			rig.clock.advance(time.Minute)
 			rig.reports.put(holder, launch, supervise.ActivityReport{At: rig.clock.Now()})
@@ -309,23 +314,27 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 }
 
 // A turn that has just ended may have started a job its session has not reported yet: an Oh My Pi
-// pane reports a job at its next reading of its jobs, up to 5 s on. So a claim whose turn of the
-// launch it runs ended less than turnEndReportGrace ago holds a phase task's adoption until a
+// pane reports a job at its next reading of its jobs, up to 5 s on. So a claim whose own turn of
+// the launch it runs ended less than turnEndReportGrace ago holds its phase task's adoption until a
 // report read at or after that turn's settle comes, or the grace runs out (awaitsTurnReport). The
 // settle is the turn's end less turnEndReportBound, and no earlier than the turn's start. A report
 // read inside the turn before it, as a reminder's reading sends one, says nothing of a job the turn
 // started last, and one read before a turn shorter than that bound is no report of the turn. A
-// report read within the bound of the end is the end's own, and holds nothing.
+// report read within the bound of the end is the end's own, and holds nothing. Another claim's
+// turn that has just ended owes the tester's task no report, since that claim's background work
+// holds nothing of it (claimBackgroundWork): the task goes at once.
 //
-// In each case ahead is how long before the turn's end the implementer's session read that nothing
-// runs, and no report for zero; sent is whether the task goes at once; and reported is whether the
-// turn's own report then comes within the grace, else the grace runs out.
-func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
+// In each case ahead is how long before the turn's end the turn's session read that nothing runs,
+// and no report for zero; other is whether the turn is the implementer's rather than the tester's
+// own; sent is whether the task goes at once; and reported is whether the turn's own report then
+// comes within the grace, else the grace runs out.
+func TestAPhaseTaskWaitsOutTheReportOfItsOwnTurnThatHasJustEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		turn     time.Duration
 		ahead    time.Duration
+		other    bool
 		sent     bool
 		reported bool
 	}{
@@ -334,47 +343,52 @@ func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 		{name: "a report from inside the turn, and the grace runs out", turn: time.Minute, ahead: 30 * time.Second},
 		{name: "a report within the end's bound", turn: time.Minute, ahead: 2 * time.Second, sent: true},
 		{name: "no report, and the turn's own report comes", turn: time.Minute, reported: true},
+		{name: "the implementer's turn, with no report", turn: time.Minute, other: true, sent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBackgroundRig(t)
-			launch := rig.writing.Claim().Generation
+			token, turning := rig.tester, rig.waiting
+			if tc.other {
+				token, turning = rig.implementer, rig.writing
+			}
+			launch := turning.Claim().Generation
 			rig.clock.advance(time.Minute)
-			rig.takeTurn(rig.implementer, rig.writing, tc.turn)
+			rig.takeTurn(token, turning, tc.turn)
 			if tc.ahead > 0 {
-				end := rig.writing.Claim().LastTurnEnd
-				rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: end.Add(-tc.ahead)})
+				end := turning.Claim().LastTurnEnd
+				rig.reports.put(token, launch, supervise.ActivityReport{At: end.Add(-tc.ahead)})
 			}
 			rig.clock.advance(time.Second)
 
 			rig.deliverTesterTask()
 			if tc.sent {
-				rig.requireTesterSent("beside the report of the implementer's turn's end")
+				rig.requireTesterSent(fmt.Sprintf("beside the end of %s's turn", token))
 				return
 			}
-			rig.requireHeld("the implementer's turn had just ended with no report of it")
+			rig.requireHeld("the tester's own turn had just ended with no report of it")
 
 			if tc.reported {
-				rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+				rig.reports.put(token, launch, supervise.ActivityReport{At: rig.clock.Now()})
 			} else {
 				// 16 s after the turn's end: past the grace, 13 s from that end (turnEndReportGrace).
 				rig.clock.advance(15 * time.Second)
 			}
 			rig.wake()
-			rig.requireTesterSent("once the implementer's turn was reported or its grace ran out")
+			rig.requireTesterSent("once the tester's own turn was reported or its grace ran out")
 		})
 	}
 }
 
 // Background work goes on in the working copy of the task whose turn started it after that task
-// retired, so the daemon's answer to which claim of an issue holds an adoption on background work
-// (claimBackgroundWork) names only a claim whose agent may work in the working copy a phase task
-// adopts (supervise.ClaimView.MayWorkIn), and the adopting claim itself. The implementer's turn of
-// task a, in the issue's own working copy, has ended and its task retired: a report of its job
-// running, and the grace its turn's own report is owed, each hold the tester's task of that copy
-// and not its task of task b's copy, beside it. An implementer whose copy its machine does not
-// know, as one that has taken no phase task, holds a task of every copy.
-func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T) {
+// retired, and a claim's jobs can run for hours while its turns come and go, so the daemon's
+// answer to which claim holds an adoption on background work (claimBackgroundWork) never names a
+// claim other than the adopting one, whatever copy that claim's agent may work in. The
+// implementer's turn of task a, in the issue's own working copy, has ended and its task retired: a
+// report of its job running, and the report its turn's end is owed, each hold neither the tester's
+// task of that copy nor its task of task b's copy, beside it; nor does a job of an implementer
+// whose copy its machine does not know, as one that has taken no phase task.
+func TestAnotherClaimsBackgroundWorkHoldsNoPhaseTaskOfAnyWorkingCopy(t *testing.T) {
 	t.Parallel()
 	const taskB = "legion/LEGION-209.b"
 	for _, tc := range []struct {
@@ -382,13 +396,13 @@ func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T)
 		tookA  bool
 		job    bool
 		branch string
-		sent   bool
 	}{
-		{name: "a job of task a's, beside task b's copy", tookA: true, job: true, branch: taskB, sent: true},
+		{name: "a job of task a's, beside task b's copy", tookA: true, job: true, branch: taskB},
 		{name: "a job of task a's, under task a's copy", tookA: true, job: true},
-		{name: "the report task a's turn is owed, beside task b's copy", tookA: true, branch: taskB, sent: true},
+		{name: "the report task a's turn is owed, beside task b's copy", tookA: true, branch: taskB},
 		{name: "the report task a's turn is owed, under task a's copy", tookA: true},
 		{name: "a job of an agent in no copy its machine knows, beside task b's copy", job: true, branch: taskB},
+		{name: "a job of an agent in no copy its machine knows, under the issue's copy", job: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -404,24 +418,10 @@ func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T)
 			rig.clock.advance(time.Second)
 
 			rig.deliverTesterTaskIn(tc.branch)
-			if tc.sent {
-				rig.requireTesterSent("beside the implementer's work in another working copy")
-				if made := rig.rt.CallsOf("AdoptWorkingCopy"); made[rig.adoptionsBefore].Branch != tc.branch {
-					t.Fatalf("the tester adopted %q, want %q", made[rig.adoptionsBefore].Branch, tc.branch)
-				}
-				return
+			rig.requireTesterSent("beside the implementer's background work")
+			if made := rig.rt.CallsOf("AdoptWorkingCopy"); tc.branch != "" && made[rig.adoptionsBefore].Branch != tc.branch {
+				t.Fatalf("the tester adopted %q, want %q", made[rig.adoptionsBefore].Branch, tc.branch)
 			}
-			rig.requireHeld("the implementer's work may run in the tester's working copy")
-
-			if tc.job {
-				rig.clock.advance(time.Minute)
-				rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
-			} else {
-				// Past the grace, 13 s from the turn's end (turnEndReportGrace).
-				rig.clock.advance(15 * time.Second)
-			}
-			rig.wake()
-			rig.requireTesterSent("once the implementer's work was reported over or its grace ran out")
 		})
 	}
 }
@@ -572,7 +572,118 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 	}
 }
 
-func TestAPhaseTaskStillWaitsForAnArchitectsBackgroundWork(t *testing.T) {
+// A review role — the reviewer, or a review role the deployment defines — works in the issue's one
+// workspace, as every role does, so its turn holds a writer's adoption of that working copy,
+// whatever launch it records (supervise.Claim.ReviewLaunchGeneration), and its background job
+// holds nothing (claimBackgroundWork). While the review role is in a turn and no claim of the issue
+// has sent an activity report, the tester's phase task waits, across a wake a minute later. Each
+// launch= case is a review claim restored working at that launch: it reports a job running and
+// ends its turn, and a minute on, past the grace a turn's end gets (turnEndReportGrace), the next
+// wake sends the task with the job still running. Each started-turn case is a review claim walked
+// to ready that starts a turn: the turn's end goes through the daemon's feed, and the daemon's own
+// wake of the issue's other claims at that end (wakeIssue) sends the task, with no wake from the
+// test.
+func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	type reviewShape struct {
+		name    string
+		started bool
+		launch  uint64
+	}
+	shapes := []reviewShape{{name: "launch=0"}, {name: "launch=1", launch: 1}, {name: "launch=2", launch: 2},
+		{name: "started-turn", started: true}}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		for _, shape := range shapes {
+			t.Run(fmt.Sprintf("%s/%s", role, shape.name), func(t *testing.T) {
+				t.Parallel()
+				rig := newBackgroundRig(t)
+				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+				deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+				rig.sup.deps.RoleCommits = deployment.CommitsOf(nil)
+				var token claim.Token
+				var holder *supervise.Machine
+				if shape.started {
+					token, holder = rig.ready(role, fake.NewConn())
+					if err := holder.Handle(rig.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+						t.Fatalf("the start of the %s's turn: %v", role, err)
+					}
+					holder.Wait()
+				} else {
+					var err error
+					token, err = claim.NewToken(rig.project, issue, role)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c := liveClaim(2, token, rig.sup.deps.PluginContract)
+					c.Token, c.Project, c.Tree, c.Issue, c.Role = token, rig.project, "LEGION-208", issue, role
+					c.Generation, c.ReviewLaunchGeneration = 2, shape.launch
+					c.ReviewLaunchHead = "the-review-head"
+					if holder, _, err = rig.sup.Create(rig.ctx, c, ""); err != nil {
+						t.Fatal(err)
+					}
+					rig.conns.Register(token, fake.NewConn())
+				}
+				generation := holder.Claim().Generation
+				adoption := supervise.AdoptionCopy{Issue: issue, Branch: claim.IssueBranch(issue), Claim: rig.tester}
+
+				// No claim has sent an activity report, so only the review role's turn can hold
+				// the tester's task.
+				if v := holder.View(); v.State != supervise.StateWorking || v.Role != role {
+					t.Fatalf("the review claim is %s as %s, want the %s working", v.State, v.Role, role)
+				}
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, adoption); err != nil || got.Holder != "" {
+					t.Fatalf("background holder = %+v, %v with no activity report, want none", got, err)
+				}
+				// An error, not a stop, so a rule that misses the review turn still reaches the
+				// hold below.
+				if got, holds := rig.sup.claimInTurn(adoption); !holds || got != token {
+					t.Errorf("turn holder = %s, %t, want the %s %s", got, holds, role, token)
+				}
+				rig.deliverTesterTask()
+				rig.requireHeld(fmt.Sprintf("the %s was in a turn, with no activity report", role))
+				rig.clock.advance(time.Minute)
+				rig.wake()
+				rig.requireHeld(fmt.Sprintf("the %s was still in its turn a minute later, after a wake", role))
+
+				if shape.started {
+					// A report read at the turn's end says nothing runs, so the end's grace holds
+					// nothing. The end is posted to the review claim's feed, as the daemon's stream
+					// posts it, and that feed wakes the issue's other claims once the review claim
+					// has recorded it (wakeIssue); the test wakes no claim itself.
+					rig.reports.put(token, generation, supervise.ActivityReport{At: rig.clock.Now()})
+					if !rig.sup.post(token, supervise.StreamTurnEnd{Claim: token}) {
+						t.Fatalf("the daemon took no end of the %s's turn", role)
+					}
+					testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond,
+						fmt.Sprintf("the tester's task, sent by the daemon's own wake at the %s's turn end", role),
+						func() bool { return len(rig.testerConn.Prompts()) == 1 })
+					rig.requireTesterSent(fmt.Sprintf("once the daemon woke the issue at the %s's turn end", role))
+					return
+				}
+
+				// The job alone: the review role reports a job running and ends its turn, and a
+				// minute on, past turnEndReportGrace, the job holds nothing of the tester's task.
+				rig.reports.put(token, generation, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
+				if err := holder.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+					t.Fatalf("the end of the %s's turn: %v", role, err)
+				}
+				holder.Wait()
+				rig.clock.advance(time.Minute)
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, adoption); err != nil || got.Holder != "" {
+					t.Errorf("background holder = %+v, %v a minute after the %s's turn ended with its job running, want none", got, err, role)
+				}
+				rig.wake()
+				rig.requireTesterSent(fmt.Sprintf("after the %s ended its turn, its background job still running", role))
+			})
+		}
+	}
+}
+
+// An architect's live turn holds no other claim's adoption (claimInTurn), and neither does its
+// background work (claimBackgroundWork): the tester's task goes at once beside an architect in a
+// turn with a subagent running, and the architect's turn stays open.
+func TestAnArchitectsBackgroundWorkHoldsNoPhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newBackgroundRig(t)
 	architect, overseeing := rig.ready(claim.RoleArchitect, fake.NewConn())
@@ -586,12 +697,41 @@ func TestAPhaseTaskStillWaitsForAnArchitectsBackgroundWork(t *testing.T) {
 	rig.clock.advance(time.Minute)
 
 	rig.deliverTesterTask()
-	rig.requireHeld("the architect reported background work running")
-
-	rig.reports.put(architect, launch, supervise.ActivityReport{At: rig.clock.Now()})
-	rig.wake()
-	rig.requireTesterSent("once the architect's background work ended while its turn stayed open")
+	rig.requireTesterSent("beside the architect's turn and its subagent")
 	if view := overseeing.View(); view.State != supervise.StateWorking {
 		t.Fatalf("the architect is %s after the tester adopted, want its turn still open", view.State)
 	}
+}
+
+// A phase task that waits for another claim's turn goes when that turn ends, though that claim
+// still reports a background job running. The tester's task waits while the implementer is in a
+// turn. The end of that turn, posted to the implementer's feed as the daemon's stream posts it,
+// wakes the issue's other claims once the implementer has recorded it (wakeIssue): the tester then
+// adopts the working copy and is sent its task, once, with the implementer's job still reported
+// running. Held for that job as well, the task had no moment to go while the implementer took turn
+// after turn and its job ran on.
+func TestAPhaseTaskGoesWhenAnotherClaimsTurnEndsThoughItsJobRuns(t *testing.T) {
+	t.Parallel()
+	rig := newBackgroundRig(t)
+	launch := rig.writing.Claim().Generation
+	if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.implementer}); err != nil {
+		t.Fatalf("the start of the implementer's turn: %v", err)
+	}
+	rig.writing.Wait()
+	rig.clock.advance(time.Minute)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
+
+	rig.deliverTesterTask()
+	rig.requireHeld("the implementer was in a turn")
+
+	rig.clock.advance(time.Minute)
+	if !rig.sup.post(rig.implementer, supervise.StreamTurnEnd{Claim: rig.implementer}) {
+		t.Fatal("the daemon took no end of the implementer's turn")
+	}
+	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond,
+		"the tester's task, sent by the daemon's own wake at the end of the implementer's turn",
+		func() bool { return len(rig.testerConn.Prompts()) > 0 })
+	rig.requireTesterSent("once the implementer's turn ended, its job still running")
+	rig.wake()
+	rig.requireTesterSent("after one more wake, which sends nothing again")
 }
