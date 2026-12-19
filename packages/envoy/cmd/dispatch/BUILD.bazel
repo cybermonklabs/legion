@@ -808,7 +808,7 @@ dispatch_next_release_build(
     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     sets = [
         "0001_init.up.sql",
-        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql",
+        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
     ],
     sources = ":dispatch_go_sources",
     stamp = _CURRENT_COMMIT,
