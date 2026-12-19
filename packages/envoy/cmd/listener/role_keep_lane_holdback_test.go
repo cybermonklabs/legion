@@ -154,13 +154,15 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	// Before it stores the copy, the pass reads the frame's withdrawal index with one filtered
+	// stream info request (readPromptWithdrawal). The next request is discovery.
+	relay.PassThenDrop(1, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 1 })
 	cancel()
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
@@ -195,14 +197,16 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	// The pass starts at record.Next and needs no stream info. The first request is discovery.
-	relay.Arm(1)
+	// The pass starts at record.Next. Before it stores the copy, it reads the frame's withdrawal
+	// index with one filtered stream info request (readPromptWithdrawal). The next request is
+	// discovery.
+	relay.PassThenDrop(1, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 1 })
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)
