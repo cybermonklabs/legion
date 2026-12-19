@@ -344,6 +344,9 @@ func TestTheRigsIdentitiesStopReadingTheirIssuersWhenTheirTestEnds(t *testing.T)
 			return len(reads) > 0
 		})
 	})
+	if len(reads) == 0 {
+		t.Fatal("no background read of the second issuer was seen running, so none was checked to end")
+	}
 	for _, id := range reads {
 		testwait.Eventually(t, "the background read of the second issuer to end with its test", func() bool { return !goroutinetest.Live(id) })
 	}

@@ -802,8 +802,8 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 
 // bootIdentities is every identity provider env configures, built through identity/boot as
 // cmd/cipherd builds them, on t's context. A cluster issuer the boot cannot read is read again in
-// the background until that context ends (kubernetes' issuerReads.run), so the reads stop when t
-// ends, as t's cleanups close the issuer. Booted on a context that outlived t, such a read went on
+// the background until that context ends (kubernetes' issuerReads.run), so the reads are told to
+// stop when t ends, as its cleanups begin. Booted on a context that outlived t, such a read went on
 // against the closed issuer's address, and so to whatever server a later test of the binary
 // started on that port, which counted a GET /.well-known/openid-configuration no request of its
 // own had made (INFRA-6469).
