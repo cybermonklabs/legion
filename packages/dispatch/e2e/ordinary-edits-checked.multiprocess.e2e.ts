@@ -27,7 +27,12 @@ import {
   socketAnswers,
   storedMarkdown,
 } from "./document-checks";
-import { type ClientClockRange, carriesClocks, type DocumentFrame } from "./document-frames";
+import {
+  type ClientClockRange,
+  carriesClocks,
+  type DocumentFrame,
+  refusalMessages,
+} from "./document-frames";
 import {
   connectedDot,
   type DocumentTransport,
@@ -130,13 +135,9 @@ function statusesOf(
   return frames.map((frame) => answers.get(frame.index));
 }
 
-/** Asserts the server sent `page` no Stateless message on any socket: its refusal message is
- *  one. */
-function expectNoStateless(page: OnePage, what: string): void {
-  expect(
-    page.transport.serverFrames().flatMap((frame) => frame.stateless ?? []),
-    `${what}: no refusal message`
-  ).toEqual([]);
+/** Asserts the server sent `page` no refusal message on any socket (`refusalMessages`). */
+function expectNoRefusalMessage(page: OnePage, what: string): void {
+  expect(refusalMessages(page.transport.serverFrames()), `${what}: no refusal message`).toEqual([]);
 }
 
 /** Asserts no socket of `page` was closed by the server or met a refusal message. */
@@ -145,7 +146,7 @@ function expectNoServerClose(page: OnePage, what: string): void {
     page.transport.closes().filter((close) => close.by === "server"),
     `${what}: the server closed no socket of the page on ${page.process}`
   ).toEqual([]);
-  expectNoStateless(page, what);
+  expectNoRefusalMessage(page, what);
 }
 
 /** The type of the block whose id is `blockId` in `page`'s mounted editor, if it holds one, and
@@ -1035,7 +1036,7 @@ async function pendingRanges(
 async function expectNothingRefused(pages: readonly OnePage[], what: string) {
   for (const page of pages) {
     expect(refusalCloses(page.transport), `${what}: no refusal close`).toEqual([]);
-    expectNoStateless(page, what);
+    expectNoRefusalMessage(page, what);
     await expect(page.page.getByRole("status", { name: /not saved/u })).toHaveCount(0);
   }
 }

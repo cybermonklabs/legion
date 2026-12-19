@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -30,9 +31,9 @@ import (
 
 // The Hocuspocus message types of a document socket: the type that follows the document's name in
 // each message (cybermonklabs/ygo provider/websocket/server.go). The room writes sync, awareness,
-// auth, stateless and SyncStatus messages to a page, its stateless message the refusal message it
-// sends before a refused frame's SyncStatus and its close, and a page writes sync, awareness, auth
-// and QueryAwareness messages to the room; readRoomFrame reads no other type.
+// auth, stateless and SyncStatus messages to a page, its stateless messages the refusal message it
+// sends before a refused frame's SyncStatus and its close among them, and a page writes sync,
+// awareness, auth and QueryAwareness messages to the room; readRoomFrame reads no other type.
 const (
 	roomMessageSync           = 0
 	roomMessageAwareness      = 1
@@ -414,20 +415,25 @@ func closeFrameCode(code int) bool {
 // refusedAtTheEnd is whether frames end as the room's refusal of a frame ends a socket's trace:
 // the refusal message (contracts.DocumentUpdateRefusedMessagePrefix, then a JSON array of one or
 // more [client, clock] pairs), then the refused frame's SyncStatus of 0, both read from the room.
-// It fails on a stateless message anywhere else, and on one that is no refusal message.
+// It fails on a refusal message anywhere else, and on one whose pairs do not read. It passes over
+// every other stateless message: the room sends others, and a page that does not know a payload
+// ignores it.
 func refusedAtTheEnd(frames []traceFrame) (bool, error) {
 	refused := false
 	for index, message := range frames {
 		if message.frame.kind != roomMessageStateless {
 			continue
 		}
-		if message.sent || index != len(frames)-2 || frames[index+1].sent || frames[index+1].frame.kind != roomMessageSyncStatus || frames[index+1].frame.applied {
-			return false, fmt.Errorf("message %d is a stateless message, which the room sends only right before the SyncStatus of 0 that ends the trace", index+1)
-		}
 		payload, prefixed := strings.CutPrefix(message.frame.stateless, contracts.DocumentUpdateRefusedMessagePrefix)
+		if !prefixed {
+			continue
+		}
+		if message.sent || index != len(frames)-2 || frames[index+1].sent || frames[index+1].frame.kind != roomMessageSyncStatus || frames[index+1].frame.applied {
+			return false, fmt.Errorf("message %d is the refusal message, which the room sends only right before the SyncStatus of 0 that ends the trace", index+1)
+		}
 		var pairs [][]uint64
-		if !prefixed || json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) == 0 || slices.ContainsFunc(pairs, func(pair []uint64) bool { return len(pair) != 2 }) {
-			return false, fmt.Errorf("message %d, the stateless message %q, is not %s and then a JSON array of [client, clock] pairs", index+1, message.frame.stateless, contracts.DocumentUpdateRefusedMessagePrefix)
+		if json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) == 0 || slices.ContainsFunc(pairs, func(pair []uint64) bool { return len(pair) != 2 }) {
+			return false, fmt.Errorf("message %d, the refusal message %q, is not %s and then a JSON array of [client, clock] pairs", index+1, message.frame.stateless, contracts.DocumentUpdateRefusedMessagePrefix)
 		}
 		refused = true
 	}
@@ -513,6 +519,66 @@ func TestTheStatusPeerReadsEachCapturedTrace(t *testing.T) {
 			}
 			if got := (traceEnd{traceSocketEnd: trace.end, refused: refused}); got != want {
 				t.Errorf("the trace ends as %+v, and capturedTraceEnds names %+v", got, want)
+			}
+		})
+	}
+}
+
+// A room can send a page a stateless message of its own at the head of each answer to the page's
+// SyncStep1. refusedAtTheEnd passes over a payload it does not know, so a trace that holds one
+// reads as it would without it: not refused after an answer, and refused where the refusal message
+// and its SyncStatus of 0 end it.
+func TestRefusedAtTheEndPassesOverAStatelessMessageItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	const document = "document"
+	read := func(kind uint64, body func(*encoding.Encoder)) traceFrame {
+		t.Helper()
+		frame, err := readRoomFrame(encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+			encoder.WriteVarString(document)
+			encoder.WriteVarUint(kind)
+			body(encoder)
+		}))
+		if err != nil {
+			t.Fatalf("read the room's message of type %d: %v", kind, err)
+		}
+		return traceFrame{frame: frame}
+	}
+	carrying := func(message []byte) func(*encoding.Encoder) {
+		return func(encoder *encoding.Encoder) { encoder.WriteRaw(message) }
+	}
+	stateless := func(payload string) func(*encoding.Encoder) {
+		return func(encoder *encoding.Encoder) { encoder.WriteVarString(payload) }
+	}
+	empty := crdt.New()
+	step2, err := ygsync.EncodeSyncStep2(empty, ygsync.EncodeSyncStep1(empty))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := []traceFrame{
+		read(roomMessageSync, carrying(ygsync.EncodeSyncStep1(empty))),
+		read(roomMessageStateless, stateless("a payload this reader does not know")),
+		read(roomMessageSync, carrying(step2)),
+	}
+	sent := read(roomMessageSync, carrying(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(empty, nil))))
+	sent.sent = true
+	refusal := []traceFrame{
+		sent,
+		read(roomMessageStateless, stateless(contracts.DocumentUpdateRefusedMessagePrefix+"[[7,3]]")),
+		read(roomMessageSyncStatus, func(encoder *encoding.Encoder) { encoder.WriteVarUint(0) }),
+	}
+	for _, row := range []struct {
+		name    string
+		frames  []traceFrame
+		refused bool
+	}{
+		{name: "an answer the stateless message heads", frames: answer},
+		{name: "that answer, then a refused edit", frames: slices.Concat(answer, refusal), refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			refused, err := refusedAtTheEnd(row.frames)
+			if err != nil || refused != row.refused {
+				t.Fatalf("refusedAtTheEnd = %t, %v; want %t, no error", refused, err, row.refused)
 			}
 		})
 	}

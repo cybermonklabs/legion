@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -257,11 +260,12 @@ var statusFrameShapes = []statusFrameShape{
 // flags the page read are, in order, the 1 of each acknowledged frame and the 0 of each frame not
 // stored; the socket ended where a frame has no answer and is open where one is pending; and the
 // page sent one frame the room answers for each expect line. A row whose room refuses a frame
-// checks the refusal too: the one stateless message the page read is the refusal message, naming
-// the client and clock the row's refused edit starts at and no other, it and then the refused
-// frame's SyncStatus of 0 are the last messages the page read, and the room closed the socket with
-// 4413 DOC_UPDATE_REFUSED; every other row's page read no stateless message. A row whose run did
-// otherwise fails and writes no trace.
+// checks the refusal too: the one refusal message the page read names the client and clock the
+// row's refused edit starts at and no other, it and then the refused frame's SyncStatus of 0 are
+// the last messages the page read, and the room closed the socket with 4413 DOC_UPDATE_REFUSED;
+// every other row's page read no refusal message. A row whose run did otherwise fails and writes
+// no trace. A stateless message that is no refusal message goes into the trace and is checked no
+// further: the room sends others, and a page that does not know a payload ignores it.
 func TestCaptureTheStatusFrameFixtures(t *testing.T) {
 	t.Parallel()
 	directory := os.Getenv(statusFramesDirectoryEnv)
@@ -593,7 +597,7 @@ func (s *statusFramePage) readOne(what string) {
 // acknowledged frame and 0 for each frame not stored, and the socket ended where a frame has no
 // answer and is open where one is pending. A close frame's reason must be one an end line can
 // write, and the page must have read the room's refusal (requireRefusal) where the row's room
-// refuses a frame (refusing), and no stateless message where it does not.
+// refuses a frame (refusing), and no refusal message where it does not.
 func (s *statusFramePage) requireArranged(expect []string) {
 	s.t.Helper()
 	if len(expect) != s.answered {
@@ -626,27 +630,39 @@ func (s *statusFramePage) requireArranged(expect []string) {
 	}
 	if s.refused != nil {
 		s.requireRefusal()
-	} else if len(s.stateless) > 0 {
-		s.t.Fatalf("the page read the stateless messages %q, and the row arranges none", s.stateless)
+	} else if refusals := s.refusals(); len(refusals) > 0 {
+		s.t.Fatalf("the page read the refusal messages %q, and the row arranges none", refusals)
 	}
 }
 
+// refusals is each stateless payload the page read that is a refusal message
+// (contracts.DocumentUpdateRefusedMessagePrefix), in order.
+func (s *statusFramePage) refusals() []string {
+	var refusals []string
+	for _, payload := range s.stateless {
+		if strings.HasPrefix(payload, contracts.DocumentUpdateRefusedMessagePrefix) {
+			refusals = append(refusals, payload)
+		}
+	}
+	return refusals
+}
+
 // requireRefusal fails the test unless the page read the room's refusal of the frame the row
-// named (refusing): one stateless message, the refusal message, whose pairs are the client and
-// clock the row named and no other; that message and then a SyncStatus as the last two messages
-// the page read; and the socket's end with the close 4413 DOC_UPDATE_REFUSED.
+// named (refusing): one refusal message, whose pairs are the client and clock the row named and
+// no other; that message and then a SyncStatus as the last two messages the page read; and the
+// socket's end with the close 4413 DOC_UPDATE_REFUSED.
 func (s *statusFramePage) requireRefusal() {
 	s.t.Helper()
-	if len(s.stateless) != 1 {
-		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
+	refusals := s.refusals()
+	if len(refusals) != 1 {
+		s.t.Fatalf("the page read the refusal messages %q, and the row expects one", refusals)
 	}
-	payload, prefixed := strings.CutPrefix(s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix)
 	var pairs [][]uint64
-	if !prefixed || json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) != 1 || !slices.Equal(pairs[0], s.refused[:]) {
-		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
-			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
+	if json.Unmarshal([]byte(strings.TrimPrefix(refusals[0], contracts.DocumentUpdateRefusedMessagePrefix)), &pairs) != nil || len(pairs) != 1 || !slices.Equal(pairs[0], s.refused[:]) {
+		s.t.Fatalf("the room's refusal message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
+			refusals[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
 	}
-	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
+	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.stateless[len(s.stateless)-1] != refusals[0] || s.reads[last] != hocuspocusSyncStatusType {
 		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)
 	}
 	closed, framed := s.closeFrame()
@@ -697,4 +713,137 @@ func (s *statusFramePage) trace(shape statusFrameShape, commit, ygo string) []by
 		fmt.Fprintf(&trace, "expect %s\n", state)
 	}
 	return []byte(trace.String())
+}
+
+// A room can head each answer to a page's SyncStep1 with a stateless message of its own. The
+// capture's page reads past a payload it does not know, and its row bears out its expect lines as
+// it would without that message: a handshake acknowledged with no refusal, and a refused edit with
+// its one refusal message last before the SyncStatus of 0. The room is a script on a socket of the
+// test's own (scriptedStatusRoom), which sends the message ahead of each answer.
+func TestTheCapturesPageReadsPastAStatelessMessageItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	const room = "scripted-room"
+	for _, row := range []struct {
+		name   string
+		refuse bool
+		expect []string
+	}{
+		{name: "a handshake the room acknowledges", expect: []string{frameAcknowledged}},
+		{name: "a handshake, then an edit the room refuses", refuse: true, expect: []string{frameAcknowledged, frameNotStored}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			page := &statusFramePage{t: t, connection: scriptedStatusRoom(t, room, "a payload this page does not know"), artifactID: room, doc: crdt.New()}
+			page.handshake()
+			if row.refuse {
+				edit := typedParagraph(t, "An edit the room refuses.")
+				page.refusing(edit)
+				page.sendSync(ygsync.EncodeUpdate(edit))
+				page.readTheAnswers("the room's SyncStatus for the edit")
+			}
+			if len(page.stateless) == 0 || page.stateless[0] != "a payload this page does not know" {
+				t.Fatalf("the page read the stateless messages %q, and the room headed its answer with one", page.stateless)
+			}
+			page.requireArranged(row.expect)
+		})
+	}
+}
+
+// scriptedStatusRoom dials a socket to a room that answers a page as ygo's server does, with an
+// empty document, and heads each answer to the page's SyncStep1 with a stateless message carrying
+// payload: it sends its own SyncStep1 as the socket opens, answers the page's SyncStep1 with that
+// message and its SyncStep2, the page's SyncStep2 with a SyncStatus of 1, and the page's Update
+// with the refusal message naming the update's client and first clock, a SyncStatus of 0 and the
+// close 4413 DOC_UPDATE_REFUSED. The socket and the room close when the test ends, and the cleanup
+// waits for the room's handler to return, so it reports nothing after the test.
+func scriptedStatusRoom(t *testing.T, room, payload string) *gws.Conn {
+	t.Helper()
+	served := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade the page's socket: %v", err)
+			return
+		}
+		defer connection.Close()
+		doc := crdt.New()
+		write := func(kind uint64, body []byte) bool {
+			if err := connection.WriteMessage(gws.BinaryMessage, documentMessage(room, kind, body)); err != nil {
+				t.Errorf("write the room's message of type %d: %v", kind, err)
+				return false
+			}
+			return true
+		}
+		stateless := func(text string) []byte {
+			return encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarString(text) })
+		}
+		status := func(flag uint64) []byte {
+			return encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarUint(flag) })
+		}
+		if !write(hocuspocusSyncType, ygsync.EncodeSyncStep1(doc)) {
+			return
+		}
+		_ = connection.SetReadDeadline(rowDeadline(t))
+		for {
+			_, message, err := connection.ReadMessage()
+			if err != nil {
+				return
+			}
+			_, kind, read, named := documentMessageKind(message)
+			if !named || kind != hocuspocusSyncType {
+				continue
+			}
+			syncMessage := message[read:]
+			syncKind, content, err := ygsync.ReadSyncMessage(syncMessage)
+			if err != nil {
+				t.Errorf("read the page's sync message %x: %v", message, err)
+				return
+			}
+			switch syncKind {
+			case ygsync.MsgSyncStep1:
+				step2, err := ygsync.EncodeSyncStep2(doc, syncMessage)
+				if err != nil {
+					t.Errorf("answer the page's SyncStep1: %v", err)
+					return
+				}
+				if !write(hocuspocusStatelessType, stateless(payload)) || !write(hocuspocusSyncType, step2) {
+					return
+				}
+			case ygsync.MsgSyncStep2:
+				if !write(hocuspocusSyncStatusType, status(1)) {
+					return
+				}
+			case ygsync.MsgUpdate:
+				ranges, err := insertedRanges(content)
+				if err != nil || len(ranges) == 0 {
+					t.Errorf("read what the page's update inserts: %d ranges, %v", len(ranges), err)
+					return
+				}
+				first := ranges[0]
+				for _, span := range ranges {
+					first.clock = min(first.clock, span.clock)
+				}
+				refusal := fmt.Sprintf("%s[[%d,%d]]", contracts.DocumentUpdateRefusedMessagePrefix, first.client, first.clock)
+				if !write(hocuspocusStatelessType, stateless(refusal)) || !write(hocuspocusSyncStatusType, status(0)) {
+					return
+				}
+				closing := gws.FormatCloseMessage(contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+				if err := connection.WriteControl(gws.CloseMessage, closing, rowDeadline(t)); err != nil {
+					t.Errorf("close the page's socket: %v", err)
+					return
+				}
+			}
+		}
+	}))
+	testcleanup.Add(t, server.Close)
+	connection, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial the scripted room: response=%v err=%v", response, err)
+	}
+	testcleanup.Add(t, func() {
+		_ = connection.Close()
+		testwait.Receive(t, "the scripted room's handler to return", served)
+	})
+	return connection
 }

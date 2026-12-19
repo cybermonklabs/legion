@@ -12,7 +12,12 @@ import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
 import { baseUrl, getArtifactText } from "./api";
-import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
+import {
+  type ClientClockRange,
+  type DocumentFrame,
+  documentFrame,
+  refusalMessages,
+} from "./document-frames";
 import {
   type DocumentTransport,
   documentEditor,
@@ -183,12 +188,9 @@ export function answerStatus(
   return answered?.status;
 }
 
-/** Every Stateless payload the server sent on `socket`. */
-export function statelessOn(transport: DocumentTransport, socket: number): string[] {
-  return transport
-    .serverFrames()
-    .filter((frame) => frame.socket === socket && frame.stateless !== undefined)
-    .map((frame) => frame.stateless ?? "");
+/** Every refusal message the server sent on `socket` (`refusalMessages`). */
+export function refusalMessagesOn(transport: DocumentTransport, socket: number): string[] {
+  return refusalMessages(transport.serverFrames().filter((frame) => frame.socket === socket));
 }
 
 /** The server's closes of the page's sockets for a refused update (4413 `DOC_UPDATE_REFUSED`). */

@@ -24,10 +24,10 @@ import {
   QUIET_MS,
   refusalCloses,
   refusalLogLines,
+  refusalMessagesOn,
   routedPage,
   servingCommits,
   socketAnswers,
-  statelessOn,
   storedMarkdown,
 } from "./document-checks";
 import { type ClientClockRange, carriesClocks, type DocumentFrame } from "./document-frames";
@@ -647,9 +647,10 @@ async function refusedRow(
       ).toBe(0);
     }
     expectRefusalClose(transport, refusedSocket);
-    expect(statelessOn(transport, refusedSocket), "the refusal message names x's update").toEqual([
-      refusalMessage([[x, rows.invalid.range.from]]),
-    ]);
+    expect(
+      refusalMessagesOn(transport, refusedSocket),
+      "the refusal message names x's update"
+    ).toEqual([refusalMessage([[x, rows.invalid.range.from]])]);
     const line = await refusalLogLine(document.id, x, CAUSES["1"]);
 
     // The page admits again by itself, says what the refusal cost and that it keeps it, and
@@ -790,9 +791,10 @@ async function secondRefusalAndDiscard(
       ?.status,
     "the server answered w's update 0"
   ).toBe(0);
-  expect(statelessOn(transport, refusedSocket), "the refusal message names w's update").toEqual([
-    refusalMessage([[w, second.range.from]]),
-  ]);
+  expect(
+    refusalMessagesOn(transport, refusedSocket),
+    "the refusal message names w's update"
+  ).toEqual([refusalMessage([[w, second.range.from]])]);
   const line = await refusalLogLine(document.id, w, CAUSES["1"], 2);
   await admittedSocket(transport, refusedSocket);
   const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
@@ -1010,7 +1012,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       step2: 0,
       update: 1,
     });
-    expect(statelessOn(second.transport, refusedSocket)).toEqual([
+    expect(refusalMessagesOn(second.transport, refusedSocket)).toEqual([
       refusalMessage([[client, from]]),
     ]);
     const line = await refusalLogLine(document.id, client, CAUSES["1"]);
@@ -1131,7 +1133,7 @@ async function refusedDepthRow(
       answers.find(({ frame }) => carriesClocks(frame, row.range))?.status,
       "the server answered it 0"
     ).toBe(0);
-    expect(statelessOn(transport, refusedSocket)).toEqual([refusalMessage([[x, refusedAt]])]);
+    expect(refusalMessagesOn(transport, refusedSocket)).toEqual([refusalMessage([[x, refusedAt]])]);
     const line = await refusalLogLine(document.id, x, CAUSES[kind]);
     await admittedSocket(transport, refusedSocket);
     const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
@@ -1276,7 +1278,10 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
       "the server closed no socket"
     ).toEqual([]);
     for (const socket of [first, reconnected, reloaded]) {
-      expect(statelessOn(transport, socket), `no refusal message on socket ${socket}`).toEqual([]);
+      expect(
+        refusalMessagesOn(transport, socket),
+        `no refusal message on socket ${socket}`
+      ).toEqual([]);
     }
     expect(refusalLogLines("a", document.id), "no refusal line").toEqual([]);
     await expect(page.getByRole("status", { name: /not saved/u })).toHaveCount(0);

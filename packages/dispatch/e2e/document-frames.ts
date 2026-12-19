@@ -9,6 +9,7 @@
  *  authentication message what they say. It reads with the decoders the editor's pending sync
  *  reads with (`@legion/proof-editor/sync-wire`), so a frame is read as the page that sent it
  *  reads it. */
+import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 
@@ -62,7 +63,7 @@ export interface DocumentFrame {
   /** For a SyncStatus, its flag: 1 for a frame the server applied, 0 for one it did not. */
   readonly status?: number;
   /** For a Stateless message, its payload: the server's refusal message among them
-   *  (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`). */
+   *  (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`, read with `refusalMessages`). */
   readonly stateless?: string;
   /** For an authentication message, its Hocuspocus kind (0 a token, 1 a refusal, 2 the
    *  server's admission) and, for an admission, the scope it names (`read-write`, `readonly`). */
@@ -142,5 +143,14 @@ export function carriesClocks(
 ): boolean {
   return frame.clocks.some(
     (clocks) => clocks.client === range.client && clocks.from < range.to && range.from < clocks.to
+  );
+}
+
+/** The refusal messages among `frames`, in order: each Stateless payload that starts with
+ *  `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`. The server sends a page other Stateless messages too,
+ *  and a page ignores a payload it does not know, so this passes over each of them. */
+export function refusalMessages(frames: readonly Pick<DocumentFrame, "stateless">[]): string[] {
+  return frames.flatMap(({ stateless }) =>
+    stateless?.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX) ? [stateless] : []
   );
 }
