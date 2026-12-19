@@ -149,7 +149,8 @@ type planCorpusStatement struct {
 // scope it is written for: as written, and in their vector form (searchStatements.vectors, named
 // with planCorpusVectorsSuffix), which runMeaningSearch runs where its arms reach a searched
 // project, bound with the projects its arms walk as it binds them: each project the search reads
-// (meaningVectorReadProjects) whose partition has a graph, walked by both arms.
+// (meaningVectorReadProjects) whose partition has a graph, walked by both arms, and, for a search of
+// every project, the comment arm's read of the comments of no project.
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
@@ -183,7 +184,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		var walked []string
 		read := meaningVectorReadProjects(parameters)
-		if read == nil {
+		every := read == nil
+		if every {
 			read = graphed
 		}
 		for _, project := range read {
@@ -194,7 +196,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if len(walked) == 0 {
 			t.Fatalf("%s walks no graph of the projects with one, %v, so its arms read nothing", statement.name, graphed)
 		}
-		statement.arguments = append(statement.arguments, walkedVectorArguments(walked...)...)
+		reach := meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: every}
+		statement.arguments = append(statement.arguments, reach.arguments()...)
 		return statement
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
@@ -321,6 +324,23 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 // planCorpusVectorsSuffix names the vector form of a meaning statement among planCorpusStatements.
 const planCorpusVectorsSuffix = "Vectors"
 
+// meaningVectorSharedGraph is the HNSW index of every project's vectors of every kind
+// (embeddings_cosine), which no vector form may read: a walk of it lets rows outside a reader's
+// access steer which readable rows the reader finds (INFRA-6722's R5). The issue, ask and message
+// arms walk their own kinds' graphs, embeddings_cosine_<kind>, which are not this index.
+const meaningVectorSharedGraph = "embeddings_cosine"
+
+// readsIndex answers the line of the first node of r that reads index, and whether one does,
+// executed or not: a node the plan holds but did not run reads it under other arguments.
+func (r planCorpusReads) readsIndex(index string) (string, bool) {
+	for _, node := range r.nodes {
+		if node.index == index {
+			return node.line, true
+		}
+	}
+	return "", false
+}
+
 // planCorpusReads is what one natural plan read: the shared buffers each growing table's scans
 // read (a scan's own, less its children's), how many of those scans read the table whole, the
 // shared buffers the whole statement read, and each node of the plan with the shared buffers it
@@ -336,8 +356,8 @@ type planCorpusReads struct {
 // planCorpusNodeRead is one node of a plan read: the line logPlanCorpusReads logs for it, the
 // relation it reads, if any, and the shared buffers it read itself, less its children's.
 type planCorpusNodeRead struct {
-	line, relation string
-	own            int
+	line, relation, index string
+	own                   int
 }
 
 // readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
@@ -401,7 +421,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		if node.Index != "" {
 			on += " using " + node.Index
 		}
-		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, own: own,
+		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, index: node.Index, own: own,
 			line: fmt.Sprintf("%s%s%s: %d shared buffers of its own, %d with its children, %.0f loops, %.0f rows",
 				strings.Repeat("  ", depth), node.NodeType, on, own, node.SharedHit+node.SharedRead, node.Loops, node.Rows)})
 		for _, child := range node.Plans {
@@ -530,6 +550,11 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 						t.Errorf("%s, %s plan reads no partition of meaning_vectors, so its vector arms read nothing", statement.name, mode)
 					}
 					t.Logf("%s, %s plan: %d nodes read partitions of meaning_vectors, %d shared buffers of their own", statement.name, mode, nodes, buffers)
+					for _, reads := range []planCorpusReads{with, restrictedReads} {
+						if line, walks := reads.readsIndex(meaningVectorSharedGraph); walks {
+							t.Errorf("%s, %s plan reads %s, the graph of every project's vectors: %s", statement.name, mode, meaningVectorSharedGraph, strings.TrimSpace(line))
+						}
+					}
 				}
 				if requirePlanCorpusAccessBound(t, statement.name, mode, with, bare) {
 					logPlanCorpusReads(t, statement.name+", "+mode+" plan, with its access tests", with,
@@ -661,6 +686,37 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			if line == "" || !strings.Contains(entry, line) {
 				t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
 			}
+		}
+	})
+	// The control of the shared-graph check: the every-project vector form with its read of the
+	// comments of no project ordered by the bare distance, which an index of that distance can
+	// serve, must read embeddings_cosine in its plan, as the walk that index gives left out windows
+	// on TestAHiddenRowChangesNoReadersMeaningResults's fixture.
+	t.Run("the shared-graph check with the no-project read's exact order taken away", func(t *testing.T) {
+		var every planCorpusStatement
+		for _, statement := range checked {
+			if statement.name == "meaningEvery"+planCorpusVectorsSuffix {
+				every = statement
+			}
+		}
+		if every.sql == "" {
+			t.Fatal("no meaningEveryVectors statement in the corpus")
+		}
+		exactOrder := "order by (e.embedding <=> $9::vector) + 0\n   " + searchWindowLimit
+		if count := strings.Count(every.sql, exactOrder); count != 1 {
+			t.Fatalf("meaningEveryVectors holds the no-project read's exact order %d times, want 1", count)
+		}
+		planted := strings.Replace(every.sql, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit, 1)
+		walked := false
+		for _, mode := range []string{"generic", "custom"} {
+			reads := readPlanCorpusStatement(t, connection, every.name+" with the bare order", every, planted, mode)
+			if line, walks := reads.readsIndex(meaningVectorSharedGraph); walks {
+				walked = true
+				t.Logf("%s plan with the bare order reads %s: %s", mode, meaningVectorSharedGraph, strings.TrimSpace(line))
+			}
+		}
+		if !walked {
+			t.Errorf("with the bare order neither plan of meaningEveryVectors reads %s, so the shared-graph check reads nothing on this corpus", meaningVectorSharedGraph)
 		}
 	})
 }
