@@ -8689,7 +8689,7 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_QUERY`, `400 INVALID_LIMIT`, `400 INVALID_OFFSET`
 
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
-  a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
+  a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more, or above 0 on a list whose rows move between two reads, `GET /api/v2/agents`, whose entry states `offset`'s maximum 0 (`INVALID_OFFSET`, naming `after`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
 
 - `400 POSITION_INVALID`

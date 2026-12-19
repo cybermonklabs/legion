@@ -18,6 +18,7 @@
         "in": "query",
         "schema": {
           "default": 0,
+          "maximum": 0,
           "minimum": 0,
           "type": "integer"
         }

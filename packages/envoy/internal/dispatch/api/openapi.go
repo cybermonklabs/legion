@@ -1309,7 +1309,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 		parameter := &openapi31.Parameter{
 			Name:   field.key,
 			In:     openapi31.ParameterInQuery,
-			Schema: openAPIQueryFieldSchema(field, route.List),
+			Schema: openAPIQueryFieldSchema(field, route.List, route.Position),
 		}
 		if field.required {
 			parameter.WithRequired(true)
@@ -1329,8 +1329,8 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 }
 
 // openAPIQueryFieldSchema is the schema of one key of a query the decoder reads, as it reads it
-// (queryField.decode).
-func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any {
+// (queryField.decode), with the list's limit bounds and its position.
+func openAPIQueryFieldSchema(field queryField, bounds listBounds, position positionField) map[string]any {
 	switch field.kind {
 	case queryLimit:
 		least, fallback, most := bounds.limits()
@@ -1342,7 +1342,11 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 		}
 		return schema
 	case queryOffset:
-		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		schema := map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		if position.Moves {
+			schema["maximum"] = 0
+		}
+		return schema
 	case querySortValue:
 		values := make([]string, 0, 2*len(field.enum))
 		for _, sortable := range field.enum {

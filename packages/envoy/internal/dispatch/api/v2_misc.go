@@ -92,8 +92,11 @@ type agentsV2Query struct {
 }
 
 // lastSeenPosition is GET /api/v2/agents' position: a session's last_seen, and its id to break a
-// tie between two sessions of one heartbeat, as agent_roster_last_seen_session orders them.
-var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID}
+// tie between two sessions of one heartbeat, as agent_roster_last_seen_session orders them. A
+// heartbeat moves a session in the list, so its rows move, and the decoder refuses an offset above
+// 0 naming after: a read at one checks the heap for every session before its page
+// (agentsPageStatement).
+var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID, Moves: true}
 
 // agentPosition is one position of GET /api/v2/agents: a session's last_seen, in epoch
 // milliseconds as the listener answers it and agent_roster holds it, and its id.
@@ -226,10 +229,8 @@ func pageOfAgents(limit int, after, before *agentPosition) (string, []any) {
 
 // listAgentsV2 answers GET /api/v2/agents: one page of the sessions GET /api/v1/agents lists
 // whole, in its order and with its rows byte for byte, read from its position in one statement
-// over agent_roster, the rows the roster's store keeps (agentsPageStatement). An offset above 0 is
-// refused, naming after: heartbeats move sessions in the list between two reads, so the sessions
-// at an offset are not those that followed the page read before, and a read at one checks the
-// heap for every session before its page (agentsPageStatement). The request first accepts a
+// over agent_roster, the rows the roster's store keeps (agentsPageStatement); the decoder has
+// refused an offset above 0 (lastSeenPosition). The request first accepts a
 // roster as /api/v1 does (agentsRoster: 503 for a silence or a refill), which says only whether
 // the listener answered and which answer the request accepted; the page is never cut from it in
 // Go. Each row is the session as the listener answered it, with the state agent_roster holds and
@@ -242,11 +243,6 @@ func pageOfAgents(limit int, after, before *agentPosition) (string, []any) {
 // answered from a roster older than the request accepted, while /api/v1 lists that roster.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentsV2Query](r)
-	if query.Offset > 0 {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidOffset,
-			"offset reads only 0 on this list; page by after=<last_seen>,<session_id>, the position of the last row a page answered"))
-		return
-	}
 	after, err := readAgentPosition("after", query.After)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
