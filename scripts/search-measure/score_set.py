@@ -21,8 +21,8 @@ from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, referen
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
-    LeaveOut, aimed_classes, build_record, case_wordings, check_step_name, gate_history, print_aims, print_comparison,
-    print_leave_out, save_record, scored_held_out, start_check,
+    aimed_classes, build_record, case_wordings, check_step_name, gate_history, leave_out_queries, print_aims,
+    print_comparison, print_leave_out, save_record, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
@@ -518,17 +518,17 @@ def _cases_references(values):
 
 
 def _leave_out(args, artifacts, client, references):
-    """Read the queries a measurement scored, which this gate leaves out of its scoring."""
-    leave_out = LeaveOut()
+    """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
+    sources = []
     for version in args.leave_out_set_version:
         prior = artifacts.read(version)
-        leave_out = leave_out.add(f"set version {version}", [(query.id, query.text) for query in prior.queries])
+        sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
     for label, issue, name, version in references:
         cases = SetArtifacts(issue, client=client)
         if name not in cases.files:
             raise SetRefused(f"{issue}: no {name} file")
-        leave_out = leave_out.add(label, case_wordings(cases.read_file(cases.files[name], version), label))
-    return leave_out
+        sources.append((label, case_wordings(cases.read_file(cases.files[name], version), label)))
+    return sources
 
 
 def _gate(args):
@@ -544,13 +544,7 @@ def _gate(args):
     if query_set.version in args.leave_out_set_version:
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
-    leave_out = _leave_out(args, artifacts, client, references)
-    left_out = leave_out.query_ids(query_set)
-    leave_out_numbers = {"sources": list(leave_out.sources), "left_out": len(left_out),
-                         "scored": scored_held_out(query_set, left_out)}
-    if leave_out.sources and not leave_out_numbers["scored"]["count"]:
-        raise ScoreRefused(f"the leave-out list leaves no held-out query of set version {query_set.version} "
-                           "to score; nothing was written")
+    left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
     # A scratch gate can use stored grades without publishing a prompt.
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
@@ -601,7 +595,7 @@ def _gate(args):
         for mode, pair in pairs.items():
             try:
                 compared[mode] = compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
-                                              leave_out=left_out, keep_item=scoring.keep_item, seed=args.seed)
+                                              left_out=left_out, keep_item=scoring.keep_item, seed=args.seed)
             except UngradedItems as error:
                 missing.update(error.pairs)
         return compared

@@ -6,7 +6,7 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
@@ -55,33 +55,6 @@ def fold_query(text):
     return " ".join(folded.split())
 
 
-@dataclass(frozen=True)
-class LeaveOut:
-    """The queries a measurement already scored, which a gate leaves out of its scoring.
-
-    A query of the gate's set is left out when its id or its folded text is one of these. A gate
-    on a set whose held-out queries a measurement read before the choice is not blind; this list
-    is how a later set version's repeats of them are left out. It is computed when the gate runs:
-    the set's rows carry no mark.
-    """
-
-    sources: tuple = ()
-    ids: frozenset = frozenset()
-    texts: frozenset = frozenset()
-
-    def add(self, source, queries):
-        """Return the list with each (id, text) of queries added, under the label source."""
-        queries = list(queries)
-        return LeaveOut(self.sources + (f"{source} ({len(queries)} queries)",),
-                        self.ids | {qid for qid, _ in queries},
-                        self.texts | {fold_query(text) for _, text in queries})
-
-    def query_ids(self, query_set):
-        """The ids of query_set's queries that the list leaves out, of either half."""
-        return frozenset(query.id for query in query_set.queries
-                         if query.id in self.ids or fold_query(query.text) in self.texts)
-
-
 def case_wordings(data, label):
     """Read the (id, text) of each scored wording of a ruling-search cases file.
 
@@ -110,17 +83,35 @@ def case_wordings(data, label):
     return wordings
 
 
-def scored_held_out(query_set, left_out):
-    """Count the held-out queries a gate scores: those the leave-out list keeps.
+def leave_out_queries(query_set, sources):
+    """Leave out of a gate's scoring each query that a measurement already scored.
 
-    It is read before any nDCG or failed-query filter, so it counts what the verdict could score.
-    The sha256 is of their sorted ids, one a line, so another reader that holds the set can check
-    the same list; the ids themselves stay out of the gate's output, as every held-out id does.
+    A gate on a set whose held-out queries a measurement read before the choice is not blind, so
+    a query of query_set whose id, or whose folded text (fold_query), is one of sources' is left
+    out. sources is a list of (label, [(id, text), ...]); the list is computed when the gate runs,
+    and the set's rows carry no mark. Returns the ids left out, of either half, and the numbers
+    print_leave_out shows and the record keeps: the sources, how many queries are left out, and
+    the held-out queries left to score, counted before any nDCG or failed-query filter, with the
+    sha256 of their sorted ids joined by line feeds. The ids themselves stay out of the numbers, as
+    every held-out id stays out of the gate's output. Refuses sources that leave no held-out query.
     """
-    queries = [query for query in query_set.queries if query.held_out and query.id not in left_out]
-    ids = sorted(query.id for query in queries)
-    return {"count": len(ids), "by_part": dict(sorted(Counter(query.part for query in queries).items())),
-            "sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest()}
+    ids, texts, labels = set(), set(), []
+    for label, queries in sources:
+        labels.append(f"{label} ({len(queries)} queries)")
+        ids.update(qid for qid, _ in queries)
+        texts.update(fold_query(text) for _, text in queries)
+    left_out = frozenset(query.id for query in query_set.queries
+                         if query.id in ids or fold_query(query.text) in texts)
+    scored = [query for query in query_set.queries if query.held_out and query.id not in left_out]
+    if sources and not scored:
+        raise ScoreRefused(f"the leave-out list leaves no held-out query of set version {query_set.version} "
+                           "to score; nothing was written")
+    scored_ids = sorted(query.id for query in scored)
+    return left_out, {
+        "sources": labels, "left_out": len(left_out),
+        "scored": {"count": len(scored_ids), "by_part": dict(sorted(Counter(query.part for query in scored).items())),
+                   "sha256": hashlib.sha256("\n".join(scored_ids).encode()).hexdigest()},
+    }
 
 
 def gate_history(artifacts):
@@ -228,23 +219,21 @@ def tuning_verdict(query_set, effective_paired, aimed=()):
     return mode_numbers(effective_paired, aimed, sizes, half="tuning")
 
 
-def compare(query_set, runs, judge_id, grades, aimed, *, leave_out=frozenset(), **options):
+def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs.
 
-    A query in leave_out (LeaveOut.query_ids) counts nowhere: not in a paired difference, a class
-    size, a failed-query count or a lost first hit.
+    A query whose id is in left_out (leave_out_queries) counts nowhere: not in a paired
+    difference, a class size, a failed-query count or a lost first hit.
     """
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
-    failed = {side: {qid: value for qid, value in scored.failed_queries.items() if qid not in leave_out}
-              for side, scored in sides.items()}
-    failures = {side: query_half_summary(query_set, queries.keys()) for side, queries in failed.items()}
-    counts = {side: group_failure_counts(query_set, queries) for side, queries in failed.items()}
-    failed_queries = failed["main"].keys() | failed["change"].keys()
-    class_sizes = _part_a_class_sizes(query for query in query_set.queries
-                                      if query.held_out and query.id not in leave_out)
+    kept = replace(query_set, queries=[query for query in query_set.queries if query.id not in left_out])
+    failures = {side: query_half_summary(kept, scored.failed_queries.keys()) for side, scored in sides.items()}
+    counts = {side: group_failure_counts(kept, scored.failed_queries) for side, scored in sides.items()}
+    failed_queries = main.failed_queries.keys() | change.failed_queries.keys()
+    class_sizes = _part_a_class_sizes(query for query in kept.queries if query.held_out)
     readings = {}
-    for name, excluded in (("failed_as_misses", leave_out), ("failed_left_out", leave_out | failed_queries)):
+    for name, excluded in (("failed_as_misses", left_out), ("failed_left_out", left_out | failed_queries)):
         paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
                                     exclude_queries=excluded)
         reading = mode_numbers(paired, aimed, class_sizes)
@@ -258,15 +247,13 @@ def compare(query_set, runs, judge_id, grades, aimed, *, leave_out=frozenset(), 
     passed = all(reading["verdict"] == "pass" for reading in readings.values())
     lost = set()
     for qid, before in main.first_relevant_rank.items():
-        if qid in leave_out:
-            continue
         after = change.first_relevant_rank[qid]
         if before is not None and (after is None or after > before):
             lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
             "degraded": {label: side.degraded for label, side in sides.items()},
             "agreement": {label: side.agreement for label, side in sides.items()},
-            "lost_first_relevant_hit": query_half_summary(query_set, lost)}
+            "lost_first_relevant_hit": query_half_summary(kept, lost)}
 
 
 def print_comparison(numbers):

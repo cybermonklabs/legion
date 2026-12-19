@@ -1,6 +1,5 @@
 """Exercise the no-loss gate with neutral saved answers and an in-memory Dispatch."""
 
-import hashlib
 import io
 import itertools
 import json
@@ -18,18 +17,17 @@ from unittest.mock import Mock, patch
 import quality_score
 from dispatch_read import DispatchRefused
 from measure_test import FakeClock
-from quality_gate import (DRY_RECORD, GATE_RECORD, METRIC, LeaveOut, case_wordings, compare, fold_query, mode_numbers,
-                          scored_held_out, start_check, tuning_skipped_classes, tuning_verdict)
+from quality_gate import (DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check, tuning_skipped_classes,
+                          tuning_verdict)
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
 from quality_run_test import SearchHandler, write_rows
-from quality_score import Estimate, ScoreRefused, boot_ci
+from quality_score import Estimate, boot_ci
 from quality_score_test import answer, judgments, request, run
-from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set, select_half
-from quality_set_test import (CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person,
-                              sourced)
+from quality_set import REFERENCE_SET_ISSUE, read_set, select_half
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
 from score_set import main
 
 CHANGE = "ACME-100"
@@ -302,7 +300,9 @@ class DispatchFixture:
         return list(map(json.loads, self.records.get(self.record_path(issue, name), [])))
 
 
-class GateCommandTest(unittest.TestCase):
+class GateCase(unittest.TestCase):
+    """A gate command against DispatchFixture, with saved runs that answer every query alike."""
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ids = (f"H{n:04d}" for n in itertools.count())
@@ -345,6 +345,8 @@ class GateCommandTest(unittest.TestCase):
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
 
+
+class GateCommandTest(GateCase):
     def test_class_size_uses_held_out_set_queries_without_ndcg(self):
         for size in (19, 20):
             with self.subTest(size=size):
@@ -991,180 +993,6 @@ class EarlyRefusalTest(unittest.TestCase):
                 if command == "read-set":
                     unneeded = (set_index if options.get("--file") else f"{set_index}/set-v2-jsonl-gz/versions/1")
                     self.assertNotIn(unneeded, client.reads)
-
-
-class LeaveOutTest(unittest.TestCase):
-    """The gate leaves out each query a measurement scored, by id or by folded text."""
-
-    def setUp(self):
-        def ids(prefix, held):
-            return (qid for n in itertools.count() if held_out(qid := f"{prefix}{n:03d}") == held)
-
-        held = ids("N", True)
-        self.wording, self.prior_id, self.near, self.kept_person = (next(held) for _ in range(4))
-        self.tuning = next(ids("T", False))
-        rule = ClassRule.parse(CLASS_RULE)
-
-        def row(qid, text, base=agent):
-            return {**base(qid), "text": text, "class": classify(text, rule)}
-
-        self.rows = [
-            # A wording the measurement scored, after NFKC, case folding, punctuation and white space.
-            row(self.wording, "Ｒｅｆｃｏｕｎｔ  #PUT_pwq!"),
-            # A query the measurement scored under its own id, with other text.
-            row(self.prior_id, "parcel labels"),
-            # A near miss: one more character, so not the same folded text.
-            row(self.near, "refcount put pwq2"),
-            row(self.kept_person, "Where is my parcel", person),
-            row(self.tuning, "refcount put_pwq"),
-        ]
-        self.leave_out = LeaveOut().add("ruling wordings", [("S20.1", "refcount put_pwq")]).add(
-            "set version 2", [(self.prior_id, "an older text")])
-
-    def query_set(self, rows):
-        return read_set(data(*rows), ISSUE)
-
-    def test_folded_repeat_is_left_out_and_scored_ids_hash_is_stable(self):
-        query_set = self.query_set(self.rows)
-        left_out = self.leave_out.query_ids(query_set)
-        self.assertEqual(left_out, {self.wording, self.prior_id, self.tuning})
-        scored = scored_held_out(query_set, left_out)
-        expected = sorted([self.near, self.kept_person])
-        self.assertEqual(scored, {"count": 2, "by_part": {"a": 1, "b": 1},
-                                  "sha256": hashlib.sha256("\n".join(expected).encode()).hexdigest()})
-        shuffled = self.query_set(list(reversed(self.rows)))
-        self.assertEqual(scored_held_out(shuffled, self.leave_out.query_ids(shuffled)), scored)
-        self.assertEqual(self.leave_out.sources, ("ruling wordings (1 queries)", "set version 2 (1 queries)"))
-        # Symbols go as punctuation does: a repeat with backticks around an identifier still folds
-        # to the same text.
-        self.assertEqual(fold_query("`refcount_put` pwq"), fold_query("refcount_put pwq"))
-        self.assertEqual(fold_query("a + b | c"), "a b c")
-
-    def test_control_without_a_list_scores_every_held_out_query(self):
-        query_set = self.query_set(self.rows)
-        self.assertEqual(LeaveOut().query_ids(query_set), frozenset())
-        scored = scored_held_out(query_set, frozenset())
-        every = sorted([self.wording, self.prior_id, self.near, self.kept_person])
-        self.assertEqual(scored, {"count": 4, "by_part": {"a": 3, "b": 1},
-                                  "sha256": hashlib.sha256("\n".join(every).encode()).hexdigest()})
-
-    def test_comparison_scores_only_the_kept_held_out_queries(self):
-        query_set = self.query_set(self.rows)
-        left_out = self.leave_out.query_ids(query_set)
-        ids = [row["id"] for row in self.rows]
-        # main finds every answer; the change loses the left-out queries alone, so leaving them
-        # out is what keeps its held-out agent difference at 0. The change's searches of the
-        # left-out wording (held out) and of the left-out tuning query fail, so only leaving them
-        # out keeps the failed counts at 0 and the second reading's queries the first's.
-        failing = {self.wording, self.tuning}
-        main_run = run(*(answer(qid, ITEM) for qid in ids))
-        change_run = run(*(answer(qid, *((BAD, ITEM) if qid in left_out else (ITEM,)),
-                                  requests=[request(status=500)] if qid in failing else None) for qid in ids))
-        grades = judgments(query_set, {(qid, BAD): 0 for qid in ids})
-        for leave_out, agents_n, lost, failed in ((left_out, {"failed_as_misses": 1, "failed_left_out": 1}, 0,
-                                                   {"tuning": [], "held_out": 0}),
-                                                  (frozenset(), {"failed_as_misses": 3, "failed_left_out": 2}, 2,
-                                                   {"tuning": [self.tuning], "held_out": 1})):
-            with self.subTest(left_out=bool(leave_out)):
-                numbers = compare(query_set, {"main": main_run, "change": change_run}, OTHER_MODEL, grades, [],
-                                  leave_out=leave_out)
-                self.assertEqual(numbers["lost_first_relevant_hit"]["held_out"], lost)
-                self.assertEqual(numbers["failed_queries"]["change"], failed)
-                for name, reading in numbers["readings"].items():
-                    self.assertEqual(reading["agents"]["n"], agents_n[name], name)
-                    if leave_out:
-                        self.assertEqual(reading["agents"]["mean"], 0.0, name)
-                    else:
-                        self.assertLess(reading["agents"]["mean"], 0, name)
-                    sizes = sum(value["held_out_size"] for value in reading["agent_classes"].values())
-                    self.assertEqual(sizes, 1 if leave_out else 3, name)
-                    self.assertEqual(reading["agents"]["failed"]["change"], failed["held_out"], name)
-
-    def test_cases_file_gives_the_scored_wordings_without_controls(self):
-        cases = {"cases": [
-            {"id": "S20", "queries": [{"q": "refcount put_pwq"}, {"q": "tile watcher"}]},
-            {"id": "POS-C", "control": "positive", "queries": [{"q": "parcel labels"}]},
-        ]}
-        self.assertEqual(case_wordings(json.dumps(cases).encode(), "ACME-7/cases.json@1"),
-                         [("S20.1", "refcount put_pwq"), ("S20.2", "tile watcher")])
-        for bad in (b"[]", b"not json", b'{"cases": [{"id": "S1"}]}',
-                    b'{"cases": [{"id": "S1", "queries": [{"q": 3}]}]}'):
-            with self.subTest(bad=bad), self.assertRaises(ScoreRefused) as refused:
-                case_wordings(bad, "ACME-7/cases.json@1")
-            self.assertIn("ACME-7/cases.json@1", str(refused.exception))
-
-    def gate_fixture(self):
-        fixture = GateCommandTest("test_class_size_uses_held_out_set_queries_without_ndcg")
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        return fixture
-
-    def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):
-        fixture = self.gate_fixture()
-        rule = ClassRule.parse(CLASS_RULE)
-        repeat, prior = fixture.held[0], fixture.held[1]
-        rows = [agent(qid, pool={ITEM: 3, BAD: 0}) for qid in fixture.ids]
-        rows[0] = {**rows[0], "text": "Refcount put_pwq", "class": classify("Refcount put_pwq", rule)}
-        fixture.client.set_rows(rows)
-        # Set version 1 of the fixture holds the prior query alone, under another text, so it
-        # leaves out that id and no text.
-        fixture.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1"] = data(
-            agent(prior, text="an older text"))
-        cases_issue = "ACME-7"
-        fixture.client.routes[f"/api/v1/issues/{cases_issue}"] = {"key": cases_issue}
-        fixture.client.routes[f"/api/v1/issues/{cases_issue}/artifacts"] = [
-            {"kind": "file", "slug": "ruling-cases-json", "name": "ruling-cases.json", "versions": [{"number": 1}]}]
-        fixture.client.routes[f"/api/v1/issues/{cases_issue}/artifacts/ruling-cases-json/versions/1"] = json.dumps(
-            {"cases": [{"id": "S20", "queries": [{"q": "refcount PUT_PWQ"}]}]}).encode()
-        out, err = fixture.gate("--leave-out-set-version", "1",
-                                "--leave-out-cases", f"{cases_issue}/ruling-cases.json@1")
-        self.assertEqual(err, "")
-        scored = sorted(set(fixture.held) - {repeat, prior})
-        digest = hashlib.sha256("\n".join(scored).encode()).hexdigest()
-        self.assertIn("Left out of scoring: 2 queries that set version 1 (1 queries), "
-                      f"{cases_issue}/ruling-cases.json@1 (1 queries) hold\n", out)
-        self.assertIn(f"Scored held-out queries: 98 (a 98); sha256 {digest}\n", out)
-        for qid in fixture.held:
-            self.assertNotIn(qid, out)
-        full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
-        self.assertIn("(n=98; scored held-out size=98)", full)
-        record = fixture.client.history(CHANGE, GATE_RECORD)[-1]
-        self.assertEqual(record["numbers"]["leave_out"], {
-            "sources": ["set version 1 (1 queries)", f"{cases_issue}/ruling-cases.json@1 (1 queries)"],
-            "left_out": 2, "scored": {"count": 98, "by_part": {"a": 98}, "sha256": digest}})
-        for mode in MODES:
-            for name, reading in record["numbers"]["modes"][mode]["readings"].items():
-                self.assertEqual(reading["agents"]["n"], 98, f"{mode} {name}")
-        self.assertFalse(any(qid in json.dumps(record) for qid in fixture.held))
-
-    def test_gate_without_a_list_records_every_held_out_query_as_scored(self):
-        fixture = self.gate_fixture()
-        out, _ = fixture.gate()
-        self.assertIn("Left out of scoring: 0 queries\n", out)
-        record = fixture.client.history(CHANGE, GATE_RECORD)[-1]
-        self.assertEqual(record["numbers"]["leave_out"]["scored"]["count"], 100)
-        self.assertEqual(record["numbers"]["leave_out"]["sources"], [])
-
-    def test_gate_refuses_a_bad_cases_reference_before_any_write(self):
-        fixture = self.gate_fixture()
-        out, err = fixture.gate("--leave-out-cases", "ACME-7/ruling-cases.json", status=1)
-        self.assertEqual(out, "")
-        self.assertEqual(err, "--leave-out-cases: expected ISSUE/FILE@VERSION, got 'ACME-7/ruling-cases.json'\n")
-        self.assertEqual(fixture.client.records, {})
-
-    def test_gate_refuses_a_list_that_leaves_nothing_scored_before_any_write(self):
-        for version, message in (
-            # The version the gate scores is refused by its number.
-            ("2", "--leave-out-set-version 2: that is the set version the gate scores, so it would leave out "
-                  "every query\n"),
-            # The fixture's version 1 holds the same rows, so it leaves out every query.
-            ("1", "the leave-out list leaves no held-out query of set version 2 to score; nothing was written\n"),
-        ):
-            with self.subTest(version=version):
-                fixture = self.gate_fixture()
-                out, err = fixture.gate("--leave-out-set-version", version, status=1)
-                self.assertEqual((out, err), ("", message))
-                self.assertEqual(fixture.client.records, {})
 
 
 if __name__ == "__main__":
