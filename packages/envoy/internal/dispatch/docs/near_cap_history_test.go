@@ -317,3 +317,38 @@ func heldAs(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	}
 	return held
 }
+
+// withNamedLosses is a copy of tree with the losses the near-cap rows name: each HTML node is the
+// text of its value, and each line feed of a link's title a space.
+func withNamedLosses(tree *pmdoc.Node) *pmdoc.Node {
+	return withSpacedTitles(tree, true)
+}
+
+// withSpacedTitles is a copy of tree with each line feed of a link's title a space and, where
+// htmlText is set, each HTML node the text of its value.
+func withSpacedTitles(tree *pmdoc.Node, htmlText bool) *pmdoc.Node {
+	if html, ok := tree.Attrs.Core.(pmdoc.HTMLAttrs); ok && htmlText && tree.Type == "html" {
+		return &pmdoc.Node{Type: "text", Text: html.Value.Value()}
+	}
+	copied := *tree
+	copied.Marks = slices.Clone(tree.Marks)
+	for index, mark := range copied.Marks {
+		if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok && mark.Type == "link" && strings.Contains(link.Title.Value(), "\n") {
+			link.Title = pmdoc.Some(strings.ReplaceAll(link.Title.Value(), "\n", " "))
+			copied.Marks[index].Attrs.Core = link
+		}
+	}
+	copied.Children = make([]*pmdoc.Node, len(tree.Children))
+	for index, child := range tree.Children {
+		copied.Children[index] = withSpacedTitles(child, htmlText)
+	}
+	return &copied
+}
+
+// namedLossRendering is the rendering of tree with each link title's line feeds spaces
+// (withSpacedTitles), as long as the base's rendering of tree: the base writes a title's line
+// feeds as they stand, in the bytes the spaces take, and an HTML value after text in the bytes this
+// build's nearest spelling writes it in.
+func namedLossRendering(tree *pmdoc.Node) (string, error) {
+	return pmdoc.Render(withSpacedTitles(tree, false))
+}
