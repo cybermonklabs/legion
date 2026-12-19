@@ -9,10 +9,14 @@ the operator's frame of 22:17Z: "the model makes guarantees about the correctnes
 happens to match the code"), with M8 as LEGION decided it at 23:07Z.
 
 A **fact** is what the engine applies to one issue in one transaction (`Fact.lean`, shared with the no-obsolete-hold
-invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close: the core's `Settle`,
-the engine's acts at the end of that apply (`CloseAct`: the starts and run ends the `Settle` queued and the start of
-each task it made ready), then `AgentAvailable` at the issue's generation (`closeFact`: `workflow/run_end.go:121-165`
-calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2; Main's decision of 2026-12-18).
+invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close, in the order Go runs
+it with LEGION's fix of the held start (`closeFact`: HeldReleaseFix 216cc20f, `HeldRelease.closeFact`; the hand-offs
+before the `AgentAvailable` as on main, `workflow/run_end.go:125-144` at 6ad3bb3e; Main's decisions of 2026-12-18 and
+2026-12-19): the core's `Settle`, the engine's acts at the end of that apply and the hand-offs they queued (`CloseAct`:
+the starts and run ends the `Settle` queued, the start of each task it made ready, and the hand-off of each start
+queued, a `SettleStart` then `AwaitAgent`), then `AgentAvailable` at the issue's generation (`workflow/run_end.go:121-165`
+calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2). The `AgentAvailable` apply's own end is a
+named gap (`closeFact`'s docstring).
 
 A task is **open** when the core has not finished it: it is not verifying or done, and its own pull request did not
 merge to main after its steps passed (`Finished`, which is the copy's `inputDone`: R7, R12, R24).
@@ -460,9 +464,11 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`): the `Settle` mints
-ids above 0; the engine's acts inside the close are `CloseAct`s meeting the contract on acts, and give every start they
-leave owed; the `AgentAvailable` mints ids above 0. -/
+/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
+LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts inside
+the close (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, and give
+every start they leave owed before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids
+above 0. -/
 def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsOK stepFn CloseAct

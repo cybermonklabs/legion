@@ -14,27 +14,31 @@ counterexamples are `ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `Progres
 
 The proof: the close is the settle of the attestations (its pass, the rerun of the done attesters then `settlePass`,
 repeated to a fixpoint of both, `settleFix`), the run end, the release of tasks held for their children, the carried
-joins, the settle's last pass (`returnLacking`), then the engine's acts inside the close (`CloseAct`), then the release
-of the agents (`closeFact_eq`). From an input that keeps the invariant the run end and the release keep every task
+joins, the settle's last pass (`returnLacking`), then the engine's acts inside the close (`CloseAct`: the end of the
+settle's apply and the hand-offs it queued, in the order of LEGION's fix of the held start), then the release of the
+agents (`closeFact_eq`). From an input that keeps the invariant the run end and the release keep every task
 (`release_none`), and the carried joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns,
 rejoins or keeps each task, and writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act inside
 the close keeps each task or moves a running one to a state that is neither passed nor waiting for its attestation, of
-the same view, and writes the rows of no attesting task (`closeAct_keeps`: a run's end, the snapshot and the issue's
-move mark write no task; a run's start, at the place where its task runs waiting for nothing, writes the rows of that
-task's id alone (`StartRows`); the start of a ready task puts it at place 1, waiting for nothing or for its join, and
-clears its own row's handoff; a hand-off ends its task's wait, enters it from that wait, or holds it in a wait for its
-agent); the release keeps each task or releases it from its wait for its agent, and writes that task's rows alone
-(`agentAvailable_frame`). All three keep the fields the attestation's readers read, whether the issue is out of the
-workflow, and every run (`returnLacking_keeps`, `MidKeeps`, `agentAvailable_fields`). Where the plan does not attest,
-no task of the input attests, and the run's start recorded inside the close (`runStarted`) changes each task's line
-alone, so no task of the result attests (`MidOK`, `NoAttesting`).
+the same view, and writes the rows of no attesting task (`closeAct_keeps`: a run's end, a `SettleStart`, the snapshot
+and the issue's move mark write no task; a run's start, at the place where its task runs waiting for nothing, writes
+the rows of that task's id alone (`StartRows`); the start of a ready task puts it at place 1, waiting for nothing or for
+its join, and clears its own row's handoff; a hand-off ends its task's wait, enters it from that wait, or holds it in a
+wait for its agent); the release keeps each task or releases it from its wait for its agent, and writes that task's
+rows alone (`agentAvailable_frame`). All three keep the fields the attestation's readers read, whether the issue is
+out of the workflow, and every run (`returnLacking_keeps`, `MidKeeps`, `agentAvailable_fields`). Where the plan does
+not attest, no task of the input attests, and the run's start recorded inside the close (`runStarted`) changes each
+task's line alone, so no task of the result attests (`MidOK`, `NoAttesting`).
 So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's fixpoint as
 `FixRel` says (`fixRel`), or no task of it attests; its attesting tasks are settled (`attestSettled_of_rel`), and every
 open task has a next move (`progressing_of_settled`).
 
-`ProgressCloseActs.lean` is the control that the acts inside the close change the release: the same state and time
-give a held start released with no acts (`no_acts_release`), and kept held, with M2 on the task the engine made ready
-between the settle and the release, where those acts are made (`acts_hold`, `acts_held_move`).
+`ProgressCloseActs.lean` is the control that the acts before the `AgentAvailable` change the release: the same state
+and time give a held start released with no acts (`no_acts_release`); with Go's acts in the order of LEGION's fix of
+the held start (HeldReleaseFix, main's order) the engine's start of a ready task of the same agent is handed off before
+the release, queued behind the held start, and the release starts the held start (`acts_hold`, `acts_release`,
+`acts_held_move`); in the order before the fix the release runs while the ready task holds the agent, and neither
+starts in the fact (`regression_hold`).
 -/
 
 namespace Workflow
@@ -379,15 +383,16 @@ theorem MidOK.none {x y : State} (h : MidOK x y) (hN : x.attests = false → NoA
   · intro hf; exact noAttesting_of_keeps h (hN (h.attests ▸ hf))
   · exact fun _ => hy
 
-/-- **What an act inside the close keeps**: a run's end and the snapshot write no task, and a run's start, at the place
-where its task runs waiting for nothing, writes the rows of that task's id alone (`StartRows`); the start of a ready
-task moves it to its first step, running and waiting for nothing or for its join, and clears the handoff of its own
-row; the issue's move mark writes no task; a hand-off changes nothing, ends its task's wait (where the core owes the
-start already), ends it and enters the task (verifying where the step takes the merge), or holds it in a wait for its
-agent (LEGION's rule of 2026-12-18 08:34Z: the free branch ends the wait). A hand-off's task runs
-(`AwaitAgentRepeat.Takes`) and, where it is entered, waits for nothing, so it does not attest, and the rows it writes are
-its own. The run's start recorded (`runStarted`) where the plan did not attest changes each task's line alone, so no
-task attests after it, as none did before. -/
+/-- **What an act inside the close keeps**: a run's end, a `SettleStart` (which writes the open runs, the owes and the
+effect counter alone, `endOverRuns_eq`) and the snapshot write no task, and a run's start, at the place where its task
+runs waiting for nothing, writes the rows of that task's id alone (`StartRows`); the start of a ready task moves it to
+its first step, running and waiting for nothing or for its join, and clears the handoff of its own row; the issue's move
+mark writes no task; a hand-off changes nothing, ends its task's wait (where the core owes the start already), ends it
+and enters the task (verifying where the step takes the merge), or holds it in a wait for its agent (LEGION's rule of
+2026-12-18 08:34Z: the free branch ends the wait). A hand-off's task runs (`AwaitAgentRepeat.Takes`) and, where it is
+entered, waits for nothing, so it does not attest, and the rows it writes are its own. The run's start recorded
+(`runStarted`) where the plan did not attest changes each task's line alone, so no task attests after it, as none did
+before. -/
 theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hN : x.attests = false → NoAttesting x) :
     MidOK x (applyAct step x a) := by
   cases h with
@@ -409,6 +414,14 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hN : x.attests 
       rcases hsr with h | ⟨-, -, claim, rh, reviews, h⟩
       · rw [h]; exact hkeep
       · rw [h, rowOf_putFresh_ne hne]; exact hkeep
+  | settleStart at_ p =>
+    refine Or.inl ?_
+    show MidKeeps x (step x (NewSettleStartAgain at_ p.task p.place p.entry p.role)).1
+    rw [ProgressSettle.step_settleStart (rfl : (NewSettleStartAgain at_ p.task p.place p.entry p.role).kind =
+      EventSettleStart)]
+    show MidKeeps x (endOverRuns { s := x, effects := [], «at» := _ } (some _)).s
+    rw [ProgressSettle.endOverRuns_eq]
+    exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | snapshot ra => exact Or.inl ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | runStarted tasks hfa hlen htk _ =>
     refine Or.inr ⟨hfa, Rows.ids_of_getD hlen fun j hj => by
