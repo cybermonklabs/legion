@@ -102,7 +102,8 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	bound := teardownEndChildTimeout + testdb.TeardownGrace
 	ctx := testwait.Context(t)
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTheTeardownEndsAtItsBoundChild$", "-test.timeout="+teardownEndChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), DatabaseURLEnv+"="+server.String(), teardownEndChildEnv+"=1")
+	// The child's server is the relay: DatabaseURLFromEnv, emptied, names no other variable in its place.
+	child.Env = append(os.Environ(), testdb.DatabaseURLEnv+"="+server.String(), testdb.DatabaseURLFromEnv+"=", teardownEndChildEnv+"=1")
 	child.Stdout, child.Stderr = &output, &output
 	err := child.Run()
 	for _, hold := range relay.holds() {
@@ -184,10 +185,10 @@ func TestTheTeardownEndsAtItsBoundChild(t *testing.T) {
 func plainServerAddress(server url.URL) (string, string) {
 	query := server.Query()
 	if query.Get("sslmode") != "disable" {
-		return "", DatabaseURLEnv + " does not say sslmode=disable, and the relay reads the protocol's messages, which TLS hides"
+		return "", testdb.ServerVariable() + " does not say sslmode=disable, and the relay reads the protocol's messages, which TLS hides"
 	}
 	if server.Hostname() == "" || query.Has("host") || query.Has("hostaddr") || query.Has("port") {
-		return "", DatabaseURLEnv + " does not name its server by the URL's host and port alone"
+		return "", testdb.ServerVariable() + " does not name its server by the URL's host and port alone"
 	}
 	port := server.Port()
 	if port == "" {

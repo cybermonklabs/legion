@@ -14,12 +14,13 @@ import (
 )
 
 // A real boot creates pg_textsearch rather than inheriting it, and a second boot keeps it.
-// DISPATCH_TEST_DATABASE_URL needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
+// The test server (testdb.Server) needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
-	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if serverURL == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
+	storetest.SkipWithoutDatabase(t)
+	serverURL, _, err := testdb.Server()
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
@@ -34,7 +35,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	}
 	admin.Close(context.Background())
 	if !superuser {
-		testdb.SkipOutsideCI(t, "%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", storetest.DatabaseURLEnv, login)
+		testdb.SkipOutsideCI(t, "%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", testdb.ServerVariable(), login)
 	}
 
 	databaseURL := testdb.DatabaseOn(t, serverURL, "template0", "dispatch_textsearch_boot")

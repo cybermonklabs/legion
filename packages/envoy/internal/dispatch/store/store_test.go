@@ -32,9 +32,12 @@ import (
 
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
-	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
+	databaseURL, set, err := testdb.Server()
+	if !set {
+		t.Skip(testdb.ServerVariable() + " must be set to run Postgres store tests")
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	return databaseURL
 }
@@ -1577,7 +1580,8 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	code := m.Run()
-	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
+	raw, _, _ := testdb.Server()
+	if admin, err := url.Parse(raw); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
 		if err := migratedTemplates.dropAll(*admin); err != nil {

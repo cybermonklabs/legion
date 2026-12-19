@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,9 +38,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
-	}
+	storetest.SkipWithoutDatabase(t)
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()

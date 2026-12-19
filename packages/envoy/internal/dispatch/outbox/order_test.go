@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -1821,8 +1822,9 @@ func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
+	// The child has no server: neither variable that can name it (testdb.Server) reaches it.
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+		if name, _, _ := strings.Cut(entry, "="); name != testdb.DatabaseURLEnv && name != testdb.DatabaseURLFromEnv {
 			child.Env = append(child.Env, entry)
 		}
 	}

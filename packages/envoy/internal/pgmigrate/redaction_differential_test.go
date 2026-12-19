@@ -70,7 +70,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -781,23 +780,22 @@ func replacedMarker(text string) string {
 	return strings.Replace(text, marker, markerReplacement, 1)
 }
 
-// fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
-// database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset. It does not call testpg.URL, which starts a container when
-// the variable is unset. It makes nothing and connects to nothing, so a test that splits into
-// subtests skips at its start and makes its database in the subtest that uses it
-// (TestRedactionAgainstServerOutcomes).
+// fixtureServer is the URL of the test server testdb.Server answers, at its postgres database,
+// which testdb.DatabaseOn makes a test's own database from, and skips the test with skip when no
+// server is set. It does not call testpg.URL, which starts a container when none is. It makes
+// nothing and connects to nothing, so a test that splits into subtests skips at its start and
+// makes its database in the subtest that uses it (TestRedactionAgainstServerOutcomes).
 func fixtureServer(t *testing.T, skip string) string {
 	t.Helper()
-	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if raw == "" {
+	raw, set, err := testdb.Server()
+	if !set {
 		t.Skip(skip)
 	}
-	adminURL, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's own error quotes the URL, which carries a credential.
-		t.Fatal("DISPATCH_TEST_DATABASE_URL is not a URL")
+		t.Fatal(err)
 	}
+	// testdb.Server refused a URL that does not parse.
+	adminURL, _ := url.Parse(raw)
 	adminURL.Path = "/postgres"
 	return adminURL.String()
 }

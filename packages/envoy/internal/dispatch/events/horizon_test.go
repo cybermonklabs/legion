@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1896,9 +1896,10 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 // the test ends.
 func holdOtherDatabaseTransactionID(ctx context.Context, t *testing.T) {
 	t.Helper()
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
+	raw, _, _ := testdb.Server()
+	config, err := pgx.ParseConfig(raw)
 	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("parse %s: %v", testdb.ServerVariable(), err)
 	}
 	config.Database = "postgres"
 	conn, err := pgx.ConnectConfig(ctx, config)
@@ -2113,9 +2114,10 @@ func TestWriterFloorIgnoresATransactionInAnotherDatabase(t *testing.T) {
 	defer cancel()
 	horizon := NewHorizon(database.Pool)
 
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
+	raw, _, _ := testdb.Server()
+	config, err := pgx.ParseConfig(raw)
 	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("parse %s: %v", testdb.ServerVariable(), err)
 	}
 	config.Database = "postgres"
 	conn, err := pgx.ConnectConfig(ctx, config)
