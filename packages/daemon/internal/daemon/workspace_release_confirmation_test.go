@@ -9,6 +9,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -109,7 +110,22 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	idlePasses(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != parked+1 {
-		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
+		var standing []string
+		rows, err := rig.pool.Query(context.Background(), `select kind, attempts, last_error from outbox where issue = $1 order by id`, rig.issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var kind, lastError string
+			var attempts int
+			if err := rows.Scan(&kind, &attempts, &lastError); err != nil {
+				t.Fatal(err)
+			}
+			standing = append(standing, fmt.Sprintf("%s after %d attempts: %s", kind, attempts, lastError))
+		}
+		rows.Close()
+		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d); holds %+v, rows %q",
+			suspended, parked+1, rig.records(t).Holds, standing)
 	}
 	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)

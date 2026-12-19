@@ -639,8 +639,8 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 // (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
 // the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
 // the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
-// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
-// which both finish the row, so any other error fails the test.
+// again, as the lane runs a waiting row again. A row whose ask Envoy kept for the role's next
+// session is left waiting for that session (handKept); any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
@@ -650,37 +650,61 @@ func (r *podUpdateRig) runLane() {
 
 // runAsk runs one update-ask row through the rig's lane until it finishes, and deletes it then.
 // The rows the outbox holds are read into asks first, so a row this deletes is still counted. The
-// notice core holds an ask the rig's listener delivered until Envoy's receipt that a session took
-// it, so a run that waits after such a delivery applies that receipt (takeDeliveredAsk) and runs
-// the row again, which finishes it.
+// notice core holds an ask until Envoy's receipt that a session took it: a run that waits after the
+// rig's listener delivered the ask applies that receipt (takeAsk) and runs the row again, which
+// finishes it; a run that waits after Envoy kept the ask for the role's next session leaves the row
+// waiting for that session, as the lane does, and the receipt comes when a session takes the copy
+// (handKept).
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
-	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish", row.ID), func() bool {
+	finished := false
+	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish or be kept", row.ID), func() bool {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)
 		if errors.Is(err, wait.ErrWaiting) {
-			r.takeDeliveredAsk(row)
+			if r.keptAsk(row) {
+				return true
+			}
+			r.takeAsk(row, r.deliveredAsks())
 			return false
 		}
 		if err != nil {
 			r.t.Fatalf("run update ask %d: %v", row.ID, err)
 		}
+		finished = true
 		return true
 	})
+	if !finished {
+		return
+	}
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where id = $1", row.ID); err != nil {
 		r.t.Fatalf("finish update ask %d: %v", row.ID, err)
 	}
 }
 
-// takeDeliveredAsk applies Envoy's receipt that a session took row's ask where the rig's listener
-// delivered a publish of it, as the notice-report consumer applies one (noticeReports): the receipt
-// the holder's session sends once it acknowledged the frame. A row the listener delivered nothing
-// of is left as it is.
-func (r *podUpdateRig) takeDeliveredAsk(row record.OutboxRow) {
-	r.t.Helper()
+// deliveredAsks is every publish the rig's listener delivered to a live holder.
+func (r *podUpdateRig) deliveredAsks() []outboxPublish {
 	_, delivered := r.listener.snapshot()
-	for _, p := range delivered {
+	return delivered
+}
+
+// keptAsk says whether Envoy kept a publish of row's ask for the role's next session.
+func (r *podUpdateRig) keptAsk(row record.OutboxRow) bool {
+	for _, p := range r.listener.keptCopies() {
+		if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// takeAsk applies Envoy's receipt that a session took row's ask where publishes holds a publish of
+// it, as the notice-report consumer applies one (noticeReports): the receipt the holder's session
+// sends once it acknowledged the frame. A row publishes holds nothing of is left as it is.
+func (r *podUpdateRig) takeAsk(row record.OutboxRow, publishes []outboxPublish) {
+	r.t.Helper()
+	for _, p := range publishes {
 		if id, ok := record.NoticeRowOfKey(p.key); !ok || id != row.ID {
 			continue
 		}
@@ -694,6 +718,34 @@ func (r *podUpdateRig) takeDeliveredAsk(row record.OutboxRow) {
 		}
 		return
 	}
+}
+
+// handKept is Envoy handing each ask it kept on role's topic to the session that now holds the
+// topic, with the receipt that session sends once it acknowledged the frame, and the lane running
+// the rows those asks were for, which the receipts finish.
+func (r *podUpdateRig) handKept(role claim.Role) {
+	r.t.Helper()
+	kept := r.listener.keptCopies()
+	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
+		for _, p := range kept {
+			if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID && p.topic == r.roleTopic(role) {
+				r.takeAsk(row, []outboxPublish{p})
+			}
+		}
+	}
+	r.runLane()
+}
+
+// askCopiesTo is how many asks role's topic holds for its sessions: those the rig's listener
+// delivered to a live holder and those Envoy kept for the role's next session.
+func (r *podUpdateRig) askCopiesTo(role claim.Role) int {
+	n := r.deliveredTo(role)
+	for _, p := range r.listener.keptCopies() {
+		if p.topic == r.roleTopic(role) {
+			n++
+		}
+	}
+	return n
 }
 
 // awaitSwept waits for role's claim to satisfy want, sweeping between the polls, and is how

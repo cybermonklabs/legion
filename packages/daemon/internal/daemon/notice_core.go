@@ -870,12 +870,19 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 }
 
 // noticeAlert gives the deployment's alert route one alert of row's message, keyed by its row; a
-// route with no topic writes the alert line, which is the daemon's word where no topic is set.
+// route with no topic writes the alert line, which is the daemon's word where no topic is set. The
+// daemon's boot always builds the route (alertRouteFromEnvironment), so only an outbox a test builds
+// by hand has none, and its alert is the line a route with no topic writes, on the outbox's own log,
+// as alertline treats a nil route.
 func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noticeJob) error {
-	if r.alerts == nil {
-		return fmt.Errorf("%s: the notice core has no alert route", job.what)
+	route := r.alerts
+	if route == nil {
+		var err error
+		if route, err = alertline.NewRoute(ctx, r.log, r.dispatchProject, ""); err != nil {
+			return fmt.Errorf("%s: make the alert route with no topic: %w", job.what, err)
+		}
 	}
-	err := r.alerts.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
+	err := route.Deliver(ctx, alertline.Alert{Project: r.dispatchProject, Kind: string(job.escalation.Kind), Issue: row.Issue,
 		Role: string(job.escalation.Role), Key: noticeID(row.ID), Text: alertText(job.escalation)})
 	if errors.Is(err, alertline.ErrNoTopic) {
 		return nil

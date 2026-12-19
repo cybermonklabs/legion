@@ -3209,15 +3209,22 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // The row goes through the notice core (runRoleNotice), and its publish is a step of the claim's
 // machine (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither
 // loses an ask nor gives one twice: the machine's lock is taken without waiting, the claim is read
-// under it, the ask is published kept, and the claim is marked asked only once a session took it.
-// A machine whose lock is held holds the publish to the row's next attempt.
+// under it, the ask is published kept, and the claim is marked asked once a session took it or
+// Envoy kept it for the role's next session, which reads it there. A kept ask is given: the sweep
+// queues an ask at each tick while the mark is unset, so an unmarked kept copy would leave the
+// role's next session one ask a minute. A machine whose lock is held holds the publish to the row's
+// next attempt. A publish a live session took writes the one line operators read for each ask.
 //
-// Before the core raises the ask, a row whose claim no longer records its round, or that this
-// daemon no longer supervises, finishes with no publish and one line: a role is never asked about
-// a round that is not its own. Once raised, an ask is no longer withdrawn: one whose round ended,
-// whose role answered, or whose claim the daemon passed over is held, never published, and reaches
-// the controller at the end of Envoy's keep, as every stale notice does. An ask an earlier row of
-// the round already gave counts as taken.
+// Before the core raises the ask, a row the workflow no longer owes finishes with no publish and
+// one line of its own, as the core's rule for a stale notice says: its claim no longer records its
+// round, or this daemon no longer supervises it; its role has answered the round
+// (UpdateSignalledAt); or the daemon passed its claim over (supervise.Claim.PassedOverByRound), a
+// released claim included. The round asks no such claim (dispatch://INFRA-4109 R1), and the core,
+// which reads a released claim as one Legion can start, would start the pod the release took to
+// ask it. Once raised, an ask is no longer withdrawn: one whose round ended, whose role answered,
+// or whose claim the daemon passed over in between is held, never published, and written on its
+// issue at the core's bound, as every stale notice is. An ask an earlier row of the round already
+// gave counts as taken.
 func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
 	if r.notices == nil {
 		return errors.New("update ask executor has no Envoy publisher")
@@ -3233,13 +3240,22 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
+	topic := notify.RoleTopicPrefix + string(token)
+	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	if _, found := r.supervisor.Machine(token); !raised {
-		if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
-			r.updateAskLeftRound(row, payload, token, current)
+		held := r.supervisedClaim(token)
+		switch {
+		case !found || held.UpdateRound != payload.Round:
+			r.updateAskLeftRound(row, payload, token, held.UpdateRound)
+			return nil
+		case held.UpdateSignalledAt != nil:
+			r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
+			return nil
+		case held.PassedOverByRound():
+			r.log.Info("outbox update ask finished without a publish: the daemon suspended the claim", fields...)
 			return nil
 		}
 	}
-	topic := notify.RoleTopicPrefix + string(token)
 	message := payload.Message(row.Issue)
 	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: payload.Role,
 		what: "the ask of round " + payload.Round + " for " + row.Issue, message: message,
@@ -3253,7 +3269,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 			var answer deliveryAnswer
 			outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
 				answer.delivery, answer.published = r.publishKept(ctx, topic, message, message, record.UpdateAskKey(token, row.ID), keep)
-				return answer.published == nil && !answer.delivery.Kept, nil
+				return answer.published == nil, nil
 			})
 			switch {
 			case errors.Is(err, supervise.ErrMachineBusy):
@@ -3267,6 +3283,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 			}
 			switch outcome {
 			case supervise.UpdateAskDelivered, supervise.UpdateAskUndelivered:
+				if answer.published == nil && !answer.delivery.Kept {
+					r.log.Info("outbox update ask published to the role topic", fields...)
+				}
 				return answer, nil
 			case supervise.UpdateAskAlreadyDelivered:
 				return deliveryAnswer{}, nil
