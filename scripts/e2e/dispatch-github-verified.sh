@@ -190,6 +190,12 @@ dgv_pg_socket_dir=$(umask 077 && mktemp -d /tmp/dgv-pg.XXXXXXXX) || {
   rm -rf "$dgv_work"
   refuse "could not create a private PostgreSQL socket directory in /tmp"
 }
+# Each browser step's TMPDIR is a fresh directory under this one (pw_run), which the teardown
+# removes too: the browser harness refuses a socket path past 107 bytes under a long TMPDIR.
+dgv_pw_root=$(umask 077 && mktemp -d /tmp/dgv-pw.XXXXXXXX) || {
+  rm -rf "$dgv_work" "$dgv_pg_socket_dir"
+  refuse "could not create a private directory in /tmp for the browser harness"
+}
 dispatch_tree=$dgv_work/dispatch-tree
 listener_tree=$dgv_work/listener-tree
 [ "$listener_commit" != "$dispatch_commit" ] || listener_tree=$dispatch_tree
@@ -310,7 +316,7 @@ teardown() {
     for tree in "${trees[@]}"; do
       [ ! -d "$tree" ] || repo_git worktree remove --force "$tree" >/dev/null 2>&1
     done
-    rm -rf "$dgv_work" "$dgv_pg_socket_dir"
+    rm -rf "$dgv_work" "$dgv_pg_socket_dir" "$dgv_pw_root"
     repo_git worktree prune >/dev/null 2>&1
   ) &
   commands=$!
@@ -858,13 +864,22 @@ pw_list() {
 
 # pw_run NAME PROFILE SPEC runs SPEC's rows under PROFILE, with its JSON report and its traces in
 # the evidence directory. Every row pw_list counted must pass: a skipped, flaky or failed row, or a
-# count that differs from the list's, fails the step.
+# count that differs from the list's, fails the step. The harness's TMPDIR is a fresh short
+# directory under $dgv_pw_root, whose logs (each postgres.log) go to playwright/NAME-harness/.
 pw_run() {
   set -uo pipefail
-  local status=0 listed rows report="$dgv_evidence/playwright/$1.json"
+  local status=0 listed rows report="$dgv_evidence/playwright/$1.json" harness_tmp
   listed=$(cat "$dgv_evidence/playwright/$1.listed" 2>/dev/null) || listed=0
-  PLAYWRIGHT_JSON_OUTPUT_NAME=$report playwright_test "$2" "$3" --reporter=list,json \
-    --output "$dgv_evidence/playwright/$1" || status=$?
+  harness_tmp=$(mktemp -d "$dgv_pw_root/$1.XXXX") || {
+    judge "could not make the browser harness's TMPDIR under $dgv_pw_root"
+    return 1
+  }
+  TMPDIR=$harness_tmp PLAYWRIGHT_JSON_OUTPUT_NAME=$report playwright_test "$2" "$3" \
+    --reporter=list,json --output "$dgv_evidence/playwright/$1" || status=$?
+  mkdir -p "$dgv_evidence/playwright/$1-harness"
+  (cd "$harness_tmp" && find . -name '*.log' -type f -exec cp --parents {} "$dgv_evidence/playwright/$1-harness/" \;) ||
+    judge "could not copy the browser harness's logs from $harness_tmp"
+  rm -rf "$harness_tmp"
   [ "$status" -ne 127 ] || return "$status"
   if [ ! -s "$report" ]; then
     judge "Playwright wrote no JSON report to $report"
@@ -887,7 +902,7 @@ pw_run() {
 # functions, from every process a step starts. The worktrees' paths reach a step as its directory
 # or its arguments.
 export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv_verified_dir
-export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log dgv_pg_socket_dir
+export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build
