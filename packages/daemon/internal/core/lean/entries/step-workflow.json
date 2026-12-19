@@ -71,6 +71,8 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.SupersedingRules",
       "Cores.Workflow.Faults.OweLeavesPlace",
+      "Cores.Workflow.RejoinRound",
+      "Cores.Workflow.Faults.ApprovalAfterRejoin",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
       "Cores.Workflow.DoneKept",
@@ -5073,6 +5075,81 @@
       "test": "TestLean_Faults_OweLeavesPlace_control_current_b"
     },
     {
+      "name": "Workflow.RejoinRound.rowOf_map",
+      "module": "Cores.Workflow.RejoinRound",
+      "test": "TestLean_RejoinRound_rowOf_map"
+    },
+    {
+      "name": "Workflow.RejoinRound.rejoin_clears",
+      "module": "Cores.Workflow.RejoinRound",
+      "test": "TestLean_RejoinRound_rejoin_clears"
+    },
+    {
+      "name": "Workflow.RejoinRound.pullRound_unreported_person",
+      "module": "Cores.Workflow.RejoinRound",
+      "test": "TestLean_RejoinRound_pullRound_unreported_person"
+    },
+    {
+      "name": "Workflow.RejoinRound.unreported_rejoins",
+      "module": "Cores.Workflow.RejoinRound",
+      "test": "TestLean_RejoinRound_unreported_rejoins"
+    },
+    {
+      "name": "Workflow.RejoinRound.approval_after_rejoin",
+      "module": "Cores.Workflow.RejoinRound",
+      "test": "TestLean_RejoinRound_approval_after_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.fires_ii_round",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_fires_ii_round"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.fires_ii",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_fires_ii"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.refutes_ii",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_ii"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.control_2a",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_control_2a"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.fires_stall",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_fires_stall"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.refutes_stall",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_stall"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.held_approval_decides",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_held_approval_decides"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.fires_iv",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_fires_iv"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.refutes_iv",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_iv"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.control_iv",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_control_iv"
+    },
+    {
       "name": "Workflow.await_agent_owes_free_start",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_await_agent_owes_free_start"
@@ -7902,6 +7979,36 @@
       "test": "TestLean_Faults_OweLeavesPlace_refutes_b",
       "valid": "Workflow.Faults.OweLeavesPlace.control_current_b",
       "valid_test": "TestLean_Faults_OweLeavesPlace_control_current_b"
+    },
+    {
+      "id": "rejoin-approval-on-kept-report",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "refutes": "Workflow.RejoinRound.approval_after_rejoin",
+      "witness": "Workflow.Faults.ApprovalAfterRejoin.refutes_ii",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_ii",
+      "valid": "Workflow.Faults.ApprovalAfterRejoin.control_2a",
+      "valid_test": "TestLean_Faults_ApprovalAfterRejoin_control_2a"
+    },
+    {
+      "id": "rejoin-kept-decision-rejects",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "refutes": "Workflow.RejoinRound.rejoin_clears",
+      "witness": "Workflow.Faults.ApprovalAfterRejoin.refutes_iv",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_iv",
+      "valid": "Workflow.Faults.ApprovalAfterRejoin.control_iv",
+      "valid_test": "TestLean_Faults_ApprovalAfterRejoin_control_iv"
+    },
+    {
+      "id": "rejoin-unreported-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "refutes": "Workflow.RejoinRound.unreported_rejoins",
+      "witness": "Workflow.Faults.ApprovalAfterRejoin.refutes_stall",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_refutes_stall",
+      "valid": "Workflow.Faults.ApprovalAfterRejoin.control_2a",
+      "valid_test": "TestLean_Faults_ApprovalAfterRejoin_control_2a"
     },
     {
       "id": "merged-attester-returns",

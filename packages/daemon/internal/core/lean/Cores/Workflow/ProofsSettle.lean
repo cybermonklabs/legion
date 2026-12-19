@@ -298,6 +298,12 @@ theorem same_mootAgentTask (a : Stepping) (task : String) (by_ : Core.Withdrawal
 theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask a task by_).s.tasks = a.s.tasks := (same_mootAgentTask a task by_).1
 
+theorem same_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    Same a (clearRejoinedRound a t place step) := by
+  obtain ⟨rows, linked, h⟩ := clearRejoinedRound_frame a t place step
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
 theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : String) (n : Notice)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
     Frame j st (takeMerge st t line claim n) := by
@@ -870,17 +876,22 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
 
-/-- A rejoin's leaf: owed tasks mooted, task `j` put back, and the `join` of its id emitted. -/
-theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Withdrawal) (x : Task) (e : Effect)
-    (hx : (st.s.tasks.getD j default).id = x.id) (hk : e.kind = EffectJoin)
+/-- A rejoin's leaf: owed tasks mooted, task `j` put back, its entered step's round cleared, and the `join` of its id
+emitted. -/
+theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Withdrawal) (x : Task) (place : Int64)
+    (step : LineStep) (e : Effect) (hx : (st.s.tasks.getD j default).id = x.id) (hk : e.kind = EffectJoin)
     (ht : e.join.task = (st.s.tasks.getD j default).id) {P : Prop} (hp : P) :
-    Frame j st (emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2 ∧
-    ((emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2 = st ∨
-      P ∧ ∃ l, (emit { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } e).2.effects =
-        st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) := by
+    Frame j st (emit (clearRejoinedRound { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x }
+      x place step) e).2 ∧
+    ((emit (clearRejoinedRound { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x }
+        x place step) e).2 = st ∨
+      P ∧ ∃ l, (emit (clearRejoinedRound { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x }
+        x place step) e).2.effects = st.effects ++ l ∧
+        ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) := by
   have hM := same_mootOwed st m by_
-  have hX : Frame j st { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x } :=
-    (hM.whole.frame j).trans (frame_set _ _ _ (by rw [hM.1]; exact hx))
+  have hX : Frame j st (clearRejoinedRound { mootOwed st m by_ with s.tasks := putTask (mootOwed st m by_).s.tasks j x }
+      x place step) :=
+    ((hM.whole.frame j).trans (frame_set _ _ _ (by rw [hM.1]; exact hx))).same (same_clearRejoinedRound _ _ _ _)
   obtain ⟨l, hl, hm⟩ := emit_effect hX.1.2.2.2 e
   exact ⟨hX.same (same_emit _ _), Or.inr ⟨hp, l, hl, _, hm, hk, ht⟩⟩
 
@@ -897,7 +908,7 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
     have hi : implements (st.s.tasks.getD j default) = false := by
       simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
       simpa using hc.1
-    refine rejoin_leaf st j _ _ _ _ ?_ ?_ ?_ hi <;> rfl
+    refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
 
 /-! ## The settle's loop -/
 

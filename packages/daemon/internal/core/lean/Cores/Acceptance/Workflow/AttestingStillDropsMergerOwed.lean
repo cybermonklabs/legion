@@ -66,7 +66,7 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · simp only [emit_eq, mootOwed_eq]
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st

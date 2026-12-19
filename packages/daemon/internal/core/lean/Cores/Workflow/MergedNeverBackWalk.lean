@@ -1062,6 +1062,11 @@ theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInpu
   refine KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))
   simp only [SettleFrame.leftFrom_tasks]
 
+theorem KeepsMerged.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    (h : KeepsMerged a x) : KeepsMerged a (clearRejoinedRound x t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  rw [hr]; exact h
+
 /-- A rejoin of a task not on main. -/
 theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
     (hm : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (rejoinAttester x ti) := by

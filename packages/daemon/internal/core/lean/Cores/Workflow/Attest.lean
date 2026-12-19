@@ -957,21 +957,4 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
-  let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  let place := firstAttesting t
-  let (step, ok) := stepAt t place
-  if implements t || !ok then
-    return st
-  let «from» := standing t
-  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
-  st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := (emit st { (default : Effect) with
-    kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
-  return st
-
 end Workflow

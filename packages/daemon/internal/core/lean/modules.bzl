@@ -730,6 +730,9 @@ MODULES = {
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.Faults.ApprovalAfterRejoin": [
+        "Cores.Workflow.RejoinRound",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -1195,6 +1198,9 @@ MODULES = {
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.RejoinRound": [
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleAttest",
@@ -1523,6 +1529,7 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
+            "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
@@ -1542,6 +1549,7 @@ ENTRIES = {
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.RejoinRound",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
