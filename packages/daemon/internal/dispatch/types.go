@@ -192,6 +192,14 @@ type Client interface {
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
+	// OutageJoin adds one undelivered obligation, with the last start error it knows or the text
+	// that says none is recorded, to the project's one outage item, through Dispatch's dedicated
+	// route, POST /api/v2/projects/{key}/legion-outages, opening the item's issue first if it has
+	// none. It answers the issue's key.
+	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
+	// OutageEnd closes the item's issue through Dispatch's ordinary close; a repeat closes nothing.
+	// An end that arrives before its item's join opened the issue is refused to be retried.
+	OutageEnd(ctx context.Context, project string, item, effect int64) error
 }
 
 // DesignGateDocument is one entry of an issue's design-gate publication, as Dispatch's route

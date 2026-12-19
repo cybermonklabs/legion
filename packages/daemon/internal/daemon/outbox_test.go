@@ -354,11 +354,12 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication and every
 // write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
-// approval prepared over it queues nothing, and reads each page of an event log as holding no
-// event, so the boot's catch-up of check states over it applies nothing. Every fake of the client
-// that no test drives through a message's document, close-wait.md, the results read, the
-// children's read, an ask's read, a role-holder publication, a person's handover by approval, a
-// record's commits or the catch-up of check states embeds it.
+// approval prepared over it queues nothing, reads each page of an event log as holding no event,
+// so the boot's catch-up of check states over it applies nothing, and refuses every outage write
+// (errNoOutageRoute). Every fake of the client that no test drives through a message's document,
+// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication,
+// a person's handover by approval, a record's commits, the catch-up of check states or an outage
+// write embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -377,6 +378,14 @@ func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.Is
 func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return nil, nil
 }
+
+// errNoOutageRoute is noArtifacts' answer to an outage write: it serves no outage route.
+var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
+
+func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
+	return "", errNoOutageRoute
+}
+func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { return errNoOutageRoute }
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil

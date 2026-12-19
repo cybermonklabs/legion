@@ -1393,18 +1393,14 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 // recovers Dispatch's first answer and never opens a second issue; a join that comes after its
 // item ended is answered ended and posts nothing. Dispatch's 503 OUTAGE_NOT_READY (an end before
 // its join, a second item while one is open), a credential answer and an outage are retried. The
-// router's 404 of a Dispatch older than the route (waitsForTheRoute) and a test's Dispatch that is
-// not an OutageWriter are waits. A refusal Dispatch makes for good, KEY_REUSED among them, ends
-// the row with a line that names it (permanentRefusal, finishRefused).
+// router's 404 of a Dispatch older than the route (waitsForTheRoute) is a wait. A refusal Dispatch
+// makes for good, KEY_REUSED among them, ends the row with a line that names it (permanentRefusal,
+// finishRefused).
 func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error {
-	writer, ok := r.dispatch.(dispatch.OutageWriter)
-	if !ok {
-		return wait.Errorf("the outage of %s waits for a Dispatch client that writes outages", outage.Project)
-	}
 	if outage.Action == "end" {
-		return writer.OutageEnd(ctx, outage.Project, outage.Item, outage.Effect)
+		return r.dispatch.OutageEnd(ctx, outage.Project, outage.Item, outage.Effect)
 	}
-	_, err := writer.OutageJoin(ctx, dispatch.OutageJoin{
+	_, err := r.dispatch.OutageJoin(ctx, dispatch.OutageJoin{
 		Project: outage.Project, Item: outage.Item, Effect: outage.Effect,
 		Kind: outage.Obligation.Kind, Subject: outage.Obligation.Subject, Episode: outage.Obligation.Episode,
 		LastError: outage.LastError,

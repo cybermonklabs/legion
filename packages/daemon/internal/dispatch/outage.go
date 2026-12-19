@@ -7,20 +7,6 @@ import (
 	"net/url"
 )
 
-// OutageWriter is the daemon's write of its project's one outage issue through Dispatch's dedicated
-// route, POST /api/v2/projects/{key}/legion-outages. It is apart from Client because only the
-// production client writes it; a Client that is not an OutageWriter has no outage route, and a
-// core_outage row it is asked to carry waits rather than being spent.
-type OutageWriter interface {
-	// OutageJoin adds one undelivered obligation, with the last start error it knows or the text
-	// that says none is recorded, to the project's outage item, opening the item's issue first if
-	// it has none. It answers the issue's key.
-	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
-	// OutageEnd closes the item's issue through Dispatch's ordinary close; a repeat closes nothing.
-	// An end that arrives before its item's join opened the issue is refused to be retried.
-	OutageEnd(ctx context.Context, project string, item, effect int64) error
-}
-
 // OutageJoin is one obligation an outage item gathers, keyed by the core effect that raised it.
 type OutageJoin struct {
 	Project   string
@@ -57,7 +43,7 @@ func outagePath(project string) string {
 	return "/api/v2/projects/" + url.PathEscape(project) + "/legion-outages"
 }
 
-// OutageJoin implements OutageWriter.
+// OutageJoin implements Client.
 func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, error) {
 	var answer outageAnswer
 	err := c.requestKeyed(ctx, http.MethodPost, outagePath(join.Project), OutageKey(join.Project, join.Item, join.Effect), outageBody{
@@ -70,7 +56,7 @@ func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, e
 	return answer.Issue, nil
 }
 
-// OutageEnd implements OutageWriter.
+// OutageEnd implements Client.
 func (c *HTTPClient) OutageEnd(ctx context.Context, project string, item, effect int64) error {
 	if err := c.requestKeyed(ctx, http.MethodPost, outagePath(project), OutageKey(project, item, effect),
 		outageBody{Action: "end", Item: item, Effect: effect}, nil); err != nil {

@@ -715,6 +715,17 @@ func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.Issu
 	return nil, nil
 }
 
+// errNoOutageRoute is statusRecorder's answer to an outage write. No route of this package writes
+// an outage.
+var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
+
+func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
+	return "", errNoOutageRoute
+}
+func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error {
+	return errNoOutageRoute
+}
+
 // UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
 // document. No route of this package writes a document of an issue's.
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
