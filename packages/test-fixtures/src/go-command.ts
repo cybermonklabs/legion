@@ -93,27 +93,32 @@ export type GoRun = { readonly stdout: string; readonly stderr: string } & (
  *
  * A synchronous spawn hands back a pipe's bytes only once go exits, so bash tees go's standard
  * error (TEE): to this process's as go writes it, and to a file this reads once go has ended.
- * bash adds PWD, SHLVL and `_` to the environment of a command it runs, so TEE sets each back to
- * what the environment go is given holds, or removes it. bash also reads two kinds of variable at
- * its start, before it runs TEE: it sources the file BASH_ENV names, and it defines a function for
- * each BASH_FUNC_ variable, which then stands in for the command of its name. So bash starts
- * without them, and TEE gives go each of them that the environment go is given holds. A
- * signal that ends go reaches this process as bash's exit status 128 + n, which is read back as
- * that signal: go's own exit codes stay below 128. A signal that ends bash itself is Bun's
- * signalCode.
+ * bash takes state of its own from the environment it starts in and adds variables to the
+ * environment of each command it runs, so it starts with PATH alone, which finds env and tee, and
+ * gets the environment go is given only as arguments, from which `env -i` makes go's whole
+ * environment. A signal that ends go reaches this process as bash's exit status 128 + n, which is
+ * read back as that signal: go's own exit codes stay below 128. A signal that ends bash itself is
+ * Bun's signalCode.
  */
 export function goSpawnSync(args: readonly string[], command: GoCommandSync): GoRun {
   const scratch = mkdtempSync(join(tmpdir(), "go-output-"));
   try {
     const kept = join(scratch, "stderr");
-    const bash = underBash(command.env ?? process.env);
-    const run = Bun.spawnSync(["bash", "-c", TEE, kept, ...bash.args, ...args], {
-      cwd: command.cwd,
-      stdin: command.stdin ?? "ignore",
-      stdout: "pipe",
-      stderr: "inherit",
-      env: bash.env,
-    });
+    const environment = command.env ?? process.env;
+    const assigned = Object.entries(environment).flatMap(([name, value]) =>
+      value === undefined ? [] : [`${name}=${value}`]
+    );
+    const path = environment["PATH"];
+    const run = Bun.spawnSync(
+      ["bash", "-c", TEE, kept, String(assigned.length), ...assigned, ...args],
+      {
+        cwd: command.cwd,
+        stdin: command.stdin ?? "ignore",
+        stdout: "pipe",
+        stderr: "inherit",
+        env: path === undefined ? {} : { PATH: path },
+      }
+    );
     const stdout = run.stdout.toString();
     const stderr = existsSync(kept) ? readFileSync(kept, "utf8") : "";
     if (run.signalCode) return { exitCode: null, signalCode: run.signalCode, stdout, stderr };
@@ -130,47 +135,19 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
 }
 
 /**
- * bash's environment and TEE's arguments after $0, for go to run in `environment`. bash's
- * environment is `environment` less the variables bash reads at its start: BASH_ENV, and each
- * BASH_FUNC_ variable. TEE's arguments are, for each of PWD, SHLVL and `_`, whether `environment`
- * holds it ("1" or "0") and then its value; then how many variables bash's environment leaves out,
- * and each of them as NAME=VALUE.
- */
-function underBash(environment: Readonly<Record<string, string | undefined>>): {
-  env: Record<string, string>;
-  args: string[];
-} {
-  const env: Record<string, string> = {};
-  const assigned: string[] = [];
-  for (const [name, value] of Object.entries(environment)) {
-    if (value === undefined) continue;
-    if (name === "BASH_ENV" || name.startsWith("BASH_FUNC_")) assigned.push(`${name}=${value}`);
-    else env[name] = value;
-  }
-  const added = ["PWD", "SHLVL", "_"].flatMap((name) => {
-    const value = environment[name];
-    return value === undefined ? ["0", ""] : ["1", value];
-  });
-  return { env, args: [...added, String(assigned.length), ...assigned] };
-}
-
-/**
  * go with its standard error piped through tee, which writes it to bash's own standard error and
  * to the file named by $0, while go's standard output keeps bash's (fd 3 carries it past the
- * pipe). $1 to $7 and the NAME=VALUE arguments $7 counts after it are underBash's: PWD and SHLVL
- * are exported or unset as they say, and env runs go with `_` set to its value or removed and with
- * each of those assignments. A pipeline is waited for whole, so the file is complete when bash
- * exits with go's status.
+ * pipe). $1 counts the NAME=VALUE arguments after it, which `env -i` makes go's whole environment,
+ * and the arguments after those are go's; `--` keeps a name that begins with `-` from reading as an
+ * option of env. A pipeline is waited for whole, so the file is complete when bash exits with go's
+ * status.
  */
 const TEE = [
-  'if [ "$1" = 1 ]; then export PWD="$2"; else unset PWD; fi',
-  'if [ "$3" = 1 ]; then export SHLVL="$4"; else unset SHLVL; fi',
-  'if [ "$5" = 1 ]; then under=(_="$6"); else under=(-u _); fi',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion, not a template.
-  'assigned=("${@:8:$7}")',
-  'shift "$((7 + $7))"',
+  'assigned=("${@:2:$1}")',
+  'shift "$((1 + $1))"',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: bash's own array expansion, not a template.
-  '{ env "${under[@]}" "${assigned[@]}" go "$@" 2>&1 1>&3 3>&- | tee -- "$0" >&2 3>&-; status=$PIPESTATUS; } 3>&1',
+  '{ env -i -- "${assigned[@]}" go "$@" 2>&1 1>&3 3>&- | tee -- "$0" >&2 3>&-; status=$PIPESTATUS; } 3>&1',
   'exit "$status"',
 ].join("\n");
 

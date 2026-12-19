@@ -10,7 +10,7 @@ The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this 
 
 - Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
 
-- Go commands: `goOutput`, `goOutputSync` and `goSpawnSync` (`src/go-command.ts`) run a go command a test or test helper starts, so that go's standard error reaches the test's output as go writes it; `goOutput` also runs under Node, for the Dispatch e2e harness that Playwright loads.
+- Go commands: the runs of go that a test or test helper starts, with go's standard error reaching the test's output as go writes it, its standard output kept apart as the caller's data, and a failure that names the command and carries both streams; the asynchronous run also works under Node, for the Dispatch e2e harness that Playwright loads.
 
 Its `package.json`'s `exports` lists the modules a test of another package may import.
 

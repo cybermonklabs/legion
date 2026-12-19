@@ -114,42 +114,37 @@ func countedWalkGo(ctx context.Context, args ...string) error {
 	}
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	_, err = testgo.Output(cmd)
+	out, err := testgo.Output(cmd)
 	if ctx.Err() != nil {
-		return fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w; command error: %v", ctx.Err(), err)
+		// go can exit 0 as the deadline passes.
+		if err == nil {
+			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
+		}
+		return fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w\n%v", ctx.Err(), err)
 	}
 	return err
 }
 
-// countedWalkOutput runs binary, the counted child, with args, and env added to the test's own,
-// under ctx, in the directory countedWalkGo runs go in, and returns what it wrote on both streams.
-// A run that ctx ends fails with ctx's error. The counted child starts no process, so no other
-// process holds this output open.
-func countedWalkOutput(ctx context.Context, env []string, binary string, args ...string) (string, error) {
-	dir, err := testcheckout.Find()
-	if err != nil {
-		return "", err
-	}
+// countedWalkCommand runs binary, the counted child, with args, and env added to the test's own,
+// in the directory countedWalkGo runs go in, and returns what it wrote on both streams. A run that
+// does not end before the shared wait's end (testwait.Context), or that ends with an error, fails t
+// with what it wrote. The counted child starts no process, so no other process holds this output
+// open.
+func countedWalkCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = dir
+	cmd.Dir = testcheckout.Dir(t)
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return string(out), fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w; command error: %v", ctx.Err(), err)
+		t.Fatalf("%s: gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %v; command error: %v; its output:\n%s",
+			what, ctx.Err(), err, out)
 	}
-	return string(out), err
-}
-
-// countedWalkCommand runs binary, the counted child, with args, and env added to the test's own,
-// and returns what it wrote. A run that does not end before the shared wait's end
-// (testwait.Context), or that ends with an error, fails t with what it wrote.
-func countedWalkCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
-	t.Helper()
-	out, err := countedWalkOutput(testwait.Context(t), env, binary, args...)
 	if err != nil {
 		t.Fatalf("%s: %v; its output:\n%s", what, err, out)
 	}
-	return out
+	return string(out)
 }
 
 // countedWalk counts walk at n in the counted test binary, binary: the run that builds its input

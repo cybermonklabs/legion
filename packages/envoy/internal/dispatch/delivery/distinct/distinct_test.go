@@ -3,6 +3,7 @@ package distinct
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,8 +89,12 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
 		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
 	child.Dir = testcheckout.Dir(t)
-	_, err := testgo.Output(child)
+	out, err := testgo.Output(child)
 	if ctx.Err() != nil {
+		// go can exit 0 as the deadline passes.
+		if err == nil {
+			err = fmt.Errorf("%s exited 0; its standard output:\n%s", child, out)
+		}
 		t.Fatalf("UNKNOWN: the counting child go test did not end %s before the test binary's deadline, so nothing was counted: %v\n%v", childMargin, ctx.Err(), err)
 	}
 	if err != nil {
