@@ -163,7 +163,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
-	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.Actor{}, issueOwner(issue.Key), "open")
+	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.ServerReader, issueOwner(issue.Key), "open")
 	if err != nil {
 		t.Fatalf("load the open asks: %v", err)
 	}
@@ -792,7 +792,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	served := directServer(deps)
 	ctx := context.Background()
 
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
+	if _, err := served.readIssue(ctx, model.ServerReader, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -800,7 +800,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, model.ServerReader, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -809,7 +809,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
+	if _, err := served.readIssue(ctx, model.ServerReader, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {
@@ -831,4 +831,23 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 		t.Fatalf("scan the connection's prepared statements: %v", err)
 	}
 	return names
+}
+
+// A backlink count for a reader that carries no projects is refused (countReads), on the
+// sequential count (attachAskBacklinkCounts) and on the batched one (queueAskDetails), before
+// either reads anything: a read that forgot to set its caller's projects (readerViewing) fails
+// rather than counts the edges of every project. The server's own reader, which carries every
+// project, is counted: the control that the refusal is the missing projects'.
+func TestABacklinkCountForAReaderWithNoProjectsIsRefused(t *testing.T) {
+	t.Parallel()
+	asks := []*model.Ask{{ID: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}}
+	if err := attachAskBacklinkCounts(context.Background(), nil, model.Actor{}, asks); !errors.Is(err, errCountWithoutViewer) {
+		t.Errorf("the sequential count for a reader with no projects answered %v, want errCountWithoutViewer", err)
+	}
+	if err := queueAskDetails(context.Background(), &pgx.Batch{}, model.Actor{}, asks)(); !errors.Is(err, errCountWithoutViewer) {
+		t.Errorf("the batched count for a reader with no projects answered %v, want errCountWithoutViewer", err)
+	}
+	if reads, err := countReads(model.ServerReader); err != nil || !reads.All {
+		t.Errorf("the server's reader is counted for %+v, %v, want every project", reads, err)
+	}
 }

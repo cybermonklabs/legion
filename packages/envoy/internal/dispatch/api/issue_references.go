@@ -26,15 +26,12 @@ import (
 // artifact.versions holding only its latest version, under its own ETag; absent, empty or all is
 // the full answer. A repeated versions is refused rather than read by its first value.
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
-	r, err := s.withCallerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	r = requestWithViewer(r, caller)
+	who := caller.Recorded()
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
@@ -136,8 +133,8 @@ func (s *server) issueReferenceMembers(
 // both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
 // referencesClosureAllowance (inClosureRead): a read that reaches the bound reads nothing and is
 // refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later. It holds the read to
-// the projects the request's caller reads now, which ctx carries (withCallerViewer), read before
-// the read's transaction opens (seenClosure).
+// the projects the request's caller reads now, which ctx carries (requestWithViewer, set where the
+// route resolves its caller), read before the read's transaction opens (seenClosure).
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
@@ -156,7 +153,7 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 
 // seenClosure is closure without what viewer, the projects the request's caller reads now, does
 // not read: each link and each backlink whose node belongs to a project viewer does not read, with
-// its name (unreadProject), as the references reads leave out such an edge (unreadEdgeNode). A
+// its name (unreadProject), as the references reads leave out such an edge. A
 // node of no project keeps its row, as it keeps its edge there. A member is a document of Links,
 // held to the project of its document's row where /api/v1 reads that row (issueReferenceMembers);
 // /api/v2 answers its members from Links (issueReferenceRowsV2).

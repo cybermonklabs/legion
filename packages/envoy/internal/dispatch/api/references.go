@@ -120,7 +120,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // (missingReferencedDocument). Every other node of such a project - an issue, an ask, a comment, a
 // message, a block of an item, a finding - is answered as the same reference to a node no row
 // holds once its node, or for a block its item, is read (unreadNodeAnswer, itemBlockReferenceNode),
-// and an edge whose far node belongs to such a project is no edge of the answer (unreadEdgeNode).
+// and an edge whose far node belongs to such a project is no edge of the answer (unreadProject).
 // caller's projects are read once for the request, whatever the reference names (withRequestViewer,
 // requestViewer), so whether that read runs says nothing of whether a record exists. It writes a
 // refusal itself and answers false, so each route writes only what it answers.
@@ -218,7 +218,7 @@ func (s *server) readReferences(
 			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
 			return graphReferencesRead{}, false
 		}
-		if !viewerReads(viewer, node.Project) && node.Project != "" {
+		if unreadProject(viewer, node.Project) {
 			s.writeHandlerError(w, r, unreadNodeAnswer(query, ref))
 			return graphReferencesRead{}, false
 		}
@@ -288,7 +288,7 @@ func missingReferencedDocument(query refs.Query, ref text.Ref) error {
 // unreadNodeAnswer is what readReferences answers ref, a reference whose node belongs to a project
 // the caller does not read: the 404 of the same reference to a node no row holds, the document's
 // for a document (missingReferencedDocument), whose address a read by its links has swapped for
-// its uuid by then, and that of a node refs.Node finds nothing for for every other kind.
+// its uuid by then, and for every other kind the 404 of a node refs.Node finds nothing for.
 func unreadNodeAnswer(query refs.Query, ref text.Ref) error {
 	if ref.Kind == "artifact" {
 		return missingReferencedDocument(query, ref)
@@ -296,18 +296,13 @@ func unreadNodeAnswer(query refs.Query, ref text.Ref) error {
 	return errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 }
 
-// unreadEdgeNode reports whether edge's far node belongs to a project viewer, the projects the
-// request's caller reads now (requestViewer), does not read (unreadProject): such an edge is no
-// edge of a read of the graph, as its node would be answered as a node no row holds were it named
-// itself (unreadNodeAnswer).
-func unreadEdgeNode(viewer model.Viewer, edge refs.Edge) bool {
-	return unreadProject(viewer, edge.Node.Project)
-}
-
 // unreadProject reports whether project, the project a node of the reference graph belongs to,
-// is one viewer does not read (viewerReads). A node of no project - a file of an agent's
-// conversation, a person, a session - is read by every viewer, as a document of none is
-// (documentsHiddenFrom).
+// is one viewer does not read (viewerReads): such a node is answered as a node no row holds where
+// it is named itself (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. A
+// node of no project - a file of an agent's conversation, a person, a session - is read by every
+// viewer, as a document of none is (documentsHiddenFrom). Every read that holds a node to the
+// caller's projects - the references reads, an issue's references read and the lens read - asks
+// this one rule.
 func unreadProject(viewer model.Viewer, project string) bool {
 	return project != "" && !viewerReads(viewer, project)
 }
@@ -1195,7 +1190,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, vi
 	if err != nil {
 		return model.GraphNode{}, err
 	}
-	if !found || item.Project != "" && !viewerReads(viewer, item.Project) {
+	if !found || unreadProject(viewer, item.Project) {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID)
 	}
 	node, current, err := refs.Node(ctx, pool, who, query.Kind, query.ID, true)
@@ -1429,7 +1424,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 
 // inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
 // from (refs.Edges), less each whose far node belongs to a project viewer does not read
-// (unreadEdgeNode), with, on an inbound read, the excerpts stored on the document mentions
+// (unreadProject), with, on an inbound read, the excerpts stored on the document mentions
 // among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
 // document blocks whose stored cuts may need one to draw their task-form comments
 // (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
@@ -1452,7 +1447,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, view
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
-		list.edges = slices.DeleteFunc(list.edges, func(edge refs.Edge) bool { return unreadEdgeNode(viewer, edge) })
+		list.edges = slices.DeleteFunc(list.edges, func(edge refs.Edge) bool { return unreadProject(viewer, edge.Node.Project) })
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err

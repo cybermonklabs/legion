@@ -102,6 +102,13 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 // transaction of the rig's database.
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
+	rig.makeProjectPrivate(t, privateTestProject)
+}
+
+// makeProjectPrivate makes project private, with the test's person as its owner, in one
+// transaction of the rig's database.
+func (rig *privateProjectRig) makeProjectPrivate(t *testing.T, project string) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -109,11 +116,11 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
+		t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", privateTestProject, err)
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the visibility write: %v", err)

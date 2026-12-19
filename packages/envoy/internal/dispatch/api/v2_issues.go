@@ -738,8 +738,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
-	// The caller's projects are read only for a count the read answers (readerViewing): the read of
-	// the row alone, the Legion daemon's, reads none.
+	// The caller's projects are read only for a count the read answers (readerViewing), once for
+	// the request however many of its parts count (requestWithViewer): the read of the row alone,
+	// the Legion daemon's, reads none.
+	r = requestWithViewer(r, caller)
 	counter := caller.Recorded()
 	if wants("referenced_by_count") {
 		var err error
@@ -1074,20 +1076,17 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 // relation names of the read GET /api/v1/issues/{key}/references makes (issueReferenceRowsV2),
 // each document of links carrying its row (referenceRowsV2), under a validator of its own.
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, r, ok := s.resolveCaller(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	r, err := s.withCallerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	r = requestWithViewer(r, caller)
 	query := v2Query[issueReferencesV2Query](r)
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	links, err := s.issueReferenceRowsV2(r.Context(), caller.Recorded(), key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

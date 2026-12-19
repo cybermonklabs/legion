@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,17 +29,18 @@ var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
 // relation's history, and runs the visibility test of each held mention before dropping it, reads
 // more than the bound under each: that is the control the bound must fail.
 //
-// A person who sees every project, as every full member does while no project is private, is
-// counted the same 3,000 by a statement of their own (backlinkCountStatement), which reads at most
-// issueCountBuffers too and no more block_refs rows than the count of every project: its subtracted
-// count reads none of its rows for them. A person who sees no project is counted none, the control
-// that the subtracted count is live on this seed.
+// A person who sees every project, as every full member does while no project is private, and a
+// person who sees COST and not HID, a second project that holds no source, as every full member off
+// a private project's list does, are each counted the same 3,000 by a statement of their own
+// (backlinkCountStatement), which reads at most issueCountBuffers too and no more block_refs rows
+// than the count of every project: it reads the arms once, with one test of each source's project.
+// A person who sees no project is counted none, the control that the test is live on this seed.
 func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedInOneTransaction(t, ctx, database.Pool, "seed", []struct{ what, statement string }{
-		{"create the project", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice')`},
+		{"create the projects", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice'), ('HID', 'HID', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('COST-1', 'COST', 1, 'Cited', '{"kind":"user","id":"alice"}', 'U'),
@@ -83,7 +85,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			select 'comment', md5(n::text || '-' || k), 'issue', 'OTHER-' || n
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
 	})
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts, projects`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
@@ -95,12 +97,16 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if counts["COST-1"] != 3000 {
 		t.Fatalf("the issue's count = %d; the seed's 3,000 blocks cite it once each, and their documents' own mentions are held", counts["COST-1"])
 	}
-	everyProject := model.Viewer{Person: "alice", Open: true, Sees: []string{"COST"}}
-	for _, person := range []struct {
+	people := []struct {
 		name  string
 		reads model.Viewer
 		want  int
-	}{{"sees every project", everyProject, 3000}, {"sees no project", model.Viewer{Person: "alice", Open: true, Sees: []string{}}, 0}} {
+	}{
+		{"sees every project", model.Viewer{Person: "alice", Open: true, Sees: []string{"COST", "HID"}, AnyPrivate: true}, 3000},
+		{"sees COST and not HID", model.Viewer{Person: "alice", Open: true, Sees: []string{"COST"}, AnyPrivate: true}, 3000},
+		{"sees no project", model.Viewer{Person: "alice", Open: true, Sees: []string{}}, 0},
+	}
+	for _, person := range people {
 		counts, err := BacklinkCounts(ctx, database.Pool, reader, person.reads, "issue", []string{"COST-1"}, nil)
 		if err != nil {
 			t.Fatalf("count the issue's backlinks for a person who %s: %v", person.name, err)
@@ -123,14 +129,22 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	address := backlinkAddressShapes([]string{"COST-1"})[1]
 	types := []string{address.sqlType, "text[]", "jsonb"}
 	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
-	personStatement, personArgs, err := backlinkCountStatement(ctx, reader, everyProject, "issue", []string{"COST-1"}, nil)
-	if err != nil {
-		t.Fatalf("build the issue's count for a person who sees every project: %v", err)
+	// Each person's statement binds their projects last, as the visibility argument.
+	type personCount struct {
+		name, statement string
+		args            []any
+		types, literals []string
 	}
-	// The person's statement binds their projects last, as the visibility argument.
-	personReads, _ := personArgs[len(personArgs)-1].([]byte)
-	personTypes := append(slices.Clone(types), "jsonb")
-	personLiterals := append(slices.Clone(literals), `'`+string(personReads)+`'::jsonb`)
+	var persons []personCount
+	for _, person := range people[:2] {
+		personStatement, personArgs, err := backlinkCountStatement(ctx, reader, person.reads, "issue", []string{"COST-1"}, nil)
+		if err != nil {
+			t.Fatalf("build the issue's count for a person who %s: %v", person.name, err)
+		}
+		personReads, _ := personArgs[len(personArgs)-1].([]byte)
+		persons = append(persons, personCount{person.name, personStatement, personArgs,
+			append(slices.Clone(types), "jsonb"), append(slices.Clone(literals), `'`+string(personReads)+`'::jsonb`)})
+	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
@@ -142,7 +156,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			where r.to_kind = 'issue' and r.to_id` + toIDIs + ` and r.from_kind = any($2)
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen), "")
 	newHeld := heldIssueMentionsArm(target, "")
 	if strings.Count(statement, newHeld) != 1 {
 		t.Fatal("the count does not contain exactly one issue held-mention arm")
@@ -178,15 +192,17 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			t.Errorf("main's statement at 16d6d3e2 under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
 				mode, atMain, issueCountBuffers[mode], explaintest.Outline(t, atMainPlan))
 		}
-		personRead, personPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_person", personStatement, personTypes, personLiterals, personArgs...)
-		t.Logf("the issue's count for a person who sees every project under its %s plan reads %.0f buffers", mode, personRead)
-		if personRead > issueCountBuffers[mode] {
-			t.Errorf("the issue's count for a person who sees every project under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
-				mode, personRead, issueCountBuffers[mode], explaintest.Outline(t, personPlan))
-		}
-		if person, every := blockRefsRowsRead(t, personPlan), blockRefsRowsRead(t, plan); person > every {
-			t.Errorf("the issue's count for a person who sees every project under its %s plan reads %.0f block_refs rows, more than the %.0f the count of every project reads: its subtracted count reads rows for a caller who sees every project:\n%s",
-				mode, person, every, explaintest.Outline(t, personPlan))
+		for index, person := range persons {
+			personRead, personPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_person_"+strconv.Itoa(index), person.statement, person.types, person.literals, person.args...)
+			t.Logf("the issue's count for a person who %s under its %s plan reads %.0f buffers and %.0f block_refs rows", person.name, mode, personRead, blockRefsRowsRead(t, personPlan))
+			if personRead > issueCountBuffers[mode] {
+				t.Errorf("the issue's count for a person who %s under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
+					person.name, mode, personRead, issueCountBuffers[mode], explaintest.Outline(t, personPlan))
+			}
+			if read, every := blockRefsRowsRead(t, personPlan), blockRefsRowsRead(t, plan); read > every {
+				t.Errorf("the issue's count for a person who %s under its %s plan reads %.0f block_refs rows, more than the %.0f the count of every project reads: it reads the arms more than once:\n%s",
+					person.name, mode, read, every, explaintest.Outline(t, personPlan))
+			}
 		}
 	}
 }

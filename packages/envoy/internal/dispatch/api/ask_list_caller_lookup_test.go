@@ -11,11 +11,13 @@ import (
 )
 
 // Each read of asks - the three lists, GET /api/v2/asks, GET /api/v2/issues/{key}/asks and GET
-// /api/v2/artifacts/{id}/asks, and the read of one ask, GET /api/v2/asks/{id} - looks its caller up
-// once a request: the route resolves the caller at its gate and reads the rows as that caller
-// (completeAsksV2), rather than resolve it a second time for the rows or for the projects their
-// backlinks are counted for (readerViewing). Those projects are read once a request, a known
-// statement each read requires once and counts apart (withoutViewerResolve). The caller signs in
+// /api/v2/artifacts/{id}/asks, and the read of one ask, GET /api/v2/asks/{id} - and each read that
+// holds its rows or counts to its caller's projects beside them - both issue references reads and
+// GET /api/v2/issues/{key} with both members that count backlinks - looks its caller up once a
+// request: the route resolves the caller at its gate and reads the rows as that caller
+// (completeAsksV2, requestWithViewer), rather than resolve it a second time for the rows or for the
+// projects their backlinks are counted for (readerViewing). Those projects are read once a request,
+// a known statement each read requires once and counts apart (withoutViewerResolve). The caller signs in
 // with a session cookie, as a person at the dashboard does, and its identity reads the session on
 // the pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
 // the round-trip tests of the issue read resolve their caller on the untraced pool instead
@@ -49,18 +51,24 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	}
 
 	// A list answers its total and no id, and the read of one ask its id and no total, so each
-	// read's answer is held to both.
+	// read's answer is held to both; a read that answers no ask is held to what holds instead.
 	for _, read := range []struct {
 		route, target string
 		// total is how many asks the read lists, id the ask it reads, and which says what they are.
 		total int
 		id    string
 		which string
+		// holds are words the answer of a read that answers no ask holds.
+		holds []string
 	}{
 		{route: "GET /api/v2/asks", target: "/api/v2/asks", total: 2, which: "both open asks, the issue's and the document's"},
 		{route: "GET /api/v2/issues/{key}/asks", target: "/api/v2/issues/" + issue.Key + "/asks", total: 1, which: "the ask opened on " + issue.Key},
 		{route: "GET /api/v2/artifacts/{id}/asks", target: "/api/v2/artifacts/" + document.ID + "/asks", total: 1, which: "the ask opened on the document"},
 		{route: "GET /api/v2/asks/{id}", target: "/api/v2/asks/" + ask, id: ask, which: "the ask opened on " + issue.Key},
+		{route: "GET /api/v1/issues/{key}/references", target: "/api/v1/issues/" + issue.Key + "/references", holds: []string{`"linked_from":`}},
+		{route: "GET /api/v2/issues/{key}/references?relation=linked_from", target: "/api/v2/issues/" + issue.Key + "/references?relation=linked_from", holds: []string{`"total":`}},
+		{route: "GET /api/v2/issues/{key}?include=referenced_by_count,open_asks", target: "/api/v2/issues/" + issue.Key + "?include=referenced_by_count,open_asks",
+			holds: []string{`"referenced_by_count":`, `"` + ask + `"`}},
 	} {
 		t.Run(read.route, func(t *testing.T) {
 			counter.takeBatched()
@@ -73,13 +81,20 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 				t.Fatalf("%s: status=%d body=%s", read.route, response.Code, response.Body.String())
 			}
 			trips = withoutViewerResolve(t, trips)
-			answer := decodeBody[struct {
-				Total int    `json:"total"`
-				ID    string `json:"id"`
-			}](t, response)
-			if answer.Total != read.total || answer.ID != read.id {
-				t.Fatalf("%s answered total %d and id %q, want %d and %q, %s: %s",
-					read.route, answer.Total, answer.ID, read.total, read.id, read.which, response.Body.String())
+			for _, held := range read.holds {
+				if !strings.Contains(response.Body.String(), held) {
+					t.Fatalf("%s answered no %s: %s", read.route, held, response.Body.String())
+				}
+			}
+			if read.holds == nil {
+				answer := decodeBody[struct {
+					Total int    `json:"total"`
+					ID    string `json:"id"`
+				}](t, response)
+				if answer.Total != read.total || answer.ID != read.id {
+					t.Fatalf("%s answered total %d and id %q, want %d and %q, %s: %s",
+						read.route, answer.Total, answer.ID, read.total, read.id, read.which, response.Body.String())
+				}
 			}
 			// A batch is one round trip of the statements it holds (roundTrips), so the
 			// statements are the round trips but each batch, and every statement a batch held.

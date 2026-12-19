@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -108,24 +107,18 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, rea
 // generic plan; the issue read forces a custom plan because its backlink counts vary widely.
 //
 // A caller whose reads is not the server's own (All) is counted only the edges its projects show
-// it: the statement takes from each address's count the count of the edges among them whose
-// source belongs to a project reads does not read (backlinkTarget.hides), with reads bound as the
-// visibility argument (access.VisibilityArgument) after every other parameter. That second count
-// is the same arms with one test more of each source, and each of its arms is gated on the caller
-// not seeing every project (seesEveryProject, hiddenSource): for a caller that sees every project -
-// every full member while no project is private - Postgres reads none of its rows, so the count
-// costs what the count of every project costs (TestIssueBacklinkCountReadsInProportionToItsSources
-// holds such a caller's count to the block_refs rows the count of every project reads). The count
-// of every project is the statement a test rewrites (WithCountStatement), whatever reads holds.
+// it, in one read of the same arms: each arm answers beside each edge whether its source belongs
+// to a project reads does not read (backlinkTarget.hides, hiddenSource), with reads bound as the
+// visibility argument (access.VisibilityArgument) after every other parameter, and each address
+// counts its edges that are not hidden (backlinkTarget.grouped). For a caller that sees every
+// project - every full member while no project is private - the test of each source is skipped
+// whole, and the count costs what the count of every project costs; for one that does not, it
+// costs one test of each counted source more, not a second read of the arms
+// (TestIssueBacklinkCountReadsInProportionToItsSources holds both callers' counts to the
+// block_refs rows the count of every project reads). A test's rewrite (WithCountStatement)
+// replaces the count of every project and binds its parameters, whatever reads holds.
 func backlinkCountStatement(ctx context.Context, who model.Actor, reads model.Viewer, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
-	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
-	if !ok {
-		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
-	}
-	if rewrite, ok := ctx.Value(countStatementKey{}).(CountStatement); ok {
-		statement = rewrite(statement, toKind, excludeKinds, one)
-	}
 	var addresses any = ids
 	if one {
 		addresses = ids[0]
@@ -134,14 +127,20 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, reads model.Vi
 	if len(excludeKinds) > 0 {
 		args = append(args, excludeKinds)
 	}
-	if reads.All {
-		return statement, args, nil
+	target := backlinkTarget{kind: toKind, one: one}
+	rewrite, rewritten := ctx.Value(countStatementKey{}).(CountStatement)
+	if !reads.All && !rewritten {
+		target.hides = "$" + strconv.Itoa(len(args)+1)
+		args = append(args, access.VisibilityArgument(reads))
 	}
-	hides := "$" + strconv.Itoa(len(args)+1)
-	hidden, _ := backlinkArmsSQL(backlinkTarget{kind: toKind, one: one, hides: hides}, excludeKinds)
-	return `select counted.to_id, counted.n - coalesce(hidden.n, 0) from (` + statement + `) counted (to_id, n)
-		left join (` + hidden + `) hidden (to_id, n) on hidden.to_id = counted.to_id
-		where counted.n > coalesce(hidden.n, 0)`, append(args, access.VisibilityArgument(reads)), nil
+	statement, ok := backlinkArmsSQL(target, excludeKinds)
+	if !ok {
+		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if rewritten {
+		statement = rewrite(statement, toKind, excludeKinds, one)
+	}
+	return statement, args, nil
 }
 
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
@@ -201,8 +200,7 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 
 // backlinkArmsSQL is the grouped count backlinkCountSQL describes, over the arms built for target:
 // every edge for a target that hides nothing, and for one that does (backlinkTarget.hides) the
-// edges whose source belongs to a project the caller does not read, which backlinkCountStatement
-// takes from the first.
+// edges whose source belongs to a project the caller reads (backlinkTarget.grouped).
 func backlinkArmsSQL(target backlinkTarget, excludeKinds []string) (string, bool) {
 	arms, ok := backlinkTargetArms(target, excludeKinds)
 	if !ok {
@@ -221,7 +219,7 @@ func backlinkArmsSQL(target backlinkTarget, excludeKinds []string) (string, bool
 		}
 		arms = append(arms, blockArms...)
 	}
-	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
+	return target.grouped(arms), true
 }
 
 // backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
@@ -256,9 +254,9 @@ type backlinkTarget struct {
 	// one says the count is over a single address, bound as itself rather than as an array
 	// of one (backlinkCountStatement), as a read of one node's page does.
 	one bool
-	// hides is the parameter the caller's projects are bound at (access.VisibilityArgument) for
-	// the count of the edges they hide, "" for a count of every edge: each arm then keeps only the
-	// edges whose source belongs to a project the caller does not read (hiddenSource).
+	// hides is the parameter the caller's projects are bound at (access.VisibilityArgument), ""
+	// for a count of every edge: each arm then answers beside each edge whether its source belongs
+	// to a project the caller does not read (hiddenSource), and the count leaves those out.
 	hides string
 }
 
@@ -278,19 +276,20 @@ func (t backlinkTarget) read(toID string) (counted, join, keyed, address string)
 }
 
 // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
-// select of the address the arm counts, over the subquery's rows named r, keeping the rows that
-// pass where, the arm's own predicate. Over an item's blocks it also keys the arm on the item's
-// current blocks as read does (currentBlockOfItem), so an arm writes its own predicate alone. rows
-// is the subquery, given the test its rows' to_id must pass, which keys it on the far end: the
-// addresses bound as $1 for a node's own count, and, for a count over an item's blocks, the node
-// id of each current block of the item, which a lateral join gives it one block at a time. So the
-// subquery reads one node's rows wherever it stands, and never every row of its kind.
-func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
+// select of the address the arm counts, with hidden, the arm's answer of whether the source is
+// hidden (hiddenSource), over the subquery's rows named r, keeping the rows that pass where, the
+// arm's own predicate. Over an item's blocks it also keys the arm on the item's current blocks as
+// read does (currentBlockOfItem), so an arm writes its own predicate alone. rows is the subquery,
+// given the test its rows' to_id must pass, which keys it on the far end: the addresses bound as
+// $1 for a node's own count, and, for a count over an item's blocks, the node id of each current
+// block of the item, which a lateral join gives it one block at a time. So the subquery reads one
+// node's rows wherever it stands, and never every row of its kind.
+func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where, hidden string) string {
 	if t.blocks == "" {
-		return `select r.to_id from (` + rows(t.addressed()) + `) r where ` + where
+		return `select r.to_id` + hidden + ` from (` + rows(t.addressed()) + `) r where ` + where
 	}
 	counted, keyed := t.currentBlockOfItem()
-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` +
+	return `select ` + counted + hidden + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` +
 		keyed + ` and ` + where
 }
 
@@ -314,58 +313,6 @@ func (t backlinkTarget) addressed() string {
 		return ` = $1`
 	}
 	return ` = any($1)`
-}
-
-// hiddenSource is, for a target that hides (hides), ` and ` the test that the node kindSQL and
-// address name, as graph_nodes keys it, belongs to a project the caller does not read - its row
-// names a project and access.ProjectClause refuses it - behind the gate that the caller does not
-// see every project (seesEveryProject), a test of no row that Postgres reads once and makes a
-// one-time filter, which skips the arm whole when it fails; carriedInOnePass, whose block_refs
-// rows stand beside the relations this test reads, gates those rows on the same test. It is "" for
-// a count of every edge. The project-owned kinds name their project on their row (graphcensus's
-// projectKinds): an issue, a document, an ask, a comment, a message and a document's block, each
-// from its own write or the project backfill. A block of an ask, a comment or a message is held to
-// its item's row (hiddenItem). A node whose row names no project - a file of an agent's
-// conversation, a person, a session, a component - and a node the store holds no row for hide
-// nothing, so such an edge stays counted whatever the caller reads, where the list beside the
-// count, which reads a node's project from the node's own table (resolveNodes), may leave it out.
-func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
-	if t.hides == "" {
-		return ""
-	}
-	return ` and not ` + seesEveryProject(t.hides) + ` and exists (select 1 from graph_nodes unread
-		where unread.kind = ` + kindSQL + ` and unread.id = ` + address + `
-			and unread.project_key is not null and not ` + access.ProjectClause(`unread.project_key`, t.hides) + `
-		offset 0)`
-}
-
-// hiddenKind is hiddenSource of a node of kind, as the graph addresses it, at address, the id the
-// store keys it by, as VisibleKind reads them.
-func (t backlinkTarget) hiddenKind(kind, address string) string {
-	return t.hiddenSource(`'`+StoredKindOf(kind)+`'`, address)
-}
-
-// hiddenEnd is hiddenSource of an edge's source whose kind is the column kindExpr and whose id
-// idExpr is the from side's spelling, an artifact's uuid read as its address, as VisibleEnd reads
-// them.
-func (t backlinkTarget) hiddenEnd(kindExpr, idExpr string) string {
-	return t.hiddenSource(storedKindSQL(kindExpr), `case `+kindExpr+` when 'artifact' then `+artifactStoreAddress(idExpr)+` else `+idExpr+` end`)
-}
-
-// hiddenItem is hiddenSource of the item - an ask, a comment or a message - that holds the block
-// an edge comes from, the item whose id the item's column of the row alias names (ItemKind.tables).
-// The store's node of an item's block names no project (graphcensus's projectKinds holds no such
-// kind), so the project of the block is its item's, whose node names it.
-func (t backlinkTarget) hiddenItem(item ItemKind, alias string) string {
-	tables, _ := item.tables()
-	return t.hiddenKind(string(item), alias+`.`+tables.item+`::text`)
-}
-
-// seesEveryProject is whether the caller whose projects param binds sees every project
-// (access.EveryProjectClause), as a subquery of no row of the statement's, which Postgres reads
-// once for the statement.
-func seesEveryProject(param string) string {
-	return `(select ` + access.EveryProjectClause(param) + `)`
 }
 
 // backlinkSeen is the parameter the acting credential is bound at, which every arm's
@@ -609,8 +556,8 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if where != "" {
 		where += ` and `
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen) + target.hiddenKind(a.fromKind, a.fromID)
+	read := `select ` + counted + target.hiddenKind(a.fromKind, a.fromID) + ` from ` + a.from + join + ` where ` + where + keyed +
+		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -630,10 +577,10 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 		where += ` and r.to_id` + a.addressIs
 	}
 	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
-		` and ` + liveVisibleNode(a.fromKind, `r.from_id`) + target.hiddenKind(a.fromKind, `r.from_id`)
+		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
-	}, where)
+	}, where, target.hiddenKind(a.fromKind, `r.from_id`))
 }
 
 // storedSQL is an arm of the store alone (storedFrom): the current relations of the arm's kind
@@ -658,39 +605,8 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`)+target.hiddenSource(`r.from_kind`, `r.from_id`))
+	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`), target.hiddenSource(`r.from_kind`, `r.from_id`))
 }
-
-// authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
-// tuples from a node of the kinds cybermonklabs/legion#4193 adds, which the view answers from the
-// tuples alone (TupleKinds), a finding's as the lens_block its own arm writes. The same tuple out
-// of a comment is no edge of the view, so it is none of these, and a source kind reaches the count
-// in the commit that registers it.
-var authoredByReasoning = backlinkArm{kind: graphstore.TupleAuthoredBy, storedFrom: []string{
-	graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk,
-}}
-
-// lensStandsOn is the arm that counts, on a node a lens may be invoked on, the part_of tuple of
-// each lens invoked on it: what stands on the node raises its count, as R1 names the backlink
-// counts among the reads that leave a hidden node out. P9 lets a lens stand on any node under an
-// issue - the issue, a document and its blocks, an ask, a comment or a message and its blocks,
-// another lens, a finding, a risk or a constraint - so each of those kinds holds this arm, keyed on
-// the lens as the near end of the tuple. The arms that count a lens's own children, its findings
-// and its risks, are the lens kind's, and a constraint's place under its issue is the issue's, so
-// no tuple is counted by two arms.
-var lensStandsOn = backlinkArm{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindLens}}
-
-// changedByRun is the arm that counts, on a run's interaction node, the changed_by_run tuple of
-// each node a write made for that run created or changed (spec requirement r-interaction),
-// which the view answers from the tuples alone, out of any node. A node of each kind the store
-// holds and a write made for a run can mark is a source here: an issue, a document, an ask, a
-// comment or a message, a document's block, and a lens, a finding of one, a risk or a constraint.
-// The author's own person or session node is never marked, so neither is a source. The tuple
-// points away from the node that changed, so it raises the count of the run alone.
-var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: []string{
-	graphstore.KindArtifact, graphstore.KindAsk, BlockNodeKind, graphstore.KindComment, graphstore.KindConstraint, graphstore.KindIssue,
-	graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindMessage, graphstore.KindRisk,
-}}
 
 // backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
 // kind is a literal and whose target is a node of that kind, and each edge kind the view's tuple
@@ -895,8 +811,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	counted, join, keyed, _ := target.read(`r.to_id`)
 	// rest is the arm's own tests of its row, and source its test of the node its mention comes
 	// from.
-	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
+	arm := func(relation, rest, source, hidden string) string {
+		return `select ` + counted + hidden + ` from ` + relation + join + `
 			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
 	}
 	arms := []string{
@@ -909,7 +825,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// the count the moment it leaves the list, with no rewrite of either.
 		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
 			and `+rowNamesNoNode(`r.node_kind`),
-			VisibleKind("block", `r.from_node`, backlinkSeen)+target.hiddenKind("block", `r.from_node`)),
+			VisibleKind("block", `r.from_node`, backlinkSeen), target.hiddenKind("block", `r.from_node`)),
 		blockTupleArm(target, excludeKinds),
 	}
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
@@ -930,7 +846,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			continue
 		}
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)+target.hiddenItem(item, "r")))
+			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen), target.hiddenItem(item, "r")))
 	}
 	return arms
 }
@@ -963,7 +879,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+target.hiddenEnd(`r.from_kind`, `r.from_id`))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen), target.hiddenEnd(`r.from_kind`, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
@@ -1018,7 +934,7 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 	if target.blocks != "" {
 		return target.readOnce(func(toIDIs string) string {
 			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
-		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`)+target.hiddenKind(fromKind, `r.from_id`))
+		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`), target.hiddenKind(fromKind, `r.from_id`))
 	}
 	return carriedInOnePass(target, fromKind, relations+exclude, kept)
 }
@@ -1040,30 +956,35 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 //
 // The arms of the union inside are written with `union all` on lines of their own: a count's
 // statement is its arms joined by " union all " (backlinkCountSQL), which refstest's
-// WithBlockTupleArmTwice splits on.
+// WithBlockTupleArmTwice splits on. For a target that hides, the read of each source's node row
+// answers too whether the caller reads the source's project (hiddenLive), and each edge carries
+// that answer from its source's row, so the arm reads no row of graph_nodes more for it.
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
-		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept + target.hiddenKind(fromKind, `r.from_id`)
-	// The subtracted count's projected rows are read only for a caller who does not see every
-	// project, as its related rows are (hiddenSource).
-	gate := ""
+		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
+	var edgeHidden, sideHidden, relatedHidden, projectedHidden, liveHidden string
 	if target.hides != "" {
-		gate = ` and not ` + seesEveryProject(target.hides)
+		edgeHidden = `, edge.hidden`
+		sideHidden = `,
+			bool_or(bool_or(side.hidden)) over (partition by side.from_id collate "C") as hidden`
+		relatedHidden = `, false as hidden`
+		projectedHidden = `, false`
+		liveHidden = `, ` + target.hiddenLive("live")
 	}
-	return `select edge.to_id from (
+	return `select edge.to_id` + edgeHidden + ` from (
 		with related as materialized (` + related + `)
 		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
-			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live
+			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live` + sideHidden + `
 		from (
-			select related.to_id, related.from_id, related.kind, true as stated, false as carried, false as live
+			select related.to_id, related.from_id, related.kind, true as stated, false as carried, false as live` + relatedHidden + `
 			from related
 			union all
-			select projected.to_id, projected.node_address, projected.kind, false, true, false
+			select projected.to_id, projected.node_address, projected.kind, false, true, false` + projectedHidden + `
 			from block_refs projected
 			where projected.to_kind = '` + target.kind + `' and projected.to_id` + target.addressed() + `
-				and projected.node_kind = '` + fromKind + `'` + gate + `
+				and projected.node_kind = '` + fromKind + `'
 			union all
-			select null, live.id, null, false, false, true
+			select null, live.id, null, false, false, true` + liveHidden + `
 			from graph_nodes live
 			where live.kind = '` + fromKind + `' and live.id = any (array(select related.from_id from related))
 				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + `

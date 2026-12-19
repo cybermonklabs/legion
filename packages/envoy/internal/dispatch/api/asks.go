@@ -33,7 +33,11 @@ const (
 )
 
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
-	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open")
+	// The asks name the hints of a refusal and no count of theirs is answered, so they are read
+	// as the server reads for itself (countReads).
+	reader := who
+	reader.Viewer = model.ServerViewer
+	asks, _, err := s.queryOwnerAsks(ctx, q, reader, owner, "open")
 	if err != nil {
 		return err
 	}

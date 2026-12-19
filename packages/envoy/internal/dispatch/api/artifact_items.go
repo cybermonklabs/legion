@@ -87,7 +87,7 @@ func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, r, ok := s.countingReader(w, r)
 	if !ok {
 		return
 	}

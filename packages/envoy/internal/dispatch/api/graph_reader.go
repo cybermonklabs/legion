@@ -217,17 +217,6 @@ func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 	return r
 }
 
-// withCallerViewer is r carrying the projects its caller reads (requestWithViewer), the caller
-// read as optionalActor reads it, at a past time as at none, for a read that holds its rows to
-// them itself (issueClosure). A credential that does not resolve answers its refusal.
-func (s *server) withCallerViewer(r *http.Request) (*http.Request, error) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, err
-	}
-	return requestWithViewer(r, caller), nil
-}
-
 // requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
 // cut (viewerOf) the first time any read asks, on the context of that read.
 func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
@@ -259,6 +248,23 @@ func (s *server) readerViewing(r *http.Request, caller, who model.Actor) (model.
 	}
 	who.Viewer = &viewer
 	return who, nil
+}
+
+// countingReader is the request's caller, resolved once (resolveCaller), as the reader of a read
+// whose answer counts the reference graph for it (readerViewing), with the request that carries
+// that caller. A caller that does not resolve, or whose projects cannot be read, is answered
+// here, and false.
+func (s *server) countingReader(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
+	caller, resolved, ok := s.resolveCaller(w, r)
+	if !ok {
+		return model.Actor{}, r, false
+	}
+	who, err := s.readerViewing(resolved, caller, caller.Recorded())
+	if err != nil {
+		s.writeHandlerError(w, resolved, err)
+		return model.Actor{}, resolved, false
+	}
+	return who, resolved, true
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -300,7 +301,11 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, countReads(who), "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
+	reads, err := countReads(who)
+	if err != nil {
+		return err
+	}
+	counts, err := refs.BacklinkCounts(ctx, q, who, reads, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
 	if err != nil {
 		return err
 	}
@@ -308,16 +313,19 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 	return nil
 }
 
+// errCountWithoutViewer is countReads's refusal of a reader that carries no projects.
+var errCountWithoutViewer = errors.New("count backlinks: the reader carries no projects to count for")
+
 // countReads is the projects a backlink count read for who is held to (refs.BacklinkCounts): the
 // projects who's request reads (model.Actor.Viewer), which each read of asks or of an issue that a
-// caller is shown sets (readerViewing), the projects every reader of an event sees for the asks of
-// its payload (loadAskPayloadDetails), and every project for a reader that carries none, the
-// server's own reads.
-func countReads(who model.Actor) model.Viewer {
+// caller is shown sets (readerViewing), and model.ServerViewer for a count no caller is shown
+// (askIDInputForOwner). A reader that carries none is refused, so a read that forgets to set them
+// fails rather than counts the edges of every project.
+func countReads(who model.Actor) (model.Viewer, error) {
 	if who.Viewer == nil {
-		return *model.ServerViewer
+		return model.Viewer{}, errCountWithoutViewer
 	}
-	return *who.Viewer
+	return *who.Viewer, nil
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
@@ -370,7 +378,10 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, countReads(who), "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	reads, err := countReads(who)
+	if err == nil {
+		err = refs.QueueBacklinkCounts(ctx, b, who, reads, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
 		applyAskBacklinkCounts(asks, counts)
@@ -401,11 +412,39 @@ func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 }
 
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: the ask a /api/v2 write answers, and the asks of event payloads at a
-// cut (loadAskPayloadDetails). The batch holds q's connection until its results close, so nothing
-// else reads the database in between.
+// that queues nothing else: the ask a /api/v2 write answers, and the asks of the event payloads
+// one reader is shown (attachAskEventFields). The batch holds q's connection until its results
+// close, so nothing else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
+}
+
+// loadSharedAskDetails is loadAskDetails for the asks of payloads that no one reader is shown -
+// the live stream's replay and the relay, which send one encoding to every subscriber
+// (attachAskEventFields): each ask's identity event and, but at a cut, its part ids, and no
+// backlink count, which is one reader's (countReads). Such a payload carries no
+// referenced_by_count; a reader's page reads it from that reader's own read of the ask, the issue
+// or the event feed.
+func loadSharedAskDetails(ctx context.Context, q queryer, asks []*model.Ask) error {
+	return sendAskDetails(ctx, q, model.Actor{}, asks, func(ctx context.Context, b *pgx.Batch, _ model.Actor, asks []*model.Ask) func() error {
+		askIDs := distinctAskIDs(asks)
+		openedEventIDs := make(map[string]int64, len(askIDs))
+		events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
+		_, atCut := asof.CutFrom(ctx)
+		partIDs := make([]refs.AskIDs, len(asks))
+		if !atCut {
+			refs.QueueAskPartIDs(b, asks, partIDs)
+		}
+		return func() error {
+			if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
+				return err
+			}
+			if !atCut {
+				applyAskPartIDs(asks, partIDs)
+			}
+			return nil
+		}
+	})
 }
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an

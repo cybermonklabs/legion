@@ -26,20 +26,14 @@ const (
 // /api/v2/lenses?on= of the private project's issue and of the lens on it, and GET
 // /api/v2/lenses?chain= of that lens, which a second lens on the issue was triggered by, answer each
 // caller that does not read the private project exactly as the same read of a node no row holds
-// (answerDifferences), status and body: the callers of deniedReaders, the deployment's shared
-// session token, and a restricted member the project's list does not name. The owner and the listed
+// (answerDifferences), status and body: every reader of everyDeniedReader. The owner and the listed
 // person are shown the lens and its finding, the control that the read has them to leave out. The
 // unlisted person at a browser is shown the lens on the public project's issue, the control that
 // the read refuses that caller only the private project's node.
 func TestALensReadOfAPrivateProjectsNodeAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := &privateReferencesRig{privateDocumentRig: newPrivateDocumentRig(t, testServerOptions{})}
-	const restrictedPerson = "frank@example.com"
-	seedMember(t, rig.database, rig.deps, restrictedPerson, "restricted", "")
-	callers := append(rig.deniedReaders(t), rig.credentialCallers(t)[2], documentCaller{
-		name:    "a restricted member the private project's list does not name, at a browser",
-		present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", restrictedPerson) },
-	})
+	rig := newPrivateReadersRig(t)
+	callers := rig.everyDeniedReader(t)
 	invoke := func(issue string, body map[string]any) lensInvoked {
 		t.Helper()
 		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, brokerTestPerson)
@@ -76,7 +70,7 @@ func TestALensReadOfAPrivateProjectsNodeAnswersAsAMissingOne(t *testing.T) {
 		}
 	}
 	public := "/api/v1/lenses?on=" + enc("dispatch://"+rig.public.issue)
-	if answer := rig.answer(callers[0], http.MethodGet, public, "", ""); answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), publicLensWords) {
-		t.Errorf("GET %s, %s: want the lens of the public project, carrying %q: %d %s", public, callers[0].name, publicLensWords, answer.Code, answer.Body.String())
+	if answer := dispatchRequest(t, rig.handler, http.MethodGet, public, nil, unlistedPerson); answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), publicLensWords) {
+		t.Errorf("GET %s as %s: want the lens of the public project, carrying %q: %d %s", public, unlistedPerson, publicLensWords, answer.Code, answer.Body.String())
 	}
 }

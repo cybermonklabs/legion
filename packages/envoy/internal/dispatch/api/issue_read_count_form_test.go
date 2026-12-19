@@ -12,12 +12,12 @@ import (
 
 // issueCountStatement is whether statement is the count of an issue's own backlinks
 // (refs.QueueBacklinkCounts of kind issue): a count statement whose refs arm reads the edges into
-// an issue, as the count of every project or, for a reader that is not the server's own, as that
-// count less the edges the reader's projects hide, which wraps it (refs' backlinkCountStatement).
-// An open ask's count is the same statement over asks, which names 'ask' there instead.
+// an issue, as the count of every project or, for a reader that is not the server's own, as the
+// count of the edges the reader's projects do not hide (refs' backlinkTarget.grouped). An open
+// ask's count is the same statement over asks, which names 'ask' there instead.
 func issueCountStatement(statement string) bool {
-	const count, lessHidden = "select to_id, count(*)::int from (", "select counted.to_id, counted.n - coalesce(hidden.n, 0) from ("
-	return (strings.HasPrefix(statement, count) || strings.HasPrefix(statement, lessHidden+count)) &&
+	const count, notHidden = "select to_id, count(*)::int from (", "select to_id, (count(*) filter (where not hidden))::int from ("
+	return (strings.HasPrefix(statement, count) || strings.HasPrefix(statement, notHidden)) &&
 		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")
 }
 

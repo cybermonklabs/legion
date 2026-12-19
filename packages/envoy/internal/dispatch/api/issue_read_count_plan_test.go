@@ -175,8 +175,12 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	projects, err := countReads(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	batch := &pgx.Batch{}
-	if err := refs.QueueBacklinkCounts(ctx, batch, reader, countReads(reader), "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
+	if err := refs.QueueBacklinkCounts(ctx, batch, reader, projects, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {

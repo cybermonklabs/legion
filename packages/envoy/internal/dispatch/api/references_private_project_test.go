@@ -3,18 +3,21 @@
 // reference_targets_private_project_test.go holds reference-targets: a references read of a record
 // of a private project, by its backlinks or by its links, answers a caller that does not read the
 // project exactly as the same read of a record no row holds; an edge whose far node is a record of
-// such a project is no edge of a read of a public record; no backlink count the issue and ask reads
-// answer counts such an edge; and the count of an ask in an event's payload, which every reader of
-// the event shares, counts no edge of a private project but the event's own. The owner and the
-// person the project's access list names are the control of each. The rig is
+// such a project is no edge of a read of a public record; no backlink count a read answers counts
+// such an edge; and the count of an ask in an event's payload is its reader's own, as that reader's
+// read of the ask counts it, where a payload every subscriber shares carries none. Each test reads
+// as every kind of reader that does not read the private project (everyDeniedReader). The owner and
+// the person the project's access list names are the control of each. The rig is
 // private_project_documents_test.go's.
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,12 +29,25 @@ import (
 // answer to a caller that does not read the project may carry.
 const privateCommentWords = "PRIVATECOMMENTWORDS"
 
-// privateReferencesRig is the rig of private_project_documents_test.go with an ask on the public
-// project's issue, a comment on the private project's issue that mentions the public issue and that
-// ask, and a comment on the public issue that mentions the private issue.
+// restrictedPerson is a restricted member whom the access list of brokerTestProject names, and no
+// other project's: they read that public project alone.
+const restrictedPerson = "frank@example.com"
+
+// privateReferencesRig is the rig of private_project_documents_test.go, on a server that verifies
+// service-account tokens of issuer, with an ask on the public project's issue, a comment on the
+// private project's issue that mentions the public issue and that ask, and a comment on the public
+// issue that mentions the private issue.
 type privateReferencesRig struct {
 	*privateDocumentRig
+	issuer                             *serviceTokenIssuer
 	ask, privateComment, publicComment string
+}
+
+// newPrivateReadersRig builds the rig with none of its mentions, for a test that writes its own.
+func newPrivateReadersRig(t *testing.T) *privateReferencesRig {
+	t.Helper()
+	issuer := newServiceTokenIssuer(t)
+	return &privateReferencesRig{privateDocumentRig: newPrivateDocumentRig(t, testServerOptions{oidc: issuer.verifier(t)}), issuer: issuer}
 }
 
 // newPrivateReferencesRig builds the rig and waits until the owner is shown each mention's edge and
@@ -39,18 +55,12 @@ type privateReferencesRig struct {
 // write.
 func newPrivateReferencesRig(t *testing.T) *privateReferencesRig {
 	t.Helper()
-	rig := &privateReferencesRig{privateDocumentRig: newPrivateDocumentRig(t, testServerOptions{})}
+	rig := newPrivateReadersRig(t)
 	awaitSettled(t, rig.database, rig.private.document, rig.public.document)
 	rig.ask = createIssueAsk(t, rig.handler, rig.public.issue, "Is the public issue cited?")
-	comment := func(issue, body string) string {
-		t.Helper()
-		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, brokerTestPerson)
-		requireTaken(t, "comment on "+issue, written, http.StatusCreated)
-		return decodeBody[model.Comment](t, written).ID
-	}
-	rig.privateComment = comment(rig.private.issue,
+	rig.privateComment = rig.comment(t, rig.private.issue,
 		privateCommentWords+" cites dispatch://"+rig.public.issue+" and dispatch://"+rig.public.issue+"/ask/"+rig.ask+".")
-	rig.publicComment = comment(rig.public.issue, "The public note cites dispatch://"+rig.private.issue+".")
+	rig.publicComment = rig.comment(t, rig.public.issue, "The public note cites dispatch://"+rig.private.issue+".")
 	enc := url.QueryEscape
 	for path, carried := range map[string]string{
 		"/api/v1/references?to=" + enc("dispatch://"+rig.public.issue):                                 rig.privateComment,
@@ -66,6 +76,23 @@ func newPrivateReferencesRig(t *testing.T) *privateReferencesRig {
 	return rig
 }
 
+// comment is the id of the owner's comment on issue with body.
+func (rig *privateReferencesRig) comment(t *testing.T, issue, body string) string {
+	t.Helper()
+	written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, brokerTestPerson)
+	requireTaken(t, "comment on "+issue, written, http.StatusCreated)
+	return decodeBody[model.Comment](t, written).ID
+}
+
+// awaitCount waits until the owner's read of the ask counted counts want backlinks of it.
+func (rig *privateReferencesRig) awaitCount(t *testing.T, counted string, want int) {
+	t.Helper()
+	read := "/api/v1/asks/" + counted
+	testwait.Until(t, "the owner's GET "+read+" to count its mentions", func() (struct{}, bool) {
+		return struct{}{}, countIn(t, read, counted, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, brokerTestPerson)) == want
+	})
+}
+
 // privateIssueTitle is the title of the private project's issue (privateDocumentRig.place).
 const privateIssueTitle = "The documents of " + privateTestProject
 
@@ -74,24 +101,72 @@ func (rig *privateReferencesRig) privateCommentAddress() string {
 	return "dispatch://" + rig.private.issue + "/comment/" + rig.privateComment
 }
 
-// deniedReaders are the credentials that do not read the private project: the unlisted person at a
-// browser and by a personal token, a request with no credential, the owner's broker token that
-// names another project, and the unlisted person's broker token that names the private project.
-func (rig *privateReferencesRig) deniedReaders(t *testing.T) []documentCaller {
+// everyDeniedReader is each kind of reader that does not read the private project, each chosen by
+// its name: a full member the project's list does not name, at a browser and by a personal token;
+// a request with no credential; an agent's session, by a broker token that names another project,
+// by the unlisted person's broker token that names the private project and by the deployment's
+// shared session token; a restricted member whom the list of brokerTestProject alone names
+// (restrictedPerson), whom it seeds; a service account's token, which names no person; and the
+// owner's proxy, a personal token of the project's owner with the person and approve scopes, which
+// lists no project and so reads no private one. The member kinds - the owner and the listed person
+// - are each test's controls (projectReaders). It seeds the restricted member, so a test calls it
+// once.
+func (rig *privateReferencesRig) everyDeniedReader(t *testing.T) []documentCaller {
 	t.Helper()
-	return append(rig.deniedCallers(t), rig.credentialCallers(t)[:2]...)
+	credentials := rig.credentialCallers(t)
+	named := func(name string) documentCaller {
+		t.Helper()
+		at := slices.IndexFunc(credentials, func(caller documentCaller) bool { return caller.name == name })
+		if at < 0 {
+			t.Fatalf("credentialCallers holds no caller named %q", name)
+		}
+		return credentials[at]
+	}
+	bearer := func(token string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
+	}
+	seedMember(t, rig.database, rig.deps, restrictedPerson, "restricted", brokerTestProject)
+	service := rig.issuer.mint(t, serviceTokenAudience)
+	proxy := mintPersonalToken(t, rig.handler, brokerTestPerson, "the owner's proxy", []string{model.ScopePerson, model.ScopeApprove}).Token
+	return append(rig.deniedCallers(t),
+		named("by an agent's broker token that names another project"),
+		named("by the unlisted person's broker token that names the private project"),
+		named("by the deployment's shared session token naming its session"),
+		documentCaller{name: "a restricted member the private project's list does not name, at a browser",
+			present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", restrictedPerson) }},
+		documentCaller{name: "by a service account's token", present: bearer(service)},
+		documentCaller{name: "by the owner's proxy, a personal token with the person and approve scopes", present: bearer(proxy)},
+	)
 }
 
 // projectReaders are the logins that read the private project: its owner and the person its
 // access list names.
 var projectReaders = []string{brokerTestPerson, listedPerson}
 
+// readerAnswered is caller's answer to GET path, held to 200: a reader with a credential that a
+// read refuses passes nothing. A request with no credential is refused (401) and answers nil.
+func (rig *privateReferencesRig) readerAnswered(t *testing.T, caller documentCaller, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	answer := rig.answer(caller, http.MethodGet, path, "", "")
+	if caller.anonymous {
+		if answer.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s, %s: %d %s, want 401", path, caller.name, answer.Code, answer.Body.String())
+		}
+		return nil
+	}
+	if answer.Code != http.StatusOK {
+		t.Errorf("GET %s, %s: %d %s, want the read the answer is compared on", path, caller.name, answer.Code, answer.Body.String())
+		return nil
+	}
+	return answer
+}
+
 // TestAPrivateProjectsEdgeIsNoEdgeOfAPublicRecord: GET /api/v1/references and GET
 // /api/v2/references of the public issue and of its ask by their backlinks carry no edge from the
 // comment on the private project's issue that mentions each, neither its id nor its words, and of
 // the comment on the public issue by its links no edge to the private issue, whose title they do
-// not carry, to any caller that does not read the private project (deniedReaders). The owner and
-// the listed person are shown each edge, the control that the edge is there to leave out.
+// not carry, to any reader that does not read the private project (everyDeniedReader). The owner
+// and the listed person are shown each edge, the control that the edge is there to leave out.
 func TestAPrivateProjectsEdgeIsNoEdgeOfAPublicRecord(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReferencesRig(t)
@@ -112,7 +187,7 @@ func TestAPrivateProjectsEdgeIsNoEdgeOfAPublicRecord(t *testing.T) {
 		{"/api/v1/references?from=" + publicComment, []string{privateIssueTitle}},
 		{"/api/v2/references?from=" + publicComment, []string{privateIssueTitle}},
 	}
-	callers := rig.deniedReaders(t)
+	callers := rig.everyDeniedReader(t)
 	for _, read := range reads {
 		for _, caller := range callers {
 			answer := rig.answer(caller, http.MethodGet, read.path, "", "")
@@ -134,8 +209,8 @@ func TestAPrivateProjectsEdgeIsNoEdgeOfAPublicRecord(t *testing.T) {
 // TestAReferencesReadOfAPrivateProjectsRecordAnswersAsAMissingOne: GET /api/v1/references and GET
 // /api/v2/references of the private project's issue and of a comment on it, by their backlinks and
 // by their links, of the comment's first block, and GET /api/v2/reference-reads of the issue's
-// backlinks, answer each caller that does not read the private project (deniedReaders) exactly as
-// the same read of a record no row holds (answerDifferences), status and body. The owner and the
+// backlinks, answer each reader that does not read the private project (everyDeniedReader) exactly
+// as the same read of a record no row holds (answerDifferences), status and body. The owner and the
 // listed person are each answered otherwise than a missing record is.
 func TestAReferencesReadOfAPrivateProjectsRecordAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -155,7 +230,7 @@ func TestAReferencesReadOfAPrivateProjectsRecordAnswersAsAMissingOne(t *testing.
 			"/api/v2/reference-reads?read=" + enc("/api/v1/references?to="+enc(noIssue))},
 	}
 	asPrivate := strings.NewReplacer(missingComment, rig.privateComment, missingIssue, rig.private.issue, missingProject, privateTestProject)
-	callers := rig.deniedReaders(t)
+	callers := rig.everyDeniedReader(t)
 	for _, read := range reads {
 		for _, caller := range callers {
 			hidden := rig.answer(caller, http.MethodGet, read.private, "", "")
@@ -174,16 +249,44 @@ func TestAReferencesReadOfAPrivateProjectsRecordAnswersAsAMissingOne(t *testing.
 	}
 }
 
-// TestABacklinkCountHoldsNoEdgeOfAPrivateProject: the referenced_by_count of the public issue, in
-// both issue reads, and of its ask, in both ask reads and both lists of the issue's asks, is one
-// less for each caller that does not read the private project (deniedReaders) than for its owner:
-// the comment on the private project's issue that mentions each is counted for the owner and the
-// listed person, the control, and for no other caller. A caller a read refuses (the request with
-// no credential) reads no count.
+// TestABacklinkCountHoldsNoEdgeOfAPrivateProject: the referenced_by_count that each read which
+// counts backlinks answers, of a public record a comment on the private project's issue mentions,
+// is one less for each reader that does not read the private project (everyDeniedReader) than for
+// its owner: the public issue in both issue reads, its ask in both ask reads, both lists of the
+// issue's asks and the Inbox, an ask on the public project's document in both lists of the
+// document's asks, an open question of a public issue's spec in both decisions reads, and the ask a
+// PATCH /api/v2/asks/{id} answers, written by the owner, the listed person and the unlisted person
+// at a browser. The comment is counted for the owner and the listed person, the control, and for no
+// other reader. A request with no credential is refused; any other reader a read refuses fails.
 func TestABacklinkCountHoldsNoEdgeOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReferencesRig(t)
 	issue, ask := rig.public.issue, rig.ask
+	onDocument := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.public.document+"/asks",
+		map[string]any{"question": "Is the public handbook cited?"}, brokerTestPerson)
+	requireTaken(t, "ask on the public project's document", onDocument, http.StatusCreated)
+	documentAsk := decodeBody[model.Ask](t, onDocument).ID
+	specIssue := rig.issue(t, brokerTestProject, "The questions of "+brokerTestProject, map[string]any{"spec": "# Spec\n\n:::ask{#" +
+		handbookQuestion + " urgency=\"med\" multiple=\"false\"}\nIs the spec's question cited?\n\n- Yes: It is.\n- No: It is not.\n:::\n"})
+	var specAsk string
+	testwait.Until(t, "the open question of "+specIssue+"'s spec", func() (struct{}, bool) {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+specIssue+"/decisions", nil, brokerTestPerson)
+		var read struct {
+			OpenQuestions []struct {
+				ID string `json:"id"`
+			} `json:"open_questions"`
+		}
+		if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &read) != nil || len(read.OpenQuestions) != 1 {
+			return struct{}{}, false
+		}
+		specAsk = read.OpenQuestions[0].ID
+		return struct{}{}, true
+	})
+	rig.comment(t, rig.private.issue, privateCommentWords+" cites "+rig.public.address()+"/ask/"+documentAsk+
+		" and dispatch://"+specIssue+"/ask/"+specAsk+".")
+	rig.awaitCount(t, documentAsk, 1)
+	rig.awaitCount(t, specAsk, 1)
+
 	reads := []struct{ path, counted string }{
 		{"/api/v1/issues/" + issue, issue},
 		{"/api/v2/issues/" + issue + "?include=referenced_by_count", issue},
@@ -192,27 +295,39 @@ func TestABacklinkCountHoldsNoEdgeOfAPrivateProject(t *testing.T) {
 		{"/api/v2/asks/" + ask, ask},
 		{"/api/v1/issues/" + issue + "/asks", ask},
 		{"/api/v2/issues/" + issue + "/asks", ask},
+		{"/api/v1/inbox", ask},
+		{"/api/v1/artifacts/" + rig.public.document + "/asks", documentAsk},
+		{"/api/v2/artifacts/" + rig.public.document + "/asks", documentAsk},
+		{"/api/v1/issues/" + specIssue + "/decisions", specAsk},
+		{"/api/v2/issues/" + specIssue + "/decisions?include=open_questions", specAsk},
 	}
-	callers := rig.deniedReaders(t)
+	callers := rig.everyDeniedReader(t)
 	for _, read := range reads {
 		owner := countIn(t, read.path, read.counted, dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, brokerTestPerson))
 		if listed := countIn(t, read.path, read.counted, dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, listedPerson)); listed != owner {
 			t.Errorf("GET %s: the listed person counts %d backlinks of %s, the owner %d", read.path, listed, read.counted, owner)
 		}
-		for index, caller := range callers {
-			answer := rig.answer(caller, http.MethodGet, read.path, "", "")
-			if answer.Code != http.StatusOK && caller.anonymous {
-				continue
-			}
-			if answer.Code != http.StatusOK && index == 0 {
-				t.Fatalf("GET %s, %s: %d %s, want the read the count is compared on", read.path, caller.name, answer.Code, answer.Body.String())
-			}
-			if answer.Code != http.StatusOK {
+		for _, caller := range callers {
+			answer := rig.readerAnswered(t, caller, read.path)
+			if answer == nil {
 				continue
 			}
 			if counted := countIn(t, read.path, read.counted, answer); counted != owner-1 {
 				t.Errorf("GET %s, %s: %d backlinks of %s, want %d, the owner's %d less the private project's comment", read.path, caller.name, counted, read.counted, owner-1, owner)
 			}
+		}
+	}
+
+	// The answer of a write of /api/v2 counts for its writer too (newWrittenAskV2).
+	own := countIn(t, "/api/v1/asks/"+ask, ask, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+ask, nil, brokerTestPerson))
+	for _, writer := range []struct {
+		login string
+		want  int
+	}{{brokerTestPerson, own}, {listedPerson, own}, {unlistedPerson, own - 1}} {
+		path := "/api/v2/asks/" + ask
+		written := dispatchRequest(t, rig.handler, http.MethodPatch, path, map[string]any{"question": "Is the public issue cited, " + writer.login + "?"}, writer.login)
+		if counted := countIn(t, "PATCH "+path, ask, written); counted != writer.want {
+			t.Errorf("PATCH %s as %s: the answer counts %d backlinks, want %d", path, writer.login, counted, writer.want)
 		}
 	}
 }
@@ -221,19 +336,13 @@ func TestABacklinkCountHoldsNoEdgeOfAPrivateProject(t *testing.T) {
 // the public issue, and GET /api/v2/issues/{key}/references with relation linked_from and links,
 // carry neither the comment on the private project's issue that mentions the public issue (its id
 // and words, a row of linked_from) nor the private issue the comment on the public issue mentions
-// (its title, a row of links) to any caller that does not read the private project: the callers of
-// deniedReaders, the deployment's shared session token, and a restricted member the project's
-// list does not name. The owner and the listed person are shown both rows, the control that each
+// (its title, a row of links) to any reader that does not read the private project
+// (everyDeniedReader). The owner and the listed person are shown both rows, the control that each
 // is there to leave out.
 func TestAnIssueReferencesReadHoldsNoNodeOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReferencesRig(t)
-	const restrictedPerson = "frank@example.com"
-	seedMember(t, rig.database, rig.deps, restrictedPerson, "restricted", "")
-	callers := append(rig.deniedReaders(t), rig.credentialCallers(t)[2], documentCaller{
-		name:    "a restricted member the private project's list does not name, at a browser",
-		present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", restrictedPerson) },
-	})
+	callers := rig.everyDeniedReader(t)
 	issue := rig.public.issue
 	reads := []struct {
 		path string
@@ -253,10 +362,10 @@ func TestAnIssueReferencesReadHoldsNoNodeOfAPrivateProject(t *testing.T) {
 				}
 			}
 		}
-		for index, caller := range callers {
-			answer := rig.answer(caller, http.MethodGet, read.path, "", "")
-			if answer.Code != http.StatusOK && index == 0 {
-				t.Fatalf("GET %s, %s: %d %s, want the read the rows are compared on", read.path, caller.name, answer.Code, answer.Body.String())
+		for _, caller := range callers {
+			answer := rig.readerAnswered(t, caller, read.path)
+			if answer == nil {
+				continue
 			}
 			for _, carried := range read.carried {
 				if strings.Contains(answer.Body.String(), carried) {
@@ -267,63 +376,109 @@ func TestAnIssueReferencesReadHoldsNoNodeOfAPrivateProject(t *testing.T) {
 	}
 }
 
-// TestAnEventPayloadsAskCountHoldsNoEdgeOfAnotherPrivateProject: the referenced_by_count that the
-// public issue's ask carries in the payload of its event, in both versions of the public issue's
-// event feed, is one less than the owner's own read of the ask counts, for the owner, the listed
-// person and each caller that does not read the private project (deniedReaders) alike: the payload
-// is counted for what every reader of the event sees, so it leaves out the comment on the private
-// project's issue that mentions the ask. The owner's and the listed person's own reads of the ask
-// count that comment, the control that it is there to leave out. The event's own project is
-// counted: in the private issue's feed, an ask of the private issue carries in its payload the
-// mention from a comment on that issue, for the owner and the listed person.
-func TestAnEventPayloadsAskCountHoldsNoEdgeOfAnotherPrivateProject(t *testing.T) {
+// TestAnEventPayloadsAskCountIsItsReadersOwn: the referenced_by_count that the public issue's ask
+// carries in the payload of its events, in both versions of the public issue's event feed and in
+// the event log, is the count the same reader's own read of the ask answers (GET
+// /api/v1/asks/{id}), for the owner, the listed person and every reader that does not read the
+// private project (everyDeniedReader). The ask is mentioned by the comment on the private project's
+// issue and by a comment on a second public project's issue. So the owner and the listed person
+// count both (2), a full member off the private project's list counts the second public project's
+// alone (1), and the restricted member whom the ask's project's list alone names counts neither (0):
+// each is shown the counts of the projects it reads, and the feed agrees with the reader's own read.
+func TestAnEventPayloadsAskCountIsItsReadersOwn(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReferencesRig(t)
-	askRead := "/api/v1/asks/" + rig.ask
-	own := countIn(t, askRead, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, askRead, nil, brokerTestPerson))
-	if listed := countIn(t, askRead, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, askRead, nil, listedPerson)); listed != own || own < 1 {
-		t.Fatalf("GET %s: the owner counts %d backlinks and the listed person %d, want the same count, holding the private project's comment", askRead, own, listed)
+	const other = "OTH"
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": other, "name": other}, brokerTestPerson); created.Code != http.StatusCreated {
+		t.Fatalf("create the project %s: %d %s", other, created.Code, created.Body.String())
 	}
-	callers := rig.deniedReaders(t)
-	for _, feed := range []string{"/api/v1/issues/" + rig.public.issue + "/events", "/api/v2/issues/" + rig.public.issue + "/events"} {
-		for _, login := range projectReaders {
-			if counted := countIn(t, feed, rig.ask, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, login)); counted != own-1 {
-				t.Errorf("GET %s as %s: the ask's payload counts %d backlinks, want %d, the owner's own read's %d less the private project's comment", feed, login, counted, own-1, own)
+	rig.comment(t, rig.issue(t, other, "The other public project's issue", nil), "The other note cites dispatch://"+rig.public.issue+"/ask/"+rig.ask+".")
+	rig.awaitCount(t, rig.ask, 2)
+	askRead := "/api/v1/asks/" + rig.ask
+	feeds := []string{
+		"/api/v1/issues/" + rig.public.issue + "/events",
+		"/api/v2/issues/" + rig.public.issue + "/events",
+		"/api/v1/events/log?limit=1000",
+	}
+	callers := rig.everyDeniedReader(t)
+	readers := []documentCaller{}
+	for _, login := range projectReaders {
+		readers = append(readers, documentCaller{name: "as " + login, present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", login) }})
+	}
+	readers = append(readers, callers...)
+	wants := map[string]int{
+		"as " + brokerTestPerson: 2, "as " + listedPerson: 2, "at a browser": 1,
+		"a restricted member the private project's list does not name, at a browser": 0,
+	}
+	for _, reader := range readers {
+		answer := rig.readerAnswered(t, reader, askRead)
+		if answer == nil {
+			continue
+		}
+		own := countIn(t, askRead, rig.ask, answer)
+		if want, named := wants[reader.name]; named && own != want {
+			t.Errorf("GET %s, %s: %d backlinks of the ask, want %d", askRead, reader.name, own, want)
+		}
+		for _, feed := range feeds {
+			if answer := rig.readerAnswered(t, reader, feed); answer != nil {
+				if counted := countIn(t, feed, rig.ask, answer); counted != own {
+					t.Errorf("GET %s, %s: the ask's payload counts %d backlinks, want %d, the reader's own read's", feed, reader.name, counted, own)
+				}
 			}
 		}
-		for index, caller := range callers {
-			answer := rig.answer(caller, http.MethodGet, feed, "", "")
-			if answer.Code != http.StatusOK && index == 0 {
-				t.Fatalf("GET %s, %s: %d %s, want the feed the count is compared on", feed, caller.name, answer.Code, answer.Body.String())
-			}
-			if answer.Code != http.StatusOK {
-				continue
-			}
-			if counted := countIn(t, feed, rig.ask, answer); counted != own-1 {
-				t.Errorf("GET %s, %s: the ask's payload counts %d backlinks, want %d, the owner's own read's %d less the private project's comment", feed, caller.name, counted, own-1, own)
-			}
-		}
+	}
+}
+
+// TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate: a full member reads the public
+// issue's feed while a project whose issue's comment mentions the public issue's ask is public, and
+// counts that comment; once the project is private and the member is off its list, the same feed
+// read (whose page the server kept for the first) counts as the member's own read of the ask does,
+// without the comment. The live stream's replay and the relay read the log for no reader
+// (readEventsAfterID with no projects): the ask's payload there carries no count, where the same
+// read for the server's own reader carries one, the control that the read reaches the count.
+func TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateReadersRig(t)
+	ask := createIssueAsk(t, rig.handler, rig.public.issue, "Is the public issue cited?")
+	const late = "LATE"
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": late, "name": late}, brokerTestPerson); created.Code != http.StatusCreated {
+		t.Fatalf("create the project %s: %d %s", late, created.Code, created.Body.String())
+	}
+	rig.comment(t, rig.issue(t, late, "The soon private issue", nil), "The late note cites dispatch://"+rig.public.issue+"/ask/"+ask+".")
+	rig.awaitCount(t, ask, 1)
+	feed, askRead := "/api/v1/issues/"+rig.public.issue+"/events", "/api/v1/asks/"+ask
+	if before := countIn(t, feed, ask, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, unlistedPerson)); before != 1 {
+		t.Fatalf("GET %s as %s while %s is public: %d backlinks of the ask, want 1", feed, unlistedPerson, late, before)
+	}
+	rig.makeProjectPrivate(t, late)
+	after := countIn(t, feed, ask, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, unlistedPerson))
+	own := countIn(t, askRead, ask, dispatchRequest(t, rig.handler, http.MethodGet, askRead, nil, unlistedPerson))
+	if own != 0 || after != own {
+		t.Errorf("once %s is private, GET %s as %s counts %d backlinks of the ask and GET %s %d, want 0 for both", late, feed, unlistedPerson, after, askRead, own)
 	}
 
-	opened := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/asks", map[string]any{
-		"question": "Is the private issue cited?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	}, brokerTestPerson)
-	requireTaken(t, "ask on "+rig.private.issue, opened, http.StatusCreated)
-	privateAsk := decodeBody[model.Ask](t, opened).ID
-	noted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/comments",
-		map[string]any{"body": "The private note cites dispatch://" + rig.private.issue + "/ask/" + privateAsk + "."}, brokerTestPerson)
-	requireTaken(t, "comment on "+rig.private.issue, noted, http.StatusCreated)
-	privateAskRead := "/api/v1/asks/" + privateAsk
-	testwait.Until(t, "the owner's GET "+privateAskRead+" to count the private note", func() (struct{}, bool) {
-		answer := dispatchRequest(t, rig.handler, http.MethodGet, privateAskRead, nil, brokerTestPerson)
-		return struct{}{}, countIn(t, privateAskRead, privateAsk, answer) == 1
-	})
-	for _, feed := range []string{"/api/v1/issues/" + rig.private.issue + "/events", "/api/v2/issues/" + rig.private.issue + "/events"} {
-		for _, login := range projectReaders {
-			if counted := countIn(t, feed, privateAsk, dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, login)); counted != 1 {
-				t.Errorf("GET %s as %s: the private ask's payload counts %d backlinks, want 1, the note on the event's own project", feed, login, counted)
+	served := directServer(rig.deps)
+	payloadCount := func(who model.Actor) (int, bool) {
+		t.Helper()
+		events, err := served.readEventsAfterID(context.Background(), who, 0, 1<<62, maxLiveReplay)
+		if err != nil {
+			t.Fatalf("read the event log: %v", err)
+		}
+		for _, event := range events {
+			var payload map[string]any
+			if raw, ok := event.Payload.(json.RawMessage); ok && json.Unmarshal(raw, &payload) == nil && payload["id"] == ask {
+				count, carried := payload[model.ReferencedByCountKey].(float64)
+				return int(count), carried
 			}
 		}
+		t.Fatalf("the event log holds no event of the ask %s", ask)
+		return 0, false
+	}
+	if count, carried := payloadCount(model.Actor{}); carried {
+		t.Errorf("the log read for no reader carries the ask's count %d, want none", count)
+	}
+	if count, carried := payloadCount(model.ServerReader); !carried || count != 1 {
+		t.Errorf("the log read for the server's reader carries the count %d (carried %t), want 1", count, carried)
 	}
 }
 
