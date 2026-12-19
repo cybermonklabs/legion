@@ -342,8 +342,9 @@ type pauseHold struct {
 // A forward_merge_read also runs through a pause: its fact records an answer and starts no turn.
 // So does a core_point (decision D11 of INFRA-3570's plan for the runner's due times): its run
 // applies an obligation point's event in the core and starts no turn; of what that event queues,
-// the owner's notice is a notice, which this list holds, and the controller's notice and the
-// outage join run through the pause as they do for every obligation.
+// the owner's notice is a notice, which this list holds, and the alert point's message on its issue
+// (a Dispatch write) and its alert (a controller_notice row of the alert class), and the outage
+// join, run through the pause as they do for every obligation.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -734,8 +735,10 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
-// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice).
+// (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice), and an obligation
+// still open at its alert point (CoreObligationAlertNotice, R7: "No agent carries it, and the
+// controller is not told"), whose message on its issue the same carrier queues beside it.
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
 	SlotFreeNotice:                 ClassWake,
@@ -766,6 +769,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
+	CoreObligationAlertNotice:      ClassAlert,
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty

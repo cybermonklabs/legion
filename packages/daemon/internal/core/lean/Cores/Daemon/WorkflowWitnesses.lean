@@ -195,16 +195,16 @@ theorem merge_routed :
 def taskA : ID := ⟨ObligationStep, "LEG-7/a/1/implementer/1", 2⟩
 def taskB : ID := ⟨ObligationStep, "LEG-7/b/1/tester/1", 1⟩
 
-/-- `a`'s obligation, opened at 900, reaches its outage point 3880900. -/
-def outageA : WorkflowEvent := workflowTableEvent (pointEvent 3880900 taskA pointOutage)
+/-- `a`'s obligation, opened at 900, reaches its outage point 2010900. -/
+def outageA : WorkflowEvent := workflowTableEvent (pointEvent 2010900 taskA pointOutage)
 
 /-- `a`'s implementer reports after it: its obligation closes `advanced`. -/
 def reportA : WorkflowEvent := workflowCoreEvent Faults.WorkflowStart.issueKey
-  (NewReport 3881000
+  (NewReport 2011000
     (Faults.WorkflowStart.report "implementer-" Implementer "a" "LEG-7/implementer" "" "{\"head\":\"h2\"}"))
 
 /-- `b`'s obligation reaches its outage point. -/
-def outageB : WorkflowEvent := workflowTableEvent (pointEvent 3881100 taskB pointOutage)
+def outageB : WorkflowEvent := workflowTableEvent (pointEvent 2011100 taskB pointOutage)
 
 def afterA : WorkflowState := (stepWorkflow defaultLimits Faults.WorkflowStart.initial outageA).1
 

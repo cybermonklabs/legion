@@ -19,7 +19,7 @@
       "Cores.Daemon.Faults.AcceptCloseNeverOpened",
       "Cores.Daemon.Faults.AcceptInvalidOpen",
       "Cores.Daemon.Faults.AcceptInvalidOutcome",
-      "Cores.Daemon.Faults.DropControllerNotice",
+      "Cores.Daemon.Faults.DropAlert",
       "Cores.Daemon.Faults.DropOnRestart",
       "Cores.Daemon.Faults.DropOutageJoin",
       "Cores.Daemon.Faults.DropOwnerNotice",
@@ -65,14 +65,17 @@
       "Cores.Acceptance.Daemon.TableDoNothing",
       "Cores.Daemon.WorkflowOnce",
       "Cores.Daemon.WorkflowWitnesses",
-      "Cores.Daemon.Faults.RouteDropController",
+      "Cores.Daemon.Faults.RouteDropAlert",
       "Cores.Daemon.Faults.LateOutagePointInt64",
       "Cores.Daemon.Faults.RouteLaterInt64",
       "Cores.Daemon.Faults.RouteTellTwice",
       "Cores.Acceptance.Daemon.RouteEffectIds",
       "Cores.Acceptance.Daemon.RouteReuseItem",
       "Cores.Acceptance.Daemon.RouteTellAgain",
-      "Cores.Acceptance.Daemon.ControllerUnfaulted"
+      "Cores.Acceptance.Daemon.AlertUnfaulted",
+      "Cores.Daemon.Faults.TellControllerAtAlert",
+      "Cores.Daemon.Faults.AlertTwice",
+      "Cores.Daemon.Faults.AlertEarly"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -309,6 +312,11 @@
       "test": "TestLean_deadline_met_int64"
     },
     {
+      "name": "Daemon.alert_once",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_alert_once"
+    },
+    {
       "name": "Daemon.Witness.itemThenNew_reached",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_itemThenNew_reached"
@@ -329,9 +337,9 @@
       "test": "TestLean_wrapped_ask_outside_bound"
     },
     {
-      "name": "Daemon.workflow_controller_told",
+      "name": "Daemon.workflow_alerted",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_controller_told"
+      "test": "TestLean_workflow_alerted"
     },
     {
       "name": "Daemon.workflow_forwards",
@@ -359,9 +367,9 @@
       "test": "TestLean_workflow_obligation_created_points_coverage"
     },
     {
-      "name": "Daemon.workflow_controller_told_coverage",
+      "name": "Daemon.workflow_alerted_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_controller_told_coverage"
+      "test": "TestLean_workflow_alerted_coverage"
     },
     {
       "name": "Daemon.workflow_outage_item_holds_effects_coverage",
@@ -819,12 +827,12 @@
       "test": "TestLean_drop_owner_notice_breaks_effects_emitted"
     },
     {
-      "id": "drop-controller-notice",
+      "id": "drop-alert",
       "kind": "lean",
-      "module": "Cores.Daemon.Faults.DropControllerNotice",
+      "module": "Cores.Daemon.Faults.DropAlert",
       "refutes": "Daemon.effects_emitted",
-      "witness": "Daemon.Faults.drop_controller_notice_breaks_effects_emitted",
-      "test": "TestLean_drop_controller_notice_breaks_effects_emitted"
+      "witness": "Daemon.Faults.drop_alert_breaks_effects_emitted",
+      "test": "TestLean_drop_alert_breaks_effects_emitted"
     },
     {
       "id": "drop-outage-join",
@@ -1093,24 +1101,24 @@
       "valid_test": "TestLean_Acc_RouteTellAgain_tell_again_control"
     },
     {
-      "id": "route-drop-controller",
+      "id": "route-drop-alert",
       "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteDropController",
-      "refutes": "Daemon.workflow_controller_told",
-      "witness": "Daemon.Faults.RouteDropController.drop_controller_breaks_workflow_controller_told",
-      "test": "TestLean_drop_controller_breaks_workflow_controller_told",
-      "valid": "Daemon.Faults.RouteDropController.drop_controller_control",
-      "valid_test": "TestLean_drop_controller_control"
+      "module": "Cores.Daemon.Faults.RouteDropAlert",
+      "refutes": "Daemon.workflow_alerted",
+      "witness": "Daemon.Faults.RouteDropAlert.drop_alert_breaks_workflow_alerted",
+      "test": "TestLean_drop_alert_breaks_workflow_alerted",
+      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
+      "valid_test": "TestLean_drop_alert_control"
     },
     {
-      "id": "acc-drop-controller-ids",
+      "id": "acc-drop-alert-ids",
       "kind": "lean",
-      "module": "Cores.Acceptance.Daemon.ControllerUnfaulted",
+      "module": "Cores.Acceptance.Daemon.AlertUnfaulted",
       "refutes": "Daemon.workflow_effect_ids",
-      "witness": "AcceptDaemon.ControllerUnfaulted.drop_rejected_ids",
-      "test": "TestLean_Acc_ControllerUnfaulted_drop_rejected_ids",
-      "valid": "Daemon.Faults.RouteDropController.drop_controller_control",
-      "valid_test": "TestLean_drop_controller_control"
+      "witness": "AcceptDaemon.AlertUnfaulted.drop_rejected_ids",
+      "test": "TestLean_Acc_AlertUnfaulted_drop_rejected_ids",
+      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
+      "valid_test": "TestLean_drop_alert_control"
     },
     {
       "id": "late-outage-point-int64",
@@ -1141,6 +1149,46 @@
       "test": "TestLean_tell_twice_breaks_workflow_acts_once",
       "valid": "Daemon.Faults.RouteTellTwice.tell_twice_control",
       "valid_test": "TestLean_tell_twice_control"
+    },
+    {
+      "id": "tell-controller-at-alert",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.TellControllerAtAlert",
+      "refutes": "Daemon.alert_once",
+      "witness": "Daemon.Faults.TellControllerAtAlert.tell_controller_breaks_alert_once",
+      "test": "TestLean_tell_controller_breaks_alert_once",
+      "valid": "Daemon.Faults.TellControllerAtAlert.tell_controller_control",
+      "valid_test": "TestLean_tell_controller_control"
+    },
+    {
+      "id": "route-tell-controller-at-alert",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.TellControllerAtAlert",
+      "refutes": "Daemon.workflow_alerted",
+      "witness": "Daemon.Faults.TellControllerAtAlert.tell_controller_route_breaks_workflow_alerted",
+      "test": "TestLean_tell_controller_route_breaks_workflow_alerted",
+      "valid": "Daemon.Faults.TellControllerAtAlert.tell_controller_route_control",
+      "valid_test": "TestLean_tell_controller_route_control"
+    },
+    {
+      "id": "alert-twice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.AlertTwice",
+      "refutes": "Daemon.alert_once",
+      "witness": "Daemon.Faults.AlertTwice.alert_twice_breaks_alert_once",
+      "test": "TestLean_alert_twice_breaks_alert_once",
+      "valid": "Daemon.Faults.AlertTwice.alert_twice_control",
+      "valid_test": "TestLean_alert_twice_control"
+    },
+    {
+      "id": "alert-early",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.AlertEarly",
+      "refutes": "Daemon.alert_once",
+      "witness": "Daemon.Faults.AlertEarly.alert_early_breaks_alert_once",
+      "test": "TestLean_alert_early_breaks_alert_once",
+      "valid": "Daemon.Faults.AlertEarly.alert_early_control",
+      "valid_test": "TestLean_alert_early_control"
     }
   ]
 }

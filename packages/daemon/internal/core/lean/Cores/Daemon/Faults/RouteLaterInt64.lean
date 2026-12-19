@@ -16,7 +16,7 @@ theorem later_route_breaks_workflow_deadline_met_int64 : ¬ WorkflowDeadlineMetI
   intro h
   have ha : ∃ a ∈ wfEffectsAt laterRoute defaultLimits opening lateRun 1,
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
-      a.table.ref = passedRef ∧ a.table.at_ = 3880205 := by decide
+      a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide
   obtain ⟨a, ha, hp, hk, hpt, hr, hat⟩ := ha
   rcases h defaultLimits opening lateRun 1 2 a lateOutage rfl ha hp hk hpt (by decide) rfl rfl rfl
       (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) (by rw [hat]; decide) with
@@ -26,9 +26,9 @@ theorem later_route_breaks_workflow_deadline_met_int64 : ¬ WorkflowDeadlineMetI
     exact absurd hn (by decide)
   · rw [hr] at hx
     have hd : (find? passedRef (wfStateAt laterRoute defaultLimits opening lateRun 2).table.entries).map
-        (·.deadline) = some 3890200 := by decide
+        (·.deadline) = some 2020200 := by decide
     rw [hx] at hd
-    have hdl : x.deadline = 3890200 := Option.some.inj hd
+    have hdl : x.deadline = 2020200 := Option.some.inj hd
     rw [hdl] at hle
     exact absurd hle (by decide)
 

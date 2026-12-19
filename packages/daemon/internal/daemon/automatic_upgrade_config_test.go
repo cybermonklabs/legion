@@ -105,7 +105,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
 			// controller: operator launches no controller pod, so the file sizes the issue pods alone.
-			"resources":    map[string]any{"issue": kindSmallResources},
+			"resources":     map[string]any{"issue": kindSmallResources},
 			"pod":           pod,
 			"agent_secrets": f.Broker.agentSecrets(),
 			"idle_release":  map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
