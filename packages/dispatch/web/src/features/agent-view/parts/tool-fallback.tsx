@@ -130,7 +130,7 @@ function ToolFallbackTrigger({
     <button
       aria-controls={controls}
       aria-expanded={open}
-      className={`flex min-h-11 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
+      className={`flex min-h-11 w-full flex-wrap items-center gap-x-2 text-left text-xs ${textSecondaryOnCanvas}`}
       data-slot="tool-fallback-trigger"
       data-testid="agent-tool-header"
       onClick={onToggle}
@@ -147,14 +147,13 @@ function ToolFallbackTrigger({
           {TOOL_STATUS_WORDS[status]}
         </span>
       ) : (
-        // The children's states can outgrow a phone's row; they give up width before the title
-        // does, and keep their whole words in the tooltip.
-        <TruncatedText
-          className={`max-w-1/3 ${failed ? dangerText : textMutedOnCanvas}`}
-          title={childStates(subagents)}
+        // A call's children can be many states long; they take a line of their own under the
+        // title, so neither is cut on a phone's row.
+        <span
+          className={`order-last basis-full pb-2 pl-6 ${failed ? dangerText : textMutedOnCanvas}`}
         >
           {childStates(subagents)}
-        </TruncatedText>
+        </span>
       )}
       {ran === undefined ? null : (
         <>
