@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -819,7 +820,15 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		issuer   = "DISPATCH_OIDC_ISSUER"
 		audience = "DISPATCH_OIDC_AUDIENCE"
 		readers  = "DISPATCH_PROJECT_REPOSITORY_READERS"
+		broker   = "DISPATCH_BROKER_URL"
+		proxy    = "DISPATCH_BROKER_PROXY_URL"
+		caFile   = "DISPATCH_BROKER_CA_FILE"
+		iam      = "DISPATCH_TEST_BROKER_IAM_URL"
 	)
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name string
 		env  map[string]string
@@ -831,6 +840,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"an origin and a callback", map[string]string{origin: configCheckCases[origin].value, callback: configCheckCases[callback].value}, []string{callback, origin}},
 		{"a reader with no subject beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "=cipher"}, []string{issuer, readers}},
 		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
+		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value}, []string{caFile, proxy, broker}},
+		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
