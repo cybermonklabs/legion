@@ -579,8 +579,8 @@ const (
 // long they run, and the attempt running when the budget runs out overruns it. Where that
 // attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and the
 // package's own steps after that take at most deadlineCleanup (8 s), once a cutting reading sends
-// its query: each cutting reading that fails before it sends its query adds its own bound and the
-// next tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
+// its query: each cutting reading before the one that cancels adds its own bound and the next
+// tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
 // lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after
 // it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback of the
 // attempt's transaction comes on top, and in Dispatch the advisory key's release. The deploy's
@@ -1593,10 +1593,11 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // cutting reading that sends its query: each reader-holding lock wait the watch sees from the cut
 // on is cancelled, failing the start by the cut + deadlineInterval + deadlineCleanup, plus
 // diagnosisCleanupTimeout and the close of its connection for a build or a drop, plus the rollback
-// (and, in Dispatch, the advisory key's release). Each cutting reading that fails before it sends
-// its query (its dial fails, or uses up the reading's bound) adds its own bound and the next
-// tick's interval, and where every reading past the cut fails so, nothing cancels the wait. It is
-// not a promise that no work of the migration is ever interrupted.
+// (and, in Dispatch, the advisory key's release). Each cutting reading before the one that
+// cancels (its dial fails or uses up the reading's bound, or its connection breaks before Postgres
+// runs its query) adds its own bound and the next tick's interval, and where every reading past
+// the cut fails before it sends its query, nothing cancels the wait. It is not a promise that no
+// work of the migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (

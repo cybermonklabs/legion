@@ -2344,8 +2344,8 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 //
 // No subtest puts an upper bound on the wall-clock span from its migration's start to
 // RetryLockTimeouts' return, after the diagnosis, because the package promises none: the rollback
-// and each cutting reading that fails before it sends its query lie outside deadlineCleanup, as
-// its doc and cancelWaitQuery's say, and a loaded machine spends that span. What ended the wait is
+// and each cutting reading before the one that cancels lie outside deadlineCleanup, as its doc
+// and cancelWaitQuery's say, and a loaded machine spends that span. What ended the wait is
 // read from the error instead: Exec returns a *LockTimeoutError with RunDeadline true only for
 // SQLSTATE 57014 after the watch sent its cancel (watchExec), so neither the migration's own
 // lock_timeout (55P03, RunDeadline false) nor the subtest's give-up can give that error. The lower
@@ -2357,10 +2357,11 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 // been read: on a database that cannot answer within their bounds, each reading and the diagnosis
 // time out, and the error says so, as LockTimeoutError and diagnoseHolders document;
 // requireWaitNamedOrUnread says what each subtest accepts. Where a cutting reading sent its query,
-// the cancel still lands. Where none does (every dial at the cut outlasts its one-second bound),
-// nothing cancels the wait and the subtest fails its RunDeadline check: the product promises the
-// cut only once a cutting reading sends its query. That the cut names the wait it read when its
-// own reading fails is TestACutNamesTheWaitWhenTheCuttingScanFails's verdict, on a fake clock.
+// the cancel lands unless its connection broke before Postgres ran it. Where none sends its query
+// (every dial at the cut outlasts its one-second bound), nothing cancels the wait and the subtest
+// fails its RunDeadline check: the product promises the cut only once a cutting reading sends its
+// query. That the cut names the wait it read when its own reading fails is
+// TestACutNamesTheWaitWhenTheCuttingScanFails's verdict, on a fake clock.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
