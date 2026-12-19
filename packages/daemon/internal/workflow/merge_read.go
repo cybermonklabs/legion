@@ -144,8 +144,10 @@ const (
 //
 // A standing read this build cannot read (record.PendingMergeRead.Unreadable) holds the request
 // behind it before anything is written: its asker is unknown, so the door can neither end it nor
-// keep its request, and a change started past it could start again when a build that reads it
-// runs the read.
+// keep the read's request, and a change started past it could start again when a build that
+// reads it runs the read. A person's request the event brings is kept already: every event of an
+// issue with a standing read passes pendingRequestEvent before a door routes it, and keeping it
+// here too would keep it twice.
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
 	switch issue.Phase {
 	case phase.Verifying:
@@ -471,28 +473,29 @@ func requestedChangeReasons(open []record.Defect, generation uint64) []record.De
 // change the read starts carries beside it (StartRequestedChange). A later request of a session,
 // the controller's or an architect's, changes nothing, nor does an edit, an echo or the listing.
 // An issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
-// writes nothing, and nor does a later request over a pending row this build cannot read
-// (record.PendingMergeRead.Unreadable), whose asker it cannot tell.
+// writes nothing. A pending row this build cannot read (record.PendingMergeRead.Unreadable) is
+// read before the refresh and gets none: its asker is unknown, so a person's later request takes
+// nothing over and is kept as its own row, whatever the refresh would answer, and every other
+// event writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
 	}
-	refreshed, err := e.store.RefreshMergeRead(ctx, tx, issue.Key, e.now())
-	if err != nil || !refreshed {
+	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
+	if err != nil || pending == nil {
 		return err
 	}
 	moved := statusMoved(&issue, fact) || fact.Status != issue.DispatchStatus
-	if fact.Status != "todo" || !moved || fact.PersonActor == "" {
-		return nil
-	}
-	// The refresh above answered that the row stands, and its update holds the row's lock, so the
-	// row read here stands.
-	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
+	personsRequest := fact.Status == "todo" && moved && fact.PersonActor != ""
 	if pending.Unreadable != nil {
-		return nil
+		if !personsRequest {
+			return nil
+		}
+		return e.KeepRequest(ctx, tx, issue, RequestOf(fact))
+	}
+	refreshed, err := e.store.RefreshMergeRead(ctx, tx, issue.Key, e.now())
+	if err != nil || !refreshed || !personsRequest {
+		return err
 	}
 	req := RequestOf(fact)
 	if anotherAsker(pending.Read, req) {
