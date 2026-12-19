@@ -878,7 +878,7 @@ func (c *watchedConn) heldAtMost(view backendView, answered time.Time, identifie
 		}
 		held, bounded = view.upper.Sub(start), true
 	}
-	if identified && c.whole && view.pid == c.pid && !c.idleAfter.IsZero() {
+	if c.whole && !c.idleAfter.IsZero() {
 		if sinceSent := answered.Sub(c.idleAfter); !bounded || sinceSent < held {
 			held, bounded = sinceSent, true
 		}
