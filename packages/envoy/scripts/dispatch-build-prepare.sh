@@ -102,12 +102,12 @@ whole_history() {
     fail "the checkout of $here is shallow, and the command flock, which keeps two-build targets from fetching its history at once, is missing. Install it (util-linux) and run this again."
   common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir) ||
     fail "git could not name the repository directory of the checkout of $here."
+  note "the checkout of $here is shallow; making it whole under $common/dispatch-build-history.lock: fetching HEAD's and main's whole history and the release tags, without their files, unless a run that held the lock first already did"
   # A subshell whose status || tests runs without set -e, so each step names its own exit.
   (
     flock 9 || exit 1
     shallow=$(git -C "$here" rev-parse --is-shallow-repository) || exit 1
     [[ "$shallow" == true ]] || exit 0
-    note "the checkout of $here is shallow; fetching HEAD's and main's whole history and the release tags, without their files"
     git -C "$here" fetch --quiet --no-tags --filter=blob:none --unshallow origin \
       '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' >&2
   ) 9>"$common/dispatch-build-history.lock" ||

@@ -17,7 +17,7 @@
 #   - a shallow clone whose origin is unreachable fails naming the shallow checkout and the fetch,
 #     not a release older than the floor;
 #   - a second resolve that starts while another holds the history lock waits for it, then finds
-#     the clone whole and fetches nothing itself (origin is unreachable by then).
+#     the clone whole and fetches nothing itself (origin is unreachable throughout).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -162,39 +162,41 @@ no_false_reason offline || fail "resolve previous in a shallow clone with no ori
 printf 'PASS: a shallow clone whose origin is unreachable fails naming the shallow checkout and the fetch\n'
 
 # --- A resolve that starts while another holds the history lock waits for it. ---
-# This test holds the lock as a first resolve would, makes the clone whole as that resolve's fetch
-# would, and makes origin unreachable before it lets go: the waiting resolve passes only by
-# reading the clone again under the lock and fetching nothing. The resolve gets descriptor 8
-# closed: a copy of the held descriptor would keep this test's lock while the resolve waits.
+# This test holds the lock as a first resolve would, with origin already unreachable, and starts a
+# resolve. The resolve says it found the clone shallow before it takes the lock; from then on, a
+# resolve that fetched without the lock would fetch from the unreachable origin and fail. The test
+# then makes the clone whole itself, from the origin's path, as the first resolve's fetch would,
+# and lets go: the waiting resolve passes only by reading the clone again under the lock and
+# fetching nothing. No reading of the lock table, which a mount or a pid namespace can hide. The
+# resolve gets descriptor 8 closed: a copy of the held descriptor would keep this test's lock.
 shallow_clone locked
 lock="$(git -C "$work/locked" rev-parse --path-format=absolute --git-common-dir)/dispatch-build-history.lock"
+git -C "$work/locked" remote set-url origin "file://$work/no-origin"
 exec 8>"$lock"
 flock 8
 "$work/locked/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
   >"$work/locked-waiter.out" 2>"$work/locked-waiter.err" 8>&- &
 waiter=$!
-inode=$(stat -c %i "$lock")
-# /proc/locks lists a process blocked on a lock with "->" before its lock type, and the lock's
-# file as <major>:<minor>:<inode>.
-waiting=
-while kill -0 "$waiter" 2>/dev/null; do
-  if grep -qE -- "-> FLOCK .*:${inode} " /proc/locks; then
-    waiting=1
+# Bounded at 60 s, which only a failing run reaches.
+noted=
+for _ in $(seq 1200); do
+  if grep -qF "is shallow; making it whole" "$work/locked-waiter.err"; then
+    noted=1
     break
   fi
+  kill -0 "$waiter" 2>/dev/null || break
   sleep 0.05
 done
-if [[ -z "$waiting" ]]; then
+if [[ -z "$noted" ]]; then
   exec 8>&-
   wait "$waiter" || true
-  fail "a resolve did not wait for the history lock another run held" locked-waiter
+  fail "a resolve in a shallow clone did not say that it makes the clone whole" locked-waiter
 fi
-git -C "$work/locked" fetch -q --no-tags --filter=blob:none --unshallow origin \
+git -C "$work/locked" fetch -q --no-tags --unshallow "file://$origin" \
   '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' 8>&-
-git -C "$work/locked" remote set-url origin "file://$work/no-origin"
 exec 8>&-
 status=0
 wait "$waiter" || status=$?
 [[ "$status" -eq 0 && "$(<"$work/locked-waiter.out")" == "$newest" ]] ||
-  fail "a resolve that waited for the history lock exited $status, not 0 with $newest" locked-waiter
+  fail "a resolve that started while another held the history lock exited $status, not 0 with $newest" locked-waiter
 printf 'PASS: a resolve that starts while another holds the history lock waits, then finds the clone whole and fetches nothing\n'
