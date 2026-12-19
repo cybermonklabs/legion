@@ -56,6 +56,12 @@ type stallConn struct {
 	// server's bytes are dropped from then on, where a frozen connection holds them until Move.
 	stalled    bool
 	dropServer bool
+	// moved, afterMove and endErr are the stall's diagnosis (Diagnose): moved is set by Move on a
+	// stalled connection, afterMove is what the relay read of its client after Move, and endErr is
+	// the read error that ended the client's side.
+	moved     bool
+	afterMove bytes.Buffer
+	endErr    error
 	// parked is closed once the reader has stopped at the gate Stall set, so it reads nothing more.
 	parked    chan struct{}
 	parkOnce  *sync.Once
@@ -190,7 +196,25 @@ func (r *StallRelay) Move() {
 			close(c.gate)
 			c.gate = nil
 		}
+		if c.stalled {
+			c.moved = true
+		}
 	}
+}
+
+// Diagnose describes each stalled connection: its client's address, whether "-NAK" was in what
+// the relay read of it after its stall began, whether "-NAK" was in what it read after Move, and
+// the read error that ended the client's side.
+func (r *StallRelay) Diagnose() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out bytes.Buffer
+	for i, c := range r.conns {
+		fmt.Fprintf(&out, "conn %d client=%s stalled=%t moved=%t readSince=%dB nakInReadSince=%t afterMove=%dB nakAfterMove=%t endErr=%v; ",
+			i, c.client.RemoteAddr(), c.stalled, c.moved, c.readSince.Len(), bytes.Contains(c.readSince.Bytes(), []byte("-NAK")),
+			c.afterMove.Len(), bytes.Contains(c.afterMove.Bytes(), []byte("-NAK")), c.endErr)
+	}
+	return out.String()
 }
 
 // AwaitEnded waits until every stalled connection has ended at both ends: its client's side has
@@ -277,6 +301,9 @@ func (r *StallRelay) toServer(c *stallConn) {
 			if c.stalled {
 				c.readSince.Write(kept[start:])
 			}
+			if c.moved {
+				c.afterMove.Write(kept[start:])
+			}
 			r.mu.Unlock()
 			if whole := wholeOperations(&read, kept, start); whole > 0 {
 				if _, err := c.server.Write(kept[:whole]); err != nil {
@@ -286,6 +313,9 @@ func (r *StallRelay) toServer(c *stallConn) {
 			}
 		}
 		if err != nil {
+			r.mu.Lock()
+			c.endErr = err
+			r.mu.Unlock()
 			break
 		}
 	}

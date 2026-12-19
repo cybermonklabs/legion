@@ -3,8 +3,11 @@ package bus
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -66,6 +69,7 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept.marked = d.marking
+	staleDiag("dial local=%s remote=%s marked=%t", socket.LocalAddr(), socket.RemoteAddr(), kept.marked)
 	if d.severed {
 		reset(socket)
 		return nil, errSevered
@@ -108,6 +112,7 @@ func (d *severableDialer) mark() (written func()) {
 	for _, ref := range d.open {
 		if conn := ref.Value(); conn != nil {
 			conn.setMarked(true)
+			staleDiag("mark local=%s remote=%s marks=%d", conn.socket.LocalAddr(), conn.socket.RemoteAddr(), d.marks)
 		}
 	}
 	return sync.OnceFunc(func() {
@@ -144,6 +149,7 @@ func (d *severableDialer) confirmMarks(before markState) bool {
 	for _, ref := range d.open {
 		if conn := ref.Value(); conn != nil {
 			conn.setMarked(false)
+			staleDiag("confirm clears local=%s remote=%s marks=%d closed=%t", conn.socket.LocalAddr(), conn.socket.RemoteAddr(), d.marks, conn.closed.Load())
 		}
 	}
 	return true
@@ -171,6 +177,7 @@ type severableConn struct {
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+	closed      atomic.Bool
 }
 
 func (c *severableConn) Write(b []byte) (int, error) {
@@ -192,21 +199,34 @@ func (c *severableConn) setMarked(marked bool) {
 func (c *severableConn) Close() error {
 	c.mu.Lock()
 	resetting := c.writeFailed || c.marked
+	staleDiag("close local=%s remote=%s marked=%t writeFailed=%t reset=%t", c.socket.LocalAddr(), c.socket.RemoteAddr(), c.marked, c.writeFailed, resetting)
 	c.mu.Unlock()
+	c.closed.Store(true)
 	if resetting {
 		reset(c.socket)
 	}
 	return c.Conn.Close()
 }
 
+// staleDiag logs a line of the stale hand-back diagnosis when STALEHB_DIAG is set.
+func staleDiag(format string, args ...any) {
+	if os.Getenv("STALEHB_DIAG") != "" {
+		staleLog.Printf("stalehb: "+format, args...)
+	}
+}
+
+var staleLog = log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+
 // reset closes socket with SO_LINGER at 0, so the close is a TCP reset: whatever the kernel still
 // holds unsent is discarded, where an ordinary close would go on sending it, after the write that
 // was blocked on it, for as long as TCP retransmits. A socket that has no linger setting is closed.
 func reset(socket net.Conn) {
 	if lingering, ok := socket.(interface{ SetLinger(sec int) error }); ok {
-		_ = lingering.SetLinger(0)
+		err := lingering.SetLinger(0)
+		staleDiag("reset local=%s remote=%s setLinger=%v", socket.LocalAddr(), socket.RemoteAddr(), err)
 	}
-	_ = socket.Close()
+	err := socket.Close()
+	staleDiag("reset closed local=%s remote=%s close=%v", socket.LocalAddr(), socket.RemoteAddr(), err)
 }
 
 // severableConnection is a client's connection with its dialer (Client.severable).

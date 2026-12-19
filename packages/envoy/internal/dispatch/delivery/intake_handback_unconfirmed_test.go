@@ -301,13 +301,17 @@ func requireHandBackStillOnTheHolder(t *testing.T, relay *testnats.StallRelay) {
 // one of the row's messages more than once (requireNoHandBackAfterCreation).
 func moveAndRequireNoLateHandBack(t *testing.T, row unconfirmedHandBack) {
 	t.Helper()
+	t.Logf("stalehb %s: relay %s; before take-over: %s", time.Now().Format("15:04:05.000000"), row.relay.URL(), row.relay.Diagnose())
 	row.standby.untilDelivering(t, "the standby to take over the released hold")
 	row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the released hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
 	})
+	pre := row.relay.ReadByRelay(t)
+	t.Logf("stalehb %s: before Move: relay read or holds %dB, -NAK there=%t; events %q", time.Now().Format("15:04:05.000000"), len(pre), bytes.Contains(pre, []byte("-NAK")), row.recorded.since(row.from))
 	row.relay.Move()
 	row.relay.AwaitEnded(t)
 	row.recorded.barrier(t)
+	t.Logf("stalehb %s: after Move: %s", time.Now().Format("15:04:05.000000"), row.relay.Diagnose())
 	t.Logf("events after the stop: %q", row.recorded.since(row.from))
 	requireNoHandBackAfterCreation(t, row.recorded, row.from, row.publisher, row.sequences)
 }
@@ -378,11 +382,20 @@ func TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable(t *t
 	row := stopWithAnUnconfirmedHandBack(t, bus.WithSilentCutDetection())
 	row.passStop(t)
 	requireHandBackStillOnTheHolder(t, row.relay)
+	t.Logf("stalehb %s: relay %s; after passStop: %s", time.Now().Format("15:04:05.000000"), row.relay.URL(), row.relay.Diagnose())
 	row.finalize(t, func() bool { return row.relay.Accepted() >= 2 && holdReleased(t, row.pool) }, func() string {
 		return fmt.Sprintf("control: the holder has not reconnected on a new socket and released its hold: %d connection(s) through the relay, hold released=%t; logged %q",
 			row.relay.Accepted(), holdReleased(t, row.pool), loggedMessages(row.logs()))
 	})
+	t.Logf("stalehb %s: hold released", time.Now().Format("15:04:05.000000"))
 	moveAndRequireNoLateHandBack(t, row)
+}
+
+// TestZZStaleHandBackRepro runs copies of the stale row side by side (scratch diagnosis).
+func TestZZStaleHandBackRepro(t *testing.T) {
+	for i := range 12 {
+		t.Run(fmt.Sprint(i), TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable)
+	}
 }
 
 // A hand-back an earlier delivery under the same hold left unconfirmed keeps the hold at the stop,
