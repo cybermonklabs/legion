@@ -50,6 +50,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	subjectsRereadClock         clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -79,6 +80,7 @@ type connectOpts struct {
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
+	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
@@ -427,6 +429,17 @@ func WithInboxPrefix(prefix string) DialOption {
 // $JS.API. is taken by the JetStream API as a request of the account's.
 func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
+}
+
+// WithPublishRefusalsUnlogged lets a caller report publish refusals from the request's answer
+// without an async log line too. By default, tracked bucket refusals log once per bucket and
+// request kind at WARN; other publish refusals log at ERROR (options, unloggedPublishRefusals).
+// The refusal is still recorded, so the request answers ErrPublishDenied naming the subject.
+// `envoy-infra buckets create` uses this because it retries refused requests for a bounded wait
+// (refusalWait in infra/buckets) and reports the refusal once. Subscription refusals and other
+// async errors keep their normal logging.
+func WithPublishRefusalsUnlogged() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
 }
 
 // withLossAtOnce has the client answer a request made while its connection is down, nats.go
@@ -979,13 +992,17 @@ type Client struct {
 	// (startRereadLocked: a fresh judgement's, subjectsReadSince, or a publish transport's,
 	// rereadForTransport), closed when it ends, and nil while none is; subjectsRereadSeq is that
 	// read's number among the client's reads (subjectsReadSeq), subjectsRereadStarted is when it
-	// started, and subjectsRereadAt is when the last such read ended, zero before the first. All
-	// four are under subjectsRereadMu.
+	// started, and subjectsRereadAt is when the last such read ended, zero before the first, both
+	// on rereadClock. All four are under subjectsRereadMu.
 	subjectsRereadMu      sync.Mutex
 	subjectsRereading     chan struct{}
 	subjectsRereadSeq     uint64
 	subjectsRereadStarted time.Time
 	subjectsRereadAt      time.Time
+	// subjectsRereadClock is the clock a judgement's reads of the deployed subjects are timed on
+	// (WithSubjectsRereadClock; nil is the real clock, read through rereadClock). It is set before
+	// the client connects and never changed.
+	subjectsRereadClock clock.Clock
 	// slowConsumers counts the slow-consumer errors the client's connections reported
 	// (SlowConsumers).
 	slowConsumers atomic.Uint64
@@ -1307,6 +1324,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
+		subjectsRereadClock:         opts.subjectsRereadClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -1316,6 +1334,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
+	}
+	if opts.publishRefusalsUnlogged {
+		// In connectionSettings, so every connection the client dials takes it, a replacement too.
+		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
 	stream := opts.streamConfig()
 	if ownsStream {
@@ -1398,7 +1420,7 @@ func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -1884,6 +1906,16 @@ func (c *Client) ownDialClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.dialClock, clock.Real())
+}
+
+// rereadClock is the clock a judgement's reads of the deployed subjects are timed on
+// (WithSubjectsRereadClock): clock.Real for a client that set none, a zero-value Client, and a nil
+// one.
+func (c *Client) rereadClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
 // jetStreamWait is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
@@ -3430,15 +3462,15 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 				c.subjectsRereadMu.Unlock()
 				return nil
 			}
-			if gap = streamSubjectsRereadGap - time.Since(c.subjectsRereadAt); gap <= 0 {
+			if gap = streamSubjectsRereadGap - c.rereadClock().Now().Sub(c.subjectsRereadAt); gap <= 0 {
 				reading, seq = c.startRereadLocked(conn)
 			}
 		}
 		c.subjectsRereadMu.Unlock()
 		if reading == nil {
-			wait := time.NewTimer(gap)
+			wait := c.rereadClock().NewTimer(gap)
 			select {
-			case <-wait.C:
+			case <-wait.C():
 			case <-ctx.Done():
 				wait.Stop()
 				return nil
@@ -3475,13 +3507,13 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
 	go func() {
 		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
-		c.subjectsRereadAt = time.Now()
+		c.subjectsRereadAt = c.rereadClock().Now()
 		c.subjectsRereadMu.Unlock()
 		close(reading)
 	}()
@@ -3498,13 +3530,28 @@ func (c *Client) subjectsRereadWait() time.Duration {
 }
 
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started
-// (startRereadLocked) ended, zero before the first: the moment streamSubjectsRereadGap runs from.
-// It is a seam for tests, which time a stream subject they add inside that gap from it rather than
-// from a moment they noticed after the read, which is later than its end; nothing else calls it.
+// (startRereadLocked) ended, zero before the first, on the client's reread clock
+// (WithSubjectsRereadClock): the moment streamSubjectsRereadGap runs from. It is a seam for tests,
+// which time a stream subject they add inside that gap from it rather than from a moment they
+// noticed after the read, which is later than its end; nothing else calls it.
 func (c *Client) SubjectsRereadEnded() time.Time {
 	c.subjectsRereadMu.Lock()
 	defer c.subjectsRereadMu.Unlock()
 	return c.subjectsRereadAt
+}
+
+// WithSubjectsRereadClock replaces the clock a judgement's reads of the deployed subjects are timed
+// on, the process's (clock.Real), with c: when each read started and ended, and the wait out of
+// the rest of streamSubjectsRereadGap after the last one ended (subjectsReadSince,
+// rereadForTransport). A test that adds a stream subject inside that gap hands it a
+// clocktest.Fake that nothing moves until the test has added the subject, and then moves it past
+// the gap, so a loaded machine's slow update of the stream cannot carry the subject past the gap on
+// the machine's clock. A publish transport's judgement measures a read in flight's age on c too
+// (rereadForTransport), while the read's own bound runs on the machine's clock, so under a c that
+// stands still such a judgement never joins a read in flight. It is exported for those tests, as
+// WithPullClock is: no deployment sets it, and no caller outside a test may.
+func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })
 }
 
 // ReachesNoSession reports whether a topic a caller names would deliver to no session at all: a

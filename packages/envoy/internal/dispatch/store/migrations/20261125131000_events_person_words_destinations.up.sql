@@ -1,24 +1,23 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:dcc22fed49a2e1a1c3d3459aada0e07e4d37b70426963011daddb0e8ff96676e
+-- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:6eff676bcc9089b4b43db525ecafe805bdce03ec46a995ef4c7de78c126e96f1
+-- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:e8b45bc3cf82e53ea53a9b0c8ecda6e1ccb8f7bd8d0fdc7a839dacbba628858c
+--
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) finds the events a person wrote to
 -- one session within its window through this index on a database of production's size and shape.
 -- The index holds a person's events of the five types the read names, the predicate of
 -- events_person_words_with_declines (20261111002444), by (published_destinations, created_at). So
--- one index condition holds both the session's topic (published_destinations @> array[...]) and
+-- one index condition holds both the session's forms (published_destinations && array[...]) and
 -- the window's start (created_at >= ...), and through this index the read reads no event that
 -- only other sessions' topics received and no event older than its window. Where the window holds
 -- far fewer of a person's events, the planner can read them all through
 -- events_person_words_with_declines, by time alone, and keep the session's, because that read
 -- costs fewer buffers there; it too reads no event older than the window.
--- events_person_words_with_declines stays for that read, and because a pod of the release before
--- this one tests the topic with = any, which GIN does not serve, and reads through that index while
--- this release rolls out.
+-- events_person_words_with_declines stays for that read.
 --
 -- GIN has no operator class of its own for timestamptz. The operator class of created_at here is
--- btree_gin's, which 20261125125703 creates, and a deploy before the one that applies this
--- migration must apply 20261125125703. A pending migration that creates an extension takes the
--- census's concurrent index exemption from every pending migration after it
--- (pgmigrate/exempt.go, takesLaterExemptions), and the census then refuses this build while events
--- is above its table limit (cmd/dispatch/README.md, "Pre-deploy census").
+-- btree_gin's, which 20261125125703 creates. That migration sorts before this one, so the runner
+-- creates the extension before building the index; no separate deploy is required.
 --
 -- 0145 did not put a GIN index on published_destinations, because the outbox writes that array of
 -- every event it publishes, and each of those writes would then write the index too: a cost of
@@ -39,4 +38,15 @@
 -- concurrent build takes no lock that blocks a write. A failed concurrent build leaves an INVALID
 -- index of this name on events, which the runner drops with DROP INDEX CONCURRENTLY and builds
 -- again on the next attempt.
+--
+-- `events_person_words_destinations` is on `events using gin (published_destinations, created_at)
+-- with (fastupdate = off)`. The read tests every form of the session's agent subject a build
+-- records (`subjectnames.AgentForms`: the old form, the form under `_` and the form under each
+-- project) with `published_destinations && <forms>`, which the `array_ops` class serves as it
+-- serves `@>`, where no GIN operator class serves `= any`. The column is `not null`
+-- (`0020_outbox_retry`), so the test holds for exactly the events whose array holds one of those
+-- forms.
+--
+-- Agent hosts make this read on each model request. A starting server applies the index before it
+-- serves, so the build adds to startup time during the rollout.
 create index concurrently if not exists events_person_words_destinations on events using gin (published_destinations, created_at) with (fastupdate = off) where actor->>'kind' = 'user' and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved');

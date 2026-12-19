@@ -89,10 +89,8 @@ func partialWriteRecipients(ctx context.Context) {
 	}
 }
 
-// markPartial marks the audience the capture names as unknown (partialWriteRecipients). It takes
-// the capture's lock in a method of the capture's own type, so the mention sender's lock-site guard
-// (TestTheLockSiteListNamesTheSendersLocks), which reads the package with each import a stub, can
-// read the type of the value whose mu it selects.
+// markPartial marks the audience the capture names as unknown (partialWriteRecipients), under the
+// capture's lock.
 func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
