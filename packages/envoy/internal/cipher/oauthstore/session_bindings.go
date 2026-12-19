@@ -286,6 +286,10 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 // principals differ for a pod alone), so it is the holder exactly when the holder enrolled the
 // key. An end committed after the read refuses the next trade, not this one.
 func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
+	if thumbprint == "" {
+		// No key proved: nothing to match, and no read.
+		return "", nil
+	}
 	var enrollment string
 	err := s.db(ctx).QueryRow(ctx, `select id::text from enrollments
 		where kind = 'session' and session_id = $1 and carry_principal = $2 and thumbprint = $3
