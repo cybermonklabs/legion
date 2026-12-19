@@ -18,14 +18,18 @@
  * document order keeps it, which is what a load of a whole tree does here and what the server's
  * settlement does there.
  *
+ * A paragraph of the document that a paste joins keeps its own id with its own text: its text
+ * before the caret keeps it, as a split does, and where none of its text stands before the caret
+ * its text after the caret keeps it, wherever that lands. The pasted text it joins takes a new id,
+ * or the id a move keeps.
+ *
  * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
  * where its clipboard names that cut, the cut removed the id - its copy holds it, and fewer blocks
- * hold it after the cut than before - and no block of the document holds it at the paste, and
- * where it joins the paragraph at the selection, that paragraph keeps its own id with its own
- * text. The next paste or drop of any kind, a block's handle's included, spends the cut, and an
- * undo or a redo between them does not; a later paste of the same cut, and a block copied from
- * another document or another editor, get new ids. A paste of plain text keeps an id its Markdown
- * writes unless a block of the document held that id before the paste.
+ * hold it after the cut than before - and no block of the document holds it at the paste. The next
+ * paste or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo
+ * between them does not; a later paste of the same cut, and a block copied from another document
+ * or another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
+ * block of the document held that id before the paste.
  *
  * The browser editor stamps blocks created by local transactions by this rule
  * (`./block-ids-plugin.ts`); remote (y-prosemirror) transactions are left alone, since the peer

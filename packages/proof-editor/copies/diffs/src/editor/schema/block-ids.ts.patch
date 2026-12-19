@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/editor/schema/block-ids.ts
 +++ b/src/editor/schema/block-ids.ts
-@@ -11,25 +11,36 @@
+@@ -11,25 +11,40 @@
   * The attribute is named `blockId`, not `id`: Milkdown's heading already has an
   * `id` attribute (its anchor slug, regenerated from the heading text).
   *
@@ -21,14 +21,18 @@
 + * document order keeps it, which is what a load of a whole tree does here and what the server's
 + * settlement does there.
 + *
++ * A paragraph of the document that a paste joins keeps its own id with its own text: its text
++ * before the caret keeps it, as a split does, and where none of its text stands before the caret
++ * its text after the caret keeps it, wherever that lands. The pasted text it joins takes a new id,
++ * or the id a move keeps.
++ *
 + * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
 + * where its clipboard names that cut, the cut removed the id - its copy holds it, and fewer blocks
-+ * hold it after the cut than before - and no block of the document holds it at the paste, and
-+ * where it joins the paragraph at the selection, that paragraph keeps its own id with its own
-+ * text. The next paste or drop of any kind, a block's handle's included, spends the cut, and an
-+ * undo or a redo between them does not; a later paste of the same cut, and a block copied from
-+ * another document or another editor, get new ids. A paste of plain text keeps an id its Markdown
-+ * writes unless a block of the document held that id before the paste.
++ * hold it after the cut than before - and no block of the document holds it at the paste. The next
++ * paste or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo
++ * between them does not; a later paste of the same cut, and a block copied from another document
++ * or another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
++ * block of the document held that id before the paste.
 + *
 + * The browser editor stamps blocks created by local transactions by this rule
 + * (`./block-ids-plugin.ts`); remote (y-prosemirror) transactions are left alone, since the peer
@@ -54,7 +58,7 @@
  import {
    blockquoteSchema,
    bulletListSchema,
-@@ -48,17 +59,20 @@ import {
+@@ -48,17 +63,20 @@ import {
    tableRowSchema,
    tableSchema,
  } from "@milkdown/preset-gfm";
@@ -78,7 +82,7 @@
  export function setBlockIdGenerator(next: BlockIdGenerator | null): void {
    generator = next ?? defaultGenerator;
  }
-@@ -83,45 +97,18 @@ function readBlockId(dom: unknown): string | null {
+@@ -83,45 +101,18 @@ function readBlockId(dom: unknown): string | null {
    return value === null || value === "" ? null : value;
  }
  
@@ -127,7 +131,7 @@
      getAttrs?: (dom: HTMLElement) => Record<string, unknown> | false | null;
      attrs?: Record<string, unknown>;
    };
-@@ -132,11 +119,11 @@ function withParsedBlockId(rule: ParseRule): ParseRule {
+@@ -132,11 +123,11 @@ function withParsedBlockId(rule: ParseRule): ParseRule {
        if (base === false) return false;
        return { ...(base ?? {}), [BLOCK_ID_ATTR]: readBlockId(dom) };
      },
@@ -142,7 +146,7 @@
    const toDOM = spec.toDOM;
    return {
      ...spec,
-@@ -146,19 +133,17 @@ export function withBlockIdSpec(spec: NodeSpec): NodeSpec {
+@@ -146,19 +137,17 @@ export function withBlockIdSpec(spec: NodeSpec): NodeSpec {
    };
  }
  
@@ -168,7 +172,7 @@
    paragraphSchema,
    headingSchema,
    blockquoteSchema,
-@@ -175,71 +160,6 @@ export const blockIdSchemas = [
+@@ -175,71 +164,6 @@ export const blockIdSchemas = [
    footnoteDefinitionSchema,
  ].map(extend);
  
@@ -240,7 +244,7 @@
  /** A copy of `doc` with every block identified; the input is returned unchanged when nothing is missing. */
  export function withBlockIds(
    doc: ProseMirrorNode,
-@@ -273,40 +193,3 @@ export function withBlockIds(
+@@ -273,40 +197,3 @@ export function withBlockIds(
    const result = visit(doc);
    return changed ? result : doc;
  }

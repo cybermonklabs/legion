@@ -106,16 +106,22 @@ function selectRange(view: EditorView, from: number, to: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 }
 
-/** Selects `words` inside the first text node of the document that holds them. */
-function selectWords(view: EditorView, words: string): void {
+/** Where `words` start inside the first text node of `doc` that holds them. */
+function startOfWords(doc: ProseMirrorNode, words: string): number {
   let from: number | undefined;
-  view.state.doc.descendants((node, pos) => {
+  doc.descendants((node, pos) => {
     if (from !== undefined) return false;
     const at = node.isText ? (node.text ?? "").indexOf(words) : -1;
     if (at >= 0) from = pos + at;
     return true;
   });
   if (from === undefined) throw new Error(`no text holds ${JSON.stringify(words)}`);
+  return from;
+}
+
+/** Selects `words` inside the first text node of the document that holds them. */
+function selectWords(view: EditorView, words: string): void {
+  const from = startOfWords(view.state.doc, words);
   selectRange(view, from, from + words.length);
 }
 
@@ -637,6 +643,37 @@ describe("a text cut across blocks", () => {
     });
   });
 
+  test("a cut from the start of one list item's text to the start of a later item's, pasted at the caret, keeps every item's and its paragraph's id", async () => {
+    await withEditor("- one\n- two\n- three\n- four\n\nEnd.\n", ({ view }) => {
+      const texts = ["one", "two", "three", "four"];
+      const idsOf = (text: string): string[] =>
+        ["list_item", "paragraph"].map((type) => idOfType(view.state.doc, type, text));
+      const before = texts.map(idsOf);
+      selectRange(
+        view,
+        endOfText(view.state.doc, "two") - "two".length,
+        endOfText(view.state.doc, "four") - "four".length
+      );
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc)).toEqual([
+        ["bullet_list", "onefour"],
+        ["paragraph", "End."],
+      ]);
+      expect(idsOf("four")).toEqual(before[3]);
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["bullet_list", "onetwothreefour"],
+        ["paragraph", "End."],
+      ]);
+      expect(view.state.doc.firstChild?.childCount).toBe(4);
+      expect(texts.map(idsOf)).toEqual(before);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
   test("a copy, no cut, pasted into an emptied list item moves no id to the blocks it puts there", async () => {
     await withEditor("- one\n- two\n- three\n\nEnd.\n", ({ view }) => {
       const idsOf = (text: string): string[] =>
@@ -752,6 +789,105 @@ describe("a text cut across blocks", () => {
       expect(await pasteInto(true)).toEqual(await pasteInto(false));
     });
   }
+});
+
+describe("a copy pasted into a paragraph's text", () => {
+  const HEADED = "# One\n\nBody one.\n\n# Two\n\nBody two.\n\nTail end.\n";
+
+  test("a copy of a paragraph pasted at its own start gives the copy a new id, and the paragraph keeps its id with its text", async () => {
+    await withEditor(HEADED, ({ view }) => {
+      const body = idOf(view.state.doc, "Body two.");
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "Body two."), startOfWords(doc, "Tail end."));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "Body two."));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(blocks(view.state.doc).map(([, text]) => text)).toEqual([
+        "One",
+        "Body one.",
+        "Two",
+        "Body two.",
+        "Body two.",
+        "Tail end.",
+      ]);
+      expect(idOf(view.state.doc, "Body two.", 1)).toBe(body);
+      expect(idOf(view.state.doc, "Body two.", 0)).not.toBe(body);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a copy pasted at the start of another paragraph gives the pasted text new ids, and that paragraph keeps its id with its text", async () => {
+    await withEditor(HEADED, ({ view }) => {
+      const before = everyBlock(view.state.doc).map(({ id }) => id);
+      const tail = idOf(view.state.doc, "Tail end.");
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "Body one."), startOfWords(doc, "Two"));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "Tail end."));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(view.state.doc.textContent).toBe("OneBody one.TwoBody two.Body one.Tail end.");
+      expect(idOf(view.state.doc, "Tail end.")).toBe(tail);
+      expect(before).not.toContain(idOf(view.state.doc, "Body one.", 1));
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a copy of a whole paragraph pasted at the start of the next gives the copy a new id, and that paragraph keeps its id with its text", async () => {
+    await withEditor(HEADED, ({ view }) => {
+      const before = everyBlock(view.state.doc).map(({ id }) => id);
+      const body = idOf(view.state.doc, "Body two.");
+      const tail = idOf(view.state.doc, "Tail end.");
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "Body two."), startOfWords(doc, "Tail end."));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "Tail end."));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(blocks(view.state.doc).map(([, text]) => text)).toEqual([
+        "One",
+        "Body one.",
+        "Two",
+        "Body two.",
+        "Body two.",
+        "Tail end.",
+      ]);
+      expect(idOf(view.state.doc, "Body two.", 0)).toBe(body);
+      expect(before).not.toContain(idOf(view.state.doc, "Body two.", 1));
+      expect(idOf(view.state.doc, "Tail end.")).toBe(tail);
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
+
+  test("a copy pasted inside a paragraph's text leaves the paragraph's id on its text before the caret, as a split does", async () => {
+    await withEditor(HEADED, ({ view }) => {
+      const before = everyBlock(view.state.doc).map(({ id }) => id);
+      const tail = idOf(view.state.doc, "Tail end.");
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "Body two."), startOfWords(doc, "Tail end."));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "end."));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(
+        blocks(view.state.doc)
+          .map(([, text]) => text)
+          .slice(-2)
+      ).toEqual(["Tail Body two.", "end."]);
+      expect(idOf(view.state.doc, "Tail Body two.")).toBe(tail);
+      expect(before).not.toContain(idOf(view.state.doc, "end."));
+      for (const { id } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+      }
+    });
+  });
 });
 
 describe("a paste of a table's cells", () => {
@@ -986,12 +1122,12 @@ describe("a paste of plain text", () => {
 
   test("the editor's copy writes its plain text with each typed block's id and no record mark", async () => {
     let copied = "";
-    await withEditor(`${CALLOUT}\nAlpha beta.\n`, ({ view }) => {
+    await withEditor(`Lead.\n\n${CALLOUT}\nAlpha beta.\n`, ({ view }) => {
       const alpha = blockOf(view.state.doc, "Alpha beta.").pos;
       comment(view, "beta", BY, "", { from: alpha + 7, to: alpha + 11 });
-      const mine = blockOf(view.state.doc, "Mine.").pos;
+      const lead = blockOf(view.state.doc, "Lead.").pos;
       view.dispatch(
-        view.state.tr.setSelection(TextSelection.create(view.state.doc, mine + 2, alpha + 12))
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, lead + 2, alpha + 12))
       );
       copied = serializedSelection(view).text;
     });
@@ -1020,6 +1156,43 @@ describe("a paste of plain text", () => {
         expect(copySelection(view).text, words).toBe(words);
       }
     });
+  });
+
+  test("words copied from inside an ask's question to inside one of its options write no directive of the ask", async () => {
+    await withEditor(ASK, ({ view }) => {
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "ich one?"), startOfWords(doc, "Option A") + 3);
+      const { text } = copySelection(view);
+      expect(text).toContain("ich one?");
+      expect(text).toContain("Opt");
+      expect(text).not.toContain(":::");
+    });
+  });
+
+  test("words copied from inside a callout to inside the next plan task write no directive of either", async () => {
+    await withEditor(`${CALLOUT}\n${TASK}`, ({ view }) => {
+      const { doc } = view.state;
+      selectRange(view, startOfWords(doc, "ine."), startOfWords(doc, "Build it.") + 3);
+      const { text } = copySelection(view);
+      expect(text).toContain("ine.");
+      expect(text).toContain("Bui");
+      expect(text).not.toContain(":::");
+    });
+  });
+
+  test("words copied across a bold run inside a callout's paragraph write no directive of the callout", async () => {
+    await withEditor(
+      ':::callout{#k kind="note" title="T"}\nMine **bold** text.\n:::\n',
+      ({ view }) => {
+        const { doc } = view.state;
+        selectRange(view, startOfWords(doc, "ine "), startOfWords(doc, " text.") + 3);
+        const { text } = copySelection(view);
+        expect(text).toContain("ine ");
+        expect(text).toContain("bold");
+        expect(text).toContain(" te");
+        expect(text).not.toContain(":::");
+      }
+    );
   });
 
   test("a copy of a whole typed block writes its Markdown with its written id", async () => {
@@ -1162,6 +1335,36 @@ describe("a paste the editor puts off", () => {
         ["paragraph", "Beta gamma."],
         ["code_block", "xAlpha.\n\nBeta\n"],
       ]);
+    });
+  });
+
+  test("a paste without Shift during a composition in a code block keeps its HTML where the caret has left the code block when the composition ends", async () => {
+    await withEditor(`${DOCUMENT}\n\`\`\`\nx\n\`\`\`\n`, async ({ view }) => {
+      placeCaret(view, endOfText(view.state.doc, "x"));
+      inputOf(view).composing = true;
+      offerToTheDomHandlers(
+        view,
+        clipboardPasteEvent({ html: "<p>HTML words</p>", text: DIRECTIVE })
+      );
+      caretAtEndOf(view, "End.");
+      await endTheComposition(view);
+
+      expect(view.state.doc.textContent).toContain("HTML words");
+      expect(blocks(view.state.doc).map(([type]) => type)).not.toContain("callout");
+    });
+  });
+
+  test("a Shift paste during a composition of a clipboard that holds HTML alone pastes its HTML", async () => {
+    await withEditor(DOCUMENT, async ({ view }) => {
+      caretAtEndOf(view, "End.");
+      inputOf(view).composing = true;
+      inputOf(view).shiftKey = true;
+      inputOf(view).lastKeyCode = 86;
+      offerToTheDomHandlers(view, clipboardPasteEvent({ html: "<p>HTML words</p>" }));
+      inputOf(view).shiftKey = false;
+      await endTheComposition(view);
+
+      expect(view.state.doc.textContent).toContain("HTML words");
     });
   });
 

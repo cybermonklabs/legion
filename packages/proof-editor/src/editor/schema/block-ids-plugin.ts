@@ -475,73 +475,113 @@ function textblockFrom(
 }
 
 /**
- * A paste that is a cut's move puts the cut's blocks back with their ids where ProseMirror joins
- * the slice's open paragraphs with the document's paragraph at a selection inside one paragraph:
- * ProseMirror leaves that paragraph's attributes on the block before the selection and the
- * slice's on the block after it, whatever text each holds, and where the paragraph holds no text
- * it may put the slice's blocks in place of the paragraph and the blocks around it. So, for that
- * case alone and over `holderAfter`'s answer:
+ * A paste joins the slice's open blocks with the document's blocks at a selection inside one
+ * paragraph: ProseMirror leaves the attributes of each block it joins on the block before the
+ * selection and the slice's on the block after it, whatever each holds, and where the paragraph
+ * holds no text it may put the slice's blocks in place of the paragraph and the blocks around it.
+ * So, over `holderAfter`'s answer:
  *
- * - the document paragraph keeps its own id with its own text: on the block before the selection
- *   where its text stands before it, else on the block after it where its text stands after it,
- *   else, where it held no text because the cut took its text (`copied`, the ids the cut's copy
- *   holds, holds its id) and the paste took it away, on the block the paste put where it stood,
- *   with each block around it that the paste took away; an empty paragraph the cut did not
- *   empty is left to the rules of any paste, as a copy pasted there is;
- * - where the paragraph's id goes after the selection, the block before it takes the id the
- *   slice's open paragraph carries (`opened`), which the paste kept, or a new one.
+ * - after every paste, the document paragraph keeps its own id with its own text: on the block
+ *   before the selection where its text stands before it, as a split leaves it, else on the block
+ *   after the selection where its text stands after it, and so does each block around the
+ *   paragraph that the join split, a list item whose content starts at the selection. Each block
+ *   before the selection whose id goes after it takes the id of the slice's open block at its
+ *   depth (`opened`, innermost first) where the paste is a cut's move, which the paste kept, and
+ *   a new one otherwise;
+ * - after a cut's move alone, where the paragraph held no text because the cut took its text
+ *   (`cut`, the ids the cut's copy holds, holds its id) and the paste took it away, its id goes
+ *   on the block the paste put where it stood, with each block around it that the paste took
+ *   away; an empty paragraph the cut did not empty is left to the rules of any paste, as a copy
+ *   pasted there is.
  *
- * Answers each block to stamp again, by its position in `doc`, with its id, or null for a new one.
+ * Stamps those ids on `tr`, a new one where the paste kept none, and answers the counts after.
  */
-function restoredIds(
+function restoreJoinedIds(
+  tr: Transaction,
   selection: EditorState["selection"],
-  doc: ProseMirrorNode,
-  counts: ReadonlyMap<string, number>,
   mapping: Mapping,
-  opened: string | null,
-  copied: ReadonlySet<string>
-): Map<number, string | null> {
-  const restamp = new Map<number, string | null>();
+  counts: ReadonlyMap<string, number>,
+  opened: readonly ProseMirrorNode[],
+  cut: ReadonlySet<string> | null
+): ReadonlyMap<string, number> {
   const { $from, $to } = selection;
   const paragraph = $from.parent;
   const own = blockIdOf(paragraph);
   if (!(selection instanceof TextSelection) || $to.parent !== paragraph || own === null) {
-    return restamp;
+    return counts;
   }
-  const before = textblockFrom(doc, mapping.map($from.pos, -1));
-  if (before === null) return restamp;
-  const after = textblockFrom(doc, mapping.map($to.pos, 1));
+  const before = textblockFrom(tr.doc, mapping.map($from.pos, -1));
+  if (before === null) return counts;
+  const after = textblockFrom(tr.doc, mapping.map($to.pos, 1));
+  const $before = tr.doc.resolve(before.pos + 1);
+  const restamp = new Map<number, string | null>();
   const textAfter = $to.parentOffset < paragraph.content.size;
   if ($from.parentOffset === 0 && textAfter && after !== null && after.pos !== before.pos) {
+    // A closed slice put before the paragraph joined nothing: the paragraph stands as it was.
+    if (blockIdOf(before.node) !== own) return counts;
+    const $after = tr.doc.resolve(after.pos + 1);
     restamp.set(after.pos, own);
-    restamp.set(before.pos, opened);
-    return restamp;
+    restamp.set(before.pos, cut === null || opened[0] === undefined ? null : blockIdOf(opened[0]));
+    for (let up = 1; up < Math.min($from.depth, $before.depth, $after.depth); up += 1) {
+      const around = $from.node($from.depth - up);
+      const id = blockIdOf(around);
+      const split = $before.before($before.depth - up);
+      const kept = $after.before($after.depth - up);
+      if (
+        id === null ||
+        split === kept ||
+        blockIdOf($before.node($before.depth - up)) !== id ||
+        $after.node($after.depth - up).type !== around.type ||
+        // A block holding content before the selection keeps its id on the block before it,
+        // where ProseMirror left it.
+        $from.start($from.depth - up) !== $from.pos - up
+      ) {
+        break;
+      }
+      const slice = opened[up];
+      restamp.set(kept, id);
+      restamp.set(split, cut === null || slice?.type !== around.type ? null : blockIdOf(slice));
+    }
+  } else {
+    if (
+      cut === null ||
+      !cut.has(own) ||
+      blockIdOf(before.node) === own ||
+      counts.has(own) ||
+      $before.depth !== $from.depth
+    ) {
+      return counts;
+    }
+    restamp.set(before.pos, own);
+    for (let up = 1; up < $from.depth; up += 1) {
+      const around = $from.node($from.depth - up);
+      const id = blockIdOf(around);
+      if (id === null || counts.has(id) || $before.node($before.depth - up).type !== around.type)
+        break;
+      restamp.set($before.before($before.depth - up), id);
+    }
   }
-  const $before = doc.resolve(before.pos + 1);
-  if (
-    blockIdOf(before.node) === own ||
-    !copied.has(own) ||
-    counts.has(own) ||
-    $before.depth !== $from.depth
-  ) {
-    return restamp;
+  const moved = new Map(counts);
+  for (const [pos, id] of restamp) {
+    const node = tr.doc.nodeAt(pos);
+    if (node === null) continue;
+    const next = id ?? mintBlockId();
+    adjustCount(moved, node, -1);
+    moved.set(next, (moved.get(next) ?? 0) + 1);
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID_ATTR]: next });
   }
-  restamp.set(before.pos, own);
-  for (let up = 1; up < $from.depth; up += 1) {
-    const around = $from.node($from.depth - up);
-    const id = blockIdOf(around);
-    if (id === null || counts.has(id) || $before.node($before.depth - up).type !== around.type)
-      break;
-    restamp.set($before.before($before.depth - up), id);
-  }
-  return restamp;
+  return moved;
 }
 
-/** The id of the innermost open node at the start of `slice`'s content, where its start is open. */
-function openedId(content: Fragment, openStart: number): string | null {
+/** The open nodes at the start of a slice's `content`, innermost first. */
+function openedNodes(content: Fragment, openStart: number): ProseMirrorNode[] {
+  const nodes: ProseMirrorNode[] = [];
   let node = content.firstChild;
-  for (let depth = 1; depth < openStart && node !== null; depth += 1) node = node.firstChild;
-  return openStart === 0 || node === null ? null : blockIdOf(node);
+  for (let depth = 1; depth <= openStart && node !== null; depth += 1) {
+    nodes.unshift(node);
+    node = node.firstChild;
+  }
+  return nodes;
 }
 
 /**
@@ -570,10 +610,10 @@ function openedId(content: Fragment, openStart: number): string | null {
  * `data-block-id`; every element of any other paste or drop, and every other element, loses it,
  * and its block takes a new id. Every reader of that paste reads the decided HTML: ProseMirror's
  * parse, Milkdown's paste rules after it, and the clipboard's grid reader, which reads the HTML
- * again through the same props (`./clipboard-paste.ts`). Such a paste then puts its blocks back
- * with their ids where ProseMirror joins it with the paragraph at the selection
- * (`restoredIds`). A paste of plain text and a drag of the editor's own take their own rule in
- * `appendTransaction` (`pasteRule`).
+ * again through the same props (`./clipboard-paste.ts`). Every paste puts the document's blocks
+ * that ProseMirror joins with the slice at the selection back under their own ids, and such a
+ * paste puts its own blocks back there with theirs (`restoreJoinedIds`). A paste of plain text
+ * and a drag of the editor's own take their own rule in `appendTransaction` (`pasteRule`).
  *
  * The pass reports what it costs: `read` is the number of nodes it visited, its state's
  * walks for this batch included. Nodes visited, not blocks found: a walk that reads less is
@@ -586,9 +626,9 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
   /** The decided form of the HTML a paste or a drop brought, for a reader of the same paste that
    *  reads that HTML again before its transaction is applied. */
   let decided: { arrival: Arrival | null; raw: string; result: string } | null = null;
-  /** The id of the open paragraph at the start of the slice a cut's move parsed, which
-   *  ProseMirror's join drops (`restoredIds`). */
-  let opened: { arrival: Arrival; id: string | null } | null = null;
+  /** The open blocks at the start of the slice a paste parsed, innermost first, whose places
+   *  ProseMirror's join gives the document's blocks (`restoreJoinedIds`). */
+  let opened: { arrival: Arrival; nodes: readonly ProseMirrorNode[] } | null = null;
 
   return new Plugin<BlockIdCounts>({
     key: blockIdsPluginKey,
@@ -657,7 +697,9 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       },
       transformPasted(slice, view) {
         const arrival = arrivingIn(view);
-        if (arrival?.cut) opened = { arrival, id: openedId(slice.content, slice.openStart) };
+        if (arrival?.kind === "paste") {
+          opened = { arrival, nodes: openedNodes(slice.content, slice.openStart) };
+        }
         return slice;
       },
     },
@@ -681,27 +723,15 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
       let tr = newState.tr;
       let counts: ReadonlyMap<string, number> = after.counts;
-      if (arrival?.kind === "paste" && arrival.cut !== null) {
-        const restamp = restoredIds(
+      if (arrival?.kind === "paste") {
+        counts = restoreJoinedIds(
+          tr,
           oldState.selection,
-          newState.doc,
-          after.counts,
           mappingOf(transactions),
-          opened?.arrival === arrival ? opened.id : null,
-          new Set(identifiedIds(arrival.cut.copy))
+          counts,
+          opened?.arrival === arrival ? opened.nodes : [],
+          arrival.cut === null ? null : new Set(identifiedIds(arrival.cut.copy))
         );
-        if (restamp.size > 0) {
-          const moved = new Map(after.counts);
-          for (const [pos, id] of restamp) {
-            const node = tr.doc.nodeAt(pos);
-            if (node === null) continue;
-            const next = id ?? mintBlockId();
-            adjustCount(moved, node, -1);
-            moved.set(next, (moved.get(next) ?? 0) + 1);
-            tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID_ATTR]: next });
-          }
-          counts = moved;
-        }
       }
       const plainText = arrival?.kind === "paste" && arrival.plain;
       // A block's handle only ever moves, and under shared undo its move arrives in parts

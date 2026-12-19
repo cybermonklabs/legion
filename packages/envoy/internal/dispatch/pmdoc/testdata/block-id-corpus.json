@@ -5,8 +5,8 @@
     "after names every block of the document after the change, in document order, by path, type and trimmed text, with id the label whose id the block keeps, or new. A new block holds a non-empty id that no other block of the document holds and that is the id of no label of the case; two runners never compare two minted ids. A runner compares a block's text with the whitespace at its ends trimmed, since a browser split keeps the space at the split and a Go replace trims it. A runner fails on a block of the document the case does not name.",
     "browser and go name the forms each side runs, each from the same document before the change, and says gives the plan's own words for the form. A case with forms on one side alone names that side in only. kinds names the kinds of change the case stands for, and each runner asserts that the corpus holds a case of each kind: copy-above, copy-below, copy-far, copy-equal, copy-with-a-difference, split-start, split-middle, split-end, split-by-blocks, split-by-split-block, move, two-equal-edit-one, two-equal-delete-one, two-equal-copy-between, delete-reinsert-typed, delete-reinsert-ordinary, list-item-copy, list-item-move, batch.",
     "A Go form's kind is ops (one ApplyOps batch, whose ops are edit operations as the edit route takes them, each block reference naming a label, which is that block's id), accept (a suggestion marked on quote, at occurrence where the form names one, accepted with replace_with and read right after the accept), upload (ReplaceText of markdown) or settle (the room's settlement alone). The Go runner reads the answer right after the form's write and again after the settlement.",
-    "A browser form is a list of steps, each applied in a transaction of its own unless the step names one_transaction, which joins it to the step before. The step ops are: copy-block (tr.insert of a copy of the block's node with its attributes, its text changed where the step names text), insert-block (tr.insert of the step's node), delete-block, move-block (a delete and an insert of the block with its attributes in one transaction), split-block (splitBlock inside the block, after the step's after text or at its offset), paste-blocks (a paste of a closed slice of the step's nodes over the step's over text), insert-text (text written at the step's place in a block), load-document (tr.replaceWith over the whole document, as setDocumentJSON dispatches it), cut-blocks (the editor's own cut, which serializes the blocks to the clipboard and deletes them), cut-text (the editor's own cut of the text selected from the step's from to its to, each a block's label and an offset into its text), copy-blocks (the same serialization with no delete), paste-cut (a paste of the html the last cut or copy wrote, at the step's where, or at the selection the step before left where it names none), paste-cut-text (a paste of its text/plain as plain text), paste-foreign (a paste of the html another document's view serialized for the step's nodes, which carry the ids the step names) and press (a key the real editor reads).",
-    "A step's where is {\"after\": \"<label>\"}, {\"before\": \"<label>\"}, {\"at\": \"start\"} or {\"at\": \"end\"}. A step that names after_step lists the blocks the document holds right after that step, as after lists them at the end. A browser form's harness is editor-state (the plain EditorState of createBlockIdsPlugin) unless it names editor-view (a paste through an EditorView in happy-dom, with the transfer classifier of src/transfers.ts beside the block-id plugin) or marks-editor (the real editor)."
+    "A browser form is a list of steps, each applied in a transaction of its own unless the step names one_transaction, which joins it to the step before. The step ops are: copy-block (tr.insert of a copy of the block's node with its attributes, its text changed where the step names text, for a case about code's insert), insert-block (tr.insert of the step's node), delete-block, move-block (a delete and an insert of the block with its attributes in one transaction), split-block (splitBlock inside the block, after the step's after text or at its offset), paste-blocks (a paste of a closed slice of the step's nodes over the step's over text), insert-text (text written at the step's place in a block), load-document (tr.replaceWith over the whole document, as setDocumentJSON dispatches it), cut-blocks (the editor's own cut, which serializes the blocks to the clipboard and deletes them), cut-text (the editor's own cut of the text selected from the step's from to its to, each a block's label and an offset into its text), copy-text (a reader's copy event over the same selection, which deletes nothing), copy-blocks (the same serialization as cut-blocks with no delete), paste-cut (a paste of the html the last cut or copy wrote, at the step's where, or at the selection the step before left where it names none), paste-cut-text (a paste of its text/plain as plain text), paste-foreign (a paste of the html another document's view serialized for the step's nodes, which carry the ids the step names) and press (a key the real editor reads).",
+    "A step's where is {\"after\": \"<label>\"}, {\"before\": \"<label>\"}, {\"at\": \"start\"} or {\"at\": \"end\"}; a paste's after and before are the end and the start of that block's text. A step that names after_step lists the blocks the document holds right after that step, as after lists them at the end. A browser form's harness is editor-state (the plain EditorState of createBlockIdsPlugin) unless it names editor-view (a paste through an EditorView in happy-dom, with the transfer classifier of src/transfers.ts beside the block-id plugin) or marks-editor (the real editor)."
   ],
   "cases": [
     {
@@ -29,9 +29,13 @@
       ],
       "browser": [
         {
-          "name": "copy",
-          "says": "copy",
-          "steps": [{"op": "copy-block", "block": "b", "where": {"before": "b"}}]
+          "name": "copy and paste",
+          "says": "the editor's copy of b's text, from its start to the start of c, pasted at the start of b's text",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "copy-text", "from": {"block": "b", "offset": 0}, "to": {"block": "c", "offset": 0}},
+            {"op": "paste-cut", "where": {"before": "b"}}
+          ]
         }
       ],
       "go": [
@@ -63,9 +67,13 @@
       ],
       "browser": [
         {
-          "name": "copy",
-          "says": "copy",
-          "steps": [{"op": "copy-block", "block": "b", "where": {"after": "b"}}]
+          "name": "copy and paste",
+          "says": "the editor's copy of b's text, from its start to the start of c, pasted at the start of c's text",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "copy-text", "from": {"block": "b", "offset": 0}, "to": {"block": "c", "offset": 0}},
+            {"op": "paste-cut", "where": {"before": "c"}}
+          ]
         }
       ],
       "go": [
@@ -80,26 +88,32 @@
     {
       "name": "copy-far-above",
       "kinds": ["copy-far", "copy-equal"],
-      "change": "a copy of c at the top",
+      "change": "a copy of c at the top; e stands after c, so that a copy can take c's text from its start to the start of the next block",
       "before": {
-        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n",
+        "markdown": "Alpha.\n\nBeta gamma.\n\nGamma.\n\nEnd.\n",
         "blocks": [
           {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
           {"path": [1], "type": "paragraph", "text": "Beta gamma.", "label": "b"},
-          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"}
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "c"},
+          {"path": [3], "type": "paragraph", "text": "End.", "label": "e"}
         ]
       },
       "after": [
         {"path": [0], "type": "paragraph", "text": "Gamma.", "id": "new"},
         {"path": [1], "type": "paragraph", "text": "Alpha.", "id": "a"},
         {"path": [2], "type": "paragraph", "text": "Beta gamma.", "id": "b"},
-        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"}
+        {"path": [3], "type": "paragraph", "text": "Gamma.", "id": "c"},
+        {"path": [4], "type": "paragraph", "text": "End.", "id": "e"}
       ],
       "browser": [
         {
-          "name": "copy",
-          "says": "copy",
-          "steps": [{"op": "copy-block", "block": "c", "where": {"before": "a"}}]
+          "name": "copy and paste",
+          "says": "the editor's copy of c's text, from its start to the start of e, pasted at the start of a's text",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "copy-text", "from": {"block": "c", "offset": 0}, "to": {"block": "e", "offset": 0}},
+            {"op": "paste-cut", "where": {"before": "a"}}
+          ]
         }
       ],
       "go": [
@@ -453,9 +467,13 @@
       ],
       "browser": [
         {
-          "name": "copy",
-          "says": "copy",
-          "steps": [{"op": "copy-block", "block": "a", "where": {"after": "a"}}]
+          "name": "copy and paste",
+          "says": "the editor's copy of a's text, from its start to the start of b, pasted at the start of b's text",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "copy-text", "from": {"block": "a", "offset": 0}, "to": {"block": "b", "offset": 0}},
+            {"op": "paste-cut", "where": {"before": "b"}}
+          ]
         }
       ],
       "go": [
@@ -564,16 +582,18 @@
     {
       "name": "list-item-copy",
       "kinds": ["list-item-copy", "copy-equal"],
-      "change": "a, a list l of items i1 one and i2 two; a copy of i1 after i2",
+      "change": "a, a list l of items i1 one, i2 two and i3 three; a copy of i1 after i2",
       "before": {
-        "markdown": "Alpha.\n\n- one\n- two\n",
+        "markdown": "Alpha.\n\n- one\n- two\n- three\n",
         "blocks": [
           {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
           {"path": [1], "type": "bullet_list", "text": "", "label": "l"},
           {"path": [1, 0], "type": "list_item", "text": "", "label": "i1"},
           {"path": [1, 0, 0], "type": "paragraph", "text": "one", "label": "i1p"},
           {"path": [1, 1], "type": "list_item", "text": "", "label": "i2"},
-          {"path": [1, 1, 0], "type": "paragraph", "text": "two", "label": "i2p"}
+          {"path": [1, 1, 0], "type": "paragraph", "text": "two", "label": "i2p"},
+          {"path": [1, 2], "type": "list_item", "text": "", "label": "i3"},
+          {"path": [1, 2, 0], "type": "paragraph", "text": "three", "label": "i3p"}
         ]
       },
       "after": [
@@ -584,13 +604,19 @@
         {"path": [1, 1], "type": "list_item", "text": "", "id": "i2"},
         {"path": [1, 1, 0], "type": "paragraph", "text": "two", "id": "i2p"},
         {"path": [1, 2], "type": "list_item", "text": "", "id": "new"},
-        {"path": [1, 2, 0], "type": "paragraph", "text": "one", "id": "new"}
+        {"path": [1, 2, 0], "type": "paragraph", "text": "one", "id": "new"},
+        {"path": [1, 3], "type": "list_item", "text": "", "id": "i3"},
+        {"path": [1, 3, 0], "type": "paragraph", "text": "three", "id": "i3p"}
       ],
       "browser": [
         {
-          "name": "copy of the item",
-          "says": "copy of the item",
-          "steps": [{"op": "copy-block", "block": "i1", "where": {"after": "i2"}}]
+          "name": "copy and paste of the item",
+          "says": "the editor's copy of i1's text, from its start to the start of i2's, pasted at the start of i3's text",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "copy-text", "from": {"block": "i1p", "offset": 0}, "to": {"block": "i2p", "offset": 0}},
+            {"op": "paste-cut", "where": {"before": "i3p"}}
+          ]
         }
       ],
       "go": [
@@ -1277,6 +1303,41 @@
           "steps": [
             {"op": "cut-text", "from": {"block": "b", "offset": 0}, "to": {"block": "e", "offset": 0}},
             {"op": "paste-cut"}
+          ]
+        }
+      ],
+      "go": []
+    },
+    {
+      "name": "text-cut-from-inside-a-block-pasted-into-an-empty-paragraph",
+      "only": "browser",
+      "kinds": ["cut-and-paste"],
+      "change": "an empty paragraph put at the end; the text from inside b, after Be, to the end of g cut, which leaves Be in b and takes g, though the cut deletes g's start and not its end; then the cut's own HTML pasted into the empty paragraph",
+      "before": {
+        "markdown": "Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n",
+        "blocks": [
+          {"path": [0], "type": "paragraph", "text": "Alpha.", "label": "a"},
+          {"path": [1], "type": "paragraph", "text": "Beta.", "label": "b"},
+          {"path": [2], "type": "paragraph", "text": "Gamma.", "label": "g"},
+          {"path": [3], "type": "paragraph", "text": "End.", "label": "e"}
+        ]
+      },
+      "after": [
+        {"path": [0], "type": "paragraph", "text": "Alpha.", "id": "a"},
+        {"path": [1], "type": "paragraph", "text": "Be", "id": "b"},
+        {"path": [2], "type": "paragraph", "text": "End.", "id": "e"},
+        {"path": [3], "type": "paragraph", "text": "ta.", "id": "new"},
+        {"path": [4], "type": "paragraph", "text": "Gamma.", "id": "g"}
+      ],
+      "browser": [
+        {
+          "name": "text cut from inside a block pasted into an empty paragraph",
+          "says": "the cut removed g, which fewer blocks hold after it than before, so the paste keeps g on Gamma.; b stays with Be, and ta. takes a new id",
+          "harness": "editor-view",
+          "steps": [
+            {"op": "insert-block", "node": {"type": "paragraph"}, "where": {"at": "end"}},
+            {"op": "cut-text", "from": {"block": "b", "offset": 2}, "to": {"block": "g", "offset": 6}},
+            {"op": "paste-cut", "where": {"at": "end"}}
           ]
         }
       ],

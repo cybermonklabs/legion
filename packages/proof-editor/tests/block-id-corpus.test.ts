@@ -37,16 +37,24 @@ import {
 } from "../src/editor/schema/block-ids.js";
 import { createBlockIdsPlugin } from "../src/editor/schema/block-ids-plugin.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { createTransfersPlugin } from "../src/transfers.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
-import { type Clipboard, pasteEvent } from "./paste";
+import { type Clipboard, copySelection, pasteEvent, withHTMLElementGlobal } from "./paste";
 
 /** The case file both sides read. */
 const CORPUS_PATH = new URL(
   "../../envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json",
   import.meta.url
+);
+
+/** The transfer classifier the editor runs before the block-id plugin (src/transfers.ts), for the
+ *  `editor-view` harness. It is imported where it loads, not statically: the Verification document
+ *  runs this file unchanged against a base whose editor has no such module, and there the
+ *  block-id plugin runs alone, as that editor runs it. */
+const createTransfersPlugin = await import("../src/transfers.js").then(
+  (module) => module.createTransfersPlugin,
+  () => undefined
 );
 
 /** The kinds of change the spec's Design names for the shared corpus, each of which at least one
@@ -114,9 +122,10 @@ interface CorpusStep {
   after_step?: CorpusWant[];
   /** A block named by its place, for one whose id the change minted. */
   at?: { path: number[] };
-  /** Where a `cut-text` selection starts: a block's label and an offset into its text. */
+  /** Where a `cut-text` or `copy-text` selection starts: a block's label and an offset into its
+   *  text. */
   from?: { block: string; offset: number };
-  /** Where a `cut-text` selection ends. */
+  /** Where a `cut-text` or `copy-text` selection ends. */
   to?: { block: string; offset: number };
   block?: string;
   blocks?: string[];
@@ -402,7 +411,10 @@ async function inTheHarness(
         state: EditorState.create({
           schema,
           doc,
-          plugins: [createTransfersPlugin(), createBlockIdsPlugin()],
+          plugins: [
+            ...(createTransfersPlugin === undefined ? [] : [createTransfersPlugin()]),
+            createBlockIdsPlugin(),
+          ],
         }),
       });
       try {
@@ -438,9 +450,9 @@ async function inTheHarness(
 }
 
 /** Where a paste of a step goes: over the block at its `over` path, selected whole, at its
- *  place - the end of the named block's text, or after the document's last block, at the end of
- *  its text or at a gap after it where it holds no text of its own - or, where it names neither,
- *  at the selection the step before left. */
+ *  place - the start or the end of the named block's text, or after the document's last block,
+ *  at the end of its text or at a gap after it where it holds no text of its own - or, where it
+ *  names neither, at the selection the step before left. */
 function pasteSelection(
   doc: ProseMirrorNode,
   step: CorpusStep,
@@ -452,14 +464,15 @@ function pasteSelection(
   }
   const where = step.where;
   if (where === undefined) return selection;
-  if ("after" in where) {
-    const id = ids.get(where.after);
-    if (id === undefined) throw new Error(`the case names no block ${where.after}`);
+  if ("after" in where || "before" in where) {
+    const label = "after" in where ? where.after : where.before;
+    const id = ids.get(label);
+    if (id === undefined) throw new Error(`the case names no block ${label}`);
     const { node, pos } = blockOfId(doc, id);
-    if (!node.isTextblock) throw new Error(`a paste after ${where.after}, which holds no text`);
-    return TextSelection.create(doc, pos + node.nodeSize - 1);
+    if (!node.isTextblock) throw new Error(`a paste beside ${label}, which holds no text`);
+    return TextSelection.create(doc, "after" in where ? pos + node.nodeSize - 1 : pos + 1);
   }
-  if ("at" in where && where.at === "end") {
+  if (where.at === "end") {
     return doc.lastChild?.isTextblock
       ? TextSelection.atEnd(doc)
       : new GapCursor(doc.resolve(doc.content.size));
@@ -473,9 +486,10 @@ function pasteSelection(
  * step before, and every transaction applied through the harness, so the block-id plugin's
  * `appendTransaction` reads it as it reads a reader's own edit. A cut is the editor's own cut, as
  * prosemirror-view makes one: its blocks serialized for the clipboard through the view, then
- * deleted by a transaction with `uiEvent` `cut`; a paste of that clipboard is a reader's paste
- * event (`pasteEvent`); and another document's paste is the HTML a second view over that
- * document serializes, pasted through the view's own `pasteHTML`.
+ * deleted by a transaction with `uiEvent` `cut`; a copy of selected text is a reader's copy event
+ * (`copySelection`); a paste of that clipboard is a reader's paste event (`pasteEvent`); and
+ * another document's paste is the HTML a second view over that document serializes, pasted
+ * through the view's own `pasteHTML`.
  */
 async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> {
   const ids = idsByLabel(oneCase);
@@ -644,15 +658,20 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
           }
           break;
         }
-        case "cut-text": {
+        case "cut-text":
+        case "copy-text": {
           const view = viewFor(step);
           if (step.from === undefined || step.to === undefined) {
-            throw new Error("a cut-text step names no text to select");
+            throw new Error(`a ${step.op} step names no text to select`);
           }
           const { doc } = view.state;
           const from = blockOfId(doc, idOf(step.from.block)).pos + 1 + step.from.offset;
           const to = blockOfId(doc, idOf(step.to.block)).pos + 1 + step.to.offset;
           view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, from, to)));
+          if (step.op === "copy-text") {
+            clipboard = copySelection(view);
+            break;
+          }
           const { dom, text } = view.serializeForClipboard(view.state.selection.content());
           clipboard = { html: dom.innerHTML, text };
           view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
@@ -667,7 +686,10 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
               pasteSelection(view.state.doc, step, ids, view.state.selection)
             )
           );
-          pasteEvent(view, step.op === "paste-cut" ? pasted : { text: pasted.text });
+          // Milkdown's list schemas parse a pasted list through the global `HTMLElement`.
+          withHTMLElementGlobal(() =>
+            pasteEvent(view, step.op === "paste-cut" ? pasted : { text: pasted.text })
+          );
           break;
         }
         case "paste-foreign": {
@@ -750,7 +772,9 @@ describe("each case of the shared block-id corpus keeps each id on the block it 
     // Counted over the cases this side runs: a kind held by Go's forms alone would otherwise
     // pass here with no browser form of it.
     const kinds = new Set(
-      corpus.cases.filter((oneCase) => oneCase.browser.length > 0).flatMap((oneCase) => oneCase.kinds)
+      corpus.cases
+        .filter((oneCase) => oneCase.browser.length > 0)
+        .flatMap((oneCase) => oneCase.kinds)
     );
     expect(
       KINDS.filter((kind) => !kinds.has(kind)),

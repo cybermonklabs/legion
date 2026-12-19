@@ -339,39 +339,51 @@ function isOneRun(content: Fragment): boolean {
   return child.isText || isOneRun(child.content);
 }
 
-/** Whether `slice` holds a typed block whole: one inside its content that no open side of the
- *  slice cuts, below `openStart` on its first side and `openEnd` on its last. A copy of words
- *  inside a typed block holds that block open, as `Selection.content()` holds every parent of
- *  the selection. */
-function holdsTypedBlockWhole(slice: Slice, isTypedBlock: (node: ProseMirrorNode) => boolean) {
-  let found = false;
-  const visit = (content: Fragment, depth: number, openFirst: boolean, openLast: boolean) => {
+/** `slice`'s content with each typed block that an open side of the slice cuts, below `openStart`
+ *  on its first side and `openEnd` on its last, put down as its content: a copy of words inside
+ *  a typed block holds that block open, as `Selection.content()` holds every parent of the
+ *  selection. */
+function withoutOpenTypedBlocks(
+  slice: Slice,
+  isTypedBlock: (node: ProseMirrorNode) => boolean
+): Fragment {
+  const unwrap = (
+    content: Fragment,
+    depth: number,
+    openFirst: boolean,
+    openLast: boolean
+  ): Fragment => {
+    const nodes: ProseMirrorNode[] = [];
     content.forEach((node, _offset, index) => {
-      if (found) return;
       const first = openFirst && index === 0 && depth <= slice.openStart;
       const last = openLast && index === content.childCount - 1 && depth <= slice.openEnd;
       if (!first && !last) {
-        found = isTypedBlock(node);
-        node.descendants((inner) => {
-          found ||= isTypedBlock(inner);
-          return !found;
-        });
+        nodes.push(node);
         return;
       }
-      visit(node.content, depth + 1, first, last);
+      const inner = unwrap(node.content, depth + 1, first, last);
+      if (!isTypedBlock(node)) {
+        nodes.push(node.copy(inner));
+        return;
+      }
+      inner.forEach((child) => {
+        nodes.push(child);
+      });
     });
+    return Fragment.from(nodes);
   };
-  visit(slice.content, 1, true, true);
-  return found;
+  return unwrap(slice.content, 1, true, true);
 }
 
 /**
  * The plain text the editor's copy of `slice` writes: Markdown through `serialize`, with each
  * typed block's written id (`{#k}`) and without any comment, suggestion or ask span, so a paste of
  * it brings no record mark back and keeps a typed block's id by the block-id plugin's rule for
- * plain text. One run of text is its words alone, as Milkdown's copy writes it, the words of one
- * run inside a typed block included, unless the copy holds a typed block whole: a typed block
- * holding one plain paragraph is Markdown too, or it would copy as its words alone.
+ * plain text. Only a typed block the copy holds whole writes its directive: a typed block around
+ * the copied words is written as the words it holds, since its directive would put the block,
+ * its id and its attributes around part of its words wherever the text is pasted. One run of text
+ * is its words alone, as Milkdown's copy writes it, unless the copy holds a typed block whole: a
+ * typed block holding one plain paragraph is Markdown too, or it would copy as its words alone.
  */
 export function copiedText(
   slice: Slice,
@@ -380,8 +392,14 @@ export function copiedText(
   isTypedBlock: (node: ProseMirrorNode) => boolean
 ): string {
   const words = slice.content.textBetween(0, slice.content.size, "\n\n");
-  if (isOneRun(slice.content) && !holdsTypedBlockWhole(slice, isTypedBlock)) return words;
-  const doc = schema.topNodeType.createAndFill(undefined, slice.content);
+  const content = withoutOpenTypedBlocks(slice, isTypedBlock);
+  let typed = false;
+  content.descendants((node) => {
+    typed ||= isTypedBlock(node);
+    return !typed;
+  });
+  if (isOneRun(content) && !typed) return words;
+  const doc = schema.topNodeType.createAndFill(undefined, content);
   if (doc === null) return words;
   const unmarked = new Transform(doc);
   for (const name of RECORD_MARK_TYPES) {

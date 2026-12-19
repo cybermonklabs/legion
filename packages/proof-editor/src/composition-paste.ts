@@ -18,17 +18,23 @@
  * paste, with an event that carries those formats.
  *
  * Each such paste is put off past the event, so it holds the event's spent cut (`deferArrival`,
- * `arriveLater`, ./transfers.ts). Whether it prefers plain text (Shift+Ctrl+V) is the classifier's
- * answer at the paste event, which the put-off paste carries into its own classification: the key
- * is released by the time the composition ends. Whether a paste with no clipboard data is caught
- * as plain text is read as prosemirror-view's own capture reads it (`__capturesPasteAsText`, which
- * the repository's patch of prosemirror-view exports).
+ * `arriveLater`, ./transfers.ts). Whether it prefers plain text (Shift+Ctrl+V) is read at the paste
+ * event as prosemirror-view reads it (`__prefersPlainPaste`), and the put-off paste carries it into
+ * its own classification: the key is released by the time the composition ends. It is not the
+ * classifier's reading at the event (`Arrival.plain`), which reads a paste into a code block as
+ * text too: the put-off paste is read again where the caret stands when it goes in. Whether a
+ * paste with no clipboard data is caught as plain text is read as prosemirror-view's own capture
+ * reads it (`__capturesPasteAsText`, which the repository's patch of prosemirror-view exports).
  */
 import { Plugin } from "@milkdown/kit/prose/state";
-import { __capturesPasteAsText, type EditorView } from "@milkdown/kit/prose/view";
+import {
+  __capturesPasteAsText,
+  __prefersPlainPaste,
+  type EditorView,
+} from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { afterTheComposition, readThePage } from "./progressive-build";
-import { arriveLater, arrivingIn, deferArrival, type PasteData } from "./transfers";
+import { arriveLater, deferArrival, type PasteData } from "./transfers";
 
 /** A paste event of `view`'s window whose clipboard holds `text/plain` and, where given,
  *  `text/html`. */
@@ -41,13 +47,13 @@ function replayedEvent(view: EditorView, text: string, html: string | null): Cli
 }
 
 /**
- * Pastes what a put-off paste held through the view's own paste: its text where it prefers plain
- * text or holds no HTML, with that text alone where it prefers it; its HTML otherwise, with both
- * formats, but where the caret stands in a code block, which a paste reads as text: there
- * `pasteHTML`, which passes no text, would parse the HTML, marks and all.
+ * Pastes what a put-off paste held through the view's own paste: its text where it holds text and
+ * prefers plain text or holds no HTML, with that text alone where it prefers it; its HTML
+ * otherwise, with both formats, but where the caret stands in a code block, which a paste reads as
+ * text: there `pasteHTML`, which passes no text, would parse the HTML, marks and all.
  */
 function replay(view: EditorView, { html, text, prefers }: PasteData): void {
-  if (prefers || html.length === 0) {
+  if (text !== "" && (prefers || html.length === 0)) {
     view.pasteText(text, replayedEvent(view, text, prefers ? null : html));
     return;
   }
@@ -77,7 +83,7 @@ function capture(view: EditorView, event: ClipboardEvent): boolean {
   const parent = view.dom.parentNode;
   if (parent === null) return false;
   const page = view.dom.ownerDocument;
-  const prefers = arrivingIn(view)?.plain === true;
+  const prefers = __prefersPlainPaste(view);
   let target: HTMLElement;
   let caught: () => PasteData;
   if (__capturesPasteAsText(view)) {
@@ -118,7 +124,7 @@ export const compositionPastePlugin = $prose(
               const captured: PasteData = {
                 html: data.getData("text/html"),
                 text: data.getData("text/plain"),
-                prefers: arrivingIn(view)?.plain === true,
+                prefers: __prefersPlainPaste(view),
               };
               event.preventDefault();
               deferArrival(view, event);
