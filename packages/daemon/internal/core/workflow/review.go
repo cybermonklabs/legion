@@ -493,16 +493,18 @@ func stuckWord(r round) string {
 
 // openRound asks for the obligation of the review round of the task at ti that the reviewer's
 // completion, worked, left moving nothing: where the task runs, its step waits for nothing, no task
-// is still owed for it, and its round does not wait on GitHub's merge state, round names the
-// reviewer's claim and run (Owe) and the words the obligation's work point tells the reviewer
-// (Message); it sends nothing at once. The composed route keys the obligation on the issue, the
-// task, the role and "round", the round effect's id its episode, which the task keeps (Task.Round);
-// a later completion of the same open round asks again, and the route closes the open episode
-// answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570). A round that waits on GitHub
-// holds no obligation, and the core moots the open episode when the round comes to wait on GitHub
-// or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
-// 2026-12-19; the copy's openRound, endRound and clearRound: the guard, the episode, the moot and
-// the clear are LEGION's port).
+// is still owed for it, and its round does not wait on GitHub's merge state (roundRuns), the round
+// effect names the reviewer's claim and run (Owe) and the words of the round (Message), and the task
+// keeps its id (Task.Round); it sends nothing at once, and nothing sends the words. The composed
+// route (core/daemon, coreEffect) opens the obligation on it: kind round, subject RoundSubject, the
+// effect's id its episode, owed by the issue's owner (its architect) with core.StartBound, R7's "s +
+// 1 minute, the start limit", whom the table tells at its points (LEGION 2026-12-19 07:21:25Z). A
+// later completion of the same open round (the reviewer's next report of the run's entry) clears the
+// episode (clearRound), which the route closes answered on that report, and asks again where the
+// round still answers nothing. A round that waits on GitHub holds no obligation; the core moots the
+// open episode when the round comes to wait on GitHub or a decision at the head moves the task out
+// of its round (endRound, rejoinAttester), and the route ends the entry by that moot (INFRA-6532
+// spec R7, revised 2026-12-19).
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if !roundRuns(st.s, t) {
@@ -522,9 +524,9 @@ func roundRuns(s State, t Task) bool {
 		roundStands(t) && !roundWaits(s, t)
 }
 
-// roundSubject is the subject the composed route keys the round obligation of task of issue on
+// RoundSubject is the subject the composed route keys the round obligation of task of issue on
 // (doc.go, the round entry; the copy's roundSubject).
-func roundSubject(issue, task string) string {
+func RoundSubject(issue, task string) string {
 	return issue + "/" + task + "/" + string(Reviewer) + "/round"
 }
 
@@ -541,7 +543,7 @@ func (st *stepping) endRound(ti int) {
 // mootRound moots the open round obligation of the task at ti, and the task keeps no episode.
 func (st *stepping) mootRound(ti int) {
 	t := st.s.Tasks[ti]
-	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: roundSubject(st.s.Issue, t.ID), Episode: t.Round,
+	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
 		By: core.NoLongerWanted}})
 	t.Round = 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)

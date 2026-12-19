@@ -512,13 +512,14 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
 // nothing, where the round does not wait on GitHub's merge state (openRound): Owe names the
-// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is what the
-// obligation's work point tells the reviewer later. It sends nothing at once: the composed route
-// opens the obligation on it (kind round, subject <issue>/<task>/reviewer/round, episode the
-// effect's id, which the core keeps as Task.Round) and closes it on the reviewer's next report of
-// that task. The core moots it (EffectMoot, kind round, NoLongerWanted) when the round comes to wait
-// on GitHub or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
-// 2026-12-19); the architect is told at its deadline only where nothing ended it first.
+// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is the
+// round's words to the reviewer, which nothing sends. The composed route opens the obligation on it
+// (kind round, subject <issue>/<task>/reviewer/round, episode the effect's id, which the core keeps
+// as Task.Round, owed by the issue's owner with core.StartBound) and closes it answered on the
+// reviewer's next report of that task; it passes the effect on to no one. The core moots it
+// (EffectMoot, kind round, NoLongerWanted) when the round comes to wait on GitHub or a decision at
+// the head moves the task out of its round (INFRA-6532 spec R7, revised 2026-12-19); the table tells
+// the owner at its work point only where nothing ended it first (LEGION 2026-12-19 07:21:25Z).
 const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"

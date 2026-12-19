@@ -301,12 +301,15 @@
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - round: asks for the obligation of a review round that answered nothing and does not wait on
 //     GitHub's merge state, sending nothing at once: Owe names the reviewer's Claim, Role reviewer,
-//     the Task, its Place, Phase reviewing and the reviewer run's Entry; Message.Body is what the
-//     obligation's work point tells the reviewer later. The composed route opens the obligation
-//     (kind round, subject issue/task/role/round, episode the effect's id, kept as Task.Round) and
-//     closes it on the next report of that task by that role it takes; the architect is told at its
-//     deadline where nothing ended it. A round that waits on GitHub holds no obligation (INFRA-6532
-//     spec R7, revised 2026-12-19).
+//     the Task, its Place, Phase reviewing and the reviewer run's Entry; Message.Body is the round's
+//     words to the reviewer, which nothing sends. The composed route (core/daemon) opens the
+//     obligation on it: kind round, subject issue/task/role/round (RoundSubject), episode the
+//     effect's id, kept as Task.Round, owed by the issue's Owner with core.StartBound, R7's "s + 1
+//     minute, the start limit"; the table tells that owner at its work point, the controller at its
+//     controller point and joins the outage item at its outage point, where nothing ended it. The
+//     route closes it "answered" on the next report of that task by that role it takes, the report
+//     whose step cleared the episode (LEGION 2026-12-19 07:21:25Z). A round that waits on GitHub
+//     holds no obligation (INFRA-6532 spec R7, revised 2026-12-19).
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
 //     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
 //     which an input of its work passed or failed its attestation.
@@ -318,12 +321,13 @@
 //     followed by its open, but an owe_entry of a task Owed still holds (rule 8c).
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
-//     held start's wait ended in "started" when its agent became free and its entry was raised.
+//     held start's wait ended in "started" when its agent became free and its entry was raised. The
+//     core emits no Close of a round: the composed route closes it "answered" on the report itself.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
 //     TaskWithdrawn, NoLongerWanted and RunEnd. A Moot of kind round, NoLongerWanted, ends the open
 //     round obligation (Task.Round) where the round comes to wait on GitHub's merge state or a
-//     decision at the head moves the task out of its round: the shared leaf has no Close outcome for
-//     kind round (INFRA-6532 spec R7, revised 2026-12-19).
+//     decision at the head moves the task out of its round; the composed route gives it the table
+//     as every Moot (INFRA-6532 spec R7, revised 2026-12-19).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
