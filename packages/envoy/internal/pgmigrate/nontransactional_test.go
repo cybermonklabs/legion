@@ -858,8 +858,8 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				if timedOut.Wait != nil {
 					t.Errorf("the error's wait is %+v, which no reading of the watch's connections returned", timedOut.Wait)
 				}
-				if !ranOutOrNone(timedOut.WatchErr) {
-					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build fails only by running out of its time", timedOut.WatchErr)
+				if timedOut.WatchErr != nil {
+					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build drops a reading its own end cut short and records no error", timedOut.WatchErr)
 				}
 				t.Logf("no reading of the watch's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
 			} else if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
@@ -1004,8 +1004,8 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 				if timedOut.Wait != nil || timedOut.Diagnoses != nil {
 					t.Errorf("the error's wait is %+v and its diagnoses %q, which no reading on WatchConn's connections returned", timedOut.Wait, timedOut.Diagnoses)
 				}
-				if !ranOutOrNone(timedOut.WatchErr) {
-					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build fails only by running out of its time", timedOut.WatchErr)
+				if timedOut.WatchErr != nil {
+					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build drops a reading its own end cut short and records no error", timedOut.WatchErr)
 				}
 				t.Logf("no reading on WatchConn's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
 				return

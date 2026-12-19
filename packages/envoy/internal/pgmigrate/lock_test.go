@@ -1644,12 +1644,12 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 // database the watch's query can take longer, and the error then says the watch did not see which
 // lock, as LockTimeoutError documents. The row reads instead whether a reading returned the wait,
 // from a trace of the watch's connections (lockWaitReadings), and requires the error to name the
-// wait exactly where one did; where none did, the watch's error may only be one of time. The
-// connections are opened before the run (preOpenedWatchConn), so no dial falls inside the window.
-// The observer's own read of pg_locks can land after the window too, so each attempt's wait for it
-// also ends with the attempt; and in an attempt whose wait the observer saw, the watch must have
-// armed its tick at the first lock's interval, which it does as the attempt starts, whatever the
-// database's speed.
+// wait exactly where one did; where none did, the watch's error must be none, since a watch drops
+// a reading its own end cut short. The connections are opened before the run
+// (preOpenedWatchConn), so no dial falls inside the window. The observer's own read of pg_locks
+// can land after the window too, so each attempt's wait for it also ends with the attempt. And
+// each attempt's watch must have armed its tick at the first lock's interval, which the row reads
+// from the clock (timersOf): the watch arms it as its attempt starts, whatever the database's speed.
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1681,29 +1681,21 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	readings := &lockWaitReadings{}
 	watchConn := preOpenedWatchConn(t, ctx, url, 6, readings)
-	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: threeAttempts, Clock: fake, WatchConn: watchConn}, runner, migration)
+	timers := &timersOf{Fake: fake}
+	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: threeAttempts, Clock: timers, WatchConn: watchConn}, runner, migration)
 	runnerPID := runner.PgConn().PID()
 	tick := watchInterval(FirstLockTimeout)
-	// returned says, for each attempt, whether a reading of its lock watch returned the runner's
+	// returned says, for each attempt, how many readings of its lock watch returned the runner's
 	// wait: an attempt's watch is stopped before the attempt returns, so the readings counted
-	// between two attempts' ends are the later attempt's. queued says whether the observer saw the
-	// runner queued on held in any attempt, and armed whether it saw that attempt's lock watch arm
-	// its tick at the first lock's interval: a runner that waited on its first lock under a watch
-	// that armed no such tick fails the row, whatever the database's speed.
+	// between two attempts' ends are the later attempt's. The ticks each attempt's watch armed are
+	// read from the clock (timersOf), whenever the row looks.
 	var returned [3]int32
-	var queued, armed bool
 	for n := 1; n <= 3; n++ {
 		returnedBefore := readings.returned.Load()
-		first := fake.Now().Add(tick)
 		// Wait until Postgres shows the runner queued on held, so that each reading after this one
 		// can see the wait, or until the attempt ends: Postgres ends the first lock at 2 s on the
-		// wall clock, and on a loaded database the observer's read can land after that. The watch
-		// arms its first tick as the attempt starts, and the fake does not move in this wait, so
-		// that tick stays armed while the attempt lasts.
+		// wall clock, and on a loaded database the observer's read can land after that.
 		waited := testwait.Until(t, fmt.Sprintf("attempt %d to wait for a lock on held, or to end", n), func() (bool, bool) {
-			if slices.ContainsFunc(fake.Armed(), first.Equal) {
-				armed = true
-			}
 			// The attempt's end is read before the retry's return, which follows it (retryExec
 			// signals each failed attempt as it returns), most closely after the last attempt.
 			select {
@@ -1722,7 +1714,7 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			}
 			return waiting, waiting
 		})
-		queued = queued || waited
+
 		// Then move the fake to each tick the attempt's lock watch arms, up to firstLockTicks of
 		// them, until the attempt ends: the watch reads as often as the database answers, while
 		// Postgres holds the first lock's wait for its 2 s on the wall clock. A single reading moved
@@ -1739,7 +1731,6 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 				return false, slices.ContainsFunc(fake.Armed(), next.Equal)
 			})
 			if !ended {
-				armed = true
 				fake.Advance(tick)
 			}
 		}
@@ -1774,11 +1765,8 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	if queued && !armed {
-		t.Errorf("the runner waited on its first lock, and no attempt's lock watch armed a tick at the first lock's interval (%v)", tick)
-	}
-	if !queued {
-		t.Logf("the observer saw no attempt's runner queued on held before Postgres ended its first lock, so the row cannot judge whether the watch armed the first lock's tick")
+	if made := timers.madeOf(tick); made < 3 {
+		t.Errorf("the lock watches of the 3 attempts armed %d timers of the first lock's interval (%v), want one each: a watch arms its first tick as its attempt starts, whatever the database's speed", made, tick)
 	}
 	if timedOut.Wait == nil {
 		if returned[2] > 0 {
@@ -1789,8 +1777,8 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 		if want := "the lock watch did not see which lock"; !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q names no lock and lacks %q", err, want)
 		}
-		if !ranOutOrNone(timedOut.WatchErr) {
-			t.Errorf("the error names no lock, with watch error %v: a watch on connections opened before the run fails only by running out of its time", timedOut.WatchErr)
+		if timedOut.WatchErr != nil {
+			t.Errorf("the error names no lock, with watch error %v: a watch on connections opened before the run drops a reading its own end cut short and records no error", timedOut.WatchErr)
 		}
 		return
 	}
@@ -1825,11 +1813,33 @@ func dequeuedReading(wait *LockWait, returned int32) bool {
 // three attempts keep threeAttempts' sums.
 const firstLockTicks = 5
 
-// ranOutOrNone reports whether err, a lock watch's error, is no error or a reading that ran out of
-// its time: pgconn's timeout, or its context's end. A watch on connections opened before the run
-// fails in no other way on a database that is only slow.
-func ranOutOrNone(err error) bool {
-	return err == nil || pgconn.Timeout(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+// timersOf is a fake that records the duration of each timer made through NewTimer, so a row can
+// read that a lock watch armed its tick whenever the row looks: clock.NewTicker arms its first
+// tick with NewTimer(interval) as the watch starts.
+type timersOf struct {
+	*clocktest.Fake
+	mu   sync.Mutex
+	made []time.Duration
+}
+
+func (c *timersOf) NewTimer(d time.Duration) clock.Timer {
+	c.mu.Lock()
+	c.made = append(c.made, d)
+	c.mu.Unlock()
+	return c.Fake.NewTimer(d)
+}
+
+// madeOf is how many timers of d were made through NewTimer.
+func (c *timersOf) madeOf(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, made := range c.made {
+		if made == d {
+			n++
+		}
+	}
+	return n
 }
 
 // lockWaitReadings counts the lock watch's readings that returned a wait: lockWaitQuery's rows
