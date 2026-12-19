@@ -107,13 +107,13 @@ def FailHeld (s : State) (u : Task) : Prop :=
   ∃ id ∈ attestedInputs s u u.«at», (evidenceOf s.evidence id u.id u.«at»).2 = true ∧
     (evidenceOf s.evidence id u.id u.«at»).1.verdict ≠ VerdictPass
 
-/-- A task that waits for its attestation carries a passed head, or it implements nothing, its work is not on main and
-it waits on a fail of its own (`returnAttested`): the settle rejoins such a task (its own evidence is stale,
-`ownEvidenceStale`) and moves on only one whose work is on main (`settlePass`), and a pass of a waiting task records no
-head (`passAttested`). -/
+/-- A task that waits for its attestation carries a passed head, or it implements nothing and waits on a fail of its own
+(`returnAttested`): the settle rejoins such a task (its own evidence is stale, `ownEvidenceStale`), whether or not its
+work is on main (LEGION 2026-12-19 02:28:59Z, `settlePass`, `Step.lean`), and a pass of a waiting task records no head
+(`passAttested`). -/
 def WaitOK (s : State) (u : Task) : Prop :=
   s.attests = true → Shape u → u.wait = WaitAttestation →
-    u.passedHead ≠ "" ∨ (implements u = false ∧ onMain u = false ∧ FailHeld s u)
+    u.passedHead ≠ "" ∨ (implements u = false ∧ FailHeld s u)
 
 /-- Row `x` stands before row `y` in the order `putRow` keeps (`Stepping.lean`): by task, then place, then role. -/
 def RowBefore (x y : Row) : Prop :=
@@ -295,7 +295,6 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
@@ -400,17 +399,16 @@ theorem failHeld_congr {s s' : State} (he : s'.evidence = s.evidence) (ha : s'.a
   exact ⟨hf, hv⟩
 
 /-- A task written from `U`, of its shape, that waits for its attestation only where `U` did, at its place, with its
-passed head and its work on main as `U`'s; in a state of `s`'s evidence, plan and shapes. -/
+passed head as `U`'s; in a state of `s`'s evidence, plan and shapes. -/
 theorem waitOK_of {s s' : State} (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests)
     (hsh : s'.tasks.map shape = s.tasks.map shape) {U T : Task} (hU : WaitOK s U) (htu : shape T = shape U)
-    (hw : T.wait = WaitAttestation →
-      U.wait = WaitAttestation ∧ T.«at» = U.«at» ∧ T.passedHead = U.passedHead ∧ onMain T = onMain U) :
+    (hw : T.wait = WaitAttestation → U.wait = WaitAttestation ∧ T.«at» = U.«at» ∧ T.passedHead = U.passedHead) :
     WaitOK s' T := by
   intro ha' hS hW
-  obtain ⟨hUw, hat, hph, hom⟩ := hw hW
-  rcases hU (ha.symm.trans ha') ((shape_congr (shape_eq htu).2.2).1 hS) hUw with h | ⟨h1, h2, h3⟩
+  obtain ⟨hUw, hat, hph⟩ := hw hW
+  rcases hU (ha.symm.trans ha') ((shape_congr (shape_eq htu).2.2).1 hS) hUw with h | ⟨h1, h3⟩
   · exact Or.inl (hph ▸ h)
-  · exact Or.inr ⟨(DoneOnly.implements_shape htu).trans h1, hom.trans h2, failHeld_congr he ha hsh htu hat h3⟩
+  · exact Or.inr ⟨(DoneOnly.implements_shape htu).trans h1, failHeld_congr he ha hsh htu hat h3⟩
 
 /-- A task that does not wait for its attestation keeps `WaitOK` in any state. -/
 theorem waitOK_noWait {s : State} {T : Task} (h : T.wait ≠ WaitAttestation) : WaitOK s T :=
@@ -579,7 +577,7 @@ theorem KpE.nodup {a b : Stepping} (h : KpE a b) : (b.s.tasks.map (·.id)).Nodup
 /-- A `TOK` task, read in a state of `a`'s evidence, plan and shapes. -/
 theorem TOK.waitOK {a s : State} {i : Nat} {T : Task} (hT : TOK a i T) (he : s.evidence = a.evidence)
     (ha : s.attests = a.attests) (hsh : s.tasks.map shape = a.tasks.map shape) : WaitOK s T :=
-  waitOK_of he ha hsh hT.2.2 rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
+  waitOK_of he ha hsh hT.2.2 rfl fun hw => ⟨hw, rfl, rfl⟩
 
 /-- A stepping of the walk keeps the invariant. -/
 theorem KpE.kept {a b : Stepping} (h : KpE a b) : HeadsKept b.s := by
@@ -595,9 +593,9 @@ theorem KpE.kept {a b : Stepping} (h : KpE a b) : HeadsKept b.s := by
 
 theorem TOK.congr {a : State} {i : Nat} {U T : Task} (hU : TOK a i U) (hsh : shape T = shape U)
     (hat : T.«at» = U.«at») (hph : T.passedHead = U.passedHead) (hsp : stepsPassed T = true → stepsPassed U = true)
-    (hw : T.wait = WaitAttestation → U.wait = WaitAttestation ∧ onMain T = onMain U) : TOK a i T :=
+    (hw : T.wait = WaitAttestation → U.wait = WaitAttestation) : TOK a i T :=
   ⟨hsh.trans hU.1, good_of hU.2.1 (shape_eq hsh).2.2 hat hph hsp,
-    waitOK_of rfl rfl rfl hU.2.2 hsh fun h => ⟨(hw h).1, hat, hph, (hw h).2⟩⟩
+    waitOK_of rfl rfl rfl hU.2.2 hsh fun h => ⟨hw h, hat, hph⟩⟩
 
 /-- A record update that keeps the tasks, the evidence, the plan and the rows. -/
 theorem KpE.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KpE a x)
@@ -646,7 +644,7 @@ theorem KpE.fresh_at {a x : Stepping} (h : KpE a x) {ti : Nat} (hti : ti < x.s.t
 
 theorem EnterK.congr {a : Stepping} {U T : Task} (hU : EnterK a U) (hsh : shape T = shape U)
     (hat : T.«at» = U.«at») (hph : T.passedHead = U.passedHead) (hsp : stepsPassed T = true → stepsPassed U = true)
-    (hw : T.wait = WaitAttestation → U.wait = WaitAttestation ∧ onMain T = onMain U) : EnterK a T := by
+    (hw : T.wait = WaitAttestation → U.wait = WaitAttestation) : EnterK a T := by
   show TOK a.s (taskIndex a.s.tasks T.id).1 T
   rw [(shape_eq hsh).1]
   exact TOK.congr hU hsh hat hph hsp hw
@@ -877,7 +875,6 @@ theorem optKp_none {a : Stepping} : OptKpE a none := by
 /-- Closes the two side conditions `TOK.congr` and `EnterK.congr` leave on a task written from another. -/
 macro "tok_side" : tactic => `(tactic| first
   | exact fun h => h
-  | exact fun h => ⟨h, rfl⟩
   | (intro h; simp only [WaitAttestation, WaitJoin, WaitAgent] at h; exact absurd h (by decide))
   | (intro h; simp [stepsPassed, TaskRunning, TaskPassed, TaskVerifying, TaskDone, TaskHeldForChildren,
       TaskAwaitingChildren, TaskHeld] at h))
@@ -1124,7 +1121,7 @@ theorem KpE.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe
 theorem tok_verifying {a : Stepping} {t : Task} (ht : EnterK a t) (hm : (stepAt t t.«at»).1.phase = Merging) :
     TOK a.s (taskIndex a.s.tasks t.id).1 { t with state := TaskVerifying } :=
   ⟨ht.1, fun ha hS _ => ht.2.1 ha hS (Or.inr (pastRecord_merging hS hm)),
-    waitOK_of rfl rfl rfl ht.2.2 rfl fun hw => ⟨hw, rfl, rfl, rfl⟩⟩
+    waitOK_of rfl rfl rfl ht.2.2 rfl fun hw => ⟨hw, rfl, rfl⟩⟩
 
 theorem merging_of_cond {p : Phase} {b : Bool} (h : (p == Merging && b) = true) : p = Merging := by
   simp only [Bool.and_eq_true, beq_iff_eq] at h
@@ -1230,22 +1227,21 @@ theorem KpE.mergeAttested {a x : Stepping} {ti : Nat} (h : KpE a x) : KpEP a (me
 
 /-! ### The wait for attestation -/
 
-/-- The task at `ti` may wait for its attestation: it carries a passed head, or it implements nothing, its work is not
-on main and it holds a fail of its own (`WaitOK`'s two cases). -/
+/-- The task at `ti` may wait for its attestation: it carries a passed head, or it implements nothing and holds a fail
+of its own (`WaitOK`'s two cases). -/
 def WaitReady (x : Stepping) (ti : Nat) : Prop :=
   x.s.attests = true → Shape (x.s.tasks.getD ti default) →
     (x.s.tasks.getD ti default).passedHead ≠ "" ∨
-      (implements (x.s.tasks.getD ti default) = false ∧ onMain (x.s.tasks.getD ti default) = false ∧
-        FailHeld x.s (x.s.tasks.getD ti default))
+      (implements (x.s.tasks.getD ti default) = false ∧ FailHeld x.s (x.s.tasks.getD ti default))
 
 theorem tok_wait {a x : Stepping} {ti : Nat} (h : KpE a x) (hw : WaitReady x ti) :
     TOK a.s ti { x.s.tasks.getD ti default with wait := WaitAttestation } := by
   have hx := h.task ti
   refine ⟨hx.1, good_of hx.2.1 rfl rfl rfl id, ?_⟩
   intro ha hS _
-  rcases hw (h.2.1.trans ha) hS with h1 | ⟨h1, h2, h3⟩
+  rcases hw (h.2.1.trans ha) hS with h1 | ⟨h1, h3⟩
   · exact Or.inl h1
-  · exact Or.inr ⟨h1, h2, failHeld_congr h.2.2.1.symm h.2.1.symm h.shapes.symm rfl rfl h3⟩
+  · exact Or.inr ⟨h1, failHeld_congr h.2.2.1.symm h.2.1.symm h.shapes.symm rfl rfl h3⟩
 
 theorem KpE.waitAttestation {a x : Stepping} {ti : Nat} (h : KpE a x) (hw : WaitReady x ti) :
     KpE a (waitAttestation x ti) := by
@@ -1264,12 +1260,11 @@ def HeadOK (st : Stepping) (ti : Nat) : Prop :=
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ≠ ""
 
 /-- A move of the task at `ti`: its pass records a non-empty head, and where it waits for its attestation on a plan
-that attests, its line of the shape `Shape`, it implements, its work is on main, or it holds no fail of its own. -/
+that attests, its line of the shape `Shape`, it implements or it holds no fail of its own. -/
 def MoveOK (st : Stepping) (ti : Nat) : Prop :=
   HeadOK st ti ∧ (st.s.attests = true → Shape (st.s.tasks.getD ti default) →
     (st.s.tasks.getD ti default).wait = WaitAttestation →
-    implements (st.s.tasks.getD ti default) = true ∨ onMain (st.s.tasks.getD ti default) = true ∨
-      ¬ FailHeld st.s (st.s.tasks.getD ti default))
+    implements (st.s.tasks.getD ti default) = true ∨ ¬ FailHeld st.s (st.s.tasks.getD ti default))
 
 theorem passRecords_iff (s : State) (t : Task) :
     (s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
@@ -1447,7 +1442,7 @@ theorem heads_update {s s' : State} (h : HeadsKept s) (hr : s'.rows = s.rows) (h
     (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
   refine ⟨by rw [hr]; exact h.1, fun u hu => ?_, fun u hu => ?_⟩
   · rw [ha]; exact h.2.1 u (ht ▸ hu)
-  · exact waitOK_of he ha (by rw [ht]) (h.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
+  · exact waitOK_of he ha (by rw [ht]) (h.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl⟩
 
 theorem shapes_set {l : List Task} {i : Nat} {T : Task} (hsh : shape T = shape (l.getD i default)) :
     (l.set i T).map shape = l.map shape := by
@@ -1469,8 +1464,8 @@ theorem heads_withTask {s : State} {i : Nat} {T : Task} (h : HeadsKept s)
     · exact h.2.1 u hu
     · exact hG
   · rcases List.mem_or_eq_of_mem_set hu with hu | rfl
-    · exact waitOK_of (s := s) (s' := withTask s i T) rfl rfl hS (h.2.2 u hu) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
-    · exact waitOK_of (s := s) (s' := withTask s i u) rfl rfl hS hW rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
+    · exact waitOK_of (s := s) (s' := withTask s i T) rfl rfl hS (h.2.2 u hu) rfl fun hw => ⟨hw, rfl, rfl⟩
+    · exact waitOK_of (s := s) (s' := withTask s i u) rfl rfl hS hW rfl fun hw => ⟨hw, rfl, rfl⟩
 
 theorem good_getD {s : State} (h : HeadsKept s) (i : Nat) : Good s.attests (s.tasks.getD i default) := by
   rcases getD_mem_or (l := s.tasks) i with hm | hm
@@ -1516,51 +1511,6 @@ theorem good_ready {a : Bool} {u : Task} (hu : Unstarted u) : Good a { u with «
   rcases hP with hsp | hpr
   · simp [stepsPassed, hu.1, TaskRunning, TaskPassed, TaskVerifying, TaskDone] at hsp
   · exact absurd hpr (not_pastRecord_low hS (show (1 : Int64).toInt ≤ 1 by decide))
-
-/-- The narrowing the writes of a task's pull request and of its ancestry read need: a task that waits for its
-attestation with no passed head keeps whether its work is on main. Its Go question: whether a task that waits for its
-attestation on a fail of its own, with no passed head, can have its own pull request merged to main
-(`GitHubWrite`, `workflow/pullrequest.go:60-83`), its pull request carried changed (`EngineWrite.readmitCarried`), or its passed head
-read as on main (`AncestryWrite`, `corerun/workflowcore/load.go:217-223`: with no passed head there is nothing to
-read). -/
-def OnMainKept (s s' : State) : Prop :=
-  ∀ k < s.tasks.length, (s.tasks.getD k default).wait = WaitAttestation → (s.tasks.getD k default).passedHead = "" →
-    onMain (s'.tasks.getD k default) = onMain (s.tasks.getD k default)
-
-/-- A write of tasks that keeps each task's shape, place, state, wait and passed head, where a waiting task with no
-passed head keeps whether its work is on main (`OnMainKept`), keeps the invariant. -/
-theorem heads_pull {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows) (he : s'.evidence = s.evidence)
-    (ha : s'.attests = s.attests) (hl : s'.tasks.length = s.tasks.length)
-    (hk : ∀ k < s.tasks.length, shape (s'.tasks.getD k default) = shape (s.tasks.getD k default) ∧
-      (s'.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
-      (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
-      (s'.tasks.getD k default).wait = (s.tasks.getD k default).wait ∧
-      (s'.tasks.getD k default).passedHead = (s.tasks.getD k default).passedHead)
-    (hOM : OnMainKept s s') : HeadsKept s' := by
-  have hS : s'.tasks.map shape = s.tasks.map shape := by
-    refine List.ext_getElem (by simp [hl]) fun k h1 h2 => ?_
-    have := (hk k (by simpa using h2)).1
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using h1),
-      List.getElem?_eq_getElem (by simpa using h2), Option.getD_some] at this
-    simpa using this
-  refine ⟨hr, fun u hu => ?_, fun u hu => ?_⟩
-  · obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hu
-    have hk2 : k < s.tasks.length := by omega
-    obtain ⟨h1, h2, h3, -, h5⟩ := hk k hk2
-    have hg := good_getD h k
-    rw [ha]
-    rw [show s'.tasks[k] = s'.tasks.getD k default by simp [List.getD_eq_getElem?_getD, hk']]
-    exact good_of hg (shape_eq h1).2.2 h2 h5 fun hsp => by unfold stepsPassed at hsp ⊢; rw [h3] at hsp; exact hsp
-  · obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hu
-    have hk2 : k < s.tasks.length := by omega
-    obtain ⟨h1, h2, -, h4, h5⟩ := hk k hk2
-    have hw := waitOK_getD h k
-    rw [show s'.tasks[k] = s'.tasks.getD k default by simp [List.getD_eq_getElem?_getD, hk']]
-    intro ha' hSh hW
-    by_cases hph : (s.tasks.getD k default).passedHead = ""
-    · have hom := hOM k hk2 (h4 ▸ hW) hph
-      exact waitOK_of he ha hS hw h1 (fun hW' => ⟨h4 ▸ hW', h2, h5, hom⟩) ha' hSh hW
-    · exact Or.inl (by rw [h5]; exact hph)
 
 /-- The rows a GitHub write leaves: each the old row with its decision written, so in the same order. -/
 theorem rowsSorted_decisions {old new : List Row} (h : RowsSorted old) (hl : new.length = old.length)
@@ -1623,11 +1573,10 @@ theorem passed1_recorded {x : Stepping} {ti : Nat} (hG : Good x.s.attests (x.s.t
   · have hnr : passRecordsHead x.s (x.s.tasks.getD ti default) = false := by
       unfold passRecordsHead; rw [hw]; simp
     rcases hp with rfl | ⟨-, hpr⟩
-    · rcases hW ha hS hw with h | ⟨h1, h2, h3⟩
+    · rcases hW ha hS hw with h | ⟨h1, h3⟩
       · exact h
-      · rcases hWB ha hS hw with h | h | h
+      · rcases hWB ha hS hw with h | h
         · rw [h1] at h; exact absurd h (by decide)
-        · rw [h2] at h; exact absurd h (by decide)
         · exact absurd h3 h
     · rw [hnr] at hpr; exact absurd hpr (by decide)
   · by_cases hpr0 : PastRecord (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»
@@ -1682,11 +1631,10 @@ theorem gate_head {x : Stepping} {ti : Nat} (hG : Good x.s.attests (x.s.tasks.ge
   · have hnr : passRecordsHead x.s (x.s.tasks.getD ti default) = false := by
       unfold passRecordsHead; rw [hw]; simp
     rcases hp with rfl | ⟨-, hpr⟩
-    · rcases hW ha hS hw with h | ⟨h1, h2, h3⟩
+    · rcases hW ha hS hw with h | ⟨h1, h3⟩
       · exact h
-      · rcases hWB ha hS hw with h | h | h
+      · rcases hWB ha hS hw with h | h
         · rw [h1] at h; exact absurd h (by decide)
-        · rw [h2] at h; exact absurd h (by decide)
         · exact absurd h3 h
     · rw [hnr] at hpr; exact absurd hpr (by decide)
   · have hw' : ((x.s.tasks.getD ti default).wait != WaitAttestation) = true := by simpa using hw
@@ -2126,10 +2074,10 @@ theorem failHeld_of_failed {s : State} {t : Task} {e : Int64} (h : failedInputs 
   obtain ⟨h1, h2, h3⟩ := failedInputs_fail s t t.«at» e x hx
   exact ⟨x, h1, h2, by rw [h3]; decide⟩
 
-/-- The return of attested work, where the task's work is not on main (`ownOnMainFailure`, the report's guard, and
-`rejectedAttestation`'s, which returns nothing on main). -/
-theorem KpE.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KpE a x)
-    (hom : onMain (x.s.tasks.getD ti default) = false) : KpEP a (Workflow.returnAttested x ti c) := by
+/-- The return of attested work: an attester that implements nothing waits on the fail of its own it read
+(`failedFor`), whether or not its work is on main. -/
+theorem KpE.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KpE a x) :
+    KpEP a (Workflow.returnAttested x ti c) := by
   show KpE a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
@@ -2149,7 +2097,7 @@ theorem KpE.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KpE a 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  have hW : WaitReady x ti := fun _ _ => Or.inr ⟨himp, hom, failHeld_of_failed hf'⟩
+  have hW : WaitReady x ti := fun _ _ => Or.inr ⟨himp, failHeld_of_failed hf'⟩
   rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KpE a) ?_ fun _ _ p hp => KpE.returnInputStep hp
   unfold failedTells
@@ -2213,10 +2161,9 @@ theorem returnAttested_snd {x : Stepping} {ti : Nat} {c : Handoff}
 
 theorem KpE.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KpE a x) (hti : ti < x.s.tasks.length)
-    (hom : onMain (x.s.tasks.getD ti default) = false)
     (hrt : 0 < rt → rt.toInt < (x.s.tasks.getD ti default).«at».toInt) :
     KpE a (Workflow.returnWork x ti rt c reason n w) := by
-  have hr := KpE.returnAttested (c := c) h hom
+  have hr := KpE.returnAttested (c := c) (ti := ti) h
   have hsnd := returnAttested_snd (x := x) (ti := ti) (c := c)
   ok_unfold [Workflow.returnWork]
   generalize Workflow.returnAttested x ti c = P at hr hsnd ⊢
@@ -2289,24 +2236,23 @@ theorem move_guard' {st w : String} {c ok : Bool}
 
 /-- The pass's guard against a rejoin of a waiting task, where it moves the task on. The clause takes an attester that
 implements nothing whether or not its work is on main (LEGION 2026-12-19 02:28:59Z, `Step.lean`), so the guard leaves
-only a task that implements or whose own evidence is not stale; the `onMain` disjunct of the answer, which `MoveOK`
-still reads, is then never needed. -/
+only a task that implements or whose own evidence is not stale. -/
 theorem guard_move {T : Task} {S : State} {u r : Bool}
     (h : ¬ (!implements T && (u || r || !joinedCurrent S.tasks T || ownEvidenceStale S T)) = true) :
-    implements T = true ∨ onMain T = true ∨ ownEvidenceStale S T = false := by
+    implements T = true ∨ ownEvidenceStale S T = false := by
   cases hi : implements T
-  · right; right
+  · right
     rw [hi] at h
     simp only [Bool.not_false, Bool.true_and, Bool.or_eq_true, not_or] at h
     exact Bool.eq_false_iff.mpr h.2
   · exact Or.inl rfl
 
 /-- A task the pass moves on: it waits for its attestation, so its pass records nothing, and the pass's guard left it
-holding no fail of its own, or implementing, or on main. -/
+holding no fail of its own, or implementing. -/
 theorem moveOK_settle {a y F : Stepping} {n : Nat} (hK : KpE a y) (hF : KpE a F)
     (hT : y.s.tasks.getD n default = F.s.tasks.getD n default)
     (hw : (F.s.tasks.getD n default).wait = WaitAttestation)
-    (hg : implements (F.s.tasks.getD n default) = true ∨ onMain (F.s.tasks.getD n default) = true ∨
+    (hg : implements (F.s.tasks.getD n default) = true ∨
       ownEvidenceStale F.s (F.s.tasks.getD n default) = false) : MoveOK y n := by
   refine ⟨fun _ hrec => ?_, fun _ hS _ => ?_⟩
   · exfalso
@@ -2316,11 +2262,10 @@ theorem moveOK_settle {a y F : Stepping} {n : Nat} (hK : KpE a y) (hF : KpE a F)
     rw [hn] at hrec
     exact absurd hrec (by decide)
   · rw [hT] at hS ⊢
-    rcases hg with h | h | h
+    rcases hg with h | h
     · exact Or.inl h
-    · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr (not_failHeld_of_fresh hS (hF.2.2.1.trans hK.2.2.1.symm) (hF.2.1.trans hK.2.1.symm)
-        (hF.shapes.trans hK.shapes.symm) h))
+    · exact Or.inr (not_failHeld_of_fresh hS (hF.2.2.1.trans hK.2.2.1.symm) (hF.2.1.trans hK.2.1.symm)
+        (hF.shapes.trans hK.shapes.symm) h)
 
 /-- One pass of the settle (`settlePass`, the walk of `ProgressReport.pass_keeps_of`) keeps the frame: each move on is
 of a task that waits for its attestation, whose guard the pass read on the list the finish left. -/
@@ -2482,14 +2427,14 @@ theorem waitOK_putAttestation {s : State} {u : Task} {a : Attestation} (hW : Wai
     (h : a.attester = u.id → u.wait ≠ WaitAttestation) :
     WaitOK { s with evidence := putAttestation s.evidence a } u := by
   intro ha hS hw
-  rcases hW ha hS hw with h1 | ⟨h1, h2, id, hid, hf, hv⟩
+  rcases hW ha hS hw with h1 | ⟨h1, id, hid, hf, hv⟩
   · exact Or.inl h1
   · have hne : (a.attester == u.id) = false := by
       cases hb : (a.attester == u.id)
       · rfl
       · exact absurd hw (h (by simpa using hb))
     have hm : evMatchH id u.id u.«at» a = false := by simp [evMatchH, hne]
-    refine Or.inr ⟨h1, h2, id, hid, ?_⟩
+    refine Or.inr ⟨h1, id, hid, ?_⟩
     show (evidenceOf (putAttestation s.evidence a) id u.id u.«at»).2 = true ∧
       (evidenceOf (putAttestation s.evidence a) id u.id u.«at»).1.verdict ≠ VerdictPass
     rw [evidenceOf_put_neH hm]
@@ -2518,10 +2463,10 @@ theorem HK.keepEvidence {x : Stepping} {kept : List Attestation} (h : HK x)
 
 theorem joinedOf_fields (u : Task) (r : Report) :
     shape (joinedOf u r) = shape u ∧ (joinedOf u r).«at» = u.«at» ∧ (joinedOf u r).passedHead = u.passedHead ∧
-      (joinedOf u r).state = u.state ∧ (joinedOf u r).wait = u.wait ∧ onMain (joinedOf u r) = onMain u := by
+      (joinedOf u r).state = u.state ∧ (joinedOf u r).wait = u.wait := by
   unfold joinedOf
   refine forIn_inv (fun t : Task => shape t = shape u ∧ t.«at» = u.«at» ∧ t.passedHead = u.passedHead ∧
-    t.state = u.state ∧ t.wait = u.wait ∧ onMain t = onMain u) ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ ?_
+    t.state = u.state ∧ t.wait = u.wait) ⟨rfl, rfl, rfl, rfl, rfl⟩ ?_
   intro a _ b hb
   dsimp only
   split
@@ -2538,11 +2483,11 @@ theorem HK.keepAttestations {x : Stepping} {ti : Nat} {r : Report} {kept : List 
   split
   · exact hE
   · have hK := hE.kpe
-    obtain ⟨j1, j2, j3, j4, j5, j6⟩ := joinedOf_fields ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r
+    obtain ⟨j1, j2, j3, j4, j5⟩ := joinedOf_fields ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r
     refine KpE.hk (a := Workflow.keepEvidence x kept) ?_
     exact KpE.put hK rfl rfl rfl rfl (TOK.congr (hK.task ti) j1 j2 j3
       (fun hsp => by unfold stepsPassed at hsp ⊢; rw [j4] at hsp; exact hsp)
-      (fun hw => ⟨j5 ▸ hw, j6⟩))
+      (fun hw => j5 ▸ hw))
 
 /-! ### The rows a report keeps -/
 
@@ -2995,9 +2940,9 @@ theorem waitOK_putAttestation' {s : State} {u : Task} {a : Attestation} (hW : Wa
     (h : a.attester = u.id → u.wait ≠ WaitAttestation ∨ a.verdict ≠ VerdictPass) :
     WaitOK { s with evidence := putAttestation s.evidence a } u := by
   intro ha hS hw
-  rcases hW ha hS hw with h1 | ⟨h1, h2, id, hid, hf, hv⟩
+  rcases hW ha hS hw with h1 | ⟨h1, id, hid, hf, hv⟩
   · exact Or.inl h1
-  · refine Or.inr ⟨h1, h2, id, hid, ?_⟩
+  · refine Or.inr ⟨h1, id, hid, ?_⟩
     show (evidenceOf (putAttestation s.evidence a) id u.id u.«at»).2 = true ∧
       (evidenceOf (putAttestation s.evidence a) id u.id u.«at»).1.verdict ≠ VerdictPass
     cases hm : evMatchH id u.id u.«at» a
@@ -3023,28 +2968,26 @@ theorem getD_shape' {a b : List Task} (h : a.map shape = b.map shape) (i : Nat) 
   simp only [List.getD_eq_getElem?_getD]
   cases ha : a[i]? <;> cases hb : b[i]? <;> rw [ha, hb] at h' <;> simp_all
 
-/-- `x`'s tasks agree with `y`'s on their shapes, on what a pass reads of each, and on whether its work is on main. -/
+/-- `x`'s tasks agree with `y`'s on their shapes and on what a pass reads of each. -/
 def SameTasks (x y : List Task) : Prop :=
-  x.map shape = y.map shape ∧ ∀ i, Agree (x.getD i default) (y.getD i default) ∧
-    onMain (x.getD i default) = onMain (y.getD i default)
+  x.map shape = y.map shape ∧ ∀ i, Agree (x.getD i default) (y.getD i default)
 
-theorem SameTasks.refl (l : List Task) : SameTasks l l := ⟨rfl, fun _ => ⟨Agree.refl _, rfl⟩⟩
+theorem SameTasks.refl (l : List Task) : SameTasks l l := ⟨rfl, fun _ => Agree.refl _⟩
 
 theorem SameTasks.length {x y : List Task} (h : SameTasks x y) : x.length = y.length := by
   have := congrArg List.length h.1
   simpa using this
 
 theorem sameTasks_put (l : List Task) (i : Nat) (T : Task) (hsh : shape T = shape (l.getD i default))
-    (hag : Agree T (l.getD i default)) (hom : onMain T = onMain (l.getD i default)) :
-    SameTasks (putTask l i T) l := by
+    (hag : Agree T (l.getD i default)) : SameTasks (putTask l i T) l := by
   refine ⟨shapes_set hsh, fun j => ?_⟩
   by_cases hij : i = j
   · subst hij
     by_cases hi : i < l.length
-    · rw [getD_put_self hi]; exact ⟨hag, hom⟩
-    · rw [getD_put_out hi, getD_default_of_le (by omega)]; exact ⟨Agree.refl _, rfl⟩
+    · rw [getD_put_self hi]; exact hag
+    · rw [getD_put_out hi, getD_default_of_le (by omega)]; exact Agree.refl _
   · rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne hij, ← List.getD_eq_getElem?_getD]
-    exact ⟨Agree.refl _, rfl⟩
+    exact Agree.refl _
 
 theorem keepEvidence_facts (x : Stepping) (kept : List Attestation) :
     (Workflow.keepEvidence x kept).s.tasks = x.s.tasks ∧ (Workflow.keepEvidence x kept).s.rows = x.s.rows ∧
@@ -3081,9 +3024,9 @@ theorem keepAttestations_facts (x : Stepping) (ti : Nat) (r : Report) (kept : Li
     show SameTasks (putTask (Workflow.keepEvidence x kept).s.tasks ti
       (joinedOf ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r)) x.s.tasks
     rw [e1]
-    obtain ⟨j1, j2, j3, j4, j5, j6⟩ := joinedOf_fields (x.s.tasks.getD ti default) r
+    obtain ⟨j1, j2, j3, j4, j5⟩ := joinedOf_fields (x.s.tasks.getD ti default) r
     obtain ⟨k1, k2, k3, k4⟩ := joinedOf_more (x.s.tasks.getD ti default) r
-    exact sameTasks_put _ _ _ j1 ⟨k1, j2, k2, j5, k3, k4⟩ j6
+    exact sameTasks_put _ _ _ j1 ⟨k1, j2, k2, j5, k3, k4⟩
 
 theorem keep_facts_of {x : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} {L : List Task}
     {R : List Row} {a : Bool} (h1 : x.s.tasks = L) (h2 : x.s.rows = R) (h3 : x.s.attests = a) :
@@ -3210,14 +3153,6 @@ theorem code_of_taken {s : State} {r : Report} (hT : Taken s r) (hc : Case.curre
   rw [hc, hlate] at h1
   exact h1
 
-theorem code_ownOnMain {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
-    (hc : AttestRules.attestCode s t row entry r true false = "") : ¬ AttestRules.OwnOnMain t row r := by
-  unfold AttestRules.attestCode at hc
-  split at hc
-  · exact absurd hc (by decide)
-  · rename_i h
-    exact fun h' => h ⟨rfl, h'⟩
-
 /-- **The move a taken report makes is `MoveOK`**: its head (rule 16b, `headAt_report`), and its task, where it waits
 for its attestation, holds no fail of its own (rule 14c refused it otherwise). -/
 theorem moveOK_report {s : State} {t : Core.Time} {r : Report} {X : Stepping} (hT : Taken s r)
@@ -3233,9 +3168,9 @@ theorem moveOK_report {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
       (rowAt X.s.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.head =
         (Case.row s r).decision.head) :
     MoveOK X (Case.index s r) := by
-  have hag := (hsame.2 (Case.index s r)).1
+  have hag := hsame.2 (Case.index s r)
   refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag, fun _ hS hw => ?_⟩
-  right; right
+  right
   exact no_failHeld_of_code (code_cases (code_of_taken hT hc hl)) hS ha hsame.1 (getD_shape' hsame.1 _) hag.2.1
     hag.2.2.2.1 hw
 
@@ -3360,13 +3295,7 @@ theorem HK.settleRound {x : Stepping} {ti : Nat} {row : Row} {before : Round} {a
   obtain ⟨⟨-, heA⟩, -, -⟩ := approveAttestation_shape x (x.s.tasks.getD ti default) row
   have hAw := fun (h' : (Workflow.approveAttestation x (x.s.tasks.getD ti default) row).1 = true) hin =>
     approve_wait (x := x) (t := x.s.tasks.getD ti default) (row := row) h' hin
-  have hom : (Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row).1 = true →
-      onMain (x.s.tasks.getD ti default) = false := by
-    intro h1
-    cases hm : onMain (x.s.tasks.getD ti default)
-    · rfl
-    · rw [rejectedAttestation_merged hm] at h1; cases h1
-  generalize Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR heR hom ⊢
+  generalize Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR heR ⊢
   generalize Workflow.approveAttestation x (x.s.tasks.getD ti default) row = P at hA heA hAw ⊢
   by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
   · rw [ite_eq_left c1]
@@ -3374,10 +3303,8 @@ theorem HK.settleRound {x : Stepping} {ti : Nat} {row : Row} {before : Round} {a
     · rw [ite_eq_left c2]
       exact (KpE.openRound (KpE.tellRejection hR.kpe)).hk
     · rw [ite_eq_right c2]
-      have hr1 : R.1 = true := by simpa using c2
       have hRt : R.2.s.tasks = x.s.tasks := by rw [heR]
-      exact (KpE.returnWork hR.kpe (by rw [hRt]; exact hti) (by rw [hRt]; exact hom hr1)
-        (fun h0 => absurd h0 (by decide))).hk
+      exact (KpE.returnWork hR.kpe (by rw [hRt]; exact hti) (fun h0 => absurd h0 (by decide))).hk
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]
@@ -3393,7 +3320,7 @@ theorem HK.settleRound {x : Stepping} {ti : Nat} {row : Row} {before : Round} {a
           have e : P.2.s = { x.s with evidence := P.2.s.evidence } := heA
           rw [e] at hS hrec ⊢
           exact hh hS hrec
-        · right; right
+        · right
           rw [hPt] at hw ⊢
           by_cases hin : attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = []
           · rintro ⟨id, hid, -⟩
@@ -3544,20 +3471,10 @@ theorem HK.afterTaken {s : State} {t : Core.Time} {r : Report} (hN : (s.tasks.ma
     rw [ite_eq_right hv]
     by_cases hf : (r.verdict == VerdictFail) = true
     · rw [ite_eq_left hf]
-      have hno := code_ownOnMain (code_of_taken hT hc hl)
       have hag := hsame'.2 (Case.index s r)
-      refine KpE.returnWork hxs (by rw [e1]; exact hti') ?_ ?_
-      · rw [hag.2]
-        cases hm : onMain (Case.task s r)
-        · rfl
-        · exfalso
-          apply hno
-          refine ⟨hm, Or.inl ⟨?_, by simpa using hf⟩⟩
-          simp only [Bool.or_eq_true, beq_iff_eq] at ht
-          exact ht
-      · intro hpos
-        rw [hag.1.2.1]
-        exact Int64.lt_iff_toInt_lt.mp (returnTo_lt hT hc hpos)
+      refine KpE.returnWork hxs (by rw [e1]; exact hti') fun hpos => ?_
+      rw [hag.2.1]
+      exact Int64.lt_iff_toInt_lt.mp (returnTo_lt hT hc hpos)
     · rw [ite_eq_right hf]
       exact hxs
   have ht' := Bool.eq_false_iff.mpr ht
@@ -4054,7 +3971,7 @@ theorem KpE.engineStuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
 theorem tok_verifying' {a : State} {i : Nat} {T : Task} (hT : TOK a i T)
     (hm : (stepAt T T.«at»).1.phase = Merging) : TOK a i { T with state := TaskVerifying } :=
   ⟨hT.1, fun ha hS _ => hT.2.1 ha hS (Or.inr (pastRecord_merging hS hm)),
-    waitOK_of rfl rfl rfl hT.2.2 rfl fun hw => ⟨hw, rfl, rfl, rfl⟩⟩
+    waitOK_of rfl rfl rfl hT.2.2 rfl fun hw => ⟨hw, rfl, rfl⟩⟩
 
 theorem KpE.engineEnter {a x : Stepping} {ti : Nat} (h : KpE a x) : KpE a (engineEnter x ti) := by
   ok_unfold [Workflow.engineEnter]
@@ -4192,8 +4109,7 @@ theorem pastRecord_last {u : Task} (hS : Shape u) (h1 : isStepPlace u u.«at» =
 its head: kept, or not empty; and not empty wherever the pass records the head of a task at its last recording place
 (`passed1_recorded`'s argument, for any pass so shaped: the engine's `engineMoveOn` as the copy's `passAttested`). -/
 theorem passed1_spec {s : State} {T : Task} {p : String} (hG : Good s.attests T) (hW : WaitOK s T)
-    (hWB : s.attests = true → Shape T → T.wait = WaitAttestation →
-      implements T = true ∨ onMain T = true ∨ ¬ FailHeld s T)
+    (hWB : s.attests = true → Shape T → T.wait = WaitAttestation → implements T = true ∨ ¬ FailHeld s T)
     (hp : p = T.passedHead ∨ p ≠ "")
     (hp2 : passRecordsHead s T = true → (T.«at» == lastImplementation T || !implements T) = true → p ≠ "")
     (U : Task) (hl : U.line = T.line) (hat : U.«at» = T.«at») (hph : U.passedHead = p) :
@@ -4208,11 +4124,10 @@ theorem passed1_spec {s : State} {T : Task} {p : String} (hG : Good s.attests T)
     · exact Or.inr h
   by_cases hw : T.wait = WaitAttestation
   · rcases hp with rfl | hne
-    · rcases hW ha hS' hw with h | ⟨h1, h2, h3⟩
+    · rcases hW ha hS' hw with h | ⟨h1, h3⟩
       · exact h
-      · rcases hWB ha hS' hw with h | h | h
+      · rcases hWB ha hS' hw with h | h
         · rw [h1] at h; exact absurd h (by decide)
-        · rw [h2] at h; exact absurd h (by decide)
         · exact absurd h3 h
     · exact hne
   · by_cases hpr0 : PastRecord T T.«at»
@@ -4246,8 +4161,7 @@ theorem mtail_put {a x : Stepping} {ti : Nat} {U : Task} (h : KpE a x) (hU : TOK
 theorem mtail_none {a x : Stepping} {ti : Nat} (h : KpE a x)
     (hfw : x.s.attests = true → Shape (x.s.tasks.getD ti default) →
       (x.s.tasks.getD ti default).wait = WaitAttestation →
-      implements (x.s.tasks.getD ti default) = true ∨ onMain (x.s.tasks.getD ti default) = true ∨
-        ¬ FailHeld x.s (x.s.tasks.getD ti default))
+      implements (x.s.tasks.getD ti default) = true ∨ ¬ FailHeld x.s (x.s.tasks.getD ti default))
     (hC : ¬ (x.s.attests && isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» &&
       (x.s.tasks.getD ti default).wait != WaitAttestation &&
       ((x.s.tasks.getD ti default).«at» == lastImplementation (x.s.tasks.getD ti default) ||
@@ -4271,15 +4185,14 @@ theorem mtail_rec {a x : Stepping} {ti : Nat} {b : String} (h : KpE a x) (hb : b
 theorem mtail_keep {a x : Stepping} {ti : Nat} {b : String} (h : KpE a x)
     (hfw : x.s.attests = true → Shape (x.s.tasks.getD ti default) →
       (x.s.tasks.getD ti default).wait = WaitAttestation →
-      implements (x.s.tasks.getD ti default) = true ∨ onMain (x.s.tasks.getD ti default) = true ∨
-        ¬ FailHeld x.s (x.s.tasks.getD ti default))
+      implements (x.s.tasks.getD ti default) = true ∨ ¬ FailHeld x.s (x.s.tasks.getD ti default))
     (hI : ¬ ((x.s.tasks.getD ti default).«at» == lastImplementation (x.s.tasks.getD ti default) ||
       !implements (x.s.tasks.getD ti default)) = true) :
     MTail a x ti { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with joinedHead := b } } := by
   have hT := h.task ti
   have hG : Good x.s.attests (x.s.tasks.getD ti default) := by rw [h.2.1]; exact hT.2.1
   have hW : WaitOK x.s (x.s.tasks.getD ti default) := hT.waitOK h.2.2.1 h.2.1 h.shapes
-  refine mtail_put h (TOK.congr hT rfl rfl rfl (fun h => h) (fun hw => ⟨hw, rfl⟩)) ?_ rfl rfl
+  refine mtail_put h (TOK.congr hT rfl rfl rfl (fun h => h) (fun hw => hw)) ?_ rfl rfl
   rw [← h.2.1]
   exact passed1_spec hG hW hfw (Or.inl rfl) (fun _ himpl => absurd himpl hI) _ rfl rfl rfl
 
@@ -4347,12 +4260,11 @@ macro "mtail_tac " T:term : tactic => `(tactic| (
 set_option maxHeartbeats 2000000 in
 /-- **`transition(TriggerReviewApproved)` keeps the frame**, where the reviewer's row holds a decision at a head (an
 approved round's, `engineReviewRound_approved`) and its task, waiting for its attestation, holds no fail of its own
-(or implements, or is on main): the pass records the decision's head, and the move carries it (`MTail`). -/
+(or implements): the pass records the decision's head, and the move carries it (`MTail`). -/
 theorem KpE.engineMoveOn {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x) (hrow : row.decision.head ≠ "")
     (hfw : x.s.attests = true → Shape (x.s.tasks.getD ti default) →
       (x.s.tasks.getD ti default).wait = WaitAttestation →
-      implements (x.s.tasks.getD ti default) = true ∨ onMain (x.s.tasks.getD ti default) = true ∨
-        ¬ FailHeld x.s (x.s.tasks.getD ti default)) :
+      implements (x.s.tasks.getD ti default) = true ∨ ¬ FailHeld x.s (x.s.tasks.getD ti default)) :
     OptH (KpE a) (engineMoveOn x ti row) := by
   have hd : decisionHeld row.decision = true := by
     unfold decisionHeld
@@ -4417,18 +4329,15 @@ theorem KpE.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : Kp
   split
   · exact optH_failure_bind
   rename_i hne
-  have hw : onMain (x.s.tasks.getD ti default) = false → WaitReady x ti := fun hom ha hS => by
+  have hw : WaitReady x ti := fun _ _ => by
     by_cases hph : (x.s.tasks.getD ti default).passedHead = ""
-    · exact Or.inr ⟨himp, hom, failHeld_of_failed (by simpa [List.isEmpty_iff] using hne)⟩
+    · exact Or.inr ⟨himp, failHeld_of_failed (by simpa [List.isEmpty_iff] using hne)⟩
     · exact Or.inl hph
   have h0 : KpE a (if (onMain (x.s.tasks.getD ti default) && !implements (x.s.tasks.getD ti default)) = true then x
       else Workflow.engineWait x ti) := by
     split
     · exact h
-    · rename_i hc
-      refine KpE.engineWait h (hw ?_)
-      rw [himp] at hc
-      simpa using hc
+    · exact KpE.engineWait h hw
   refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) h0 fun id _ b hb =>
     optH_pure (KpE.keepCore (KpE.tellInputHead hb))) fun y hy => ?_
   refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) hy fun id _ b hb => ?_) fun z hz => ?_
@@ -4677,7 +4586,7 @@ theorem HK.engineSettleReview {x : Stepping} {ti : Nat} {row : Row} {before : Ro
         have hT : ast.s.tasks = x.s.tasks := by rw [heA.2]
         refine optH_mono (KpE.engineMoveOn hA'.kpe hrow ?_) fun y hy => hy.hk
         intro _ hS hw
-        right; right
+        right
         rw [hT] at hw ⊢
         by_cases hin : attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = []
         · rintro ⟨id, hid, -⟩
@@ -4726,7 +4635,7 @@ theorem HCore.kept {x : Stepping} {s : State} (hK : HeadsKept s) (h : HCore x s)
   obtain ⟨ht, he, ha, hr⟩ := h
   refine ⟨hr, fun u hu => ?_, fun u hu => ?_⟩
   · rw [ha]; exact hK.2.1 u (ht ▸ hu)
-  · exact waitOK_of he ha (by rw [ht]) (hK.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
+  · exact waitOK_of he ha (by rw [ht]) (hK.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl⟩
 
 theorem HCore.hk {x : Stepping} {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hK : HeadsKept s) (h : HCore x s) :
     HK x :=
@@ -4845,7 +4754,7 @@ theorem heads_rows {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows) (h
     (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
   refine ⟨hr, fun u hu => ?_, fun u hu => ?_⟩
   · rw [ha]; exact h.2.1 u (ht ▸ hu)
-  · exact waitOK_of he ha (by rw [ht]) (h.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩
+  · exact waitOK_of he ha (by rw [ht]) (h.2.2 u (ht ▸ hu)) rfl fun hw => ⟨hw, rfl, rfl⟩
 
 /-- A write of one task at `i`, of its shape, that keeps the rule and waits as `WaitOK` reads it, its rows sorted. -/
 theorem heads_setTask {s s' : State} {i : Nat} {T : Task} (h : HeadsKept s) (hr : RowsSorted s'.rows)
@@ -4855,18 +4764,16 @@ theorem heads_setTask {s s' : State} {i : Nat} {T : Task} (h : HeadsKept s) (hr 
   refine heads_rows (s := withTask s i T) hk hr ?_ he ha
   rw [ht]; rfl
 
-/-- A write of the tasks that keeps each task's shape, place, state and passed head, makes no task wait for its
-attestation, and turns no waiting task with no passed head on main, its evidence, plan and rows sorted. -/
+/-- A write of the tasks that keeps each task's shape, place, state and passed head and makes no task wait for its
+attestation, its evidence, plan and rows sorted. -/
 theorem heads_carry {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows) (he : s'.evidence = s.evidence)
     (ha : s'.attests = s.attests) (hl : s'.tasks.length = s.tasks.length)
     (hk : ∀ k < s.tasks.length, shape (s'.tasks.getD k default) = shape (s.tasks.getD k default) ∧
       (s'.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
       (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
       (s'.tasks.getD k default).passedHead = (s.tasks.getD k default).passedHead ∧
-      ((s'.tasks.getD k default).wait = WaitAttestation → (s.tasks.getD k default).wait = WaitAttestation))
-    (hOM : ∀ k < s.tasks.length, (s.tasks.getD k default).wait = WaitAttestation →
-      (s.tasks.getD k default).passedHead = "" → onMain (s.tasks.getD k default) = false →
-      onMain (s'.tasks.getD k default) = false) : HeadsKept s' := by
+      ((s'.tasks.getD k default).wait = WaitAttestation → (s.tasks.getD k default).wait = WaitAttestation)) :
+    HeadsKept s' := by
   have hS : s'.tasks.map shape = s.tasks.map shape := by
     refine List.ext_getElem (by simp [hl]) fun k h1 h2 => ?_
     have := (hk k (by simpa using h2)).1
@@ -4882,23 +4789,9 @@ theorem heads_carry {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows) (
       unfold stepsPassed at hsp ⊢; rw [h3] at hsp; exact hsp
   · obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hu
     have hk2 : k < s.tasks.length := by omega
-    obtain ⟨h1, -, -, h4, h5⟩ := hk k hk2
+    obtain ⟨h1, h2, -, h4, h5⟩ := hk k hk2
     rw [show s'.tasks[k] = s'.tasks.getD k default by simp [List.getD_eq_getElem?_getD, hk']]
-    intro ha' hSh hW
-    have hW0 := h5 hW
-    rcases waitOK_getD h k (ha.symm.trans ha') ((shape_congr (shape_eq h1).2.2).1 hSh) hW0 with hh | ⟨i1, i2, i3⟩
-    · exact Or.inl (by rw [h4]; exact hh)
-    · by_cases hph : (s.tasks.getD k default).passedHead = ""
-      · exact Or.inr ⟨(DoneOnly.implements_shape h1).trans i1, hOM k hk2 hW0 hph i2,
-          failHeld_congr he ha hS h1 (by rw [(hk k hk2).2.1]) i3⟩
-      · exact Or.inl (by rw [h4]; exact hph)
-
-/-- `OnMainKept` gives `heads_carry`'s condition on main. -/
-theorem onMain_false_of_kept {s s' : State} (h : OnMainKept s s') :
-    ∀ k < s.tasks.length, (s.tasks.getD k default).wait = WaitAttestation →
-      (s.tasks.getD k default).passedHead = "" → onMain (s.tasks.getD k default) = false →
-      onMain (s'.tasks.getD k default) = false :=
-  fun k hk hw hp hm => (h k hk hw hp).trans hm
+    exact waitOK_of he ha hS (waitOK_getD h k) h1 fun hW => ⟨h5 hW, h2, h4⟩
 
 theorem clearHandoff_core (s : State) (i : Nat) :
     (clearHandoff s i).tasks = s.tasks ∧ (clearHandoff s i).evidence = s.evidence ∧
@@ -4943,7 +4836,6 @@ def WaitKeepsHead (s : State) (i : Nat) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (MoveKeepsHead s t) := by unfold MoveKeepsHead; infer_instance
 instance (s : State) (i : Nat) : Decidable (WaitKeepsHead s i) := by unfold WaitKeepsHead; infer_instance
-instance (s s' : State) : Decidable (OnMainKept s s') := by unfold OnMainKept; infer_instance
 
 /-- **A version of the plan keeps a waiting task's fail** (`EngineWrite.replan`): a task that waits for its
 attestation on a fail of its own, with no passed head, still holds it in the version's tasks. The attested inputs are
@@ -4959,7 +4851,7 @@ theorem writeB_readAnswer {s : State} (h : HeadsKept s) (i : Nat) (inputs : List
       joinedInputs := PullHeadRules.answered (taskAt s i) inputs,
       readCompared := (readInputs s (taskAt s i)).1, readComparedKnown := true }) :=
   heads_withTask h rfl (good_of (good_getD h i) rfl rfl rfl id)
-    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩)
+    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl⟩)
 
 theorem writeB_joinAnswer {s : State} (h : HeadsKept s) (i : Nat) (head : String) (inputs : List Input)
     (blocked : Bool) :
@@ -4971,12 +4863,12 @@ theorem writeB_joinAnswer {s : State} (h : HeadsKept s) (i : Nat) (head : String
 theorem writeB_joinAgain {s : State} (h : HeadsKept s) (i : Nat) :
     HeadsKept (withTask s i { taskAt s i with joinAttempt := (taskAt s i).joinAttempt + 1, joinUnqueued := false }) :=
   heads_withTask h rfl (good_of (good_getD h i) rfl rfl rfl id)
-    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩)
+    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl⟩)
 
 theorem writeB_joinUnqueue {s : State} (h : HeadsKept s) (i : Nat) :
     HeadsKept (withTask s i { taskAt s i with joinUnqueued := true }) :=
   heads_withTask h rfl (good_of (good_getD h i) rfl rfl rfl id)
-    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl, rfl⟩)
+    (waitOK_of rfl rfl rfl (waitOK_getD h i) rfl fun hw => ⟨hw, rfl, rfl⟩)
 
 /-- A step's pass records its head, never empty where it is the passed head (`EngineWrite.passHead`). -/
 theorem writeB_passHead {s : State} (h : HeadsKept s) (i : Nat) (head : String) (passed : Bool)
@@ -5024,31 +4916,31 @@ theorem writeB_engineMove {s : State} {i : Nat} {t : Task} {merger : Bool} {ra :
     rw [ht]; rfl
   exact heads_setTask h hr h1 h2 h3 hsh hn (waitOK_noWait (by rw [hw]; decide))
 
-/-- GitHub's state, where no waiting task with no passed head turns on main (`EngineWrite.gitHub`). -/
-theorem writeB_gitHub {s s' : State} (h : HeadsKept s) (hG : GitHubWrite s s') (hr : RowsSorted s'.rows)
-    (hOM : OnMainKept s s') : HeadsKept s' := by
+/-- GitHub's state (`EngineWrite.gitHub`): each task's shape, place, state, wait and passed head kept. -/
+theorem writeB_gitHub {s s' : State} (h : HeadsKept s) (hG : GitHubWrite s s') (hr : RowsSorted s'.rows) :
+    HeadsKept s' := by
   obtain ⟨-, -, htl, htk, hs⟩ := hG
   have he : s'.evidence = s.evidence := by rw [hs]
   have ha : s'.attests = s.attests := by rw [hs]
-  refine heads_carry h hr he ha htl (fun k hk => ?_) (onMain_false_of_kept hOM)
+  refine heads_carry h hr he ha htl fun k hk => ?_
   obtain ⟨e, -⟩ := htk k hk
   show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧ (taskAt s' k).passedHead = _ ∧
     ((taskAt s' k).wait = _ → _)
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl, id⟩
 
-/-- The ancestry read, where no waiting task with no passed head turns on main (`EngineWrite.ancestry`). -/
-theorem writeB_ancestry {s : State} {tasks : List Task} (h : HeadsKept s) (hA : AncestryWrite s tasks)
-    (hOM : OnMainKept s { s with tasks }) : HeadsKept { s with tasks } := by
+/-- The ancestry read (`EngineWrite.ancestry`): each task's shape, place, state, wait and passed head kept. -/
+theorem writeB_ancestry {s : State} {tasks : List Task} (h : HeadsKept s) (hA : AncestryWrite s tasks) :
+    HeadsKept { s with tasks } := by
   obtain ⟨htl, htk⟩ := hA
-  refine heads_carry h h.1 rfl rfl htl (fun k hk => ?_) (onMain_false_of_kept hOM)
+  refine heads_carry h h.1 rfl rfl htl fun k hk => ?_
   obtain ⟨e, -⟩ := htk k (by omega)
   show shape (tasks.getD k default) = _ ∧ _
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl, id⟩
 
-/-- The re-admission that carries its run, where no waiting task with no passed head turns on main
-(`EngineWrite.readmitCarried`). -/
+/-- The re-admission that carries its run (`EngineWrite.readmitCarried`): each task carried, a wait for its agent
+ended. -/
 theorem writeB_readmitCarried {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows)
     (htl : s'.tasks.length = s.tasks.length)
     (htk : ∀ k, k < s.tasks.length →
@@ -5057,8 +4949,8 @@ theorem writeB_readmitCarried {s s' : State} (h : HeadsKept s) (hr : RowsSorted 
           retroHeldTold := (taskAt s' k).retroHeldTold, joinUnqueued := (taskAt s' k).joinUnqueued,
           agentHeldByChildren := false, pullHead := (taskAt s' k).pullHead,
           pullMergeForward := (taskAt s' k).pullMergeForward })
-    (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) (hOM : OnMainKept s s') : HeadsKept s' := by
-  refine heads_carry h hr he ha htl (fun k hk => ?_) (onMain_false_of_kept hOM)
+    (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
+  refine heads_carry h hr he ha htl fun k hk => ?_
   have e := htk k hk
   show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧ (taskAt s' k).passedHead = _ ∧
     ((taskAt s' k).wait = _ → _)
@@ -5074,20 +4966,12 @@ theorem writeB_treeClear {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.ro
     (htl : s'.tasks.length = s.tasks.length)
     (htk : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
     (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
-  refine heads_carry h hr he ha htl (fun k hk => ?_) (fun k hk _ _ hm => ?_)
-  · rcases htk k hk with e | ⟨-, e⟩ <;>
-    · show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧
-        (taskAt s' k).passedHead = _ ∧ ((taskAt s' k).wait = _ → _)
-      rw [e]
-      exact ⟨rfl, rfl, rfl, rfl, id⟩
-  · show onMain (taskAt s' k) = false
-    have hm' : onMain (taskAt s k) = false := hm
-    rcases htk k hk with e | ⟨-, e⟩
-    · rw [e]
-      unfold onMain onMainByOwnPullRequest at hm' ⊢
-      rw [Bool.or_eq_false_iff] at hm' ⊢
-      exact ⟨by first | rfl | simp [PullRequestMerged], hm'.2⟩
-    · rw [e]; exact hm
+  refine heads_carry h hr he ha htl fun k hk => ?_
+  rcases htk k hk with e | ⟨-, e⟩ <;>
+  · show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧
+      (taskAt s' k).passedHead = _ ∧ ((taskAt s' k).wait = _ → _)
+    rw [e]
+    exact ⟨rfl, rfl, rfl, rfl, id⟩
 
 /-- A new generation with no plan rows: the plan does not attest (`EngineWrite.newRun`). -/
 theorem writeB_newRun {s' : State} (hr : RowsSorted s'.rows) (ha : s'.attests = false) : HeadsKept s' :=
@@ -5250,12 +5134,11 @@ theorem writeB_replan {s : State} {tasks : List Task} {rows : List Row} {planRol
     · intro ha hS hw
       have hS' := shape_of_addsEnd hae hS
       have hwt : t.wait = WaitAttestation := by rw [he] at hw; exact hw
-      rcases h.2.2 t ht ha hS' hwt with hh | ⟨i1, i2, i3⟩
+      rcases h.2.2 t ht ha hS' hwt with hh | ⟨i1, i3⟩
       · left; rw [he]; exact hh
       · by_cases hph : t.passedHead = ""
         · right
-          refine ⟨by rw [implements_addsEnd hae hS]; exact i1, ?_, hn t ht u hu (by rw [he]) hwt hph i3⟩
-          rw [he]; unfold onMain onMainByOwnPullRequest at i2 ⊢; exact i2
+          exact ⟨by rw [implements_addsEnd hae hS]; exact i1, hn t ht u hu (by rw [he]) hwt hph i3⟩
         · left; rw [he]; exact hph
     · exact waitOK_noWait (by rw [hun.2.1]; decide)
 
@@ -5430,31 +5313,27 @@ def mergeSettle : Stepping := { s := mergeState PullRequestMerged, effects := []
 end Routes
 
 open Routes in
-/-- **`cx_ownMergeOnMain`: GitHub's write of a waiting attester's own pull request merged to main breaks
-`HeadsKept`, and the settle rejoins the attester.** From `mergeState PullRequestOpen` (keeping `Inv`, `HeadsKept`
-and `HeadsRecorded`), GitHub's write of `m`'s own pull request merged to main (`EngineWrite.gitHub`) leaves `m` waiting
-for its attestation on a fail of its own, on main, with no passed head: `WaitOK` fails, so `HeadsKept` does, while
-`HeadsRecorded` still holds. The settle's first pass moves `m` on (the settle does not rejoin a waiting task on main,
-`settlePass`, `Step.lean`; the pass of a waiting task records no head, `passRecordsHead`): `m` passes at `""`, and
-`HeadsRecorded` fails within the settle. The next pass rejoins it (its own evidence is a fail, so stale: LEGION
-2026-12-18 20:16Z), so the settle of the attestations leaves `m` running. The guarantee is not shown broken here;
-`OnMainKept` is the narrowing `writeB_gitHub`, `writeB_readmitCarried` and `writeB_ancestry` read, since the walk keeps
-`HeadsKept` after every pass of the settle, not only at its end. -/
-theorem cx_ownMergeOnMain :
+/-- **The control of GitHub's write of a waiting attester's own pull request merged to main** (the route
+`cx_ownMergeOnMain` took before LEGION's rule of 2026-12-19 02:28:59Z). From `mergeState PullRequestOpen` (keeping
+`Inv`, `HeadsKept` and `HeadsRecorded`), GitHub's write of `m`'s own pull request merged to main (`EngineWrite.gitHub`)
+leaves `m` on main, waiting for its attestation on a fail of its own with no passed head, which `WaitOK` admits: the
+write keeps `HeadsKept`. The settle's first pass rejoins `m` (`settlePass`, `Step.lean`: the waiting rejoin takes an
+attester that implements nothing whether or not its work is on main), so the settle of the attestations leaves `m`
+running. `Faults/ProgressWaitingOnMain.lean` plants the clause the rule removed. -/
+theorem ownMergeOnMain_rejoins :
     Inv (mergeState PullRequestOpen) ∧ HeadsKept (mergeState PullRequestOpen) ∧
       HeadsRecorded (mergeState PullRequestOpen) ∧ (∀ u ∈ (mergeState PullRequestOpen).tasks, Shape u) ∧
       (∃ Q R, EngineWrite (mergeState PullRequestOpen) (mergeState PullRequestMerged) Q R) ∧
       Contract (mergeState PullRequestMerged) ∧ NoHolds (mergeState PullRequestMerged) ∧
-      Occupants (mergeState PullRequestMerged) ∧
-      ¬ OnMainKept (mergeState PullRequestOpen) (mergeState PullRequestMerged) ∧
-      ¬ HeadsKept (mergeState PullRequestMerged) ∧ HeadsRecorded (mergeState PullRequestMerged) ∧
+      Occupants (mergeState PullRequestMerged) ∧ onMain ((mergeState PullRequestMerged).tasks.getD 1 default) = true ∧
+      HeadsKept (mergeState PullRequestMerged) ∧ HeadsRecorded (mergeState PullRequestMerged) ∧
       ((settlePass mergeSettle).s.tasks.getD 1 default) =
         SettleAttest.Rejoined ((mergeState PullRequestMerged).tasks.getD 1 default) ∧
-      HeadsRecorded (settlePass mergeSettle).s ∧
+      HeadsKept (settlePass mergeSettle).s ∧ HeadsRecorded (settlePass mergeSettle).s ∧
       ((settleAttestations mergeSettle).s.tasks.getD 1 default).state = TaskRunning := by
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, ?_, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩⟩
     unfold MergedToMain
     decide +kernel
@@ -5463,23 +5342,22 @@ theorem cx_ownMergeOnMain :
 
 /-! ### Every write -/
 
-/-- **The narrowings the engine's writes need for `HeadsKept`**, indexed by the write (`EngineWrite`): the GitHub,
-ancestry and carried re-admission writes turn no waiting task with no passed head on main (`OnMainKept`, finding
-`cx_ownMergeOnMain`); the engine's move keeps the head its pass recorded (`MoveKeepsHead`, `cx_engineMoveInPlace`);
-the wait for the attestation carries a head or a fail of its own (`WaitKeepsHead`, `cx_waitAttestHeadless`); the
-run's start finds no step passed (`RunStartedFresh`); a version keeps a waiting task's fail (`ReplanKeepsFails`).
-Every other write needs none: the review writes rejoin an attester on main (`reviewOnMain_rejoins`). -/
+/-- **The narrowings the engine's writes need for `HeadsKept`**, indexed by the write (`EngineWrite`): a version keeps
+a waiting task's fail (`ReplanKeepsFails`), and the end of every task (`EngineWrite.endTasks`) has no constructor.
+Every other write needs none: the review writes and the settle rejoin an attester on main (`reviewOnMain_rejoins`,
+`ownMergeOnMain_rejoins`). -/
 inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → EngineWrite s s' Q R → Prop
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
-  | joinAnswer {s i head inputs blocked h1} : HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1)
+  | joinAnswer {s i head inputs blocked h1 h2} :
+      HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2)
   | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | runEnd {s r h1 h2} : HeadsNarrowed (EngineWrite.runEnd s r h1 h2)
-  | gitHub {s s' h0 h1} : OnMainKept s s' → HeadsNarrowed (EngineWrite.gitHub s s' h0 h1)
+  | gitHub {s s' h0 h1} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)
-  | ancestry {s tasks h1} : OnMainKept s { s with tasks } → HeadsNarrowed (EngineWrite.ancestry s tasks h1)
-  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | ancestry {s tasks h1} : HeadsNarrowed (EngineWrite.ancestry s tasks h1)
+  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13} :
+      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13)
   | wanted {s} : HeadsNarrowed (EngineWrite.wanted s)
   | reviewHandler {s t0 v h1 h2} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2)
   | roundSettle {s t0 task before said answered h1 h2} :
@@ -5498,11 +5376,11 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
-  | replan {s tasks rows planRoles h1 h2 h3 h4 h5} : ReplanKeepsFails s tasks rows planRoles →
-      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5)
+  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6} : ReplanKeepsFails s tasks rows planRoles →
+      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6)
   | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8} :
       HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8)
-  | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8} : OnMainKept s s' →
+  | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8} :
       HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8)
   | treeClear {s s' h1 h2 h3 h4 h5 h6 h7 h8} : HeadsNarrowed (EngineWrite.treeClear s s' h1 h2 h3 h4 h5 h6 h7 h8)
   | owner {s o} : HeadsNarrowed (EngineWrite.owner s o)
@@ -5523,10 +5401,10 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | joinAnswer => exact writeB_joinAnswer h _ _ _ _
   | startRun => exact heads_rows h hr rfl rfl rfl
   | runEnd => exact heads_update h rfl rfl rfl rfl
-  | @gitHub _ _ hG hOM => exact writeB_gitHub h hG hr hOM
+  | @gitHub _ _ hG => exact writeB_gitHub h hG hr
   | snapshot => exact heads_update h rfl rfl rfl rfl
-  | @ancestry _ hA hOM => exact writeB_ancestry h hA hOM
-  | @engineMove _ t _ _ _ h2 _ _ _ h6 _ h8 _ _ =>
+  | @ancestry _ hA => exact writeB_ancestry h hA
+  | @engineMove _ t _ _ _ h2 _ _ _ h6 _ _ _ _ h8 _ _ =>
     have hw : t.wait = "" := by rcases h8 with ⟨-, hw⟩ | ⟨-, hw, -⟩ | ⟨-, hw, -⟩ <;> exact hw
     exact writeB_engineMove h h2 hw (good_of_headRecordedAt h6) hr
   | wanted => exact heads_update h rfl rfl rfl rfl
@@ -5547,10 +5425,10 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | replan hRK => exact writeB_replan h hr (by assumption) (by assumption) (by assumption) hRK
   | newRun =>
     exact writeB_newRun hr (by have e := congrArg State.attests (by assumption : _ = _); exact e)
-  | readmitCarried hOM =>
+  | readmitCarried =>
     exact writeB_readmitCarried h hr (by assumption) (by assumption)
       (by have e := congrArg State.evidence (by assumption : _ = _); exact e)
-      (by have e := congrArg State.attests (by assumption : _ = _); exact e) hOM
+      (by have e := congrArg State.attests (by assumption : _ = _); exact e)
   | treeClear =>
     exact writeB_treeClear h hr (by assumption) (by assumption)
       (by have e := congrArg State.evidence (by assumption : _ = _); exact e)
@@ -5751,9 +5629,9 @@ info: 'Workflow.Progress.Heads.cx_waitAttestHeadless' depends on axioms: [propex
 -/
 #guard_msgs in #print axioms Workflow.Progress.Heads.cx_waitAttestHeadless
 /--
-info: 'Workflow.Progress.Heads.cx_ownMergeOnMain' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Heads.ownMergeOnMain_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms Workflow.Progress.Heads.cx_ownMergeOnMain
+#guard_msgs in #print axioms Workflow.Progress.Heads.ownMergeOnMain_rejoins
 /--
 info: 'Workflow.Progress.Heads.write_headsKept' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

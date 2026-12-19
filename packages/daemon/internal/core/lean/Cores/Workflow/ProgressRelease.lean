@@ -3,6 +3,7 @@ import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.LackingOnce
 import Cores.Workflow.OwnHeadRead
+import Cores.Workflow.ProgressHeads
 
 /-!
 # The release lemmas: each next move is a move
@@ -36,24 +37,32 @@ it, and what it leaves of the task:
   need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
 - M7, one per `NoticeOwed` constructor:
   `acceptance_releases` (the sign-off: the engine's move one place on from the acceptance, which attests nothing, to the
-  next step, running, its start left to the fact; the acceptance notice is owed no more),
+  next step, running, its start left to the fact; the acceptance notice is owed no more; the head the move must carry
+  comes from the heads' invariant `Heads.HeadsKept`, or is the head Go's sign-off writes at the task's last recording
+  place, `acceptance_move`),
   `pullRequestElsewhere_releases` (the owner's write of the pull request at the reported head, then the core's own
   pull-request event, which moves the implementing task on: `moveOn`), `reviewRound_releases` (the reviewer's next
-  report, taken, as M3), `closeHeld_releases` (the engine's take of the merge, to verifying),
-  `mergedIntoIssueBase_releases` (a later pull request of the branch, which `GitHubWrite` admits after a merge into
-  another issue's branch, `mergedIntoIssueBase_reopens`: the task's case is M8; or a person's close of the issue, which
-  takes it out of the workflow, where `Progressing` asks nothing), `pullRequestClosed_releases` (the architect's
-  reopen of the pull request, a GitHub write after which the task's case is M8, or the issue's close).
+  report, taken, as M3), `closeHeld_releases` (the engine's take of the merge, to verifying, its head not empty by
+  `Heads.HeadsKept`),
+  `mergedIntoIssueBase_releases` (no GitHub write turns that merge back while the task stands idle at its merge,
+  `KeepsBranchMerge`, `mergedIntoIssueBase_refused`; a new own pull request is rule 2's core event,
+  `MergePullRules.starts_merger`; the act the notice names is a person's close of the issue, which takes it out of the
+  workflow, where `Progressing` asks nothing), `pullRequestClosed_releases` (the architect's reopen of the pull request,
+  a GitHub write after which the task's case is M8, or the issue's close).
 - M8 `mergeQueued_releases`: GitHub's merge of the queued pull request to main (`EngineWrite.gitHub`) leaves the task's
-  take owed (`mergeTakes`), and the engine's take (`EngineWrite.engineMove` to verifying) gives it: finished.
+  take owed (`mergeTakes`), and the engine's take (`EngineWrite.engineMove` to verifying) gives it: finished; the head it
+  keeps is not empty by `Heads.HeadsKept`.
 - M9, both starts the close may make of a ready task (`ReadyAt`): `startReady_releases`, the start that waits for
   nothing (`CloseAct.readyMove`, `readyWrite`, an `EngineWrite.engineMove` to place 1) and its run's start
   (`EngineWrite.startRun`, `CloseAct.startRun`): idle, started, its run open (M3); `startReady_join_releases`, the start
   that waits for its join (`CloseAct.readyJoin`, `EngineWrite.readyJoin`, `joinStart`): running at place 1, waiting for
   its join (M5), then the join's answer and the run's start (`join_run`): idle, started, its run open (M3). The run's
-  task with no plan (id `""`), which `ReadyAt` excludes, is moved by the plan's first version (`noPlan_releases`).
+  task with no plan (id `""`), which `ReadyAt` excludes, is moved by the plan's first version (`noPlan_releases`) of an
+  issue in the workflow.
 
-`engineMove_releases` is the engine's move to finished that M7's `closeHeld` and M8 use.
+`engineMove_releases` is the engine's move to finished that M7's `closeHeld` and M8 use; it takes the heads'
+invariant of the task before the move (`Heads.Good`, `Heads.Prem`) and the done-task guard of `engineMove`.
+`prem_of_headRecordedAt` reads `engineMove`'s `HeadRecordedAt` as `Heads.Prem`.
 -/
 
 namespace Workflow
@@ -90,6 +99,26 @@ theorem release_succ_ne (a : Int64) : a + 1 ≠ a := by
   have := congrArg Int64.toBitVec h
   simp at this
 
+theorem release_stepAt_zero (t : Task) : stepAt t 0 = (default, false) := by
+  unfold stepAt; simp
+
+/-- A running task is neither passed nor done: `engineMove`'s done-task guard (a passed, verifying or done task moves
+only verifying to done in place) asks nothing of its move. -/
+theorem not_passed_of_running {t : Task} (h : t.state = TaskRunning) :
+    ¬ (t.state = TaskPassed ∨ isDone t = true) := by
+  rintro (hp | hd)
+  · rw [h] at hp; exact absurd hp (by decide)
+  · unfold isDone at hd; rw [h] at hd; exact absurd hd (by decide)
+
+/-- A task that has not started stands at place 0, whose phase is the default step's: it stands at no phase other. -/
+theorem not_unstarted_of_phase {t : Task} {p : Phase} (hp : phaseAt t = p) (hne : (default : LineStep).phase ≠ p) :
+    ¬ Unstarted t := by
+  intro hU
+  apply hne
+  rw [← hp]
+  unfold phaseAt
+  rw [hU.2.2, release_stepAt_zero]
+
 /-- `clearHandoff` writes only the linked pull requests' decisions and the rows. -/
 theorem clearHandoff_frame (s : State) (i : Nat) :
     (clearHandoff s i).tasks = s.tasks ∧ (clearHandoff s i).pullRequest = s.pullRequest ∧
@@ -123,6 +152,10 @@ theorem gitHubWrite_pr (s : State) (pr : PullRequest)
     (h : MergedToMain s.pullRequest.state s.pullRequest.mergedIntoIssueBase →
       MergedToMain pr.state pr.mergedIntoIssueBase) : GitHubWrite s { s with pullRequest := pr } :=
   ⟨h, fun _ _ _ => rfl, rfl, fun _ _ => ⟨rfl, id⟩, rfl⟩
+
+/-- A write whose pull request before it is not merged keeps a merge into another issue's branch (there is none). -/
+theorem keepsBranchMerge_of_not_merged (s s' : State) (h : s.pullRequest.state ≠ PullRequestMerged) :
+    KeepsBranchMerge s s' := fun _ hm => absurd hm h
 
 /-- The record of the run the start of the open run `r` opens: its task, place, role, claim and entry
 (`record.StartRun`). -/
@@ -461,7 +494,10 @@ theorem join_run (s : State) (i : Nat) (T : Task) (head : String) (inputs : List
     subst hu'
     exact ⟨hrun, rfl, hstep, hM⟩) hE
   rw [hrt, hrp] at hW2
-  exact ⟨EngineWrite.joinAnswer s i head inputs blocked hw, hW2, hC2, hget, ⟨hrun, rfl⟩,
+  exact ⟨EngineWrite.joinAnswer s i head inputs blocked hw (fun h0 => by
+      have h0' : (s.tasks.getD i default).«at» = 0 := h0
+      rw [h0', release_stepAt_zero] at hstep
+      exact absurd hstep (by decide)), hW2, hC2, hget, ⟨hrun, rfl⟩,
     ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt, hrp, hrg⟩⟩
 
 /-- **M5**: the join's answer (`EngineWrite.joinAnswer`) ends the task's wait, and the engine's start of its step
@@ -508,24 +544,45 @@ theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
 
 /-! ## M7 -/
 
-/-- **M7, the acceptance**: the owner's sign-off is the engine's move of the task one place on from the acceptance,
-which attests nothing (`record.AttestingStep` excludes it, `record/attestations.go:17-20`; `EngineMoveAhead`), to the
-next step of its line, running and waiting for nothing, its handoff there cleared and its start left to the fact
-(`EngineWrite.engineMove`, `moveWrite`), but where that step is a merge whose own pull request merged into another
-issue's branch (then its case is M7's `mergedIntoIssueBase`); the acceptance notice of its place is owed no more (every
-notice owed of the moved task names the next place). -/
-theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
-    (hidle : Idle (s.tasks.getD i default)) (_hacc : phaseAt (s.tasks.getD i default) = Accepting)
+/-- The converse of `Heads.headRecordedAt_of_prem`: of a task of the shape `Heads.Shape`, `HeadRecordedAt` (the
+premise `EngineWrite.engineMove` reads) is the heads' invariant's `Heads.Prem` (the recording places are the same
+reading, and a line of that shape is shorter than `2 ^ 62`). -/
+theorem prem_of_headRecordedAt {u : Task} (hS : Heads.Shape u) (h : HeadRecordedAt u) : Heads.Prem u := by
+  rcases h with hsp | ⟨-, hall⟩
+  · exact Or.inl hsp
+  · refine Or.inr fun j hj hr => ?_
+    have h1 : j + 1 < u.«at».toInt.toNat := hall j hj hr
+    have h2 := Heads.toInt_ofNat_lt (show j + 1 < 2 ^ 62 by have := hS.1; omega)
+    rw [Int64.lt_iff_toInt_lt, h2]
+    omega
+
+/-- The task the sign-off moves: one place on, its passed head `ph`, its join's queue mark cleared. -/
+def signedOff (t : Task) (ph : String) : Task := { t with «at» := t.«at» + 1, passedHead := ph, joinUnqueued := false }
+
+/-- What the sign-off of the task at `i` leaves, the moved task carrying the passed head `ph`: the engine's write
+(`EngineWrite.engineMove`, its start left owed but at a merge whose own pull request merged into another issue's branch),
+the task written at `i`, idle, and no acceptance notice owed of its old place. -/
+def SignOffMoves (s : State) (i : Nat) (ph : String) : Prop :=
+  let t := s.tasks.getD i default
+  let t' := signedOff t ph
+  let s' : State := { moveWrite s i t' false with runningAgents := s.runningAgents }
+  EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
+      s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] ∧
+    s'.tasks.getD i default = t' ∧ Idle t' ∧
+    ∀ n, NoticeOwed s' t' n →
+      n ≠ { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
+
+/-- The sign-off's move with the passed head `ph`, wherever `engineMove`'s head premises hold of it. -/
+theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.length)
+    (hidle : Idle (s.tasks.getD i default)) (hacc : phaseAt (s.tasks.getD i default) = Accepting)
     (hna : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.attests = false)
-    (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true) :
-    let t := s.tasks.getD i default
-    let t' := { t with «at» := t.«at» + 1, joinUnqueued := false }
-    let s' : State := { moveWrite s i t' false with runningAgents := s.runningAgents }
-    EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
-        s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] ∧
-      s'.tasks.getD i default = t' ∧ Idle t' ∧
-      ∀ n, NoticeOwed s' t' n →
-        n ≠ { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» } := by
+    (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true)
+    (hph : ph = (s.tasks.getD i default).passedHead ∨ ph ≠ "" ∧
+      ((s.tasks.getD i default).«at» = lastImplementation (s.tasks.getD i default) ∨
+        implements (s.tasks.getD i default) = false))
+    (hrec : s.attests = true → HeadRecordedAt (signedOff (s.tasks.getD i default) ph) → ph ≠ "") :
+    SignOffMoves s i ph := by
+  unfold SignOffMoves
   intro t t' s'
   have hst : (stepAt t' t'.«at»).2 = true := by
     show (stepAt t' (t.«at» + 1)).2 = true
@@ -534,10 +591,12 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   have hd : isDone t' = false := by
     show (t.state == TaskVerifying || t.state == TaskDone) = false
     rw [hidle.1]; decide
-  have hW := EngineWrite.engineMove s i t' false s.runningAgents hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inr ⟨rfl, hna⟩)
-    (fun h => absurd (hrun.symm.trans h) (by decide)) (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩))
-    (fun h => absurd h (by decide)) (Or.inl rfl)
   have hnd : ¬ isDone t' = true := by rw [hd]; decide
+  have hnu : ¬ Unstarted t := not_unstarted_of_phase hacc (by decide)
+  have hW := EngineWrite.engineMove s i t' false s.runningAgents hi rfl (Or.inl rfl) hph (Or.inr ⟨rfl, hna⟩)
+    hrec (fun h => absurd (hrun.symm.trans h) (by decide)) (fun h => absurd h hnd) (fun hU => absurd hU hnu)
+    (fun h => absurd h (not_passed_of_running hidle.1))
+    (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩)) (fun h => absurd h (by decide)) (Or.inl rfl)
   rw [ite_eq_right hnd] at hW
   have hW' : EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] := by
@@ -556,6 +615,67 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   · have h1 := (noticeOwed_place hn).2
     rw [he] at h1
     exact release_succ_ne t.«at» h1.symm
+
+/-- **M7, the acceptance**: the owner's sign-off is the engine's move of the task one place on from the acceptance,
+which attests nothing (`record.AttestingStep` excludes it, `record/attestations.go:17-20`; `EngineMoveAhead`), to the
+next step of its line, running and waiting for nothing, its handoff there cleared and its start left to the fact
+(`EngineWrite.engineMove`, `moveWrite`), but where that step is a merge whose own pull request merged into another
+issue's branch (then its case is M7's `mergedIntoIssueBase`); the acceptance notice of its place is owed no more (every
+notice owed of the moved task names the next place) (`SignOffMoves`).
+
+The move keeps the task's passed head, which the contract asks to be recorded once the place after the acceptance
+stands past the places that record it (`engineMove`'s recorded-head premise). The heads' invariant
+(`Heads.HeadsKept`, of lines of the loader's shape `Heads.Shape`) gives it wherever the task already stood past those
+places. Where it did not, the acceptance is the task's last recording place: a task that implements nothing, or its
+last implementation step; there Go's sign-off writes the passed head (`workflow/engine_transition.go:136-154` in this
+worktree's daemon: on the implementation pass or the last step's pass, `:138-140`, the move into `afterSteps`, the retro
+or the merge beside it, `workflow/line.go:328-335`, or to done; the head is the carried handoff's commit, or the
+reviewer's approved head on a reviewer's approving sign-off, else the pull request's head, `:141-149`; written where
+the task implements nothing or this is its implementation pass, `:150-154`; `engineMove`'s second head disjunct).
+`head` is that head, which `SetPassedHead` refuses empty (`record/attestations.go:247-250`). -/
+theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
+    (hidle : Idle (s.tasks.getD i default)) (hacc : phaseAt (s.tasks.getD i default) = Accepting)
+    (hna : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.attests = false)
+    (hp : (stepAt (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1)).2 = true)
+    (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u) (head : String) (hhead : head ≠ "") :
+    ∃ ph, (ph = (s.tasks.getD i default).passedHead ∨ ph = head) ∧ SignOffMoves s i ph := by
+  have htm : s.tasks.getD i default ∈ s.tasks := getD_mem_of_lt hi
+  have hSt := hS _ htm
+  rcases Classical.em (s.attests = true ∧
+      HeadRecordedAt (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) ∧
+      (s.tasks.getD i default).passedHead = "") with hcase | hcase
+  · obtain ⟨ha, hr, he⟩ := hcase
+    refine ⟨head, Or.inr rfl, acceptance_move s i head hi hidle hacc hna hp (Or.inr ⟨hhead, ?_⟩) fun _ _ => hhead⟩
+    cases himp : implements (s.tasks.getD i default)
+    · exact Or.inr rfl
+    · left
+      have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
+        fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) he
+      have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
+        (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
+          (v := s.tasks.getD i default) rfl).2 hSt
+      have hpast : Heads.PastRecord (s.tasks.getD i default) ((s.tasks.getD i default).«at» + 1) := by
+        rcases prem_of_headRecordedAt hS0 hr with hsp | hpr
+        · exfalso
+          have hsp' : stepsPassed (s.tasks.getD i default) = true := hsp
+          unfold stepsPassed at hsp'
+          rw [hidle.1] at hsp'
+          exact absurd hsp' (by decide)
+        · exact (Heads.pastRecord_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
+            (v := s.tasks.getD i default) rfl _).1 hpr
+      obtain ⟨j, hj, hrj, hat, hall⟩ := Heads.last_record hSt hnp (Or.inl hpast)
+      have hij : ((s.tasks.getD i default).line.getD j default).implements = true := hrj.1 himp
+      have hmax : ∀ k, j < k → k < (s.tasks.getD i default).line.length →
+          ((s.tasks.getD i default).line.getD k default).implements = false := by
+        intro k hjk hk
+        cases hkk : ((s.tasks.getD i default).line.getD k default).implements
+        · rfl
+        · exfalso
+          have := hall k hk ⟨fun _ => hkk, fun h => absurd (himp.symm.trans h) (by decide)⟩
+          omega
+      rw [hat, Heads.lastImplementation_max hj hij hmax]
+  · refine ⟨(s.tasks.getD i default).passedHead, Or.inl rfl,
+      acceptance_move s i _ hi hidle hacc hna hp (Or.inl rfl) fun ha hr hph0 => hcase ⟨ha, hr, hph0⟩⟩
 
 /-- The own pull-request event, as `NewPullRequest` carries it. -/
 def ownEvent (t : Task) (pr : PullRequest) : PullRequestEvent :=
@@ -601,7 +721,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     obtain ⟨hf, hlt, hid⟩ := Workflow.taskIndex_found (List.mem_map_of_mem (f := (·.id)) hmem)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
-  refine ⟨EngineWrite.gitHub _ _ (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ?_⟩
+  refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
+    (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ?_⟩
   · unfold EventOK
     simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
   · have hstand : standing t = Implementing := by
@@ -647,7 +768,9 @@ theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Re
 
 /-- **M8** and **M7**'s close held: the engine's own move takes the task out of its case, to finished (the take of the
 merge, the close), giving the start left owed at its place (`EngineWrite.engineMove`'s done branch, with the running
-steps kept and no merger's completion owed). -/
+steps kept and no merger's completion owed), of a task that has started. A finished task has recorded its head, so the
+contract asks it not empty: the heads' invariant gives it of the task before the move (`hG`, `Heads.Good`) where that
+task stood past its recording places (`hP`), and a head the move writes is not empty by its own premise. -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
     (ht : t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                                 passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false })
@@ -655,7 +778,13 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     (hhead : t.passedHead = (s.tasks.getD i default).passedHead ∨ t.passedHead ≠ "" ∧
       ((s.tasks.getD i default).«at» = lastImplementation (s.tasks.getD i default) ∨
         implements (s.tasks.getD i default) = false))
-    (hA : EngineMoveAhead (s.tasks.getD i default) t) (hd : isDone t = true) (hw : t.wait = "") :
+    (hA : EngineMoveAhead (s.tasks.getD i default) t)
+    (hG : Heads.Good s.attests (s.tasks.getD i default)) (hS : Heads.Shape (s.tasks.getD i default))
+    (hP : Heads.Prem (s.tasks.getD i default)) (hsU : ¬ Unstarted (s.tasks.getD i default))
+    (hfin : (s.tasks.getD i default).state = TaskPassed ∨ isDone (s.tasks.getD i default) = true →
+      (s.tasks.getD i default).state = TaskVerifying ∧ t.state = TaskDone ∧
+        t.«at» = (s.tasks.getD i default).«at»)
+    (hd : isDone t = true) (hw : t.wait = "") :
     EngineWrite s { moveWrite s i t false with runningAgents := s.runningAgents } []
       [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hr : ¬ t.state = TaskRunning := by
@@ -663,66 +792,75 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     have : isDone t = false := by unfold isDone; rw [h]; decide
     rw [this] at hd
     exact absurd hd (by decide)
-  have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA
-    (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (Or.inl ⟨hd, hw⟩)
+  have hrec : s.attests = true → HeadRecordedAt t → t.passedHead ≠ "" := fun ha _ => by
+    rcases hhead with h | h
+    · rw [h]; exact hG ha hS hP
+    · exact h.1
+  have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
+    (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
+    (Or.inl ⟨hd, hw⟩)
     (fun h => absurd h (by decide)) (Or.inl rfl)
   rw [ite_eq_right (fun hc => hr hc.1), ite_eq_left hd] at h
   exact h
 
 /-- **M7, the close held**: once nothing holds the close, the engine takes the merge (`workflow/pullrequest.go:1520-1531`
-`setHolds`, `tellHolds`): its move of the task to verifying, finished, giving the start its merge left. The copy's
+`setHolds`, `tellHolds`): its move of the task at its merge to verifying, finished, giving the start its merge left, its
+passed head kept, which the heads' invariant gives not empty (`Heads.HeadsKept`: a task at its merge stands past every
+place that records its head, `Heads.pastRecord_merging`, of lines of the loader's shape `Heads.Shape`). The copy's
 `EngineWrite.engineMove` does not read the holds, so this move is allowed at any state; no write of the copy clears
 `closeHeld`. -/
-theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw : (s.tasks.getD i default).wait = "") :
+theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw : (s.tasks.getD i default).wait = "")
+    (hrun : (s.tasks.getD i default).state = TaskRunning)
+    (hph : phaseAt (s.tasks.getD i default) = Merging) (hH : Heads.HeadsKept s)
+    (hS : ∀ u ∈ s.tasks, Heads.Shape u) :
     let t := s.tasks.getD i default
     let t' := { t with state := TaskVerifying, joinUnqueued := false }
     EngineWrite s { moveWrite s i t' false with runningAgents := s.runningAgents } [] [(t.id, t.«at»)] ∧
       Finished t' = true ∧
       ({ moveWrite s i t' false with runningAgents := s.runningAgents } : State).tasks.getD i default = t' := by
   intro t t'
+  have hSt := hS _ (getD_mem_of_lt hi)
   refine ⟨engineMove_releases s i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
+      (hH.2.1 _ (getD_mem_of_lt hi)) hSt (Or.inr (Heads.pastRecord_merging hSt hph))
+      (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hrun))
       (by simp [t', isDone]) hw,
     finished_verifying rfl, ?_⟩
   show (moveWrite s i t' false).tasks.getD i default = t'
   rw [moveWrite_verifying (t := t') rfl]
   exact C5Frames.getD_set_self hi
 
-/-- After a merge into another issue's branch the engine may record any pull request of the branch: `GitHubWrite` keeps
-only a merge to main (a later pull request of the branch, `record/store_pull_request_readers.go:106-184`). So the
-release's clause before daemon-cutover 1f57adef, that no GitHub write turns that merge back, is false of the contract
-now: here the write of any pull request, an open one among them. -/
+/-- `GitHubWrite` alone admits any pull request after a merge into another issue's branch: it keeps only a merge to main
+(a later pull request of the branch, `record/store_pull_request_readers.go:106-184`). `EngineWrite.gitHub` reads
+`KeepsBranchMerge` besides, which refuses that write while a task stands idle at its merge
+(`mergedIntoIssueBase_refused`). -/
 theorem mergedIntoIssueBase_reopens (s : State) (pr : PullRequest)
     (hmib : s.pullRequest.mergedIntoIssueBase = true) : GitHubWrite s { s with pullRequest := pr } :=
   gitHubWrite_pr s pr fun h => absurd (hmib.symm.trans h.2) (by decide)
 
-/-- **M7, the merge into another issue's branch**: no core event moves an idle task at its merge; the engine tells the
-architect, whose notice says "this merge closes nothing and moves no phase" and "a person closes the root issue"
-(`otherIssueBaseReason`, `endRootWords`, `workflow/pullrequest.go:1054-1064`, `engine_acceptance.go:31-36` at
-daemon-cutover 8ddf85a2), or, for a child, its own status write in Dispatch. A later pull request of the branch is a
-GitHub write the contract admits (`mergedIntoIssueBase_reopens`), which leaves no take owed and the task at its merge
-with its pull request open: its case is M8 (`mergeQueued_releases`), and no notice is owed of it. The close takes the
-issue out of the workflow (`EngineWrite.wanted`), where `Progressing` asks nothing of it. -/
-theorem mergedIntoIssueBase_releases (s : State) (i : Nat) (pr : PullRequest) (reaches : Notice → Prop)
-    (hidle : Idle (s.tasks.getD i default)) (hph : phaseAt (s.tasks.getD i default) = Merging)
+/-- While a task stands idle at its merge and the issue's own pull request merged into another issue's branch, the
+GitHub write of an open pull request is refused (`KeepsBranchMerge`, `EngineWrite.gitHub`'s premise): the change of
+that task's own pull request is the core's `PullRequest` event's (rule 2, `MergePullRules`), not a GitHub write's. -/
+theorem mergedIntoIssueBase_refused (s : State) (pr : PullRequest) (t : Task) (ht : t ∈ s.tasks) (hidle : Idle t)
+    (hph : phaseAt t = Merging) (hm : s.pullRequest.state = PullRequestMerged)
     (hmib : s.pullRequest.mergedIntoIssueBase = true) (hopen : pr.state = PullRequestOpen) :
-    let t := s.tasks.getD i default
-    EngineWrite s { s with pullRequest := pr } (mergeTakes s pr) [] ∧ mergeTakes s pr = [] ∧
-      MergeQueued { s with pullRequest := pr } t ∧ (∀ n, ¬ NoticeOwed { s with pullRequest := pr } t n) ∧
+    ¬ KeepsBranchMerge s { s with pullRequest := pr } := fun hk =>
+  absurd (hopen.symm.trans (hk ⟨t, ht, hidle, hph⟩ hm hmib).1) (by decide)
+
+/-- **M7, the merge into another issue's branch**: no GitHub write turns that merge back while the task stands idle at
+its merge (`KeepsBranchMerge`, the premise of every `EngineWrite.gitHub`), and no core event moves an idle task at its
+merge but rule 2's answer to a new own pull request (`MergePullRules.starts_merger`, `told_not_started`); the engine
+tells the architect, whose notice says "this merge closes nothing and moves no phase" and "a person closes the root
+issue" (`otherIssueBaseReason`, `endRootWords`, `workflow/pullrequest.go:1054-1064`, `engine_acceptance.go:31-36` at
+daemon-cutover 8ddf85a2), or, for a child, its own status write in Dispatch. That close takes the issue out of the
+workflow (`EngineWrite.wanted`), where `Progressing` asks nothing of it. -/
+theorem mergedIntoIssueBase_releases (s : State) (i : Nat) (reaches : Notice → Prop) (hi : i < s.tasks.length)
+    (hidle : Idle (s.tasks.getD i default)) (hph : phaseAt (s.tasks.getD i default) = Merging)
+    (hm : s.pullRequest.state = PullRequestMerged) (hmib : s.pullRequest.mergedIntoIssueBase = true) :
+    (∀ s', KeepsBranchMerge s s' →
+      s'.pullRequest.state = PullRequestMerged ∧ s'.pullRequest.mergedIntoIssueBase = true) ∧
       EngineWrite s { s with outOfWorkflow := true } [] [] ∧
-      Progressing reaches { s with outOfWorkflow := true } := by
-  intro t
-  refine ⟨EngineWrite.gitHub _ _ (mergedIntoIssueBase_reopens s pr hmib), ?_, ⟨hidle, hph, hopen⟩, fun n hn => ?_,
-    EngineWrite.wanted s, fun h => absurd h (by simp)⟩
-  · unfold mergeTakes
-    have hpm : pr.state ≠ PullRequestMerged := by rw [hopen]; decide
-    simp [hpm]
-  · cases hn with
-    | acceptance _ h => exact absurd (hph.symm.trans h) (by decide)
-    | pullRequestElsewhere _ h _ => exact absurd (hph.symm.trans h) (by decide)
-    | mergedIntoIssueBase _ _ h _ => exact absurd (hopen.symm.trans h) (by decide)
-    | closeHeld _ _ h _ _ => exact absurd (hopen.symm.trans h) (by decide)
-    | pullRequestClosed _ _ h => exact absurd (hopen.symm.trans h) (by decide)
-    | reviewRound _ h _ => exact absurd (hph.symm.trans h) (by decide)
+      Progressing reaches { s with outOfWorkflow := true } :=
+  ⟨fun _ hk => hk ⟨_, getD_mem_of_lt hi, hidle, hph⟩ hm hmib, EngineWrite.wanted s, fun h => absurd h (by simp)⟩
 
 /-- **M7, the issue's pull request closed unmerged** (LEGION 2026-12-18 08:34Z, decision 7): the architect the engine
 tells decides whether to reopen, reassign or cancel (`workflow/pullrequest.go:1616-1618` at daemon-cutover 3e5132c7).
@@ -741,7 +879,8 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (pr : PullRequest) (rea
       Progressing reaches { s with outOfWorkflow := true } := by
   intro t
   have hnm : s.pullRequest.state ≠ PullRequestMerged := by rw [hcl]; decide
-  refine ⟨EngineWrite.gitHub _ _ (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ⟨hidle, hph, hopen⟩,
+  refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
+      (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ⟨hidle, hph, hopen⟩,
     fun n hn => ?_, EngineWrite.wanted s, fun h => absurd h (by simp)⟩
   · unfold mergeTakes
     have hpm : pr.state ≠ PullRequestMerged := by rw [hopen]; decide
@@ -754,10 +893,11 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (pr : PullRequest) (rea
 
 /-- **M8**: GitHub's merge of the queued pull request to main is the engine's GitHub write (`EngineWrite.gitHub`),
 which leaves the take of the task's merge owed (`mergeTakes` lists it); the engine's take (`EngineWrite.engineMove` to
-verifying, where it stands) gives it: the task is finished. -/
+verifying, where it stands, its passed head kept, which the heads' invariant gives not empty: a task at its merge
+stands past its recording places, `Heads.pastRecord_merging`) gives it: the task is finished. -/
 theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < s.tasks.length)
     (hq : MergeQueued s (s.tasks.getD i default)) (hpr : pr.state = PullRequestMerged)
-    (hmib : pr.mergedIntoIssueBase = false) :
+    (hmib : pr.mergedIntoIssueBase = false) (hH : Heads.HeadsKept s) (hS : ∀ u ∈ s.tasks, Heads.Shape u) :
     let t := s.tasks.getD i default
     let s1 : State := { s with pullRequest := pr }
     let t' := { t with state := TaskVerifying, joinUnqueued := false }
@@ -768,9 +908,13 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
   have hq' : MergeQueued s t := hq
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hnm : s.pullRequest.state ≠ PullRequestMerged := by rw [hopen]; decide
-  refine ⟨EngineWrite.gitHub _ _ (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_,
-    engineMove_releases s1 i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _)) (by simp [t', isDone])
-      hidle.2,
+  refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
+      (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_,
+    engineMove_releases s1 i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
+      (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi))
+      (Or.inr (Heads.pastRecord_merging (hS _ (getD_mem_of_lt hi)) hph))
+      (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hidle.1))
+      (by simp [t', isDone]) hidle.2,
     finished_verifying rfl⟩
   unfold mergeTakes
   simp only [ne_eq, hnm, not_false_eq_true, hpr, hmib, and_self, ↓reduceIte]
@@ -800,7 +944,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
       (started s1 r).tasks.getD i default = t1 ∧ Idle t1 ∧ ¬ Unstarted t1 ∧ OpenRunAt (started s1 r) t1 := by
   intro t t1 s1
   have hR' := hR
-  obtain ⟨hi, hu, -, -, hstep⟩ := hR'
+  obtain ⟨hi, hu, -, hneeds, hstep⟩ := hR'
   have hstep1 : (stepAt t1 t1.«at»).2 = true := by
     show (stepAt t1 1).2 = true
     rw [Rows.stepAt_congr (a := t1) (b := t) rfl]; exact hstep
@@ -815,7 +959,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
   have hg1 : s1.generation = s.generation := by rw [hs1]; exact fG
   have hW1 : EngineWrite s s1 (if ¬ (phaseAt t1 = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, 1)] else []) [] := by
-    have h := readyWrite_engineMove s i hi hu hstep1
+    have h := readyWrite_engineMove s i hi hu hstep1 hneeds
     rw [← hra1] at h
     exact h
   have hlt1 : i < s1.tasks.length := by rw [hT1, List.length_set]; exact hi
@@ -895,16 +1039,24 @@ first version (`EngineWrite.replan`: `takeFirstPlan`, `workflow/plan.go:164-190`
 tree, `admit/admit.go:3705-3730`): the plan's tasks, each with an id and waiting at no act, take its place, and it is
 no task of the state after; each of them is then M9's or M6's (`needsWait`) as its needs stand. -/
 theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String) (line : List LineStep)
-    (hl : s.lingers = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line]) (hU : ∀ t' ∈ tasks, Unstarted t')
-    (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "") :
+    (hl : s.lingers = false) (hwf : s.outOfWorkflow = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line])
+    (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
+  have hV : ¬ VersionOverEnded s := by
+    rintro (h | ⟨t, ht, hv⟩ | ⟨-, hall⟩)
+    · rw [hwf] at h; exact absurd h (by decide)
+    · rw [hT, List.mem_singleton] at ht
+      subst ht
+      exact absurd hv (show TaskRunning ≠ TaskVerifying by decide)
+    · have h := hall (noPlanTask TaskRunning 0 line) (by rw [hT]; exact List.mem_singleton_self _)
+      exact absurd h (show TaskRunning ≠ TaskDone by decide)
   have hRows : RowsOnLines s tasks [] := by
     refine ⟨fun w hw => absurd hw List.not_mem_nil, fun w _ h => ?_⟩
     obtain ⟨t, ht, _, u, hu, huid, _⟩ := h
     rw [hT, List.mem_singleton] at hu
     subst hu
     exact absurd huid.symm (hid t ht)
-  refine ⟨EngineWrite.replan s tasks [] planRoles hl (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows,
+  refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows,
     fun hm => hid _ hm rfl⟩
   rw [hT, List.mem_singleton] at ht
   subst ht
@@ -946,6 +1098,14 @@ info: 'Workflow.Progress.needsWait_releases' depends on axioms: [propext, Classi
 info: 'Workflow.Progress.acceptance_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms acceptance_releases
+/--
+info: 'Workflow.Progress.acceptance_move' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms acceptance_move
+/--
+info: 'Workflow.Progress.prem_of_headRecordedAt' depends on axioms: [propext, Quot.sound]
+-/
+#guard_msgs in #print axioms prem_of_headRecordedAt
 /--
 info: 'Workflow.Progress.pullRequestElsewhere_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -990,6 +1150,10 @@ info: 'Workflow.Progress.join_run' depends on axioms: [propext, Classical.choice
 info: 'Workflow.Progress.mergedIntoIssueBase_reopens' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms mergedIntoIssueBase_reopens
+/--
+info: 'Workflow.Progress.mergedIntoIssueBase_refused' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms mergedIntoIssueBase_refused
 /--
 info: 'Workflow.Progress.owed_entry_room' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
