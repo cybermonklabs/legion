@@ -81,9 +81,6 @@ The three share one module, which pins their dependency versions, and one image;
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
-- A rule of the Dispatch server's code is a `go/analysis` analyzer under `internal/lint`, which `cmd/code-rules` runs through `go vet` in the Bazel test `//packages/envoy:code_rules_vet`, once for each linux tag set: a finding fails CI at its file and line, and the rule reads the types the code compiles to.
-  It is not a test that parses the module's source, which holds no import link to the code it checks and so reads the whole tree on every change.
-
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app) and `docker/merge-window.Dockerfile` the conflict worker; `.github/workflows/release-envoy-listener.yaml` publishes both from main.
