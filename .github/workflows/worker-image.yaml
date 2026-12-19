@@ -42,6 +42,11 @@ on:
         type: string
         required: false
         default: ""
+      cache_export:
+        description: Build the image as CI's image target builds it (both plugin versions empty), reading no cache, and export every stage's layers to the registry cache the target reads, on main only, saving the export's digest; push no image and attest nothing. worker-image-cache.yaml's call
+        type: boolean
+        required: false
+        default: false
     outputs:
       ref:
         description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
@@ -79,6 +84,11 @@ on:
         type: string
         required: false
         default: ""
+      cache_export:
+        description: Build the image as CI's image target builds it and export every stage's layers to the registry cache the target reads, on main only, saving the export's digest; push no image and attest nothing, whatever publish says
+        type: boolean
+        required: false
+        default: false
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:
@@ -93,8 +103,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+    # A cache_export call groups apart, so the release's build never waits behind the export.
+    # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
     concurrency:
-      group: worker-image-${{ github.sha }}
+      group: worker-image-${{ inputs.cache_export && 'cache-' || '' }}${{ github.sha }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -194,7 +206,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Keep the image the commit's tag already names
         id: kept
-        if: inputs.publish
+        if: inputs.publish && !inputs.cache_export
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -216,10 +228,18 @@ jobs:
           # The OMP fork release ships linux-x64 (and darwin-arm64) only.
           platforms: linux/amd64
           provenance: false
-          push: ${{ inputs.publish }}
+          push: ${{ inputs.publish && !inputs.cache_export }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+          # The release reads the Actions cache alone. A cache_export call reads nothing: a stage a
+          # cache served would put no layers of its own into the export, and the image target,
+          # the export's one reader, would then build that stage, its fetches included.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-export-reads-no-cache
+          cache-from: ${{ !inputs.cache_export && 'type=gha,scope=worker-image' || '' }}
+          # A cache_export call on main writes the registry cache the image target reads, every
+          # stage's layers, at the digest the steps after this one save; every other build on main
+          # writes the Actions cache it reads itself, and nothing writes off main.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
+          cache-to: ${{ github.ref == 'refs/heads/main' && (inputs.cache_export && format('type=registry,ref=ghcr.io/{0}/worker-image-cache:main,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', github.repository) || 'type=gha,mode=min,scope=worker-image,ignore-error=true') || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
           labels: |
@@ -230,12 +250,39 @@ jobs:
           build-args: |
             LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
-            PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
-            PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+            PI_LEGION_VERSION=${{ !inputs.cache_export && inputs.pi_legion_version || '' }}
+            PI_ENVOY_VERSION=${{ !inputs.cache_export && inputs.pi_envoy_version || '' }}
+
+      # BuildKit's own report of the registry cache manifest it pushed (`cache.manifest` in the
+      # build's metadata), saved under main's Actions cache scope: the image target reads that
+      # digest, never the tag, which any workflow that holds packages: write can move. No record
+      # when the export failed (ignore-error), and the target keeps reading the last one. The step
+      # takes that one key: the whole metadata holds the build checks' copy of the Dockerfile, over
+      # the 128 KiB one environment value may hold, and the runner then cannot start the step.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
+      - name: Record the registry cache's digest
+        id: cache_record
+        if: inputs.cache_export && github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
+        env:
+          MANIFEST: ${{ fromJSON(steps.build.outputs.metadata || '{}')['cache.manifest'] }}
+        run: |
+          digest=$(jq -r '.digest // ""' <<< "$MANIFEST") || digest=''
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::the build reported no registry cache manifest, so this run saves no digest and the image target reads the one an earlier build of main saved"
+            exit 0
+          fi
+          echo "$digest" > "$RUNNER_TEMP/worker-image-cache-digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Registry cache: \`ghcr.io/$GITHUB_REPOSITORY/worker-image-cache@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.cache_record.outputs.digest != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-image-cache-digest
+          key: worker-image-cache-digest-${{ github.sha }}
 
       - name: Record digest
         id: record
-        if: inputs.publish
+        if: inputs.publish && !inputs.cache_export
         env:
           DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -260,7 +307,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && inputs.publish && !inputs.cache_export && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
