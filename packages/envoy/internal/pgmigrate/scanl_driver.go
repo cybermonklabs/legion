@@ -163,7 +163,7 @@ func (m lexMatcher) oneByte() bool {
 // follows reports whether c can be the second byte of a match of m's pattern that is two bytes
 // or longer, as scan.l defines the pattern beside each case: the bytes the pattern can go on with
 // after any byte it begins with. A pattern that matches one byte at most is followed by none.
-// Only lexCandidates asks it.
+// Only lexFollows asks it, once for each pattern and byte.
 func (m lexMatcher) follows(c byte) bool {
 	if s := lexLiterals[m]; s != "" {
 		return c == s[1]
