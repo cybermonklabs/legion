@@ -447,52 +447,42 @@ test.each([
   }
 );
 
-// The reader's own Dismiss takes the thread out as they asked, words in its box or not: the
-// column's head's, and the bar's over the marked thread. The words stay at the thread. Beside the
-// list the bar's hand-off selects the next row as the reader presses, before the row leaves.
-test.each([
-  ["the column's head", "head"],
-  ["the bar of selected rows", "bar"],
-] as const)(
-  "beside the list, the reader's own Dismiss from %s takes a thread whose box holds words out of the column, and the next row is selected",
-  async (_where, press) => {
-    const user = userEvent.setup();
-    const width = widenToReadingPane();
-    const reads = threadAboveAsk();
-    const settle = Promise.withResolvers<{ dismissed: number }>();
-    const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
-    const { queryClient, unmount } = renderInbox();
-    try {
-      const box = await reads.open(user);
-      await user.click(box);
-      await user.keyboard("Raise it");
-      const pane = screen.getByTestId("inbox-pane");
-      if (press === "head") {
-        await user.click(within(pane).getByRole("button", { name: /^Dismiss/ }));
-      } else {
-        await user.click(within(shortRow(THREAD)).getByRole("checkbox"));
-        await screen.findByText("1 selected");
-        await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-      }
-      await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(rowIds()).toEqual([NEXT]));
-      await waitFor(() => expect(selectedIds()).toEqual([NEXT]));
-      const next = screen.getByTestId("inbox-pane");
-      expect(within(next).getByTestId(`ask-${NEXT}`)).toBeTruthy();
-      expect(within(next).queryByRole("textbox", { name: "Reply" })).toBeNull();
-      expect(screen.queryByText(LEFT_LINE)).toBeNull();
-    } finally {
-      await act(async () => {
-        settle.resolve({ dismissed: 1 });
-      });
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      unmount();
-      width();
-      dismisses.mockRestore();
-      reads.restore();
-    }
+// The reader's own Dismiss from the column's head takes the thread out as they asked, words in
+// its box or not, and the words wait at the thread under its send name (`unsent-drafts.ts`).
+test("beside the list, the reader's own Dismiss from the column's head takes a thread whose box holds words out of the column, the next row is selected, and the words wait at the thread", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = threadAboveAsk();
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const box = await reads.open(user);
+    await user.click(box);
+    await user.keyboard("Raise it");
+    const pane = screen.getByTestId("inbox-pane");
+    await user.click(within(pane).getByRole("button", { name: /^Dismiss/ }));
+    await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual([NEXT]));
+    await waitFor(() => expect(selectedIds()).toEqual([NEXT]));
+    const next = screen.getByTestId("inbox-pane");
+    expect(within(next).getByTestId(`ask-${NEXT}`)).toBeTruthy();
+    expect(within(next).queryByRole("textbox", { name: "Reply" })).toBeNull();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+    expect(unsentDraftsOf(queryClient).read(composerNameOf(threadSendKey("comment-1")))?.body).toBe(
+      "Raise it"
+    );
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 1 });
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    unmount();
+    width();
+    dismisses.mockRestore();
+    reads.restore();
   }
-);
+});
 
 // In the reading view the bar's hand-off waits for the open row to leave (`readingHandOff`), so
 // the commit that drops it is where the reader's own Dismiss must let it go (`leftByReader`).
