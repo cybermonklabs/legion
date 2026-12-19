@@ -37,7 +37,7 @@ import { blockNode, expectOpeningLanded, focusRow, rowWords } from "./issue-page
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, test } from "./test";
 
-/** The shapes Task 1's corpus holds of each type. */
+/** The shapes the content-versions corpus holds of each type. */
 const SHAPES = ["paragraph-then-list", "list-only", "nested-list", "heading-quote-code"] as const;
 
 /** The open ask the spec holds, at which the Inbox opens the spec: the ask the reading stands in

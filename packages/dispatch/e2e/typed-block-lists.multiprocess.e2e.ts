@@ -55,7 +55,8 @@ const PAGE_SEED = [
   "Closing paragraph of the page.",
 ].join("\n\n");
 
-/** The list-bearing requirement the second row seeds, as Task 1's corpus holds it, and its id. */
+/** The list-bearing requirement the second row seeds, as the content-versions corpus holds it, and
+ *  its id. */
 const WIDENED_ID = "r-paragraph-then-list";
 
 /** Each block of `tree` of the four types that holds a child other than a paragraph, as
