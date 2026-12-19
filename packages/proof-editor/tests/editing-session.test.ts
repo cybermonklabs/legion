@@ -6,6 +6,7 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
 import {
@@ -24,7 +25,16 @@ import { withFakeIndexedDB } from "./fake-indexeddb";
 import { withMarksEditor } from "./marks-editor";
 import { before, typeOnThePage } from "./page-input";
 import { placeCaret, withDomGlobals } from "./paste";
-import { artifactId, closeStores, paragraphText, SERVER, storeFor } from "./pending-fixture";
+import {
+  artifactId,
+  closeStores,
+  paragraphText,
+  SERVER,
+  storeFor,
+  syncStatusFrame,
+  typeInto,
+  updateFrame,
+} from "./pending-fixture";
 
 withFakeIndexedDB();
 
@@ -499,4 +509,67 @@ test("an entry stays while the connection reports the edit is still not saved", 
   for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
 
   expect(textsOf(unsavedInputOf(artifact))).toEqual(["still refused"]);
+});
+
+// The main case of a stale notice: an edit IndexedDB refused shows as not saved, and Dispatch then
+// acknowledges it. A refused write adds no row, so no count changes, and the acknowledgement
+// clears no row either: the sync reports the change of what no store holds (`report`,
+// `clearUpdate`), the connection tells the session, and the notice goes. Driven through a real
+// `PendingSync` and a real session, joined as `createDocumentConnection` joins them.
+test("an edit IndexedDB refused stops showing as not saved once Dispatch acknowledges it", async () => {
+  const artifact = artifactId();
+  const doc = new Y.Doc();
+  const listeners = new Set<() => void>();
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange: () => {
+      for (const listener of [...listeners]) listener();
+    },
+    remoteOrigin: SERVER,
+    send: () => {},
+    store: storeFor(artifact, doc.clientID),
+  });
+  cleanups.push(() => sync.destroy());
+  const session = createEditingSession(artifact);
+  session.open({
+    destroy() {},
+    onUnsavedChanged(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    saved: () => sync.saved(),
+    unsavedRows: () => [],
+  });
+  cleanups.push(() => session.close());
+  sync.socketOpened();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  const refusing = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("The quota is spent.", "QuotaExceededError");
+  });
+  try {
+    doc.on("update", capture);
+    typeInto(doc, "typed, refused, then acknowledged");
+    doc.off("update", capture);
+    await session.saveUnreadInput();
+  } finally {
+    doc.off("update", capture);
+    refusing.mockRestore();
+  }
+  if (update === undefined) throw new Error("typing emits an update");
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["typed, refused, then acknowledged"]);
+
+  sync.frameWritten(updateFrame(update));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  await until(
+    "the acknowledgement takes the notice away",
+    () => unsavedInputOf(artifact).length === 0
+  );
 });

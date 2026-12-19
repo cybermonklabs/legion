@@ -615,6 +615,9 @@ export function startPendingSync({
   // changes nothing the stored rows need.
   let syncedReadOnly: boolean | undefined;
   let lastState: PendingState | undefined;
+  // How many recorded edits no store that lasts holds, at the last report (`saved`): a write the
+  // store refused, or an acknowledgement that cleared such an edit, changes it and no count.
+  let lastUnsaved = 0;
   let nextOrdinal = 0;
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
@@ -696,15 +699,18 @@ export function startPendingSync({
           stored: durable,
           ...(!durable || tally.oldestAt === undefined ? {} : { oldestAt: tally.oldestAt }),
         };
+        const unsaved = recorded.filter((entry) => entry.durable === false).length;
         if (
           lastState === undefined ||
           lastState.count !== state.count ||
           lastState.kept !== state.kept ||
           lastState.readOnly !== state.readOnly ||
           lastState.stored !== state.stored ||
-          lastState.oldestAt !== state.oldestAt
+          lastState.oldestAt !== state.oldestAt ||
+          lastUnsaved !== unsaved
         ) {
           lastState = state;
+          lastUnsaved = unsaved;
           onChange(state);
         }
       } while (reportAgain);
@@ -945,6 +951,8 @@ export function startPendingSync({
     // A row whose write failed is no row to clear, and a clear of it would fail on a store that
     // refuses every transaction.
     if (entry.stored !== true || entry.seq === undefined) {
+      // It leaves the edits no store holds, which the report tells (`lastUnsaved`).
+      await report();
       return;
     }
     await edits.clear(entry.seq);

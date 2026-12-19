@@ -559,6 +559,10 @@ test("a panel whose connection the server closes for a refused update offers no 
       await dropped.promise;
     });
     await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(readsBefore));
+    // The drop leaves edits no store holds, which the connection reports once more
+    // (`pending-sync.ts`, `report`): the panel reads that report after the rows, so the row lets
+    // React apply it rather than leave it for the next one.
+    await act(async () => {});
   } finally {
     reads.mockRestore();
     getArtifactText.mockRestore();
