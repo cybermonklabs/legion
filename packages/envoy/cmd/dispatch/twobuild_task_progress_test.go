@@ -230,7 +230,7 @@ func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 		t.Logf("run manifest build_dir=%s COMMIT=%s envoy-dispatch_sha256=%x", build.dir, build.commit, digest.Sum(nil))
 	}
 	current := head.executable()
-	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, func(url string) { migrateInOrderOverSeededRows(t, url, old.executable(), current) })
+	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, old.executable(), current)
 	roll := &twoBuilds{dispatchPair: newPairOn(t, database), build: old, executable: current}
 	requireEarlierBuildFirst(t, roll)
 	return roll, head

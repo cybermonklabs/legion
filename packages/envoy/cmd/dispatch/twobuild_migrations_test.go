@@ -198,9 +198,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	b := newTwoBuilds(t)
 	next, files := nextRelease(t, editedMigration, attributionRule)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, func(url string) {
-		migrateInOrderOverSeededRows(t, url, b.executable, next)
-	})
+	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.executable, next)
 	options := b.options(nil)
 	release := b.executable.start(t, databaseURLOf(t, lane), options)
 	waitTwoBuildHealthy(t, release)

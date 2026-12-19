@@ -70,12 +70,10 @@ func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoB
 }
 
 // previousOnlyDatabase is a database build alone migrated from empty, as the release before this
-// tree migrated production's (migrateInOrder): it holds build's schema and none of this tree's
-// migrations that build lacks, and no seeded row, so what build writes on it is what production
-// holds when this tree's first process starts.
+// tree migrated production's (soloDatabase, which boots build through migrateInOrder): it holds
+// build's schema and none of this tree's migrations that build lacks, and no seeded row, so what
+// build writes on it is what production holds when this tree's first process starts.
 func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "the previous build alone after "+build.dir, func(url string) {
-		migrateInOrder(t, url, build.executable())
-	})
+	return soloDatabase(t, "the previous build alone after "+build.dir, build.executable())
 }

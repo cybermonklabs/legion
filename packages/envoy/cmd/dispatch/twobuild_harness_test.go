@@ -223,32 +223,27 @@ type twoBuilds struct {
 // distinguish an earlier-first boot even when the earlier build is this checkout's own build.
 func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	earlier, later := build.executable(), unstampedTwoBuildExecutable(t, "migration-order")
-	return laneDatabase(t, "two builds after "+build.dir, func(url string) {
-		migrateInOrderOverSeededRows(t, url, earlier, later)
-	})
+	return laneDatabase(t, "two builds after "+build.dir, build.executable(),
+		unstampedTwoBuildExecutable(t, "migration-order"))
 }
 
-// laneDatabase is the database a row's two builds share: a clone of a template migrate fills once
-// per key in the test binary. A lane's migrate is production's order over rows the earlier build
-// wrote (migrateInOrderOverSeededRows): the earlier build migrates the empty database, as the
-// release before this tree migrated production's, and writes rows through its own API
-// (seedThroughTheEarlierBuild); the later one then migrates it forward over those rows, as a
-// rollout does, so the earlier build boots on what production would hold, and every row of the
-// suite runs over the seeded rows. A database the later build migrated from empty, as
-// storetest.Open's is for this tree, records the later build's text of every migration as applied,
-// which an earlier build that judges the applied text refuses wherever the later one edits a
-// migration it holds: the lane would be red for every pull request that edits a shipped migration,
-// its replaces line in place
+// laneDatabase is the database a row's two builds share: a clone of a template made once per key
+// in the test binary, in production's order, over rows the earlier build wrote. The earlier build
+// migrates the empty database, as the release before this tree migrated production's, and writes
+// rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
+// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
+// what production would hold, and every row of the suite runs over the seeded rows. A database the
+// later build migrated from empty, as storetest.Open's is for this tree, records the later
+// build's text of every migration as applied, which an earlier build that judges the applied text
+// refuses wherever the later one edits a migration it holds: the lane would be red for every pull
+// request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). previousOnlyDatabase's migrate is the earlier build's alone
-// (migrateInOrder). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after migrate's boots, as every test database starts without
-// one.
-func laneDatabase(t *testing.T, key string, migrate func(url string)) *store.Store {
+// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
+// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrate(url)
+		migrateInOrderOverSeededRows(t, url, earlier, later)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
