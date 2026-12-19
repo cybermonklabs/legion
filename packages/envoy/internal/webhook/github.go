@@ -166,8 +166,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
-		// published line target_id, delivery and the key built from the delivery, and the github
-		// mention detected line delivery. A value holding a space or an `=` adds no field.
+		// published line target_id, delivery and the key built from the delivery, the github ci
+		// lane line delivery and target_id, and the github mention detected line delivery. A value
+		// holding a space or an `=` adds no field.
 		if githubEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
 				githubSenderField(payload, "login"),
@@ -267,7 +268,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
 		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
 			return
 		}
 		effect := "ignored"
