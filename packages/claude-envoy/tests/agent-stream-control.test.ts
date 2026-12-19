@@ -20,9 +20,10 @@ import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/deliv
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
-import { AGENT_STREAM_SEEN_ROWS_MAX } from "../src/claude-placement"
+import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
@@ -2012,8 +2013,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
     // A row the watch's restore reads before the follower's catch-up ends reaches a viewer by a
     // replay and never by a frame (`watchThenWrite`): the replay after the watch answers once that
     // restore has read the transcript, which does not exist yet.
-    await live.control(SESSION, replayRequest, "_INBOX.watched")
-    await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       {
         ...prompt("task", wrapper),
@@ -2129,6 +2129,9 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     ])
   try {
     await live.control(SESSION, watchRequest)
+    // The replay after the watch answers once the watch's restore has read the transcript, which
+    // does not exist yet, so the follower's catch-up alone draws the rows written below.
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       { ...prompt("socket-first", "First input."), at: 1_001 },
       { ...answer("turn", "Draft."), at: 1_004, done: false },
@@ -3337,13 +3340,11 @@ function rising(frames: readonly AgentStreamFrame[]): boolean {
   )
 }
 
-/** The replay `live` answers on `reply`. */
-async function replayOf(live: Running, reply: string) {
-  await live.control(SESSION, replayRequest, reply)
-  await waitFor(async () => live.answered(reply) !== undefined, reply)
-  const answer = live.answered(reply)
-  if (answer === undefined) throw new Error(`Expected a replay on ${reply}`)
-  return answer
+/** The replay `live` answers on `reply` for `route`. After a watch, the answer comes only once the
+ *  restore the watch began has read the transcript (`answerControl`). */
+async function replayOf(live: Running, reply: string, route = SESSION) {
+  await live.control(route, replayRequest, reply)
+  return await until(`the replay on ${reply}`, () => live.answered(reply))
 }
 
 /**
@@ -3361,8 +3362,7 @@ async function watchThenWrite(
   route = SESSION,
 ): Promise<void> {
   await live.control(route, watchRequest)
-  await live.control(route, replayRequest, "_INBOX.watched")
-  await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
+  await replayOf(live, "_INBOX.watched", route)
   await appendFile(path, lines)
   await waitFor(
     async () => conversation(live.frames(route)).some((message) => message.id === id),
@@ -4797,6 +4797,11 @@ test("the restore cut is the follower's place in the transcript, not the clock",
         type: "user",
       }),
   )
+  // The follower goes live when its first read of the transcript ends and hands its rows over
+  // (`backfill`), which can come after it has placed them: a line written before then is one it
+  // reads first, and a restore before then cuts at no place. So the test writes the live row only
+  // after that call.
+  const wentLive = spyOn(ClaudePlacement.prototype, "backfill")
   const live = running(undefined, SESSION, {
     now: () => 10_000,
     transcript: { configDir, sessionId: SESSION },
@@ -4806,8 +4811,9 @@ test("the restore cut is the follower's place in the transcript, not the clock",
     // The row's identity keeps its place once the follower has read the transcript's rows.
     await waitFor(
       async () => (await readFile(identities, "utf8").catch(() => "")).includes('"place":50001'),
-      "the follower to read the transcript before going live",
+      "the signal row's identity to keep its place, 50001",
     )
+    await waitFor(async () => wentLive.mock.calls.length > 0, "the follower to go live")
     await appendFile(path, responseLine("written-live", "signal", 1_000, "A response."))
     await live.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(live, "_INBOX.cut")).frames)).toEqual([
@@ -4815,6 +4821,7 @@ test("the restore cut is the follower's place in the transcript, not the clock",
       { at: 50_001, id: "u:signal" },
     ])
   } finally {
+    wentLive.mockRestore()
     live.runner.stop()
     live.mod.close()
   }

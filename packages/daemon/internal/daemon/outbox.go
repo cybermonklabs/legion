@@ -2714,12 +2714,13 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
 // earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
-// can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
-// the controller's suspension until that holder's resume, or the operator's, lifts it), or the
-// architect of a catch-up's own issue suspended while that issue is in the workflow, which its
-// next start, or the resume that lifts a hold over it, starts again — the row is held for it; once
-// nobody will hold that role for this notice — the claim has failed or retired, or its tree lingers
-// or has closed — the row finishes
+// can hold its role again — relaunching, a suspended root (the operator's or the controller's
+// suspension until that holder's resume, or the operator's, lifts it; the daemon's until its next
+// start; one its own exit suspended, which the row's own attempt resumes by rule, wakeForDelivery),
+// or the architect of a catch-up's own issue suspended while that issue is in the workflow, which
+// its next start, or the resume that lifts a hold over it, starts again — the row is held for it;
+// once nobody will hold that role for this notice — the claim has failed or retired, or its tree
+// lingers or has closed — the row finishes
 // undelivered with one log line. So does a row whose architect cannot be resolved from the record
 // (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
 // changes request the person's approval followed while it waited (changesSuperseded), a row whose
@@ -4423,13 +4424,22 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
-		// what says it is wanted back.
+		// what says it is wanted back. The wake of a tree root's architect its own exit suspended
+		// (record.SuperviseRequest.ExitWake) finishes here too, once the claim is no longer
+		// suspended by its exit: another start or a delivery's exitWake resumed it, or another
+		// holder took it over, and its task, which says that exit stopped the session and this wake
+		// starts it again, would reach a session that is running or held.
 		if found {
 			held := machine.Claim()
 			if payload.WakeKind != "" && !afterCloseStart(payload) &&
 				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
+				return nil
+			}
+			if payload.ExitWake && !held.ExitSuspended() {
+				r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
 				return nil
 			}
 		}
