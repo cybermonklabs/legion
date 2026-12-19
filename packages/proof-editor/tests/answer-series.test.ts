@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import * as Y from "yjs";
-import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import { ANSWER_BOUND_MS, AnswerSeries, answerSeriesOf } from "../src/answer-series";
 import type { ItemId } from "../src/item-ranges";
 import { applyYield } from "../src/promotion-yield";
 
@@ -42,6 +42,17 @@ function connection(keptBySync?: (transaction: Y.Transaction) => boolean) {
   };
   /** Hands the page `update` as the provider applies an Update with no series running. */
   const live = (update: Uint8Array): void => message(update);
+  /**
+   * Hands the page `update` as the connection hands it a sync message `socket` brought, the
+   * SyncStep2 if `last`: the join window of that socket takes it, or it applies now. Answers
+   * whether the window took it.
+   */
+  const arrive = (socket: unknown, update: Uint8Array, last = false): boolean => {
+    const apply = (): void => message(update, last);
+    if (series.takes(socket, last, apply)) return true;
+    apply();
+    return false;
+  };
   const clock = (): number => Y.getState(page.store, WRITER);
   /** Whether the page still holds the content of `client`'s item at `at`, which it deleted. */
   const holds = (at: number, client = WRITER): boolean => {
@@ -64,7 +75,7 @@ function connection(keptBySync?: (transaction: Y.Transaction) => boolean) {
     page.transact(() => {});
     return answer;
   };
-  return { clock, copied, deleted, holds, live, message, page, series, typed };
+  return { arrive, clock, copied, deleted, holds, live, message, page, series, typed, writer };
 }
 
 describe("a reconnect's answer series", () => {
@@ -525,5 +536,317 @@ describe("a reconnect's answer series", () => {
       [true, false],
       [false, false],
     ]);
+  });
+});
+
+/** An update that brings nothing, as the SyncStep2 of an answer with nothing left. */
+const NOTHING = Y.encodeStateAsUpdate(new Y.Doc());
+
+/** What `writer` types at the end of its text, as an update of that typing alone. */
+function typing(writer: Y.Doc, text: string): Uint8Array {
+  const from = Y.encodeStateVector(writer);
+  writer.getText("t").insert(writer.getText("t").length, text);
+  return Y.encodeStateAsUpdate(writer, from);
+}
+
+/** What a row's steps take of a connection: its series, and the messages it hands the page. */
+interface Steps {
+  readonly series: AnswerSeries;
+  readonly message: (update: Uint8Array, last?: boolean) => void;
+  readonly typed: (text: string) => Uint8Array;
+}
+
+describe("the answer-start marker's guard", () => {
+  /**
+   * Runs `steps` on a fresh connection, then hands the page a message, and answers whether a
+   * series carried it and continued from an earlier message; with every marker counted where
+   * `guarded` is false, a control.
+   */
+  const after = (steps: (parts: Steps) => void, guarded = true): [boolean, boolean] => {
+    const parts = connection();
+    const { message, page, series, typed } = parts;
+    if (!guarded) spyOn(series, "marked").mockImplementation((socket) => series.opened(socket));
+    steps(parts);
+    let read: [boolean, boolean] = [false, false];
+    page.once("afterTransaction", (transaction: Y.Transaction) => {
+      read = [series.carries(transaction), series.continues(transaction)];
+    });
+    message(typed("z"));
+    return read;
+  };
+  const CASES: readonly (readonly [string, (parts: Steps) => void])[] = [
+    ["before the page's SyncStep1", ({ series }) => series.marked(SOCKET)],
+    [
+      "while the page's SyncStep1 on its socket is unanswered",
+      ({ series }) => {
+        series.syncStep1Written(SOCKET);
+        series.marked(SOCKET);
+      },
+    ],
+    [
+      "after the answer's SyncStep2",
+      ({ message, series }) => {
+        series.syncStep1Written(SOCKET);
+        message(NOTHING, true);
+        series.marked(SOCKET);
+      },
+    ],
+    [
+      "inside the series a marker began, after its first part",
+      ({ message, series, typed }) => {
+        series.syncStep1Written(SOCKET);
+        series.marked(SOCKET);
+        message(typed("a"));
+        series.marked(SOCKET);
+      },
+    ],
+    [
+      "on another socket than the SyncStep1's",
+      ({ series }) => {
+        series.syncStep1Written(SOCKET);
+        series.marked(NEXT_SOCKET);
+      },
+    ],
+    [
+      "after the SyncStep1's socket closed",
+      ({ series }) => {
+        series.syncStep1Written(SOCKET);
+        series.socketClosed(SOCKET);
+        series.marked(SOCKET);
+      },
+    ],
+    [
+      "after the page's next socket opened",
+      ({ series }) => {
+        series.syncStep1Written(SOCKET);
+        series.socketOpened(NEXT_SOCKET);
+        series.marked(SOCKET);
+      },
+    ],
+  ];
+  test("counts a marker only while the page's SyncStep1 on its socket is unanswered, so a copy of a peer's marker that a server of the release before relays begins no series; with every marker counted (a control), each begins one, and a second marker inside a series ends it and begins the next", () => {
+    const read = (guarded: boolean) =>
+      CASES.map(([when, steps]) => [when, ...after(steps, guarded)]);
+    expect(read(true)).toEqual([
+      ["before the page's SyncStep1", false, false],
+      ["while the page's SyncStep1 on its socket is unanswered", true, false],
+      ["after the answer's SyncStep2", false, false],
+      ["inside the series a marker began, after its first part", true, true],
+      ["on another socket than the SyncStep1's", false, false],
+      ["after the SyncStep1's socket closed", false, false],
+      ["after the page's next socket opened", false, false],
+    ]);
+    expect(read(false)).toEqual([
+      ["before the page's SyncStep1", true, false],
+      ["while the page's SyncStep1 on its socket is unanswered", true, false],
+      ["after the answer's SyncStep2", true, false],
+      ["inside the series a marker began, after its first part", true, false],
+      ["on another socket than the SyncStep1's", true, false],
+      ["after the SyncStep1's socket closed", true, false],
+      ["after the page's next socket opened", true, false],
+    ]);
+  });
+});
+
+describe("a socket's join window", () => {
+  /** Records, for each transaction that applies a message, the page's text and whether the series suppresses it. */
+  const watch = (page: Y.Doc, series: AnswerSeries): [string, boolean][] => {
+    const seen: [string, boolean][] = [];
+    page.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (transaction.origin === PROVIDER) {
+        seen.push([page.getText("t").toString(), series.suppresses(transaction)]);
+      }
+    });
+    return seen;
+  };
+
+  test("holds each Update its socket brings from the socket's open, before and after the page's SyncStep1, until the marked series ends, and then, a microtask later, applies them in the order they came, none suppressed: one the answer brought integrates nothing, and one it lacked applies after it; with the window lifted (a control), each applies as it comes, before the answer", async () => {
+    const play = async (window: boolean) => {
+      const { arrive, page, series, writer } = connection();
+      if (!window) spyOn(series, "takes").mockReturnValue(false);
+      const seen = watch(page, series);
+      series.socketOpened(SOCKET);
+      const taken = [arrive(SOCKET, typing(writer, "a"))];
+      series.syncStep1Written(SOCKET);
+      const answer = Y.encodeStateAsUpdate(writer);
+      taken.push(arrive(SOCKET, typing(writer, "b")));
+      const before = page.getText("t").toString();
+      series.marked(SOCKET);
+      taken.push(arrive(SOCKET, answer), arrive(SOCKET, NOTHING, true));
+      const atTheEnd = page.getText("t").toString();
+      await Promise.resolve();
+      return { atTheEnd, before, seen, taken };
+    };
+    expect(await play(true)).toEqual({
+      atTheEnd: "a",
+      before: "",
+      seen: [
+        ["a", false],
+        ["a", false],
+        ["a", false],
+        ["ab", false],
+      ],
+      taken: [true, true, false, false],
+    });
+    expect((await play(false)).before).toBe("ab");
+  });
+
+  test("ends at a SyncStep2 that no marker came before: applies the frames it held, that answer's parts among them, then the SyncStep2, in the order they came, each suppressed; a live Update after it is neither held nor suppressed; with the window lifted (a control), none is suppressed", () => {
+    const play = (window: boolean) => {
+      const { arrive, page, series, writer } = connection();
+      if (!window) spyOn(series, "takes").mockReturnValue(false);
+      const seen = watch(page, series);
+      series.socketOpened(SOCKET);
+      const taken = [arrive(SOCKET, typing(writer, "a"))];
+      series.syncStep1Written(SOCKET);
+      taken.push(arrive(SOCKET, typing(writer, "b")), arrive(SOCKET, typing(writer, "c"), true));
+      taken.push(arrive(SOCKET, typing(writer, "d")));
+      return { seen, taken };
+    };
+    expect(play(true)).toEqual({
+      seen: [
+        ["a", true],
+        ["ab", true],
+        ["abc", true],
+        ["abcd", false],
+      ],
+      taken: [true, true, true, false],
+    });
+    expect(play(false).seen.map(([, suppressed]) => suppressed)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  test("drops what it held, none of it applied, at its socket's close before any marker, at that close after a part of the series its marker began, and at the open of the page's next socket before that close; the answer to the next SyncStep1 brings it; with the window lifted (a control), it applies as it comes", async () => {
+    type End = (series: AnswerSeries, part: () => void) => void;
+    const ENDS: readonly (readonly [string, End])[] = [
+      ["its socket's close before any marker", (series) => series.socketClosed(SOCKET)],
+      [
+        "its socket's close after a part of the series",
+        (series, part) => {
+          series.marked(SOCKET);
+          part();
+          series.socketClosed(SOCKET);
+        },
+      ],
+      [
+        "the next socket's open before that close",
+        (series) => {
+          series.socketOpened(NEXT_SOCKET);
+          series.socketClosed(SOCKET);
+        },
+      ],
+    ];
+    /** Another writer's typing, which the room broadcast before it answered, held in the window. */
+    const play = async (end: End, window: boolean) => {
+      const { arrive, page, series, writer } = connection();
+      if (!window) spyOn(series, "takes").mockReturnValue(false);
+      const other = new Y.Doc();
+      other.clientID = WRITER + 2;
+      const answered = typing(writer, "x");
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      other.getText("u").insert(0, "a");
+      arrive(SOCKET, Y.encodeStateAsUpdate(other));
+      end(series, () => arrive(SOCKET, answered));
+      await Promise.resolve();
+      const dropped = page.getText("u").toString();
+      series.socketOpened(NEXT_SOCKET);
+      series.syncStep1Written(NEXT_SOCKET);
+      series.marked(NEXT_SOCKET);
+      const room = Y.mergeUpdates([Y.encodeStateAsUpdate(writer), Y.encodeStateAsUpdate(other)]);
+      arrive(NEXT_SOCKET, Y.diffUpdate(room, Y.encodeStateVector(page)), true);
+      await Promise.resolve();
+      return [dropped, page.getText("u").toString()];
+    };
+    const read = async (window: boolean) => {
+      const reads: string[][] = [];
+      for (const [name, end] of ENDS) reads.push([name, ...(await play(end, window))]);
+      return reads;
+    };
+    expect(await read(true)).toEqual([
+      ["its socket's close before any marker", "", "a"],
+      ["its socket's close after a part of the series", "", "a"],
+      ["the next socket's open before that close", "", "a"],
+    ]);
+    expect((await read(false)).map(([, dropped]) => dropped)).toEqual(["a", "a", "a"]);
+  });
+
+  test("drops what it holds at the page's close, before its window ends and after a marked series ended but before the microtask that applies them; without the close (a control), the marked series' end applies them", async () => {
+    const read = async (ended: boolean, closes: boolean) => {
+      const { arrive, page, series, writer } = connection();
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      arrive(SOCKET, typing(writer, "a"));
+      if (ended) {
+        series.marked(SOCKET);
+        arrive(SOCKET, NOTHING, true);
+      }
+      if (closes) series.destroy();
+      await Promise.resolve();
+      return page.getText("t").toString();
+    };
+    expect([await read(false, true), await read(true, true)]).toEqual(["", ""]);
+    expect(await read(true, false)).toBe("a");
+  });
+
+  test("applies each frame it held once where its socket closes while the frames apply, as a frame's apply can close it; a close before the SyncStep2 (a contrast) drops them all", () => {
+    const play = (closesFirst: boolean) => {
+      const { message, page, series, writer } = connection();
+      const applied: string[] = [];
+      const frame = (text: string, last = false) => {
+        const update = typing(writer, text);
+        return () => {
+          applied.push(text);
+          message(update, last);
+          series.socketClosed(SOCKET);
+        };
+      };
+      series.socketOpened(SOCKET);
+      series.syncStep1Written(SOCKET);
+      series.takes(SOCKET, false, frame("a"));
+      series.takes(SOCKET, false, frame("b"));
+      if (closesFirst) series.socketClosed(SOCKET);
+      series.takes(SOCKET, true, frame("c", true));
+      series.socketClosed(SOCKET);
+      series.socketOpened(NEXT_SOCKET);
+      return { applied, text: page.getText("t").toString() };
+    };
+    expect(play(false)).toEqual({ applied: ["a", "b", "c"], text: "abc" });
+    expect(play(true)).toEqual({ applied: [], text: "" });
+  });
+
+  test(`ends ${ANSWER_BOUND_MS} ms after the page's SyncStep1 where neither a marker nor a SyncStep2 came, as at an unmarked SyncStep2: it applies what it held in the order it came, suppressed, and holds no more of that socket's frames; with a marker before then (a control), nothing applies at that time`, () => {
+    const play = (marked: boolean) => {
+      jest.useFakeTimers();
+      try {
+        const { arrive, page, series, writer } = connection();
+        const seen = watch(page, series);
+        series.socketOpened(SOCKET);
+        series.syncStep1Written(SOCKET);
+        const taken = [arrive(SOCKET, typing(writer, "a"))];
+        if (marked) series.marked(SOCKET);
+        jest.advanceTimersByTime(ANSWER_BOUND_MS - 1);
+        const before = page.getText("t").toString();
+        jest.advanceTimersByTime(1);
+        taken.push(arrive(SOCKET, typing(writer, "b")));
+        series.destroy();
+        return { before, seen, taken };
+      } finally {
+        jest.useRealTimers();
+      }
+    };
+    expect(play(false)).toEqual({
+      before: "",
+      seen: [
+        ["a", true],
+        ["ab", false],
+      ],
+      taken: [true, false],
+    });
+    expect(play(true).seen).toEqual([["", false]]);
   });
 });

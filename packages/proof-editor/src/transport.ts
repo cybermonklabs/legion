@@ -132,12 +132,12 @@ export interface DocumentConnectionOptions {
 }
 
 /**
- * Reads `frame`, which `socket` brought, for the connection's answer series, before the provider
+ * Reads `frame`, which `socket` brought, for the connection's answer series, as the provider
  * applies it: a sync Update or SyncStep2 is a message of the series that runs, if one does, and a
  * SyncStep2 with none running ends the wait of a kept set; the server's answer-start marker begins
- * a series. The server writes the marker and the answer's parts in one write, so nothing comes
- * between them; a live Update before the marker runs in no series, and any other frame is no
- * message of one.
+ * a series where it comes while the page's SyncStep1 on `socket` is unanswered
+ * (`AnswerSeries.marked`). The server writes the marker and the answer's parts in one write, so
+ * nothing comes between them; any other frame is no message of a series.
  */
 export function readAnswerFrame(
   series: AnswerSeries | undefined,
@@ -148,7 +148,7 @@ export function readAnswerFrame(
   if (kind === messageYjsUpdate || kind === messageYjsSyncStep2) {
     series?.arriving(kind === messageYjsSyncStep2);
   } else if (statelessMessageOf(frame) === DOCUMENT_ANSWER_START_MESSAGE) {
-    series?.opened(socket);
+    series?.marked(socket);
   }
 }
 
@@ -307,7 +307,24 @@ export function createDocumentConnection({
       }
     });
   };
-  provider = new HocuspocusProvider({
+  // The answer series takes each sync message its socket's join window holds
+  // (`AnswerSeries.takes`) and hands it to the provider's own apply once the window ends. The
+  // provider's socket bookkeeping, which runs before this, counts each frame as it came.
+  const DocumentProvider = class extends HocuspocusProvider {
+    override onMessage(event: Parameters<HocuspocusProvider["onMessage"]>[0]): void {
+      const kind =
+        event.data instanceof ArrayBuffer ? syncMessageOf(new Uint8Array(event.data)) : undefined;
+      const last = kind === messageYjsSyncStep2;
+      if (
+        (kind === messageYjsUpdate || last) &&
+        series?.takes(event.target, last, () => super.onMessage(event)) === true
+      ) {
+        return;
+      }
+      super.onMessage(event);
+    }
+  };
+  provider = new DocumentProvider({
     document: doc,
     name: artifactId,
     onAuthenticated: () => {
@@ -365,7 +382,8 @@ export function createDocumentConnection({
         callbacks.onDeletedSinceOpened();
       }
     },
-    // The provider hands this hook each message before it applies it, in the order they came.
+    // The provider hands this hook each message right before it applies it, in the order they
+    // came, and a message the answer series held as the series hands it back.
     onMessage: ({ event }) => {
       if (!(event.data instanceof ArrayBuffer)) {
         return;
