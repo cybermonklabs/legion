@@ -110,7 +110,7 @@ type meaningVectorArmKind struct {
 	name, kind string
 	// search is the kind's place in searchIndexedKinds, and params where a statement binds the
 	// projects the arm walks, counted from its first vector parameter (meaningVectorParams): twice
-	// the arm's place in meaningVectorArmKinds.
+	// the arm's place in meaningVectorArmKinds, which that table sets.
 	search, params int
 	selection      string
 	reads          string
@@ -142,7 +142,7 @@ type meaningVectorNoProjectRead struct {
 // meaning_vectors in this build, the rows of meaningVectorArmKinds.
 var (
 	meaningVectorDocumentArm = meaningVectorArmKind{
-		name: "meaning_document", kind: refs.DocumentWindowKind, search: searchDocumentKind, params: 0,
+		name: "meaning_document", kind: refs.DocumentWindowKind, search: searchDocumentKind,
 		selection: `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at`,
 		reads:    meaningVectorDocumentReads,
@@ -158,7 +158,7 @@ var (
 		rowsCounted: `count(e.covers) + count(i.updated_at) + count(p.key) + count(ds.created_at) + count(s.search) + count(x.slug)`,
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
-		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind, params: 2,
+		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind,
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
 		reads:    meaningVectorCommentReads,
@@ -188,11 +188,22 @@ var (
 )
 
 // meaningVectorArmKinds is each kind whose arm reads meaning_vectors, in the order a statement
-// binds what they reach (meaningVectorParams); each row's params is twice its place here
-// (TestTheVectorArmKindsBindTheirParametersInTheirOrder). A kind that gains a vector arm gains it
-// by its row here: the arms, their parameters, the reach read, the own-window legs and the prewarm
-// all read this table.
-var meaningVectorArmKinds = [...]*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
+// binds what they reach (meaningVectorParams), which sets each row's params from its place. A kind
+// that gains a vector arm gains it by its row here: the arms, their parameters, the reach read, the
+// own-window legs and the prewarm all read this table.
+var meaningVectorArmKinds = func() [2]*meaningVectorArmKind {
+	arms := [...]*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
+	for place, arm := range arms {
+		arm.params = 2 * place
+	}
+	return arms
+}()
+
+// rankedIn reports whether a set of kinds, kinds, ranks arm's kind: searchKinds marks the kinds a
+// set leaves out.
+func (arm *meaningVectorArmKind) rankedIn(kinds searchKinds) bool {
+	return kinds&(1<<arm.search) == 0
+}
 
 // meaningVectorArmOf is the vector arm of each search kind that has one, by its place in
 // searchIndexedKinds, and nil for each other kind: the own-window legs read it
@@ -212,7 +223,7 @@ var meaningVectorArmOf = func() (of [len(searchIndexedKinds)]*meaningVectorArmKi
 func searchMeaningVectorArms(window searchWindow, seen int, p meaningVectorParams, kinds searchKinds) string {
 	arms := meaningVectorGraphs(p)
 	for _, arm := range meaningVectorArmKinds {
-		if kinds&(1<<arm.search) == 0 {
+		if arm.rankedIn(kinds) {
 			arms += searchMeaningVectorArm(arm, window, seen, p)
 		}
 	}
@@ -524,7 +535,7 @@ func meaningVectorReadsNoProject(parameters searchParameters) bool {
 		return false
 	}
 	for _, arm := range meaningVectorArmKinds {
-		if arm.none != nil && parameters.kinds&(1<<arm.search) == 0 {
+		if arm.none != nil && arm.rankedIn(parameters.kinds) {
 			return true
 		}
 	}
@@ -543,7 +554,7 @@ func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searc
 	var ranked []*meaningVectorArmKind
 	var kinds []string
 	for _, arm := range meaningVectorArmKinds {
-		if parameters.kinds&(1<<arm.search) == 0 {
+		if arm.rankedIn(parameters.kinds) {
 			ranked, kinds = append(ranked, arm), append(kinds, arm.kind)
 		}
 	}
@@ -708,19 +719,34 @@ func meaningVectorGraphsSQL(projects string) string {
 // meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects every arm walks
 // (p's walked parameters). It also names the parameters a statement binds that an arm the set does
 // not rank leaves unread - that arm's projects and whether the rows of no project are read - so each
-// has a type, as PostgreSQL requires of every parameter bound.
+// has a type, as PostgreSQL requires of every parameter bound (meaningVectorReachColumns).
 func meaningVectorGraphs(p meaningVectorParams) string {
-	columns, walked := []string{"g.current"}, make([]string, 0, len(meaningVectorArmKinds))
+	walked := make([]string, 0, len(meaningVectorArmKinds))
 	for _, arm := range meaningVectorArmKinds {
-		columns = append(columns, searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
 		walked = append(walked, searchParam(p.walked(arm))+"::text[]")
 	}
-	columns = append(columns, searchParam(p.noProject())+"::boolean as no_project")
 	return `meaning_vector_graphs as materialized (
-  select ` + strings.Join(columns, ", ") + `
+  select ` + strings.Join(append([]string{"g.current"}, meaningVectorReachColumns(p, false)...), ", ") + `
     from (` + meaningVectorGraphsSQL(strings.Join(walked, " || ")) + `) g
 ),
 `
+}
+
+// meaningVectorReachColumns is the typed columns of what the vector arms reach, at the parameters p
+// places them, that a statement's meaning_vector_graphs names: for each arm in
+// meaningVectorArmKinds' order its walked projects where walked is set (the page statement, which
+// binds them in place of the walks) and its exact projects, then whether the rows of no project are
+// read. The vector forms and the page statement both name them through it (meaningVectorGraphs,
+// meaningArmsBoundSQL).
+func meaningVectorReachColumns(p meaningVectorParams, walked bool) []string {
+	var columns []string
+	for _, arm := range meaningVectorArmKinds {
+		if walked {
+			columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked")
+		}
+		columns = append(columns, searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
+	}
+	return append(columns, searchParam(p.noProject())+"::boolean as no_project")
 }
 
 // meaningVectorGraphsGate is true where no rebuild has swapped a walked project's graph since the

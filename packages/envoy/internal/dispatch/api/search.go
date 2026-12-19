@@ -1433,11 +1433,7 @@ func (s *server) beginKeywordRead(ctx context.Context, parameters searchParamete
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	scan := parameters.readScan(searchMeaningScan)
-	if s.forceMeaningVectorWalk {
-		scan = append(slices.Clip(scan), forcedWalkSettings...)
-	}
-	return s.beginSearchScan(ctx, scan, bound)
+	return s.beginSearchScan(ctx, parameters.readScan(s.meaningArmsScan()), bound)
 }
 
 // forcedWalkSettings are what a test's forced walk adds to the meaning scan
@@ -3549,11 +3545,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	var read searchBM25Read
 	var arms *meaningArms
 	if parameters.versions == nil {
-		if snapshot != "" && split.arms != "" && reach.runs() {
+		if snapshot != "" && split.arms != "" {
 			// The arms bind the query's vector, which the embedding answers beside the read: their
 			// goroutine takes its connection and opens its transaction, then waits for the vector
-			// (startMeaningArms). A search whose embedding fails runs the keyword statement below and
-			// never reads their answer.
+			// (startMeaningArms). Only a vector form has a split, and a search runs one only where
+			// its reach runs.
 			identity := s.deps.Embedder.Identity()
 			arms = s.startMeaningArms(armsMark, snapshot, split.arms, embedding, func(vector []float32) []any {
 				return split.armsArguments(searchMeaningQueryArguments(ctx, parameters, vector, identity), reach)
@@ -3577,6 +3573,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
+		// The keyword statement reads no vector arm: its arguments take no reach, its answer is
+		// never partial, and the arms' answer has no reader (the deferred stop still ends them).
+		reach, arms = meaningVectorReach{}, nil
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
@@ -3585,24 +3584,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
-		arguments = searchBM25StatementArguments(arguments, read)
-		if degraded == "" {
-			arguments = append(arguments, reach.arguments()...)
-		}
+		arguments = append(searchBM25StatementArguments(arguments, read), reach.arguments()...)
 	}
-	if arms != nil && degraded == "" {
-		answer, err := arms.wait(ctx)
-		if err != nil {
+	if arms != nil {
+		if statement, arguments, err = arms.page(ctx, split, statement, arguments, bound, parameters.logKey); err != nil {
 			return displaymodel.SearchResponse{}, err
-		}
-		switch {
-		case answer.err == nil:
-			statement, arguments = split.page, append(arguments, answer.gate)
-			for _, rows := range answer.rows {
-				arguments = append(arguments, rows)
-			}
-		case answer.held && ctx.Err() == nil:
-			slog.WarnContext(ctx, meaningArmsFailedLine, "error", answer.err, "search_key", parameters.logKey)
 		}
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -3621,7 +3607,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	// A project an arm skipped, a reach that could not be read, or a walk a rebuild's swap kept from
 	// starting (meaningVectorGraphsHeld) leaves the answer short of the arms' meaning: it is marked so.
-	if degraded == "" && reach.partial(ctx, tx) {
+	if reach.partial(ctx, tx) {
 		degraded = contracts.SearchDegradedMeaningPartial
 	}
 	response.Degraded = degraded

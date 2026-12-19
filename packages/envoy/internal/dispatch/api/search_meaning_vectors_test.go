@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -291,27 +290,14 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	}
 }
 
-// Each row of meaningVectorArmKinds binds what its arm reaches at twice its place in the table,
-// counted from a statement's first vector parameter (meaningVectorArmKind.params), and
-// meaningVectorArmOf maps the row's search kind back to it: meaningVectorParams and
-// meaningVectorReach.arguments read the table in its order, so a row whose params disagree with its
-// place would bind another arm's projects. The comment arm's walked projects and the read of no
-// project are read back from the arguments where meaningVectorParams places them. The control is
-// the table with its two rows swapped, both of whose rows the check then reads out of order.
+// meaningVectorParams places what each arm of meaningVectorArmKinds reaches where
+// meaningVectorReach.arguments binds it, both reading the table in its order (the table sets each
+// row's params from its place), and meaningVectorArmOf maps each row's search kind back to it. The
+// comment arm's walked projects and the read of no project are read back from the arguments where
+// meaningVectorParams places them. The control is the document arm's walked place, which must hold
+// none of the comment arm's projects, so a check that read every place alike would fail.
 func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 	t.Parallel()
-	misplaced := func(arms []*meaningVectorArmKind) []string {
-		var wrong []string
-		for index, arm := range arms {
-			if arm.params != 2*index {
-				wrong = append(wrong, fmt.Sprintf("%s binds at %d from the first, at place %d", arm.name, arm.params, index))
-			}
-		}
-		return wrong
-	}
-	if wrong := misplaced(meaningVectorArmKinds[:]); len(wrong) != 0 {
-		t.Errorf("rows of meaningVectorArmKinds bind out of their order: %v", wrong)
-	}
 	for _, arm := range meaningVectorArmKinds {
 		if meaningVectorArmOf[arm.search] != arm {
 			t.Errorf("meaningVectorArmOf maps %s's search kind %d to %v", arm.name, arm.search, meaningVectorArmOf[arm.search])
@@ -325,9 +311,8 @@ func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 	if none, _ := arguments[p.noProject()-1].(bool); !none || len(arguments) != p.noProject() {
 		t.Errorf("the read of no project binds at $%d, the last of %d arguments, which hold %v", p.noProject(), len(arguments), arguments)
 	}
-	swapped := []*meaningVectorArmKind{meaningVectorArmKinds[1], meaningVectorArmKinds[0]}
-	if wrong := misplaced(swapped); len(wrong) != 2 {
-		t.Errorf("control: the table with its rows swapped reads %v out of order, want both rows", wrong)
+	if walked, _ := arguments[p.walked(&meaningVectorDocumentArm)-1].([]string); len(walked) != 0 {
+		t.Errorf("control: the document arm's walked projects bind at $%d, which holds %v, want none: the reach walks only the comment arm", p.walked(&meaningVectorDocumentArm), walked)
 	}
 }
 

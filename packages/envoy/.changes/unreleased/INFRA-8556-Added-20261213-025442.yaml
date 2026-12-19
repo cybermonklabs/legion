@@ -51,10 +51,13 @@ body: |-
   itself measured up to 0.4 s more on the loaded host, which is not claimed. A search holds the
   second connection from its acquire to the end of the arms, at most one more for each meaning
   slot: 4 a process. It waits 5 ms for it; with none, or where the arms fail, it runs the one
-  statement as before, with the same rows and no mark. A failed export begins the transaction
-  again in that form. A search that ends while its arms run cancels them. The boot refuses
-  DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's keyword read
-  would take a third connection.
+  statement as before, with the same rows and no mark. The arms wait at most 50 ms for a lock, so
+  a queued request for an exclusive lock on meaning_vectors fails them rather than wait on the
+  search that waits on them. Where the arms reach the search's bound, the search ends there and
+  answers by keyword, marked meaning_timeout, as for the one statement. A failed export begins
+  the transaction again in that form. A search that ends while its arms run cancels them. The boot
+  refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's
+  keyword read would take a third connection.
 
   A deleted copy's graph entry stays dead until the index upkeep (INFRA-8789) rebuilds the graph. A
   dense group of dead entries with no live member among them, as a hidden owner's copies are, traps

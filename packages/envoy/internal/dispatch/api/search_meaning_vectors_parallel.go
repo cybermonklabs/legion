@@ -47,15 +47,18 @@ import (
 // second connection from its acquire to the end of the arms' statement, at most one for each
 // meaning slot (meaningSearchLimit), so at most that many more of the pool's connections at once.
 //
-// Where the second connection cannot be had within meaningArmsAcquireWait, or the arms fail, the
-// search runs its one meaning statement on its first connection after the keyword read, the arms
-// inline, exactly as it did before this form: not marked, and with the same rows. Where the export
-// fails, the failed statement has aborted the transaction, so the search begins again and runs that
-// one statement. A search that ends while its arms run, an error, its bound or its client gone,
-// cancels them and waits for them to end (meaningArms.stop): their answer has no reader, and pgx
-// closes their connection, which Postgres finds within client_connection_check_interval
-// (searchClientConnectionCheck). The arms' statement runs under what is left of the search's
-// bound, the bound their keyword read shares.
+// Where the second connection cannot be had within meaningArmsAcquireWait, or the arms fail, a
+// queued lock among those failures (meaningArmsLockWait), the search runs its one meaning
+// statement on its first connection after the keyword read, the arms inline, exactly as it did
+// before this form: not marked, and with the same rows. Where the export fails, the failed
+// statement has aborted the transaction, so the search begins again and runs that one statement.
+// The arms' statement runs under what is left of the search's bound, the bound their keyword read
+// shares; where Postgres ends it there, the search ends at that bound too and its keyword fallback
+// answers, as for the one statement (meaningArms.page), rather than spend a second bound running
+// the same arms in the one statement. A search that ends while its arms run, an error, its bound
+// or its client gone, cancels them and waits for them to end (meaningArms.stop): their answer has
+// no reader, and pgx closes their connection, which Postgres finds within
+// client_connection_check_interval (searchClientConnectionCheck).
 
 // meaningArmsAcquireWait is how long a search waits for the connection its vector arms run on
 // before it runs them inline instead. pgxpool has no try-acquire, and puddle refuses a context
@@ -162,24 +165,31 @@ func meaningArmsUnreadSQL(unread []int) string {
 	return "meaning_arms_unread as (select " + strings.Join(names, ", ") + ")\n"
 }
 
-// meaningArmColumns is the row every meaning arm's projection answers (searchKeywordLegs' column
-// shape: kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
-// issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r), as the
-// page reads the vector arms' rows back, each column named by its place; meaningArmColumnNames is
-// those names alone, as the arms' statement names them.
+// meaningArmRow is the row every meaning arm's projection answers, by name and type: the column
+// shape of the keyword arms (searchKeywordLegs, keyword_arms), which the page reads the vector
+// arms' rows back in.
+var meaningArmRow = [...]struct{ name, typeName string }{
+	{"kind", "text"}, {"list", "text"}, {"issue_key", "text"}, {"owner_artifact_id", "uuid"}, {"artifact_id", "uuid"},
+	{"id", "text"}, {"block_id", "text"}, {"window_id", "text"}, {"covers", "text[]"}, {"issue_title", "text"},
+	{"issue_status", "text"}, {"owner_project", "text"}, {"owner_slug", "text"}, {"owner_name", "text"},
+	{"updated_at", "timestamptz"}, {"own", "boolean"}, {"r", "double precision"},
+}
+
+// meaningArmColumns is meaningArmRow as the column list the page reads each arm's rows back by
+// (jsonb_to_recordset), and meaningArmColumnNames its names alone, which the arms' statement
+// names a projection's columns by, so each row's jsonb keys are those names.
 var meaningArmColumns, meaningArmColumnNames = func() (string, string) {
-	types := []string{"text", "text", "text", "uuid", "uuid", "text", "text", "text", "text[]", "text", "text", "text", "text", "text", "timestamptz", "boolean", "double precision"}
-	columns, names := make([]string, len(types)), make([]string, len(types))
-	for index, typeName := range types {
-		names[index] = "c" + strconv.Itoa(index+1)
-		columns[index] = names[index] + " " + typeName
+	columns, names := make([]string, len(meaningArmRow)), make([]string, len(meaningArmRow))
+	for index, column := range meaningArmRow {
+		names[index] = column.name
+		columns[index] = column.name + " " + column.typeName
 	}
 	return strings.Join(columns, ", "), strings.Join(names, ", ")
 }()
 
 // meaningArmOrder is the order the arms' statement writes each arm's rows in: the row's id, which
 // each projection holds once (distinct on), as text, which orders a uuid as the uuid orders.
-const meaningArmOrder = "a.c6"
+const meaningArmOrder = "a.id"
 
 // meaningArmsAnswerSQL is the arms' statement's answer for a set ranking kinds' kinds: the gate,
 // and each arm's projected rows (meaningArmColumns) as one jsonb array in meaningArmOrder, '[]' for
@@ -187,7 +197,7 @@ const meaningArmOrder = "a.c6"
 func meaningArmsAnswerSQL(kinds searchKinds) string {
 	answer := "select (select current from meaning_vector_graphs)"
 	for _, arm := range meaningVectorArmKinds {
-		if kinds&(1<<arm.search) != 0 {
+		if !arm.rankedIn(kinds) {
 			answer += ",\n       '[]'"
 			continue
 		}
@@ -197,15 +207,11 @@ func meaningArmsAnswerSQL(kinds searchKinds) string {
 }
 
 // meaningArmsBoundSQL is the page statement's CTEs in place of the vector arms': the gate
-// (meaningVectorGraphsGate) bound at gate, which also names every parameter p places so each has a
-// type, and each arm's rows read back from the jsonb bound after it, in meaningVectorArmKinds'
-// order, under the arm's own CTE name.
+// (meaningVectorGraphsGate) bound at gate, beside every parameter p places, each typed
+// (meaningVectorReachColumns), and each arm's rows read back from the jsonb bound after it, in
+// meaningVectorArmKinds' order, under the arm's own CTE name.
 func meaningArmsBoundSQL(p meaningVectorParams, gate int) string {
-	columns := []string{searchParam(gate) + "::boolean as current"}
-	for _, arm := range meaningVectorArmKinds {
-		columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked", searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
-	}
-	columns = append(columns, searchParam(p.noProject())+"::boolean as no_project")
+	columns := append([]string{searchParam(gate) + "::boolean as current"}, meaningVectorReachColumns(p, true)...)
 	bound := "meaning_vector_graphs as materialized (\n  select " + strings.Join(columns, ",\n         ") + "\n),\n"
 	for index, arm := range meaningVectorArmKinds {
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
@@ -265,6 +271,31 @@ type meaningArmsAnswer struct {
 	err  error
 }
 
+// newMeaningArmsAnswer is an answer ready for the arms' statement's one row (scanTargets).
+func newMeaningArmsAnswer() meaningArmsAnswer {
+	return meaningArmsAnswer{rows: make([]string, len(meaningVectorArmKinds))}
+}
+
+// scanTargets is where the arms' statement's one row is scanned to: the gate, then each arm's
+// rows in meaningVectorArmKinds' order.
+func (a *meaningArmsAnswer) scanTargets() []any {
+	targets := []any{&a.gate}
+	for index := range a.rows {
+		targets = append(targets, &a.rows[index])
+	}
+	return targets
+}
+
+// pageArguments is what the page statement binds after the vector form's own arguments, from the
+// gate on (meaningArmsBoundSQL): the gate, then each arm's rows.
+func (a meaningArmsAnswer) pageArguments() []any {
+	arguments := []any{a.gate}
+	for _, rows := range a.rows {
+		arguments = append(arguments, rows)
+	}
+	return arguments
+}
+
 // startMeaningArms starts the arms' statement (runMeaningArms) on a connection taken on mark,
 // importing snapshot, bound to the arguments arguments builds from the query's vector once
 // embedding answers it, and answers the arms, which the caller waits for (wait) and stops (stop).
@@ -316,7 +347,8 @@ func (a *meaningArms) wait(ctx context.Context) (meaningArmsAnswer, error) {
 }
 
 // stop cancels arms that have not answered and waits for them to end, so no arms' statement of a
-// search outlives it. A test's control keeps them running (server.keepMeaningArms).
+// search outlives it; a second call returns at once. A test's control keeps them running
+// (server.keepMeaningArms).
 func (a *meaningArms) stop() {
 	if a.keep && !a.answered {
 		return
@@ -324,12 +356,41 @@ func (a *meaningArms) stop() {
 	a.cancel()
 	if !a.answered {
 		<-a.done
+		a.answered = true
 	}
 }
 
-// meaningArmsScan is the settings the arms' transaction runs under: the meaning scan's, and a
-// test's forced walk's (beginMeaningRead). The meaning transaction's own adds the BM25 read's plan
-// settings, which readBM25 sets back before its statement plans.
+// page waits for the arms and answers the statement the search runs after its keyword read and
+// what that statement binds, given statement and arguments, the vector form whole and its own:
+//   - the arms answered: the page statement over their rows (split.page, pageArguments);
+//   - Postgres ended the arms' statement at the search's bound (searchStatementEnded) while the
+//     request stands: the error that ends the search at that bound (searchEndedAt), so its
+//     keyword fallback answers, marked meaning_timeout, as for the one statement, rather than the
+//     one statement spending a second bound on the same arms;
+//   - the arms failed otherwise, or had no connection: statement and arguments, the one statement,
+//     as before the arms ran beside the keyword read.
+//
+// It answers ctx's error where ctx ends before the arms answer.
+func (a *meaningArms) page(ctx context.Context, split searchMeaningSplit, statement string, arguments []any, bound time.Duration, logKey string) (string, []any, error) {
+	answer, err := a.wait(ctx)
+	switch {
+	case err != nil:
+		return "", nil, err
+	case answer.err == nil:
+		return split.page, append(arguments, answer.pageArguments()...), nil
+	case ctx.Err() != nil:
+	case searchStatementEnded(answer.err):
+		return "", nil, searchEndedAt(answer.err, bound)
+	case answer.held:
+		slog.WarnContext(ctx, meaningArmsFailedLine, "error", answer.err, "search_key", logKey)
+	}
+	return statement, arguments, nil
+}
+
+// meaningArmsScan is the settings a search's meaning transaction and its arms' transaction run
+// under: the meaning scan's, and a test's forced walk's (beginMeaningRead). The meaning
+// transaction's own adds the BM25 read's plan settings (searchParameters.readScan), which readBM25
+// sets back before its statement plans.
 func (s *server) meaningArmsScan() []string {
 	if s.forceMeaningVectorWalk {
 		return append(slices.Clip(searchMeaningScan), forcedWalkSettings...)
@@ -337,14 +398,30 @@ func (s *server) meaningArmsScan() []string {
 	return searchMeaningScan
 }
 
+// meaningArmsLockWait is the lock_timeout of the arms' transaction. Every lock the arms take is
+// ACCESS SHARE, on a partition of meaning_vectors (meaningVectorLocksSQL) and on each relation
+// their statement reads, which only an exclusive lock or a queued request for one keeps waiting.
+// Such a request already waits for the search's meaning transaction, which took the same locks
+// first (the reach read and the keyword read) and waits, in Go, for the arms: a wait cycle
+// Postgres cannot see, which held the request, every reader queued behind it and the search for
+// the arms' whole bound (4.146 s against 157 ms with the arms inline, at a bound of 4 s). An
+// ungranted lock is granted at once otherwise, so 50 ms loses nothing a search would have won: a
+// queued arms lock fails with SQLSTATE 55P03, and the search runs the one statement on its own
+// connection, which holds the locks.
+const meaningArmsLockWait = 50 * time.Millisecond
+
+// meaningArmsLockTimeout is meaningArmsLockWait as the arms' transaction sets it.
+var meaningArmsLockTimeout = "set local lock_timeout = " + strconv.FormatInt(meaningArmsLockWait.Milliseconds(), 10)
+
 // runMeaningArms takes a connection on ctx's mark within meaningArmsAcquireWait, opens on it, in
 // one round trip, a REPEATABLE READ, READ ONLY transaction that imports snapshot, under the arms'
-// settings (meaningArmsScan) and what is left of the search's bound at deadline, and locks the
-// partitions of projects as the reach read locks them (meaningVectorLocksSQL). It then waits for
-// the query's vector (queryEmbedding.vectorFor), which the embedding answers beside the search's
-// keyword read, and runs the arms' statement bound to what arguments builds from it, under the
-// search's deadline. It answers held false where no connection was had, and rolls the transaction
-// back and returns the connection before it answers.
+// settings (meaningArmsScan), what is left of the search's bound at deadline and the arms' lock
+// wait (meaningArmsLockWait), and locks the partitions of projects as the reach read locks them
+// (meaningVectorLocksSQL). It then waits for the query's vector (queryEmbedding.vectorFor), which
+// the embedding answers beside the search's keyword read, bounds what follows to what is left of
+// the search's bound then, so Postgres ends the arms' statement at that bound (57014), and runs it
+// bound to what arguments builds from the vector. It answers held false where no connection was
+// had, and rolls the transaction back and returns the connection before it answers.
 func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string, embedding *queryEmbedding, arguments func(vector []float32) []any, projects []string, deadline time.Time) meaningArmsAnswer {
 	acquiring, stopAcquiring := context.WithTimeout(ctx, meaningArmsAcquireWait)
 	conn, err := s.deps.Store.Pool.Acquire(acquiring)
@@ -357,10 +434,11 @@ func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string,
 		conn.Release()
 		release()
 	}()
-	answer := meaningArmsAnswer{held: true, rows: make([]string, len(meaningVectorArmKinds))}
+	answer := newMeaningArmsAnswer()
+	answer.held = true
 	// SET TRANSACTION SNAPSHOT must be the transaction's first statement.
 	open := "begin isolation level repeatable read read only; set transaction snapshot " + store.QuoteLiteral(snapshot) + "; " +
-		strings.Join(searchScanSettings(s.meaningArmsScan(), time.Until(deadline)), "; ")
+		strings.Join(append(searchScanSettings(s.meaningArmsScan(), time.Until(deadline)), meaningArmsLockTimeout), "; ")
 	if s.beforeMeaningArmsOpen != nil {
 		open = s.beforeMeaningArmsOpen(open)
 	}
@@ -376,12 +454,9 @@ func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string,
 		answer.err = err
 		return answer
 	}
-	bounded, stopBounded := context.WithDeadline(ctx, deadline)
-	defer stopBounded()
-	scanned := []any{&answer.gate}
-	for index := range answer.rows {
-		scanned = append(scanned, &answer.rows[index])
+	if _, answer.err = conn.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); answer.err != nil {
+		return answer
 	}
-	answer.err = conn.QueryRow(bounded, statement, arguments(vector)...).Scan(scanned...)
+	answer.err = conn.QueryRow(ctx, statement, arguments(vector)...).Scan(answer.scanTargets()...)
 	return answer
 }

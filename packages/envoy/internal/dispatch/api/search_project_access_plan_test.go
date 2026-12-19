@@ -366,8 +366,9 @@ func readsVectorArms(name string) bool {
 }
 
 // planCorpusArmsAnswer is what the page statement binds after the vector form's arguments: the
-// answer arms, an arms' statement, gives on the corpus, read as runMeaningArms reads it, in a
-// REPEATABLE READ transaction under the meaning scan's settings.
+// answer arms, an arms' statement, gives on the corpus, read as runMeaningArms reads it
+// (meaningArmsAnswer.scanTargets, pageArguments), in a REPEATABLE READ transaction under the
+// meaning scan's settings.
 func planCorpusArmsAnswer(t *testing.T, f projectAccessFixture, arms planCorpusStatement) []any {
 	t.Helper()
 	ctx := t.Context()
@@ -379,20 +380,11 @@ func planCorpusArmsAnswer(t *testing.T, f projectAccessFixture, arms planCorpusS
 	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; ")); err != nil {
 		t.Fatalf("set the settings of %s: %v", arms.name, err)
 	}
-	var gate bool
-	rows := make([]string, len(meaningVectorArmKinds))
-	scanned := []any{&gate}
-	for index := range rows {
-		scanned = append(scanned, &rows[index])
-	}
-	if err := tx.QueryRow(ctx, arms.sql, arms.arguments...).Scan(scanned...); err != nil {
+	answer := newMeaningArmsAnswer()
+	if err := tx.QueryRow(ctx, arms.sql, arms.arguments...).Scan(answer.scanTargets()...); err != nil {
 		t.Fatalf("read the answer of %s: %v", arms.name, err)
 	}
-	answer := []any{gate}
-	for _, row := range rows {
-		answer = append(answer, row)
-	}
-	return answer
+	return answer.pageArguments()
 }
 
 // meaningVectorSharedGraph is the HNSW index of every project's vectors of every kind

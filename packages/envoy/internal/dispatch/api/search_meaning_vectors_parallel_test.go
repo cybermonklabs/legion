@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -447,23 +448,27 @@ func TestASearchWhoseExportFailsRunsTheOneStatement(t *testing.T) {
 // armsHeldMarker names the statement the cancellation test holds its arms on.
 const armsHeldMarker = "parallel arms held by the test"
 
-// armsStopWithin is how soon after a search returns the backend of its cancelled arms must have
-// stopped: five times client_connection_check_interval, within which Postgres finds the
-// connection pgx closed, and well inside the 15 s the arms' statement_timeout would give them.
+// armsStopWithin is how soon a search whose meaning transaction ended must return, and how soon
+// after its return the backend of its cancelled arms must have stopped: five times
+// client_connection_check_interval, within which Postgres finds the connection pgx closed, and
+// well inside the 15 s bound the arms' statement runs under, which a stop that never cancelled
+// would wait out.
 const armsStopWithin = 5 * searchClientConnectionCheckInterval
 
-// A search that ends while its arms run cancels them, though its client is still there: within
-// armsStopWithin of its return, the backend that ran the arms' statement stops running it. The
-// arms are held on pg_sleep in their opening statement (beforeMeaningArmsOpen), and the search's
-// keyword read is held at its start (armsTrace.atStart) until the test reads the arms running in
-// pg_stat_activity, so the probe can see them; the test then terminates the meaning transaction's
-// backend, so the keyword read fails and the search ends with an error while the request's context
-// stands. pgx closes the arms' connection, and Postgres ends their statement once it finds it
-// closed, within client_connection_check_interval.
+// A search that ends while its arms run cancels them, though its client is still there: it
+// returns within armsStopWithin of the end, and within armsStopWithin of its return the backend
+// that ran the arms' statement stops running it. The arms are held on pg_sleep in their opening
+// statement (beforeMeaningArmsOpen), and the search's keyword read is held at its start
+// (armsTrace.atStart) until the test reads the arms running in pg_stat_activity, in the test's own
+// database and on the backend the trace saw open the arms' transaction; the test then terminates
+// the meaning transaction's backend, so the keyword read fails and the search ends with an error
+// while the request's context stands. pgx closes the arms' connection, and Postgres ends their
+// statement once it finds it closed, within client_connection_check_interval. A stop that never
+// cancelled the arms would wait for them through their bound, and the search would return late.
 //
 // The control is the same search on a server that leaves its arms running (server.keepMeaningArms):
-// armsStopWithin after the search has returned, the backend still runs the arms' statement, so a
-// row that reads it stopped reads the cancel and not the bound the arms run under.
+// armsStopWithin after the search has returned, the arms' backend still runs their statement, so
+// the probe can see a backend that was not stopped.
 func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -480,7 +485,8 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 			running := func() (uint32, bool) {
 				var pid uint32
 				err := w.database.Pool.QueryRow(context.Background(), `select pid from pg_stat_activity
-					where state = 'active' and pid <> pg_backend_pid() and query like '%' || $1 || '%' limit 1`, armsHeldMarker).Scan(&pid)
+					where datname = current_database() and state = 'active' and pid <> pg_backend_pid()
+					  and query like '%' || $1 || '%' limit 1`, armsHeldMarker).Scan(&pid)
 				return pid, err == nil
 			}
 			held := make(chan struct{})
@@ -492,6 +498,7 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 			}
 			var arms uint32
 			var terminated error
+			var terminatedAt time.Time
 			var read sync.Once
 			w.trace.atStart(func(conn *pgx.Conn, sql string) {
 				if !strings.Contains(sql, "to_bm25query") {
@@ -507,15 +514,26 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 						time.Sleep(10 * time.Millisecond)
 					}
 					_, terminated = w.database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, conn.PgConn().PID())
+					terminatedAt = time.Now()
 				})
 			})
 			w.warmPool(t)
+			mark := w.trace.mark()
 			response := serveSearch(w.handler, searchAs(target, "alice", ""))
+			took := time.Since(terminatedAt)
 			if arms == 0 || terminated != nil {
 				t.Fatalf("the arms ran on backend %d before the keyword read, and terminating the meaning transaction's backend answered %v", arms, terminated)
 			}
+			opened := slices.IndexFunc(w.trace.since(mark), func(statement armsTraced) bool { return armsSnapshotClause.MatchString(statement.sql) })
+			if opened < 0 || w.trace.since(mark)[opened].pid != arms {
+				t.Fatalf("the backend running the held arms, %d, is not the one the trace saw open the arms' transaction", arms)
+			}
 			if response.Code == http.StatusOK {
 				t.Fatalf("with its meaning transaction's backend terminated the search answered 200 %s", response.Body.String())
+			}
+			if took > armsStopWithin {
+				t.Errorf("the search answered %d %s after its meaning transaction's backend was terminated, want within %s: its arms' bound is %s",
+					response.Code, took.Round(time.Millisecond), armsStopWithin, searchStatementBound)
 			}
 			if row.keep {
 				defer seedExec(t, w.database, "end the arms left running", `select pg_terminate_backend($1)`, arms)
@@ -534,6 +552,274 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 				if time.Now().After(stop) {
 					t.Fatalf("%s after the search answered %d, backend %d still runs the arms' statement it should have cancelled", armsStopWithin, response.Code, still)
 				}
+			}
+		})
+	}
+}
+
+// stop cancels arms that have not answered and returns only once they have: no arms' statement
+// of a search outlives it. The arms here are built by hand, with a cancel that records it ran and
+// a done channel the test sends on. The control is the same check of a stop that cancels and does
+// not wait, which returns before the arms answer.
+func TestMeaningArmsStopWaitsForTheArms(t *testing.T) {
+	t.Parallel()
+	waits := func(stop func(*meaningArms)) (bool, error) {
+		cancelled := make(chan struct{})
+		arms := &meaningArms{cancel: func() { close(cancelled) }, done: make(chan meaningArmsAnswer, 1)}
+		returned := make(chan struct{})
+		go func() { stop(arms); close(returned) }()
+		<-cancelled
+		select {
+		case <-returned:
+			return false, nil
+		case <-time.After(100 * time.Millisecond):
+		}
+		arms.done <- meaningArmsAnswer{}
+		select {
+		case <-returned:
+			return true, nil
+		case <-time.After(armsStopWithin):
+			return true, errors.New("stop did not return once the arms answered")
+		}
+	}
+	if waited, err := waits((*meaningArms).stop); !waited || err != nil {
+		t.Errorf("stop waited for the arms %t (%v), want it to return only once they answered", waited, err)
+	}
+	if waited, _ := waits(func(a *meaningArms) { a.cancel() }); waited {
+		t.Error("control: a stop that only cancels waited for the arms, so this check cannot see a stop that does not wait")
+	}
+}
+
+// armsFailOnOpen is an addition to the arms' opening statement (beforeMeaningArmsOpen) that makes
+// their statement fail, and a pause that holds them in it: a search_path of pg_catalog alone, in
+// which the statement's unqualified meaning_vectors and embeddings name no relation, after the
+// lock read, which names public.meaning_vectors; and a pg_sleep past any bound.
+const (
+	armsFailOnOpen   = "; set local search_path = pg_catalog"
+	armsSleepOnOpen  = "; select pg_sleep(60)"
+	armsBoundForTest = 2 * time.Second
+)
+
+// armsDegraded is the degraded mark of a search's answer, or "" for an answer that carries none or
+// is no answer.
+func armsDegraded(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	var answer struct {
+		Degraded string `json:"degraded"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &answer)
+	return answer.Degraded
+}
+
+// Arms whose statement fails for a reason other than the search's bound leave the search to run
+// the one statement after its keyword read: it runs the arms' statement, no page statement and the
+// vector form whole, and answers the one statement's rows (armsFailOnOpen). The control is the
+// reference itself: it holds the comment and the document only the arms find, so a fallback that
+// answered the page over arms with no rows would differ from it.
+func TestFailedArmsLeaveTheSearchToTheOneStatement(t *testing.T) {
+	t.Parallel()
+	w := newArmsWorld(t, "PFAI", testServerOptions{}, NewMeaningVectorResidency())
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PFAI"}})
+	reference := w.inline(t, target)
+	if !strings.Contains(reference, w.document) || !strings.Contains(reference, w.comment) {
+		t.Fatalf("control: the one statement answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
+	}
+	w.served.beforeMeaningArmsOpen = func(open string) string { return open + armsFailOnOpen }
+	w.warmPool(t)
+	answer, run := w.search(t, target)
+	w.served.beforeMeaningArmsOpen = nil
+	if len(run.arms) != 1 || len(run.page) != 0 || len(run.whole) != 1 {
+		t.Errorf("with its arms failing the search ran %s, want their statement, no page statement and the vector form whole", run)
+	}
+	if answer != reference {
+		t.Errorf("with its arms failing the search answered:\n%s\nwhere the one statement answered:\n%s", answer, reference)
+	}
+}
+
+// A search whose arms Postgres ends at the search's bound ends at that bound, as one whose one
+// statement it ends does: it does not run the one statement, which would spend a second bound on
+// the same arms, and its keyword fallback answers, marked meaning_timeout, or it answers 503
+// SEARCH_TIMEOUT where that finds nothing. The arms are held in their opening statement past the
+// bound (armsSleepOnOpen), which ends search statements at armsBoundForTest. The control is
+// TestFailedArmsLeaveTheSearchToTheOneStatement, whose arms fail for another reason and whose run
+// reads the vector form whole, so the count of whole forms read here can see one.
+func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
+	t.Parallel()
+	w := newArmsWorld(t, "PBND", testServerOptions{}, NewMeaningVectorResidency())
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
+	w.served.detached.Wait()
+	endSearchStatementsAt(t, w.served, armsBoundForTest)
+	w.served.beforeMeaningArmsOpen = func(open string) string { return open + armsSleepOnOpen }
+	w.warmPool(t)
+	mark := w.trace.mark()
+	started := time.Now()
+	response := serveSearch(w.handler, searchAs(target, "alice", ""))
+	took := time.Since(started)
+	w.served.detached.Wait()
+	run := armsRunOf(w.trace.since(mark))
+	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
+	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
+	if len(run.whole) != 0 || len(run.page) != 0 || !(timedOut || fellBack) {
+		t.Errorf("with its arms ended at the bound the search answered %d %.200s and ran %s, want the keyword fallback or 503 SEARCH_TIMEOUT, and no meaning statement after the arms",
+			response.Code, response.Body.String(), run)
+	}
+	if took >= 2*armsBoundForTest {
+		t.Errorf("with its arms ended at the bound the search answered in %s, want within the bound %s and the keyword fallback, under twice the bound", took.Round(time.Millisecond), armsBoundForTest)
+	}
+}
+
+// A search whose arms and one statement read embeddings while a write holds it locked answers
+// within its bound and the keyword fallback: its arms give up their lock wait
+// (meaningArmsLockWait), its one statement waits to the bound, and the fallback answers, or the
+// search answers 503 SEARCH_TIMEOUT. Either fix alone keeps it inside the limit: the lock wait
+// moves the wait to the one statement, and without it the arms wait to the bound, where the
+// search now ends (meaningArms.page, which TestArmsEndedAtTheBoundEndTheSearchThere holds alone).
+// With neither, it answered after two bounds: 4.13 s at a bound of 2 s; that build, run as a
+// mutant, is this test's control. The same search with the arms inline, which waits out one bound,
+// is the reference row: the limit holds for it too.
+func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		inline bool
+	}{
+		{"the arms beside the keyword read", false},
+		{"the reference: the arms inline", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newArmsWorld(t, "PLKD", testServerOptions{}, NewMeaningVectorResidency())
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PLKD"}})
+			w.served.detached.Wait()
+			endSearchStatementsAt(t, w.served, armsBoundForTest)
+			w.served.meaningArmsInline = row.inline
+			release := holdMeaningStatements(t, w.database)
+			defer release()
+			// The hold takes a connection of the server's pool, so the pool is warmed after it: a
+			// search that found no idle second connection would run its arms inline, and this run
+			// could not see the arms' bound followed by a second one.
+			w.warmPool(t)
+			mark := w.trace.mark()
+			started := time.Now()
+			response := serveSearch(w.handler, searchAs(target, "alice", ""))
+			took := time.Since(started)
+			release()
+			w.served.detached.Wait()
+			if run := armsRunOf(w.trace.since(mark)); !row.inline && len(run.arms) != 1 {
+				t.Fatalf("with embeddings locked the search ran %s, want its arms' statement sent on their own connection, so the run can see them reach the bound", run)
+			}
+			if limit := armsBoundForTest + w.served.searchFallbackAllowance() + armsBoundForTest/4; took >= limit {
+				t.Errorf("with embeddings locked the search answered %d in %s, want under %s: the bound %s, the keyword fallback and a margin",
+					response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
+			}
+		})
+	}
+}
+
+// An ACCESS EXCLUSIVE request on meaning_vectors that arrives after the search's meaning
+// transaction locked a partition, and before its arms' transaction locks one, waits only briefly:
+// the arms' lock queues behind the request, gives up after meaningArmsLockWait, and the search
+// runs the one statement on its own connection, which already holds the lock, answers, and lets
+// the request through. Without the lock wait the arms queued behind the request, which waited for
+// the meaning transaction, which waited in Go for the arms, until the arms' bound: a cycle
+// Postgres cannot see (4.146 s against 157 ms inline, at a bound of 4 s). The search answers the
+// one statement's rows. The control is the same search with the arms' lock wait taken out of their
+// opening statement: the request then waits for the bound.
+func TestAnExclusiveRequestBetweenTheSearchsTwoLocksWaitsBriefly(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Second
+	for _, row := range []struct {
+		name     string
+		lockWait bool
+	}{
+		{"the arms give up their lock wait", true},
+		{"the control: the arms open with no lock wait", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newArmsWorld(t, "PXLK", testServerOptions{}, NewMeaningVectorResidency())
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PXLK"}})
+			reference := w.inline(t, target)
+			endSearchStatementsAt(t, w.served, bound)
+			ctx := context.Background()
+			config := w.database.Pool.Config().ConnConfig.Copy()
+			config.Tracer = nil
+			locker, err := pgx.ConnectConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = locker.Close(ctx) }()
+			watcher, err := pgx.ConnectConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = watcher.Close(ctx) }()
+			waiting := func() bool {
+				var n int
+				if err := watcher.QueryRow(ctx, `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
+					where l.database = (select oid from pg_database where datname = current_database())
+					  and c.relname = 'meaning_vectors' and l.mode = 'AccessExclusiveLock' and not l.granted`).Scan(&n); err != nil {
+					t.Errorf("read pg_locks: %v", err)
+				}
+				return n == 1
+			}
+			var requested, granted time.Time
+			var lockErr error
+			lockDone := make(chan struct{})
+			request := func() {
+				go func() {
+					defer close(lockDone)
+					tx, err := locker.Begin(ctx)
+					if err != nil {
+						lockErr = err
+						return
+					}
+					requested = time.Now()
+					_, lockErr = tx.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`)
+					granted = time.Now()
+					_ = tx.Rollback(ctx)
+				}()
+				for range 500 {
+					if waiting() {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Errorf("the ACCESS EXCLUSIVE request never waited")
+			}
+			var once sync.Once
+			w.served.beforeMeaningArmsOpen = func(open string) string {
+				once.Do(request)
+				if !row.lockWait {
+					return strings.Replace(open, "; "+meaningArmsLockTimeout, "", 1)
+				}
+				return open
+			}
+			w.warmPool(t)
+			var answer string
+			var run armsRun
+			if row.lockWait {
+				answer, run = w.search(t, target)
+			} else {
+				serveSearch(w.handler, searchAs(target, "alice", ""))
+			}
+			w.served.beforeMeaningArmsOpen = nil
+			testwait.Receive(t, "the ACCESS EXCLUSIVE request's end", lockDone)
+			waited := granted.Sub(requested)
+			if lockErr != nil {
+				t.Fatalf("the ACCESS EXCLUSIVE request answered %v", lockErr)
+			}
+			if !row.lockWait {
+				if waited < bound/2 {
+					t.Errorf("control: with the arms' lock wait taken out the request waited %s, want about the bound %s, so this test can see the cycle", waited.Round(time.Millisecond), bound)
+				}
+				return
+			}
+			if waited >= bound/2 {
+				t.Errorf("the ACCESS EXCLUSIVE request waited %s, want far under the bound %s: the arms' lock should give up after %s", waited.Round(time.Millisecond), bound, meaningArmsLockWait)
+			}
+			if len(run.whole) != 1 || answer != reference {
+				t.Errorf("with its arms' lock given up the search ran %s and answered:\n%s\nwant the vector form whole and the one statement's rows:\n%s", run, answer, reference)
 			}
 		})
 	}
