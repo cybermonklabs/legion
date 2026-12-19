@@ -244,6 +244,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		{"the whole event log's /api/v2 page", "/api/v2/events?limit=100", true},
 	} {
 		t.Run(log.name, func(t *testing.T) {
+			// Without the header no event carries a trees map at all, so no text has a tree there:
+			// an ask.answered event's answer text no more than a comment's body.
 			bare := treesRequest(t, handler, log.target, false)
 			if strings.Contains(bare.Body.String(), `"trees"`) {
 				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
@@ -280,17 +282,24 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
 					}
 				}
-				if event.Type == "ask.opened" {
+				if event.Type == "ask.opened" || event.Type == "ask.answered" {
 					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
-						t.Errorf("ask.opened trees[payload.question] = %s", event.Trees["payload.question"])
+						t.Errorf("%s trees[payload.question] = %s", event.Type, event.Trees["payload.question"])
 					}
 					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
-						t.Errorf("ask.opened trees[payload.options.0.label] = %s", event.Trees["payload.options.0.label"])
+						t.Errorf("%s trees[payload.options.0.label] = %s", event.Type, event.Trees["payload.options.0.label"])
 					}
-					seen["ask.opened"] = true
+					seen[event.Type] = true
+				}
+				// The answer an ask.answered event carries draws in the Activity tab beside the
+				// question it answers, from its own tree.
+				if event.Type == "ask.answered" {
+					if want := pmdoc.DisplayJSON(answerText, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.answer.text"], want) {
+						t.Errorf("ask.answered trees[payload.answer.text] = %s, want %s", event.Trees["payload.answer.text"], want)
+					}
 				}
 			}
-			for _, kind := range []string{"comment.created", "message.created", "ask.opened"} {
+			for _, kind := range []string{"comment.created", "message.created", "ask.opened", "ask.answered"} {
 				if !seen[kind] {
 					t.Errorf("%s carried no %s", log.target, kind)
 				}
