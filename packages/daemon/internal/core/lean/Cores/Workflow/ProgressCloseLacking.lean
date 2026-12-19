@@ -551,10 +551,6 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
       (settleFix s «at»).s.lingers = s.lingers :=
   ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1, (ok_settleFix s «at»).settings⟩
 
-/-- The settle's stepping keeps the input's task contract. -/
-theorem settleFix_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
-    Rows.Contract (settleFix s «at»).s :=
-  contract_of_lines hc (settleFix_keeps s «at» hc.1).1 (ok_settleFix s «at»).lines
 
 /-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
 changes nothing (`SettleFixpoint.settle_fixpoint`). -/
@@ -607,11 +603,23 @@ theorem movedOn_ne {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect}
   obtain ⟨s', e', -, -, hB, hM, -, hD⟩ := h
   exact movesFrom_ne hM hB hr hD
 
+/-- A fixed settle pass cannot re-enter a waiting review: re-entry clears its attestation wait. -/
+theorem not_reenters_of_fix (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup)
+    (ha : Z.s.attests = true) (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (j : Nat) (hj : j < Z.s.tasks.length) :
+    ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD j default) := by
+  intro hr
+  have h := (SettleAttest.reenters_after_pass Z hN ha hl j hj hr).2.1
+  rw [hfix] at h
+  exact h hr.1.2.1
+
 /-- **What the settle leaves of each task of its result** `Z`, where one more pass changes nothing (`hfix`,
 `settleFix_fixpoint`): a passed task whose attestation is complete would be made done, a task the rule rejoins (its
-first attesting place a step) would be rejoined, and a task the rule moves on would move, unless its merge's gate is
-read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read on `Z` itself: a
-gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass moves no task, and
+first attesting place a step) would be rejoined, a review selected by the re-entry guard would re-enter
+(`not_reenters_of_fix`), and a
+task the rule moves on would move unless its merge's gate is read and shut (`SettleAttest.settle_rule`); none holds
+but the shut gate. The gate is read on `Z` itself: a gate is read only for the task that merges (`GateRead`), the one
+merge (`hM`), so before it the pass moves no task, and
 the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
     (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
@@ -641,11 +649,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
       rw [hout] at h
       simp [SettleAttest.Rejoined] at h
   have noReenter : ∀ k, k < Z.s.tasks.length →
-      ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD k default) := by
-    intro k hk hr
-    have h := (SettleAttest.reenters_after_pass Z hN ha hl k hk hr).2.1
-    rw [hout k] at h
-    exact h hr.1.2.1
+      ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD k default) :=
+    fun k hk => not_reenters_of_fix Z hN ha hl hfix k hk
   -- no task the rule moves on where its gate is not read, or opens where the pass reaches it
   have noMove : ∀ k, k < Z.s.tasks.length → SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default) →
       SettleAttest.GateRead (Z.s.tasks.getD k default) ∧

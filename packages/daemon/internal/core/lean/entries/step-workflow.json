@@ -7746,16 +7746,6 @@
       "test": "TestLean_Progress_Stalls_finishedAttester_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.pullMoved_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_pullMoved_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.approvalNotAtHead_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_approvalNotAtHead_stalls"
-    },
-    {
       "name": "Workflow.Progress.Stalls.attestHeadScope_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_attestHeadScope_stalls"
@@ -8206,6 +8196,11 @@
       "test": "TestLean_PullHeadRules_moved_read_cases"
     },
     {
+      "name": "Workflow.PullHeadRules.moved_read_cases_complete",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_moved_read_cases_complete"
+    },
+    {
       "name": "Workflow.PullHeadRules.stale_review_reenters",
       "module": "Cores.Workflow.PullHeadRules",
       "test": "TestLean_PullHeadRules_stale_review_reenters"
@@ -8234,6 +8229,11 @@
       "name": "Workflow.Witnesses.PullHead.heldApproval_decides_round",
       "module": "Cores.Workflow.Witnesses.PullHead",
       "test": "TestLean_Witnesses_PullHead_heldApproval_decides_round"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.coveredUnread_returns",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_coveredUnread_returns"
     },
     {
       "name": "Workflow.Witnesses.PullHead.pullMoved_moves",

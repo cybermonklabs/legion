@@ -74,6 +74,23 @@ def pullMovedUnread : State := { pullMoved with tasks := [{ movedTask with joine
 /-- The answer of the read of `a`'s head `h1` (`movedFact`, `ProgressCloseCx.lean:272-274`). -/
 def movedAnswer : List Input := [{ key := "head:a", head := "h1" }]
 
+/-- A covered own head with no compared-input read and no current run. -/
+def coveredUnreadTask : Task :=
+  { movedTask with pullHead := "h1", readComparedKnown := false }
+
+def coveredUnread : State :=
+  { pullMoved with tasks := [coveredUnreadTask], runs := [] }
+
+/-- The old covered-head premise is insufficient: this task is unreadable and its implementation returns. -/
+theorem coveredUnread_returns :
+    ownHeadCovered coveredUnreadTask = true ∧ joinedCurrent coveredUnread.tasks coveredUnreadTask = true ∧
+    implementationInputs coveredUnread.tasks coveredUnreadTask = [] ∧ readStands coveredUnread coveredUnreadTask = false ∧
+    unreadable coveredUnread coveredUnreadTask = true ∧ returnsLacking coveredUnread coveredUnreadTask = true ∧
+    UnreadRules.movedCase coveredUnread coveredUnreadTask = false ∧
+    ((settle coveredUnread 300).1.tasks.getD 0 default).state = TaskRunning ∧
+    (settle coveredUnread 300).1.owed.any (fun o => o.task == "a" && o.role == Implementer) = true := by
+  decide +kernel
+
 /-! ## An approval that is not at the head (`ProgressCloseCx.lean:516-544`) -/
 
 /-- Task `d` implements and is done. -/
@@ -292,6 +309,8 @@ theorem readAnswer_guard :
 
 /-- info: 'Workflow.Witnesses.PullHead.pullMoved_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullMoved_moves
+/-- info: 'Workflow.Witnesses.PullHead.coveredUnread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms coveredUnread_returns
 /-- info: 'Workflow.Witnesses.PullHead.heldApproval_reenters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms heldApproval_reenters
 /-- info: 'Workflow.Witnesses.PullHead.heldApproval_decides_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/

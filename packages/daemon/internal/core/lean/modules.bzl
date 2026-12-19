@@ -549,6 +549,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
+        "Cores.Workflow.Faults.PullMovedStays",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
@@ -746,6 +747,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
+    ],
+    "Cores.Workflow.Faults.ApprovalBehindWaits": [
+        "Cores.Workflow.Witnesses.PullHead",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -995,6 +999,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
+    ],
+    "Cores.Workflow.Faults.PullMovedStays": [
+        "Cores.Workflow.Witnesses.PullHead",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -1654,6 +1661,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.OwnHeadRead": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.PullHead": [
+        "Cores.Workflow.PullHeadRules",
     ],
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressStalls",

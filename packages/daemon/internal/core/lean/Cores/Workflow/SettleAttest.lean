@@ -1874,7 +1874,7 @@ theorem reenters_not {s : State} {T : Task} (h : ReentersReview s T) :
   obtain ⟨hw, hn, hl⟩ := h
   refine ⟨?_, fun c => hl c.2.2⟩
   rintro (c | c)
-  · rcases c.2.2.2.2 with hp | ⟨-, hw', -⟩
+  · rcases c.2.2.2.1 with hp | ⟨-, hw', -⟩
     · rw [hw.1] at hp; exact absurd hp (by decide)
     · rw [hw.2.1] at hw'; exact absurd hw' (by decide)
   · exact hn ⟨c.1, c.2.2⟩
@@ -2047,8 +2047,8 @@ theorem reenter_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN :
     (reenterReview x n).«at» = x.«at» ∧ ∃ entered : State,
       Entry x n { x.s.tasks.getD n default with wait := "" } false default "" default []
         entered (reenterReview x n).effects ∧
-      (reenterReview x n).s = { entered with rows :=
-        keepHeldApproval (stepRow x.s (x.s.tasks.getD n default)) entered.rows } := by
+      (reenterReview x n).s =
+        { entered with rows := keepHeldApproval (stepRow x.s (x.s.tasks.getD n default)) entered.rows } := by
   have hti : (taskIndex x.s.tasks ({ x.s.tasks.getD n default with wait := "" } : Task).id).1 = n := by
     show (taskIndex x.s.tasks (x.s.tasks.getD n default).id).1 = n
     rw [taskIndex_nodup hN hn]
@@ -2074,13 +2074,15 @@ theorem rowsOf_reenter (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN 
   · rw [rowOf_map_fix _ (by intro row; split <;> exact ⟨rfl, rfl, rfl⟩)
       (by
         intro row hr
-        have hne : (row.task == (stepRow x.s (x.s.tasks.getD n default)).task) = false := by
-          change (row.task == (rowAt x.s.rows (x.s.tasks.getD n default).id
-            (x.s.tasks.getD n default).«at» (stepAt (x.s.tasks.getD n default)
-              (x.s.tasks.getD n default).«at»).1.role).task) = false
-          rw [(rowAt_key _ _ _ _).1, hr]
-          exact beq_eq_false_iff_ne.mpr (Ne.symm hid)
-        simp [hne]) p r]
+        split
+        · rename_i hc
+          simp only [Bool.and_eq_true, beq_iff_eq] at hc
+          have ht := hc.1.1
+          change row.task = (stepRow x.s (x.s.tasks.getD n default)).task at ht
+          have hk : (stepRow x.s (x.s.tasks.getD n default)).task = (x.s.tasks.getD n default).id := by
+            exact (rowAt_key _ _ _ _).1
+          exact False.elim (hid (hk.symm.trans (ht.symm.trans hr)))
+        · rfl) p r]
     exact he p r
   · exact he p r
 
@@ -2756,7 +2758,12 @@ theorem step_before_first_step {st X Y : Stepping} {k : Nat} (h : SettleStep st 
   unfold SettleStep at h
   dsimp only at h
   obtain ⟨hr, hm⟩ := before_first_step_not_rejoined (s := st.s) h0
-  exact h.2.2 hr hm
+  have hn : ¬ ReentersReview st.s (st.s.tasks.getD k default) := by
+    intro he
+    have ho := he.1.2.2.2.1
+    rw [h0, stepAt_zero] at ho
+    exact Bool.false_ne_true ho
+  exact h.2.2.2 hr hm hn
 
 /-! ## The chain fixes the settle -/
 

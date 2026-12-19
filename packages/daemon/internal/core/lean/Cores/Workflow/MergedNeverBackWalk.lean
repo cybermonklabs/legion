@@ -853,6 +853,17 @@ theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
     | (guard_target =ₛ StartOK a t; exact ht)
     | exact ht.2
 
+/-- Entering a review again keeps the walk when the reference does not hold the task passed on main. -/
+theorem KeepsMerged.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
+    (hti : ti < x.s.tasks.length) (hl : Low a.s ti) : KeepsMerged a (reenterReview x ti) := by
+  unfold reenterReview
+  dsimp only
+  split
+  · refine KeepsMerged.mk (KeepsMerged.enter ?_ ?_) rfl
+    · exact KeepsMerged.put h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+    · exact StartOK.congr (StartOK.fresh_at h hti hl) rfl rfl rfl rfl rfl rfl
+  · exact h
+
 theorem km_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsMerged a init) (hf : ∀ y t, KeepsMerged a y → KeepsMerged a (f y t)) :
     KeepsMerged a (l.foldl f init) := by
@@ -1367,7 +1378,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
-    return .yield st
+    return .yield (reenterReview st ti)
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -1383,12 +1394,13 @@ theorem MergedNeverBack.settlePass_eq (st : Stepping) :
   unfold settlePass
   rfl
 
-/-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (where its work was rejected
-or its join is stale at its wait for attestation, or where its join went stale), or moves on a task that runs at a step
-of its line. -/
+/-- One pass leaves the stepping, rejoins a non-implementing task, re-enters a running review, or moves on a running
+task at a step of its line. -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ implements t = false ∧ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+        t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
+          (stepAt t t.«at»).1.phase = Reviewing ∧ y = reenterReview st (taskIndex st.s.tasks t.id).1 ∨
         t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -1400,7 +1412,8 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
        refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, rfl⟩)⟩
        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
        first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inl ⟨?_, ?_, ?_, rfl⟩))⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩))⟩ <;> simp_all)
 
 /-- The pass's loop leaves a task that runs and waits for its join: none of its clauses reads it. -/
 theorem MergedNeverBack.body_joinWait (settled : State) (t : Task) (st : Stepping) (hr : t.state = TaskRunning)
@@ -1585,11 +1598,9 @@ theorem MergedNeverBack.joinWait_frame {x y : Stepping} {k i : Nat} (hfr : Settl
   rw [(hfr.2 i hik).of_ne (by rw [h.1]; decide)]
   exact h
 
-/-- **A pass of the settle** (`settlePass`: the finish, then the loop) keeps the walk. The finish makes a passed task
-done (`KeepsMerged.finishAttested`) and keeps a task that runs. At each task of the loop: one the reference rejoined in
-an earlier pass runs and waits for its join, so the loop leaves it (`body_joinWait`); otherwise a rejoin of a task off
-main is a return (`KeepsMerged.rejoinAttester`), a rejoin of one on main is rejoined in the reference too
-(`rejoin_onMain`), and a move reads a task that runs, so not one the reference holds on main and passed (`Low`). -/
+/-- **A pass of the settle** keeps the walk. The finish makes a passed task done and keeps a running task. A task
+already rejoined in an earlier pass runs and waits for its join, so the loop leaves it. Otherwise the loop keeps the
+walk through a rejoin, review re-entry, or move-on; a rejoin on main also rejoins the reference. -/
 theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62)
     (hI : MergedNeverBack.SettleInv a x) : MergedNeverBack.SettleInv a (settlePass x) := by
   rw [MergedNeverBack.settlePass_eq]
@@ -1699,7 +1710,7 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       exact h'
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, hph, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
@@ -1724,6 +1735,21 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
           simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
         rw [e] at hi'
         exact hDmono i hi'
+    · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
+      have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
+        have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1
+        have h2 := (hF.task (taskIndex y.s.tasks t.id).1).1.1
+        rw [hSk] at h2
+        change core _ = core (r.getD _ default) at h1
+        change core _ = core (r0.getD _ default) at h2
+        rw [hra] at h1
+        rw [hold] at h2
+        exact (core_eq (h1.trans h2.symm)).2.2
+      have hph' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+          (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at»).1.phase = Reviewing := by
+        rw [hat', Rows.stepAt_congr hline]; exact hph
+      exact hkeep _ (KeepsMerged.reenterReview hy hti (hlow (stepsPassed_running hrun)))
+        (SettleFrame.reenter_frame y _ hti hy.nodup hph').1
     · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1

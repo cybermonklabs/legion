@@ -1075,6 +1075,11 @@ theorem taskIndex_of_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id))
     rfl
   rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
 
+section
+
+-- The frame reads projections of the entry, not its implementation; unfolding it here exhausts elaboration.
+attribute [local irreducible] Workflow.enter
+
 /-- The review entered again of a task that is its id's first and stands at a review emits a start of its step. -/
 theorem reenter_starts_of (st : Stepping) (j : Nat)
     (hk : taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true))
@@ -1127,6 +1132,8 @@ theorem reenter_frame (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (hN
     ({ T with wait := "" } : Task).id).1 default = _
   rw [hti]
   simp only [putTask, getD_set_self hj]
+
+end
 
 /-! ## The settle's loop -/
 

@@ -131,11 +131,11 @@ theorem movedRejoins_iff (s : State) (t : Task) (hok : (stepAt t (firstAttesting
     · simp [ha, hl, hp, hm, hi, hr, hw, hg]
 
 /-- **The companion of `SettlePasses.returnsLacking_read`**, which reads a task whose own pull request did not move
-after its pass: for a task whose own current head is read, whose join is current and that reads no implementation
+after its pass: for a task whose read stands, whose join is current and that reads no implementation
 input, the pass's return case is exactly the decided return case and its rejoin case exactly the decided rejoin case,
 whether or not its pull request moved. With `pullMovedAfterPass t = false` both are false, as `returnsLacking_read`
 says; with it true, `moved_returns` and `moved_attester_rejoins` say what the pass does. -/
-theorem moved_read_cases {s : State} {t : Task} (hc : ownHeadCovered t = true) (hj : joinedCurrent s.tasks t = true)
+theorem moved_read_cases {s : State} {t : Task} (hc : readStands s t = true) (hj : joinedCurrent s.tasks t = true)
     (hi : implementationInputs s.tasks t = []) :
     returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by
   have hl : readLacksInput s t = false := by
@@ -153,6 +153,34 @@ theorem moved_read_cases {s : State} {t : Task} (hc : ownHeadCovered t = true) (
   generalize implements t = i
   generalize pullMovedAfterPass t = v
   revert a l m i v g
+  decide
+
+/-- A non-standing read is unreadable only when inputs are ready and there is no run. -/
+def unreadRejoins (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && unreadable s t
+
+/-- The complete cases, including a covered head whose compared-input read does not stand.
+Unreadable implementations return; unreadable attesters rejoin under the same conditions as the settle. -/
+theorem moved_read_cases_complete (s : State) (t : Task) :
+    unreadable s t = (inputsDone s.tasks t && (readInputs s t).2 && !readStands s t &&
+      !(latestRunAt s.runs t.id t.«at»).2) ∧
+    returnsLacking s t = (lackingCase s t || unreadCase s t || movedCase s t) ∧
+    rejoinsUnread s t = (unreadRejoins s t || movedRejoins s t) ∧
+    ReturnsIn UnreadCase returnLacking ∧ ReturnsIn UnreadGateCase returnLacking ∧
+    RejoinsIn UnreadAttesterCase returnLacking ∧ RejoinsIn UnreadGateAttesterCase returnLacking := by
+  refine ⟨rfl, returnsLacking_iff s t, ?_, unread_returns, gate_unread_returns,
+    attester_unread_rejoins, gate_attester_unread_rejoins⟩
+  unfold rejoinsUnread unreadRejoins movedRejoins
+  generalize s.attests = a
+  generalize s.lingers = l
+  generalize onMain t = m
+  generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+  generalize implements t = i
+  generalize unreadable s t = u
+  generalize pullMovedAfterPass t = v
+  revert a l m g i u v
   decide
 
 /-! ## An approval that is not at the head -/
@@ -259,6 +287,8 @@ theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} (h : Re
 #guard_msgs in #print axioms movedRejoins_iff
 /-- info: 'Workflow.PullHeadRules.moved_read_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moved_read_cases
+/-- info: 'Workflow.PullHeadRules.moved_read_cases_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moved_read_cases_complete
 /-- info: 'Workflow.PullHeadRules.stale_review_reenters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_review_reenters
 /-- info: 'Workflow.PullHeadRules.stale_review_leaves_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/

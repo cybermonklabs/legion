@@ -403,7 +403,6 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   outOfWorkflow : S.outOfWorkflow = Z.s.outOfWorkflow
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
-  contract : Rows.Contract Z.s
   fix : settlePass Z = Z
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
@@ -836,8 +835,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=
     hF.joinInputs_eq hI ht
   have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
-  -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
-  -- it is not rejoined, and its review's approval is at its pull request's head
+  -- If the join is ready, the task's work stands and it is not rejoined. A review that would re-enter is impossible
+  -- at the settle's fixed point, so the move-on guard holds as well.
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
       SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s t := by
     intro hrun hwt hRd

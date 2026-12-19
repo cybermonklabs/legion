@@ -174,8 +174,6 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
 | same | `StaleOwnEvidence` | Stale-evidence rerun… / stale evidence | `Stalls.staleEvidence_stalls` |
 | same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |
-| same | `PullMovedAfterPass` | Pull request moved after the pass… / pull moved + approval re-entry | `Stalls.pullMoved_stalls` |
-| same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
 | same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
 | same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |

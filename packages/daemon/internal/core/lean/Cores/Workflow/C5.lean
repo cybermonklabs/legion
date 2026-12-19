@@ -2779,7 +2779,7 @@ theorem Ok.reenterReview {st : Stepping} {ti : Nat} (h : Ok s e A st) (hre : Ree
     have hu : Ok s e A { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } } :=
       ok_update h (C5Frames.lines_putTask h.lines hl)
     have he : Ok s e A
-        (enter { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
+        (Workflow.enter { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
           { st.s.tasks.getD ti default with wait := "" } false default "" default) := by
       refine Ok.enter hu hl (fun hd => (hre hd).2) ?_
       intro hd
