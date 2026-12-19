@@ -1,36 +1,16 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dispatch-build-prepare.test.sh
 #
-# Proves that dispatch-build-prepare.sh resolves each earlier build the same in a checkout that
-# lacks refs of main's history as in a whole one, with no real build. The fixture origin holds a
-# history with a commit before the one tagged legion-envoy-v30.11.0, build-dispatch-build.sh's floor
-# release, and two later release tags. The cases clone it in these shapes, each cloned the way its
-# checkout is made:
-#   - an agent's shallow clone: two commits deep, each release tag fetched one commit deep, so every
-#     commit the cases resolve is present and its ancestry is beneath the cut;
-#   - a test pod's clone (legion-remote-test.sh's ordinary mode): HEAD's commit alone, fetched by
-#     sha, with no tags and no origin/main;
-#   - the remote runner's pull-request mode checkout: HEAD's whole history fetched by sha without
-#     files, with no tags and no origin/main;
-#   - a shallow clone whose cut is below the floor, holding every ref.
-# The real dispatch-build-prepare.sh and build-dispatch-build.sh are copied into the clone at
-# packages/envoy/scripts/, so they take that clone as their own checkout, with a pins file of the
-# fixture's commits. It checks:
-#   - a whole clone, and a shallow clone whose cut is below the floor, resolve with origin
-#     unreachable, so they fetch nothing; a whole clone without origin/main resolves same and
-#     first-rollout, which do not read it, with origin unreachable, and refuses previous by name;
-#   - resolve previous, first-rollout and same in an agent's shallow clone, a pod's clone and a
-#     pull-request mode checkout print the commit a whole clone resolves, where git would give
-#     "older than the release legion-envoy-v30.11.0", "not an ancestor of HEAD", "no origin/main"
-#     or "not a commit", and leave the checkout with origin/main, the release tags and a history
-#     that is not shallow;
-#   - the same with an unpushed commit on HEAD, which origin lacks;
-#   - a shallow clone whose origin is unreachable fails with dispatch-build-prepare's own refusal,
-#     naming the refs it lacks and the fetch it tried three times;
-#   - a checkout whose origin serves main but no release tags fails with dispatch-build-prepare's
-#     own refusal, naming the tag still missing after the fetch;
-#   - a second resolve that starts while another holds the history lock waits for it, then finds
-#     the refs and fetches nothing itself (origin is unreachable throughout).
+# Exercises the real prepare and build scripts against fixture repositories: shallow checkouts,
+# complete checkouts without refs, and complete checkouts with stale main or release tags.
+# Each checkout gets its own copy of the scripts and pins, and every remote is local.
+# The checks cover exact changed-ref fetches, the previous-release selection, a current checkout
+# needing no object fetch, a HEAD older than the floor, a shallow checkout whose floor is present,
+# unpushed HEAD, a retried fetch, inaccessible origin, partial remote-query output, a local-only
+# tag, an incomplete successful fetch, token-free errors and lock serialization.
+#
+# A remote ref query is required even for a current checkout. The fixture's `file://` origin
+# supplies that snapshot; an unreachable origin must fail rather than use potentially stale refs.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,7 +50,7 @@ commit() {
   git -C "$origin" commit -q -m "$1"
   git -C "$origin" rev-parse HEAD
 }
-commit before >/dev/null
+before=$(commit before)
 floor=$(commit floor)
 git -C "$origin" tag legion-envoy-v30.11.0
 first_rollout=$(commit first-rollout)
@@ -79,7 +59,7 @@ commit between >/dev/null
 newest=$(commit newest)
 git -C "$origin" tag legion-envoy-v30.13.0
 tip=$(commit tip)
-readonly floor first_rollout newest tip
+readonly before floor first_rollout newest tip
 
 # place_scripts <clone>: the scripts under test and the fixture's pins, at the clone's
 # packages/envoy/scripts/, untracked, as a checkout holds them.
@@ -156,41 +136,87 @@ want() {
   esac
 }
 
-# refused <name> <text>: the run exited nonzero, printed no sha, and its refusal is
-# dispatch-build-prepare's own line holding <text>.
+# refused <name> <text>: the run exited nonzero, printed no sha, and its final error is the
+# prepare script's refusal, not an earlier progress note with similar words.
 refused() {
-  [[ "$status" -ne 0 && ! -s "$work/$1.out" ]] &&
-    grep -F -- "$2" "$work/$1.err" | grep -q '^dispatch-build-prepare: '
+  local last
+  last=$(tail -n 1 "$work/$1.err")
+  [[ "$status" -ne 0 && ! -s "$work/$1.out" && "$last" == "dispatch-build-prepare: "* && "$last" == *"$2"* ]]
 }
 
-# --- A whole clone without origin/main: only previous reads it, so only previous fetches. ---
-git clone -q --no-tags "file://$origin" "$work/no-main"
-git -C "$work/no-main" fetch -q --no-tags origin "$tags_refspec"
-git -C "$work/no-main" update-ref -d refs/remotes/origin/main
-place_scripts "$work/no-main"
-git -C "$work/no-main" remote set-url origin "file://$work/no-origin"
-for build in same first-rollout; do
-  resolve "no-main-$build" no-main "$build"
-  resolved "no-main-$build" "$(want "$build")" ||
-    fail "a whole clone without origin/main did not resolve $build to $(want "$build") with origin unreachable" "no-main-$build"
-done
-resolve no-main-previous no-main previous
-refused no-main-previous "lacks origin/main, and three attempts of git fetch" ||
-  fail "a whole clone without origin/main, with origin unreachable, does not refuse previous naming origin/main" no-main-previous
-printf 'PASS: a whole clone without origin/main resolves same and first-rollout with origin unreachable, and refuses previous naming origin/main\n'
+# whole_clone <name> <with tags: yes|no> <with origin/main: yes|no>: a whole clone of main.
+whole_clone() {
+  local clone="$work/$1"
+  git clone -q --no-tags "file://$origin" "$clone"
+  [[ "$2" == no ]] || git -C "$clone" fetch -q --no-tags origin "$tags_refspec"
+  [[ "$3" == yes ]] || git -C "$clone" update-ref -d refs/remotes/origin/main
+  place_scripts "$clone"
+}
 
-# --- A whole clone: the reference, resolved with origin unreachable. ---
-git clone -q --no-tags "file://$origin" "$work/whole"
-git -C "$work/whole" fetch -q --no-tags origin "$tags_refspec"
-place_scripts "$work/whole"
-git -C "$work/whole" remote set-url origin "file://$work/no-origin"
+# A complete checkout can still have an out-of-date tracking ref or tag set. Each case starts
+# with a real discrepancy against origin and checks both the selected release and the repaired ref.
+whole_clone stale-main yes yes
+git -C "$work/stale-main" update-ref refs/remotes/origin/main "$floor"
+[[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" != "$tip" ]] ||
+  fail "the stale-main fixture has no stale ref"
+resolve stale-main stale-main previous
+resolved stale-main "$newest" || fail "a stale origin/main did not resolve the newest release" stale-main
+[[ "$(git -C "$work/stale-main" rev-parse refs/remotes/origin/main)" == "$tip" ]] ||
+  fail "resolve left origin/main stale" stale-main
+grep -Fq -- '+refs/heads/main:refs/remotes/origin/main' "$work/stale-main.err" ||
+  fail "the stale-main fetch did not name main" stale-main
+! grep -Fq -- '+refs/tags/' "$work/stale-main.err" ||
+  fail "the stale-main fetch also fetched unchanged tags" stale-main
+printf 'PASS: a stale origin/main is refreshed before choosing the previous release\n'
+
+whole_clone stale-tags yes yes
+git -C "$work/stale-tags" update-ref -d refs/tags/legion-envoy-v30.13.0
+! git -C "$work/stale-tags" rev-parse --verify --quiet refs/tags/legion-envoy-v30.13.0 >/dev/null ||
+  fail "the stale-tags fixture still has the newest tag"
+resolve stale-tags stale-tags previous
+resolved stale-tags "$newest" || fail "a missing newest release tag did not resolve the newest release" stale-tags
+[[ "$(git -C "$work/stale-tags" rev-parse refs/tags/legion-envoy-v30.13.0)" == "$newest" ]] ||
+  fail "resolve did not restore the newest release tag" stale-tags
+grep -Fq -- '+refs/tags/legion-envoy-v30.13.0:refs/tags/legion-envoy-v30.13.0' "$work/stale-tags.err" ||
+  fail "the stale-tags fetch did not name the missing tag" stale-tags
+! grep -Fq -- '+refs/heads/main:' "$work/stale-tags.err" ||
+  fail "the stale-tags fetch also fetched unchanged main" stale-tags
+printf 'PASS: a missing newest release tag is refreshed before choosing the previous release\n'
+
+# A current whole checkout resolves without fetching. It still checks origin's refs for freshness.
+whole_clone whole yes yes
 for build in previous first-rollout; do
   resolve "whole-$build" whole "$build"
   resolved "whole-$build" "$(want "$build")" || fail "a whole clone did not resolve $build to $(want "$build")" "whole-$build"
+  ! grep -q '^dispatch-build-prepare: fetched in ' "$work/whole-$build.err" ||
+    fail "a current whole clone fetched objects" "whole-$build"
 done
-printf 'PASS: a whole clone resolves previous and first-rollout with origin unreachable, so it fetches nothing\n'
+printf 'PASS: a current whole clone resolves without fetching objects\n'
 
-# --- A shallow clone whose cut is below the floor, holding every ref: nothing to fetch. ---
+# --- A whole clone whose HEAD is older than the floor: build-dispatch-build.sh's own answer. ---
+whole_clone old yes yes
+git -C "$work/old" -c advice.detachedHead=false checkout -q --detach "$before"
+resolve old-same old same
+{ [[ "$status" -ne 0 && ! -s "$work/old-same.out" ]] &&
+  grep -q "^build-dispatch-build: HEAD ($before) is older than the release legion-envoy-v30.11.0" "$work/old-same.err"; } ||
+  fail "resolve same at a HEAD older than the floor does not give build-dispatch-build.sh's own refusal" old-same
+! grep -q '^dispatch-build-prepare: ' "$work/old-same.err" ||
+  fail "resolve same at a HEAD older than the floor, in a whole clone, tried to fetch" old-same
+# prepare reads resolve's answer through a command substitution: a refusal there ends prepare, with
+# no second refusal after it.
+status=0
+"$work/old/packages/envoy/scripts/dispatch-build-prepare.sh" prepare first-rollout "$work/old-out" \
+  >"$work/old-prepare.out" 2>"$work/old-prepare.err" || status=$?
+{ [[ "$status" -ne 0 ]] &&
+  grep -q '^build-dispatch-build: legion-envoy-v30.12.0 .* is not an ancestor of HEAD' "$work/old-prepare.err"; } ||
+  fail "prepare first-rollout at a HEAD older than the floor does not end at build-dispatch-build.sh's refusal" old-prepare
+! grep -qF 'names commit' "$work/old-prepare.err" ||
+  fail "prepare first-rollout printed a second, false refusal after build-dispatch-build.sh's" old-prepare
+printf 'PASS: a whole clone whose HEAD is older than the floor gets build-dispatch-build.sh'"'"'s own refusal from resolve and prepare, with no fetch and no second refusal\n'
+
+# --- A shallow clone whose cut is below the floor, holding every ref: made whole too. ---
+# Its history down to the floor is above the cut, but cybermonklabs/legion#10787's
+# build-dispatch-build.sh refuses every shallow clone, so the history beneath the cut is a gap.
 # The tags are fetched with no depth: a fetch at depth 1 of a tag whose commit the clone holds
 # would move the cut up to that commit.
 git clone -q --depth 5 --no-tags "file://$origin" "$work/deep"
@@ -199,19 +225,21 @@ place_scripts "$work/deep"
 { [[ "$(git -C "$work/deep" rev-parse --is-shallow-repository)" == true ]] &&
   git -C "$work/deep" merge-base --is-ancestor "$floor" "$newest"; } ||
   fail "the fixture clone deep is not shallow with the floor above its cut, so its case proves nothing"
-git -C "$work/deep" remote set-url origin "file://$work/no-origin"
 resolve deep-previous deep previous
-resolved deep-previous "$newest" || fail "a shallow clone with every ref did not resolve previous to $newest with origin unreachable" deep-previous
-printf 'PASS: a shallow clone whose cut is below the floor and that holds every ref resolves with origin unreachable, so it fetches nothing\n'
+resolved deep-previous "$newest" || fail "a shallow clone with every ref did not resolve previous to $newest" deep-previous
+holds_refs deep || fail "a shallow clone with every ref above its cut was left shallow" deep-previous
+printf 'PASS: a shallow clone whose cut is below the floor and that holds every ref resolves previous and is made whole\n'
 
-# --- Each shape that lacks refs: each build resolves as in the whole clone, and the refs come. ---
-for shape in agent pod pull-request; do
+# --- Each shape that lacks part of the history: each build resolves as in the whole clone. ---
+for shape in agent pod pull-request no-origin-main no-tags; do
   for build in previous first-rollout same; do
     name="$shape-$build"
     case "$shape" in
     agent) agent_clone "$name" ;;
     pod) by_sha_checkout "$name" --depth 1 ;;
     pull-request) by_sha_checkout "$name" --filter=blob:none ;;
+    no-origin-main) whole_clone "$name" yes no ;;
+    no-tags) whole_clone "$name" no yes ;;
     esac
     resolve "$name" "$name" "$build"
     resolved "$name" "$(want "$build")" ||
@@ -267,34 +295,89 @@ printf 'PASS: a fetch whose first attempt fails is tried again, and the second a
 agent_clone offline
 git -C "$work/offline" remote set-url origin "file://$work/no-origin"
 resolve offline offline previous
-refused offline "lacks the history from the merge base of HEAD and origin/main down to legion-envoy-v30.11.0, and three attempts of git fetch --quiet --no-tags --filter=blob:none --unshallow origin +refs/heads/main:refs/remotes/origin/main '$tags_refspec' failed" ||
-  fail "resolve previous in a shallow clone with no origin does not refuse naming the missing history and the fetch" offline
-printf 'PASS: a shallow clone whose origin is unreachable is refused by name, with the missing history and the fetch tried three times\n'
+refused offline "could not read main and release tags from origin" ||
+  fail "resolve previous with no origin did not refuse the failed ref query" offline
+printf 'PASS: a shallow clone whose origin is unreachable refuses the failed ref query\n'
 
 # --- An origin that serves main and no release tag: the tag still missing is refused by name. ---
+# origin's URL carries a token, which the refusal must not print; git reaches the tagless origin
+# through url.<base>.insteadOf, so the configured URL is the one with the token.
 git clone -q --bare --no-tags "file://$origin" "$work/tagless.git"
 git -C "$work/tagless.git" config uploadpack.allowFilter true
 by_sha_checkout tagless --filter=blob:none
-git -C "$work/tagless" remote set-url origin "file://$work/tagless.git"
+readonly token_url=https://x-access-token:SECRET-TOKEN@example.invalid/legion.git
+git -C "$work/tagless" remote set-url origin "$token_url"
+git -C "$work/tagless" config "url.file://$work/tagless.git.insteadOf" "$token_url"
 resolve tagless tagless previous
-refused tagless "still lacks the tag legion-envoy-v30.11.0 after git fetch" ||
-  fail "resolve previous with an origin that serves no release tag does not refuse naming the tags still missing" tagless
-grep -qF "does not serve them" "$work/tagless.err" ||
-  fail "resolve previous with an origin that serves no release tag does not say origin does not serve them" tagless
-printf 'PASS: a checkout whose origin serves no release tag is refused by name after the fetch\n'
+refused tagless "origin did not advertise any legion-envoy-v* release tags" ||
+  fail "resolve previous with an origin that serves no release tag did not refuse by name" tagless
+! grep -qF SECRET-TOKEN "$work/tagless.err" || fail "resolve previous printed the token in origin's URL" tagless
+printf 'PASS: an origin without release tags is refused without exposing its token\n'
+
+# A local-only release tag could win the version sort. Do not delete it or select from it.
+whole_clone local-only yes yes
+git -C "$work/local-only" tag legion-envoy-v99.0.0 "$tip"
+resolve local-only local-only previous
+refused local-only "local release tag refs/tags/legion-envoy-v99.0.0 is not advertised by origin" ||
+  fail "a local-only release tag did not cause a refusal" local-only
+[[ "$(git -C "$work/local-only" rev-parse refs/tags/legion-envoy-v99.0.0)" == "$tip" ]] ||
+  fail "the local-only tag was changed" local-only
+printf 'PASS: a local-only release tag is refused without being deleted\n'
+
+# A failed ref query can emit partial output. It must not be accepted as a complete snapshot.
+whole_clone partial yes yes
+mkdir "$work/partial-bin"
+cat >"$work/partial-bin/git" <<EOF
+#!/usr/bin/env bash
+for word in "\$@"; do
+  if [[ "\$word" == ls-remote ]]; then
+    printf '%s\\t%s\\n' "$tip" refs/heads/main
+    printf '%s\n' 'fatal: SECRET-TOKEN' >&2
+    exit 1
+  fi
+done
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$work/partial-bin/git"
+status=0
+PATH="$work/partial-bin:$PATH" "$work/partial/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
+  >"$work/partial.out" 2>"$work/partial.err" || status=$?
+refused partial "could not read main and release tags from origin" ||
+  fail "a failed ref query's partial output was accepted" partial
+! grep -qF SECRET-TOKEN "$work/partial.err" ||
+  fail "a failed remote query exposed credentials from Git's error" partial
+printf 'PASS: a ref query that fails after partial output is refused\n'
+
+# A fetch that exits successfully can still leave a ref different from the advertised snapshot.
+by_sha_checkout incomplete --filter=blob:none
+mkdir "$work/incomplete-bin"
+cat >"$work/incomplete-bin/git" <<EOF
+#!/usr/bin/env bash
+for word in "\$@"; do
+  if [[ "\$word" == fetch ]]; then
+    "$(command -v git)" "\$@" || exit \$?
+    exec "$(command -v git)" -C "$work/incomplete" update-ref refs/remotes/origin/main "$floor"
+  fi
+done
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$work/incomplete-bin/git"
+status=0
+PATH="$work/incomplete-bin:$PATH" "$work/incomplete/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
+  >"$work/incomplete.out" 2>"$work/incomplete.err" || status=$?
+refused incomplete "the checkout still lacks the origin refs or complete history after the fetch" ||
+  fail "a successful fetch that left a stale ref was not refused" incomplete
+printf 'PASS: a successful fetch that leaves a stale ref is refused after the recheck\n'
 
 # --- A resolve that starts while another holds the history lock waits for it. ---
-# This test holds the lock as a first resolve would, with origin already unreachable, and starts a
-# resolve with a flock first on its PATH that marks that it was called, then runs the real flock.
-# Once the mark is there, the resolve is at its lock, which this test holds, so it cannot read the
-# refs before this test fetches them, from the origin's path, as the first resolve's fetch would.
-# Then this test lets go: the waiting resolve passes only by reading the refs again under the lock
-# and fetching nothing. A resolve that took no lock never makes the mark, and fails at the
-# unreachable origin. No reading of the lock table, which a mount or a pid namespace can hide. The
-# resolve gets descriptor 8 closed: a copy of the held descriptor would keep this test's lock.
+# This test holds the lock as a first resolve would, and starts a resolve with a flock first on
+# its PATH that marks the call before running the real flock. Once marked, the resolver cannot
+# query origin until the test fetches the refs itself and releases the lock. It must then read
+# origin's snapshot, find the checkout current and fetch nothing. A resolver that takes no lock
+# never makes the mark, so the test refuses it without relying on a race or a lock table.
+# Descriptor 8 is closed in the resolver so it cannot retain the test's lock.
 agent_clone locked
 lock="$(git -C "$work/locked" rev-parse --path-format=absolute --git-common-dir)/dispatch-build-history.lock"
-git -C "$work/locked" remote set-url origin "file://$work/no-origin"
 mkdir "$work/flock-bin"
 printf '#!/bin/sh\n: >"%s"\nexec "%s" "$@"\n' "$work/flock-called" "$(command -v flock)" >"$work/flock-bin/flock"
 chmod +x "$work/flock-bin/flock"

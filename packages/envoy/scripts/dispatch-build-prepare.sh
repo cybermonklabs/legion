@@ -45,6 +45,10 @@
 # builder first fetch the refs of that history the checkout lacks (release_history), once their
 # arguments are checked.
 set -euo pipefail
+# prepare reads resolve's sha through a command substitution, where bash otherwise turns errexit
+# off: a refused build-dispatch-build.sh --resolve then ran on into resolve's next lines and printed
+# a second, false refusal ("the tag … names commit , but …").
+shopt -s inherit_errexit
 
 usage() {
   printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base, retry-rollback, rank-first or same\n' "$0" >&2
@@ -96,104 +100,112 @@ git_read() {
   GIT_NO_LAZY_FETCH=1 git -C "$here" "$@"
 }
 
-# history_gaps <floor tag> <use> [<first-rollout tag>]: each ref build-dispatch-build.sh reads to
-# resolve the build <use> names that the checkout lacks, one per line, and nothing where it holds
-# them all. Every build reads the floor release's tag and the history from HEAD down to the floor
-# (each earlier build must descend from the floor and be in HEAD's history; a shallow cut above the
-# floor hides that history, since git reads a commit beneath the cut as an ancestor of nothing).
-# The previous release (<use> previous, with TWO_BUILDS_PREVIOUS unset) is the newest release in
-# the history of HEAD's merge base with origin/main, so it reads origin/main, that merge base and
-# the history from it down to the floor instead. The first-rollout build reads its tag by name.
-# <use> is a build name, or commit for a build of a named commit (builder with its directory set).
-history_gaps() {
-  local floor=$1 use=$2 first_tag=${3:-} top=HEAD from=HEAD
-  git_read rev-parse --verify --quiet "refs/tags/$floor^{commit}" >/dev/null || printf '%s\n' "the tag $floor"
-  if [[ "$use" == previous && -z "${TWO_BUILDS_PREVIOUS:-}" ]]; then
-    from="the merge base of HEAD and origin/main"
-    if ! git_read rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
-      printf '%s\n' "origin/main"
-      top=
-    elif ! top=$(git_read merge-base HEAD refs/remotes/origin/main 2>/dev/null); then
-      printf '%s\n' "a merge base of HEAD and origin/main"
-      top=
+# compare_refs: compare local refs against the remote snapshot in remote_refs. Write each changed
+# refspec into refspecs. Refuse a local-only release tag: deleting it would discard a local ref,
+# while leaving it would let a release origin does not advertise influence the choice.
+compare_refs() {
+  local oid ref local_ref local_oid local_lines
+  local -A local_refs=()
+  refspecs=()
+  local_lines=$(git_read for-each-ref --format='%(objectname) %(refname)' \
+    refs/remotes/origin/main 'refs/tags/legion-envoy-v*') ||
+    fail "git could not read the checkout's main and release refs."
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    local_refs["$ref"]=$oid
+    if [[ "$ref" == refs/tags/legion-envoy-v* && -z "${remote_tags[$ref]+present}" ]]; then
+      fail "local release tag $ref is not advertised by origin; refusing to delete it or select it as a release."
     fi
-  fi
-  if [[ -n "$first_tag" ]]; then
-    git_read rev-parse --verify --quiet "refs/tags/$first_tag^{commit}" >/dev/null || printf '%s\n' "the tag $first_tag"
-  fi
-  if [[ -n "$top" ]] && git_read rev-parse --verify --quiet "refs/tags/$floor^{commit}" >/dev/null; then
-    git_read merge-base --is-ancestor "refs/tags/$floor" "$top" 2>/dev/null ||
-      printf '%s\n' "the history from $from down to $floor"
-  fi
+  done <<<"$local_lines"
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    case "$ref" in
+    refs/heads/main) local_ref=refs/remotes/origin/main ;;
+    refs/tags/legion-envoy-v*) local_ref=$ref ;;
+    *) fail "origin advertised an unexpected ref $ref." ;;
+    esac
+    local_oid=${local_refs[$local_ref]:-}
+    [[ "$local_oid" == "$oid" ]] || refspecs+=("+$ref:$local_ref")
+  done <<<"$remote_refs"
 }
 
-# words <word>...: the words as a person would type them, each with a character a shell reads
-# specially in single quotes.
+# words <word>...: the words as a person would type them into a shell (printf %q).
 words() {
-  local word out=()
-  for word in "$@"; do
-    if [[ "$word" =~ ^[A-Za-z0-9_./:=+@,-]+$ ]]; then
-      out+=("$word")
-    else
-      out+=("'$word'")
-    fi
-  done
-  printf '%s' "${out[*]}"
+  local typed
+  printf -v typed '%q ' "$@"
+  printf '%s' "${typed% }"
 }
 
-# release_history <use>: where the checkout lacks a ref history_gaps names for <use>, fetch HEAD's
-# and main's history and the release tags from origin, without their files: the fetch
-# .github/scripts/fetch-main-history.sh makes in CI, less HEAD's sha, which origin lacks until
-# HEAD is pushed (--unshallow, in a shallow checkout, deepens HEAD's history anyway). A checkout
-# that holds every ref, as a CI leg's does after that script, fetches nothing, so no checkout that
-# resolved the build before needs a network now. The two-build targets run at once on one
-# checkout, so the second check and the fetch hold an exclusive flock of
-# dispatch-build-history.lock in the repository's common directory (git rev-parse
-# --git-common-dir), which every worktree of the clone shares; a run that waited reads the refs
-# again and finds them. Each attempt of the fetch is bounded (fetch_seconds) and the fetch runs
-# without the lock's descriptor, so a process git detaches (git maintenance) cannot hold the lock.
-# A ref still missing after the fetch is refused by name.
+# Resolve against one origin snapshot, never against stale local refs. Every caller takes the
+# common-directory lock, queries the two ref sets once and compares under the lock. Only refs
+# that differ are fetched, followed by the same comparison. In a shallow checkout --unshallow
+# fetches history too. A remote failure or a mismatch after fetching is a refusal, not a stale
+# answer. Git's stderr is not echoed here: it may contain credentials in the origin URL.
 release_history() {
-  local use=$1 floor first_tag='' gaps tool common lock attempt start shallow fetched='' fetch=()
-  floor=$(sed -n 's/^readonly release_floor=\(legion-envoy-v[0-9][0-9.]*\)$/\1/p' "$build_script") ||
-    fail "could not read $build_script."
-  [[ -n "$floor" && "$floor" != *$'\n'* ]] || fail "$build_script names no single release_floor."
-  [[ "$use" != first-rollout ]] || first_tag=$(pin FIRST_ROLLOUT_TAG)
-  gaps=$(history_gaps "$floor" "$use" "$first_tag")
-  [[ -n "$gaps" ]] || return 0
+  local tool common lock attempt start shallow fetched='' remote_refs='' remote_read='' oid ref main_seen='' tags_seen=''
+  local refspecs=() fetch=()
+  local -A remote_tags=()
   for tool in flock timeout; do
-    command -v "$tool" >/dev/null ||
-      fail "the checkout of $here lacks ${gaps//$'\n'/; }, and the command $tool, which the fetch of them needs, is missing. Install it (util-linux, coreutils) and run this again."
+    command -v "$tool" >/dev/null || fail "the command $tool is necessary to check origin's refs. Install it and run this again."
   done
   common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir) ||
     fail "git could not name the common directory of the checkout of $here."
   lock=$common/dispatch-build-history.lock
-  note "the checkout of $here lacks ${gaps//$'\n'/; }; fetching them under $lock, unless a run that held the lock first already did"
-  exec 9>"$lock" || fail "could not open the history lock $lock, so the fetch cannot wait for another two-build target's."
+  exec 9>"$lock" || fail "could not open the history lock $lock."
   flock 9 || fail "could not take the history lock $lock."
-  gaps=$(history_gaps "$floor" "$use" "$first_tag")
-  if [[ -n "$gaps" ]]; then
+  for attempt in 1 2 3; do
+    if remote_refs=$(timeout -k 5 "$fetch_seconds" git -C "$here" ls-remote --refs origin \
+      refs/heads/main 'refs/tags/legion-envoy-v*' 2>/dev/null 9>&-); then
+      remote_read=1
+      break
+    fi
+    note "attempt $attempt of 3 could not read main and release tags from origin."
+  done
+  [[ -n "$remote_read" ]] || fail "could not read main and release tags from origin; check its address, access and network connection."
+  while read -r oid ref; do
+    [[ -n "$oid" ]] || continue
+    [[ "$oid" =~ ^[0-9a-f]{40,64}$ ]] || fail "origin advertised a malformed object ID for $ref."
+    case "$ref" in
+    refs/heads/main) main_seen=1 ;;
+    refs/tags/legion-envoy-v*)
+      remote_tags["$ref"]=1
+      tags_seen=1
+      ;;
+    *) fail "origin advertised an unexpected ref $ref." ;;
+    esac
+  done <<<"$remote_refs"
+  [[ -n "$main_seen" ]] || fail "origin did not advertise refs/heads/main."
+  [[ -n "$tags_seen" ]] || fail "origin did not advertise any legion-envoy-v* release tags."
+  compare_refs
+  shallow=$(git_read rev-parse --is-shallow-repository) ||
+    fail "git could not read whether the checkout of $here is shallow."
+  if [[ "$shallow" == true ]] || ((${#refspecs[@]} > 0)); then
+    # An unshallow fetch needs a ref even when every advertised ref is already present.
+    if [[ "$shallow" == true && ${#refspecs[@]} -eq 0 ]]; then
+      refspecs+=('+refs/heads/main:refs/remotes/origin/main')
+    fi
     for attempt in 1 2 3; do
-      shallow=$(git -C "$here" rev-parse --is-shallow-repository) ||
-        fail "git could not read whether the checkout of $here is shallow."
       fetch=(fetch --quiet --no-tags --filter=blob:none)
+      shallow=$(git_read rev-parse --is-shallow-repository) ||
+        fail "git could not read whether the checkout of $here is shallow."
       [[ "$shallow" == false ]] || fetch+=(--unshallow)
-      fetch+=(origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*')
+      fetch+=(origin "${refspecs[@]}")
       start=$SECONDS
-      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >&2 9>&-; then
+      if timeout -k 5 "$fetch_seconds" git -C "$here" "${fetch[@]}" >/dev/null 2>&1 9>&-; then
         fetched=1
         note "fetched in $((SECONDS - start)) s, attempt $attempt: git $(words "${fetch[@]}")"
         break
       fi
-      note "attempt $attempt of 3 failed or passed $fetch_seconds s, after $((SECONDS - start)) s: git $(words "${fetch[@]}")"
+      note "attempt $attempt of 3 failed or passed $fetch_seconds s, after $((SECONDS - start)) s."
     done
-    gaps=$(history_gaps "$floor" "$use" "$first_tag")
+    [[ -n "$fetched" ]] || fail "three attempts to fetch the changed refs from origin failed."
+    compare_refs
+    shallow=$(git_read rev-parse --is-shallow-repository) ||
+      fail "git could not read whether the checkout of $here is shallow."
+    [[ "$shallow" == false && ${#refspecs[@]} -eq 0 ]] ||
+      fail "the checkout still lacks the origin refs or complete history after the fetch."
   fi
   exec 9>&-
-  [[ -n "$gaps" ]] || return 0
-  [[ -z "$fetched" ]] ||
-    fail "the checkout of $here still lacks ${gaps//$'\n'/; } after git $(words "${fetch[@]}") succeeded: origin ($(git -C "$here" remote get-url origin 2>/dev/null || printf 'no URL')) does not serve them. Give the checkout an origin that holds main and the legion-envoy-v* tags, then run this again."
-  fail "the checkout of $here lacks ${gaps//$'\n'/; }, and three attempts of git $(words "${fetch[@]}") failed (git's error is above). Make that fetch work, then run this again."
 }
 
 # known_build <build>: refuses a build name the commands do not know.
@@ -275,24 +287,19 @@ case "$command" in
 resolve)
   (($# == 1)) || usage
   known_build "$1"
-  release_history "$1"
+  release_history
   resolve "$1"
   ;;
 prepare)
   (($# == 2)) || usage
   known_build "$1"
-  release_history "$1"
+  release_history
   prepare "$1" "$2"
   ;;
 builder)
   (($# == 1)) || usage
-  # With its directory set, builder builds the commit its variable names, not the release.
-  case "$1" in
-  previous) [[ -z "${DISPATCH_PREVIOUS_BUILD:-}" ]] && use=previous || use=commit ;;
-  first-rollout) [[ -z "${DISPATCH_FIRST_ROLLOUT_BUILD:-}" ]] && use=first-rollout || use=commit ;;
-  *) usage ;;
-  esac
-  release_history "$use"
+  case "$1" in previous | first-rollout) ;; *) usage ;; esac
+  release_history
   builder "$1"
   ;;
 *) usage ;;
