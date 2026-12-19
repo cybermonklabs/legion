@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -717,6 +718,48 @@ func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
 	reconcile.runOnce(ctx)
 	if got := reads.of(parentRepo + "#96"); len(got) != 1 {
 		t.Errorf("a second pass read %s#96 again (%d reads in all), want none: the first read stamped it", parentRepo, len(got))
+	}
+}
+
+// A rate limit on the move's installation lookup of a parent ends the move and the step, as a rate
+// limit ends every step of the reconcile: the step returns it, so the pass records it, and asks
+// GitHub nothing more while the limit holds. The rows stay where they are, for the next pass. Two
+// rows of two parents make the second lookup observable.
+//
+// Mutant: the move takes the limit as any failed lookup, skips that parent for the pass and looks
+// up the next one (the step answers no rate limit, and the second parent is looked up).
+func TestARateLimitOnTheMovesLookupEndsTheStep(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 69)
+	const otherParent = "upstream/gadgets"
+	readAt := time.Now().Add(-48 * time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 98, parentURL(98), "open", issue, readAt)
+	storeForkKeyedRow(t, ctx, pool, 99, fmt.Sprintf("https://github.com/%s/pull/99", otherParent), "open", issue, readAt)
+	fake := newFakeGitHub(t)
+	var lookups atomic.Int32
+	for _, repo := range []string{parentRepo, otherParent} {
+		fake.handle("GET /repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+			lookups.Add(1)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		})
+	}
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+
+	err := reconcile.ReadParentPullRequests(ctx, time.Now())
+	if _, limited := githubapp.AsRateLimit(err); !limited {
+		t.Fatalf("the step answered %v; want the rate limit of the move's installation lookup", err)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Errorf("the move looked up %d installations, want 1: it ends at the limit", got)
+	}
+	for _, number := range []int{98, 99} {
+		if row, held := readParentRow(t, ctx, pool, forkRepo, number); !held || row.readVia != nil {
+			t.Errorf("(%s, %d) = %+v (held %v), want it as stored", forkRepo, number, row, held)
+		}
 	}
 }
 
