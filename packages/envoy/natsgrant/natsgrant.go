@@ -659,21 +659,19 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// acknowledgements of each durable Dispatch binds, its CI-lane calls (dispatchCILaneCalls), the KV
+// calls for its webhook-redelivery bucket, and every session's agent stream control subject.
+// Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
-// event there as this user. It allows the CI lane, which Dispatch never publishes, because the
-// deployment repository's pin mover moves the broker, whose auth service answers Dispatch with
-// this grant, only to a release whose Dispatch grant still contains the grant of every Dispatch
-// build that may serve, and the Dispatch release in production holds a grant with no deny of the
-// CI lane: this grant keeps the lane open until Dispatch's server pin passes this release. No
-// session connects as this user, so no session publishes on the CI lane through it. It still
-// denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to send a
-// missed delivery to the webhook listener again. It also denies the listener's resume lane
-// (resumeLane).
+// event there as this user. It allows the CI lane, since Dispatch publishes its repair and
+// backfill answers on each repository's repair subject (contracts.GithubCIRepair), and it reads
+// the lane through its durable topology.DispatchCIDurable, with the calls dispatchCILaneCalls
+// names and no create or delete of the durable. No session connects as this user, so no session
+// publishes on the CI lane through it. It still denies GitHub's lane, which Dispatch never
+// publishes: its redelivery sweep asks GitHub to send a missed delivery to the webhook listener
+// again. It also denies the listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -704,6 +702,7 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	publish = append(publish, dispatchCILaneCalls()...)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{

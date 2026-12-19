@@ -121,11 +121,11 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the grants Dispatch gained (withLegionStateDurable, withDispatchCIDurable,
+// withRoomSubjects), added to its set alone, and the selection bucket. The listener's two sets end
+// their publish list with the selection bucket's reads and writes (withSelectionBucket), which the
+// fresh consumer naming mode needs, while Host, Dispatch, the session's set and the daemon's gain
+// none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -137,7 +137,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withDispatchCIDurable(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"

@@ -19,16 +19,20 @@ go_library(
 go_test(
     name = "lanerepair_test",
     srcs = [
+        "examples_test.go",
         "main_test.go",
         "publisher_test.go",
     ],
+    data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":lanerepair"],
     deps = [
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testnats",
