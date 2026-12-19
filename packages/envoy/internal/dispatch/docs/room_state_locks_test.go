@@ -530,13 +530,20 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 
 // waitForAdvisoryLockWaiter waits until a backend of the test's own database waits on an advisory
 // lock (lockwaittest.WaitingOn, read from pg_locks, which docs/testing.md's "A test reads a lock
-// wait from pg_locks" requires). Each writer heldOff runs holds a database of its own with no
-// service on it, so the only session that can be waiting on an advisory lock of it is that writer.
-func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string) {
+// wait from pg_locks" requires), or until the writer has answered on done, which it leaves there
+// for its caller to read. Each writer heldOff runs holds a database of its own with no service on
+// it, so the only session that can be waiting on an advisory lock of it is that writer, and a
+// writer that answers first waited on no lock of the document.
+func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string, done <-chan error) {
 	t.Helper()
 	testwait.Until(t, what, func() (int, bool) {
+		if len(done) > 0 {
+			return -1, true
+		}
 		var waiting int
-		if err := database.Pool.QueryRow(testwait.Context(t), `
+		// Not testwait.Context: a read under it fails at the give-up before the wait can name what
+		// it waited for.
+		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 		`).Scan(&waiting); err != nil {
@@ -548,13 +555,17 @@ func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string)
 
 // waitForRoomBatchOnDocumentLock waits until a connection of the room-appends pool, the one a
 // room's batch runs on, waits for artifactID's own lock, hashtext(artifactID), which the build
-// before holds (holdDocumentLock). A service runs beside the batch on the database, and its other
-// writers, a settlement or a compaction, take advisory locks too, so a waiter on any advisory lock
-// need not be the batch. The wait is read from pg_locks by the lock's key, split as pg_locks
-// splits a one-key advisory lock: classid its high 32 bits, objid its low 32, objsubid 1.
-func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifactID string) {
+// before holds (holdDocumentLock), or until ended reports that the batch got past that lock
+// without waiting on it. A service runs beside the batch on the database, and its other writers,
+// a settlement or a compaction, take advisory locks too, so a waiter on any advisory lock need not
+// be the batch. The wait is read from pg_locks by the lock's key, split as pg_locks splits a
+// one-key advisory lock: classid its high 32 bits, objid its low 32, objsubid 1.
+func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifactID string, ended func() bool) {
 	t.Helper()
 	testwait.Until(t, "the room's batch to wait on the build before's lock", func() (int, bool) {
+		if ended() {
+			return -1, true
+		}
 		var waiting int
 		// Not testwait.Context: a read under it fails at the give-up before the wait can name what
 		// it waited for.
@@ -605,7 +616,7 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		release := holdDocumentLock(t, database, artifactID)
 		done := make(chan error, 1)
 		go func() { done <- run() }()
-		waitForAdvisoryLockWaiter(t, database, what+" to wait on the build before's lock")
+		waitForAdvisoryLockWaiter(t, database, what+" to wait on the build before's lock", done)
 		select {
 		case err := <-done:
 			t.Fatalf("%s answered %v while the build before held the document's lock: it waited on no lock of the document", what, err)
@@ -702,9 +713,15 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		head := storedHead(t, database, artifactID)
 		release := holdDocumentLock(t, database, artifactID)
 		typeOver(t, peer, "Paragraph 1.", "Paragraph 1 edited.")
-		waitForRoomBatchOnDocumentLock(t, database, artifactID)
+		ended := func() bool {
+			return storedHead(t, database, artifactID) != head || service.roomFailure(artifactID) != nil
+		}
+		waitForRoomBatchOnDocumentLock(t, database, artifactID, ended)
 		if moved := storedHead(t, database, artifactID); moved != head {
 			t.Fatalf("the room stored version %d while the build before held the document's lock, want nothing past %d", moved, head)
+		}
+		if err := service.roomFailure(artifactID); err != nil {
+			t.Fatalf("the room failed while the build before held the document's lock, want its batch waiting on that lock: %v", err)
 		}
 		release()
 		testwait.Until(t, "the room's batch to store its updates once the build before's lock was let go", func() (int64, bool) {
