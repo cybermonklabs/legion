@@ -22,9 +22,8 @@ import (
 // none, and graph_edges' old arms answer it until these two passes state the row on the node and
 // mark it, on the store's backfill contract: each walks only the rows its marker does not mark,
 // states every fact of a row in the transaction that marks it, and reads no marked row, so a run
-// after another, or beside a live server, does only the rows still owed. They are the boot step's
-// first phase after the object nodes (docs' decision step), and `backfill-graph-store` runs them
-// too.
+// after another, or beside a live server, does only the rows still owed. `backfill-graph-store`
+// runs them.
 //
 // Each batch takes the store's lock order (api/inbox_read.go's markInboxReadThreads): it reads
 // what it takes without a lock, then takes the owner row of every ask of the batch, each once and
@@ -42,9 +41,8 @@ import (
 // whose node the store holds, and none of whose three documents' addresses is past the store's
 // bound - such a row is left out whole, as a comment is (graphstore.AskPlaces.Fit). It is the from
 // and the where every read of those rows shares - the batch's read of what it takes
-// (askBatchRead), its read again under its locks (askRowsRead), the count of what is left and the
-// probe of whether any is owed (AsksOwed) - over asks k and its three documents, anchor, owner and
-// document.
+// (askBatchRead), its read again under its locks (askRowsRead) and the count of what is left -
+// over asks k and its three documents, anchor, owner and document.
 var askRowsOwed = `
 	from asks k
 	join graph_nodes node on node.kind = 'ask' and node.id = k.id::text

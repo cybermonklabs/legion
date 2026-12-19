@@ -115,7 +115,7 @@ func isLifecycleWrite(ctx context.Context) bool {
 //
 // A retired document (RetireDocument), which takes no new text, is written nothing, and nothing is
 // refused for it: the other documents are written, so a close or a reopen is never refused for a
-// document the decisions step retired. The list leaves retired documents out (issueDocumentIDs),
+// retired document. The list leaves retired documents out (issueDocumentIDs),
 // and each document's retirement is read again under its owner's lock before it is written
 // (retiredUnderOwnerLock), so a retirement that commits after the list is read is read there too.
 //
@@ -627,8 +627,8 @@ type issueAskStateWrites struct {
 // as this transaction's commit leaves it (askNodeAnswers, keptFromItsNode), as settlement writes
 // them. wanted hands back the row as it stands for a block it shows as the store holds it - the
 // close's final sweep, a closed issue's rebuild - and that row can be ahead of its node where a
-// process of the release before wrote it, before the decisions step's catch-up states it: such a
-// block is written from the row (keptFromItsNode). An ask wanted hands back in another state than
+// process of the release before wrote it alone: such a block is written from the row
+// (keptFromItsNode). An ask wanted hands back in another state than
 // its row's is one whose change the caller plans after this write in the same transaction - the
 // close's withdrawal (api's planWithdrawal) - and is written as wanted gives it. It changes
 // nothing in tree.

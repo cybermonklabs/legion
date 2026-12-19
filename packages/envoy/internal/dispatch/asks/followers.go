@@ -181,8 +181,8 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 }
 
 // FollowedBy is the ask node's followed_by to a session, asserted or retracted, made by who at at
-// under event: the one build of that tuple, which every follow, unfollow and catch-up of a follow
-// states, and the boot step's backfill of a follower row written before this release (R3).
+// under event: the one build of that tuple, which every follow and unfollow states, and the
+// backfill of a follower row written before this release (R3).
 func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
 	return graphstore.Tuple{
 		FromKind: graphstore.KindAsk, FromID: askID, Kind: graphstore.TupleFollowedBy,

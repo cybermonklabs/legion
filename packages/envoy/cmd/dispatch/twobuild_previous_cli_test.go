@@ -74,8 +74,8 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	fourth := settledAskOf(t, previous, issue, "fourth")
 	answerThrough(t, previous, first, "Ship", "Ship the first now.")
 	waitForNoSettlementOwed(t, ctx, builds, spec)
-	// This build's decisions step catches the previous build's answer up onto the ask's node while
-	// both serve (ruling E1), which every version this build writes then reads it from.
+	// The previous build's answer reaches the ask's node, which every version this build writes
+	// reads it from.
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
 		if state, _, _ := nodeAnswerOf(t, ctx, builds, first); state == asks.StateAnswered {
 			break

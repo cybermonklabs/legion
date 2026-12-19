@@ -68,9 +68,9 @@ type projectGatedStepsInput struct {
 const retiredDecisionsStep = "decisions"
 
 // gatedStepsWithout is a list of gated steps without retiredDecisionsStep: the list the write
-// stores, and the list a read answers for a stored one, since a daemon of the release before
-// may publish that step until the decisions step rewrites the stored lists. A list of that step
-// alone is [spec], never the empty list, which would gate nothing.
+// stores, and the list a read answers for a stored one, since a stored list may still hold that
+// step and a daemon of the release before may publish it. A list of that step alone is [spec],
+// never the empty list, which would gate nothing.
 //
 // kept for one release: steps-write-admits
 // kept for one release: check-narrowings

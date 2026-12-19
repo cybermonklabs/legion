@@ -641,8 +641,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
 // document that holds neither, which the listing lists for this (refs.DocumentsOwedWindows),
 // owes no windows, since a retired document takes no new text and no pass of the block index
-// indexes it: only the decisions step's restore indexes a retired decisions document, in the
-// transaction that takes it out of its retirement (restoreIssueDecisions). The pass settles it
+// indexes it. The pass settles it
 // before any read of its text, so no outcome of that read can keep its marker: under the owner's
 // lock its marker is settled and nothing else is written for it, no window row and no stamp
 // (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
@@ -1167,8 +1166,8 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 	return nil
 }
 
-// owedBlockIndexCondition is the debt the owed-document pass and the decisions step's restore
-// read from document_block_versions b, at the marking rule $2 (refs.OwedMarkListed).
+// owedBlockIndexCondition is the debt the owed-document pass reads from document_block_versions
+// b, at the marking rule $2 (refs.OwedMarkListed).
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
 
 // indexOwedDocument indexes one owed document at its latest version with the full version index
@@ -1368,15 +1367,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // takes the references.published event this transaction appends; already published positions stay.
 //
 // Every write goes through write. A caller that queues its writes (queueWrites) has its index
-// batch run here before the publication read; one joined with its writes run at once (joinAtOnce)
-// has already run that index in tx. The publication event, its stamp and the caused facts then
-// run together in one batch, with no other event between them. The caller owns the transaction
+// batch run here before the publication read. The publication event, its stamp and the caused
+// facts then run together in one batch, with no other event between them. The caller owns the
+// transaction
 // and publishes the returned event only after its commit; a pass that publishes no mention
 // returns a zero event.
 //
-// Its callers are the block index's pass over an owed document (indexOwedDocument) and the
-// decisions step's restore of a retired decisions document whose settlement writes no version
-// (issueRestore.indexHeldVersion); each makes its own checks first.
+// Its caller is the block index's pass over an owed document (indexOwedDocument), which makes its
+// own checks first.
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {

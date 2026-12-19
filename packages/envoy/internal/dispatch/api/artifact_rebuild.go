@@ -26,10 +26,9 @@ type rebuildArtifactInput struct {
 // written into its seed (docs.Service.RebuildDocument), so a block whose ask the close withdrew
 // reads resolved once the rebuild commits, not open as the latest version saved it.
 //
-// Two kinds of write may rebuild without a person: an upload of a whole document whose live state
+// One kind of write may rebuild without a person: an upload of a whole document whose live state
 // would pass the decode cap (docs.Service.ReplaceText, rebuildUpload), under any credential that
-// may upload, and the decisions step's own writes (docs' applyDecisionsStep), through the same
-// rebuild. Without it, a document rewritten many times refuses its next version because of the
+// may upload. Without it, a document rewritten many times refuses its next version because of the
 // items its earlier versions deleted, whatever its size. That rebuild deletes no word the write
 // keeps, keeps every saved version, block id, anchor and margin record, and is refused in the cases
 // holdRoomForRebuild names, where a room of the document may be open; that function also names the

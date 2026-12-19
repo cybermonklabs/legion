@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settleAskAsTheCatchUp writes change on the ask askID as the decisions step's catch-up states a
-// write a process of the release before made (docs' applyCaughtUpEvent): through the one writer of
-// an ask's answer state (asks.Settle), on the ask's node and its row, in a transaction of its own.
-func settleAskAsTheCatchUp(t *testing.T, database *store.Store, askID string, change asks.Change) {
+// settleAskAsRecorded writes change on the ask askID, a write a process of the release before
+// made, through the one writer of an ask's answer state (asks.Settle), on the ask's node and its
+// row, in a transaction of its own.
+func settleAskAsRecorded(t *testing.T, database *store.Store, askID string, change asks.Change) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -49,9 +49,8 @@ func describedAnswer(answer *model.AskAnswer) string {
 // by their answer state: the issue's asks by state (listIssueAsksQueryOpen and
 // listIssueAsksQueryAnswered), the issue's ask page by state (askThreadPageQueryOpen and
 // askThreadPageQueryAnswered), the open asks of the issue's detail (the first of them) and the
-// Inbox (listInbox, asks.NodeStateOf). The node and the row differ only while a process of the
-// release before has written the row and the decisions step's catch-up has not yet stated that
-// write on the node: here the catch-up stated alice's answer on both (asks.Settle with
+// Inbox (listInbox, asks.NodeStateOf). The node and the row differ only where a process of the
+// release before wrote the row alone: here alice's answer is stated on both (asks.Settle with
 // asks.Recorded), and then the release before's reopen wrote the row open again, alone. Each
 // reader answers alice's answer as the node holds it, the open questions and every read of open
 // asks leave the ask out, and the issue's answered asks hold it.
@@ -64,7 +63,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	answer := model.AskAnswer{User: "alice", Selected: []string{"REST"}, Text: &words, At: time.Date(2026, 11, 21, 9, 30, 0, 0, time.UTC)}
 	change := asks.Recorded(asks.StateAnswered, &answer, nil)
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, askID, change)
+	settleAskAsRecorded(t, database, askID, change)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}

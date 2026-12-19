@@ -23,7 +23,7 @@ func blockNodeAddress(refKey, blockID string) string { return refKey + "#" + blo
 // for an id that may not be in the form the block index keys it - one a request posted, or one a
 // caller read off a typed block - read as the index keys it (storedBlockID). It is the one
 // address a reader outside this package names a block's node by, so the Keep's lookup of a
-// decision and the restore's moved_to tuples name the node the index wrote.
+// decision names the node the index wrote.
 func BlockAddress(refKey, blockID string) string {
 	return blockNodeAddress(refKey, storedBlockID(blockID))
 }

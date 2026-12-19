@@ -181,8 +181,8 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		}
 	}
 
-	// A process of the release before answered own, and the decisions step's catch-up has not yet
-	// stated that answer on own's node, which still holds it open: a write on a fleet of one build
+	// A process of the release before answered own on its row alone, and own's node still holds
+	// it open: a write on a fleet of one build
 	// then keeps the row's state (keptAskState, keptFromItsNode), and a version written from the
 	// node (onItsNode), which keeps no state of an open ask, shows the ask as its node holds it, so
 	// a block showing what the node holds agrees, as one showing the row's does. A block showing a
@@ -214,8 +214,8 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		copiedSource{ask: rows["own"], document: source}, rows["own"]) {
 		t.Error("a copy showing its provenance and no state, its source answered on its node and its row: agrees with its source, want it to disagree")
 	}
-	// A process of the release before reopened own, and the catch-up has not yet stated that on
-	// own's node, which still holds the answer: a settlement on a fleet of one build then writes a
+	// A process of the release before reopened own on its row alone, and own's node still holds
+	// the answer: a settlement on a fleet of one build then writes a
 	// copy of own from the row (keptFromItsNode), its provenance and no state, which agrees with
 	// the source as the row holds it, as the copy of an open ask does.
 	reopened := rows["own"]

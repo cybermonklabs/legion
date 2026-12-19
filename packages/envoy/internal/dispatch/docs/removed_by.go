@@ -65,7 +65,7 @@ type heldRemoval struct {
 // first held it. standing narrows the removals, and the refusal, to the asks whose block
 // the document's block index holds as an ask block, for a write that replaces the document whole
 // and so has no tree of its own to say what the document held before it: an ask whose block an
-// earlier write took out - a person's removal, or an agent's drop the restore still owes - is lost
+// earlier write took out - a person's removal, or an agent's drop - is lost
 // to no write of this one.
 func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {

@@ -25,8 +25,8 @@ import (
 
 // Ledger is what the document operations joined to one database transaction produce until it
 // ends: the events they generate, their writes to live documents (see liveWrite) and the versions
-// they write. Join, and joinAtOnce for the decisions step's restore of one issue, are the only ways
-// to join a transaction, so an operation that has one always has its ledger. Commit ends the
+// they write. Join is the only way to join a transaction, so an operation that has one always has
+// its ledger. Commit ends the
 // transaction the way every caller must: it runs the transaction's write queue, records the
 // writes' authors and takes out the authors its versions listed in the transaction itself, runs
 // the steps registered to follow those writes (AfterWrites), commits, marks the in-flight credits
@@ -63,7 +63,7 @@ type Ledger struct {
 	tx      pgx.Tx
 	// writer is the transaction whose writes this ledger queues: the joined transaction, a
 	// writer's own transaction, or a background pass's (queueFor). It is nil on a ledger whose
-	// writes run at once: the block-id backfill's and the decisions step's restore's (joinAtOnce).
+	// writes run at once: the block-id backfill's.
 	writer pgx.Tx
 	// ownTx marks a ledger whose operations run inside a transaction of the writer's own, which
 	// no caller joined: a settlement's (settleRoomWithin) and the block-id backfill's
@@ -1100,7 +1100,7 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 // it reads a head at or past that version, and hears nothing of a transaction that rolls back.
 // It is queued on the write phase's batch (commitWrites), the last statement after every append
 // it announces, so the transaction spends no round trip of its own on it; a transaction whose
-// ledger queues nothing (joinAtOnce) runs it at once, after those appends.
+// ledger queues nothing runs it at once, after those appends.
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil

@@ -75,7 +75,7 @@ func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 }
 
 // statedMovedTo appends one moved_to tuple from the block address from to the block address to,
-// as the restore and the conversion state one.
+// as the conversion of decisions documents an earlier release ran stated one.
 func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	ctx := context.Background()

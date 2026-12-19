@@ -432,15 +432,15 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	// the schema admits an answer on an answered row only (asks_answer_state_check). The
 	// windows the answer was indexed into stay as they are, so this ask still stands at cosine
 	// 0.92 of the question through the answer's own words; its state is what leaves it out. No
-	// route writes this state, so it is written here as the decisions step's catch-up states a
-	// retraction a release before wrote (asks.Recorded): on the ask's node, which the statement
-	// reads the state off (asks.NodeStateOf), and on its row.
+	// route writes this state, so it is written here as a retraction a release before wrote,
+	// stated (asks.Recorded) on the ask's node, which the statement reads the state off
+	// (asks.NodeStateOf), and on its row.
 	retraction := model.AskResolution{
 		Kind: "resolved", Reason: "the document moved on", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC(),
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, resolved, retracted)
+	settleAskAsRecorded(t, database, resolved, retracted)
 	// A write of an ask's answer marks it owed a block index and owed its windows
 	// (item_blocks_owe, migration 20261107194001), and the statement above writes that column.
 	// The marks are this statement's own artefact: no route writes this row, so nothing in the
