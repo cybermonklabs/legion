@@ -898,12 +898,15 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its
 // streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard, Subjects
-// or Retention takes a new generation and a new row in
-// TestTheStreamConfigEqualsItsGenerationsPinnedRow. A build that finds a higher generation
-// deployed leaves the stream as it is, at the start (ensureStreamWithConfig, holdAddressedLanes)
-// and in the keeper (keepStream), so while two builds run, the older one never reverts what the
-// newer one set. The consumer cap (streamMaxConsumers) takes none: like the copies and the byte
-// limit it is only ever raised, so two builds that compile different caps never lower each other's.
+// or Retention, and every change to the retention durable's filters (retentionFilters, a new
+// GitHub kind included, even with the stream's subjects unchanged), takes a new generation and a
+// new row in TestTheStreamConfigEqualsItsGenerationsPinnedRow: the generation names that durable
+// (RetentionDurable), so two builds never give one name two filter sets. A build that finds a
+// higher generation deployed leaves the stream as it is, at the start (ensureStreamWithConfig,
+// holdRetention) and in the keeper (keepStream), so while two builds run, the older one never
+// reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
+// copies and the byte limit it is only ever raised, so two builds that compile different caps
+// never lower each other's.
 const streamConfigGeneration = 6
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
@@ -1399,8 +1402,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
-		// A create takes limits retention whatever cfg's: holdAddressedLanes switches it once the
-		// durable that holds the addressed lanes exists, so nothing is stored uncovered meanwhile.
+		// A create takes limits retention whatever cfg's: holdRetention switches it once this
+		// generation's retention durable exists, so nothing is stored uncovered meanwhile.
 		created.Retention = nats.LimitsPolicy
 		created.Metadata = stampGeneration(cfg.Metadata)
 		created.Metadata[StreamIDMetadataKey] = id.New()

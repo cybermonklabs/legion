@@ -10,86 +10,141 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// The new keeper exists before the previous generation is deleted on an interest stream.
-func TestNewGenerationKeeperRetiresOldWithoutLosingMessages(t *testing.T) {
-	t.Parallel()
-	cluster, js := startClusterJetStream(t)
+// interestStreamOfGeneration creates the stream at one copy, stamped with generation, publishes one
+// message on each non-CI subject, and switches the stream to interest retention once each durable
+// of durables exists, so those messages are held only by those durables.
+func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, generation int, durables ...nats.ConsumerConfig) []uint64 {
+	t.Helper()
 	cfg := *streamCfg
 	cfg.Replicas = 1
-	cfg.Metadata = stampGeneration(nil)
+	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(generation)}
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	old := AddressedDurableConfig()
-	old.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration-1)
-	old.FilterSubjects = slices.DeleteFunc(old.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
-	if _, err := js.AddConsumer(Stream, &old); err != nil {
-		t.Fatalf("create previous keeper: %v", err)
+	for _, durable := range durables {
+		if _, err := js.AddConsumer(Stream, &durable); err != nil {
+			t.Fatalf("create %s: %v", durable.Durable, err)
+		}
 	}
-	ack, err := js.Publish("notifications.github.example.repo.pr.7.review", []byte("review"))
-	if err != nil {
-		t.Fatal(err)
+	var stored []uint64
+	for _, subject := range []string{
+		"notifications.github.example.repo.pr.7.review",
+		"notifications.agent.ses_stopped",
+		"notifications.team.reviewers",
+		"notifications.legion.example.agents.handoff",
+	} {
+		ack, err := js.Publish(subject, []byte(subject))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, ack.Sequence)
 	}
 	cfg.Retention = nats.InterestPolicy
 	if _, err := js.UpdateStream(&cfg); err != nil {
-		t.Fatalf("switch test stream to interest: %v", err)
+		t.Fatalf("switch the test stream to interest: %v", err)
 	}
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
-	current := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
-	if _, err := js.ConsumerInfo(Stream, current); err != nil {
-		t.Fatalf("current generation keeper %s: %v", current, err)
-	}
-	if _, err := js.ConsumerInfo(Stream, old.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
-		t.Fatalf("previous keeper after retirement: %v", err)
-	}
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("message lost when previous keeper retired: %v", err)
+	requireStored(t, js, stored)
+	return stored
+}
+
+func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
+	t.Helper()
+	for _, seq := range stored {
+		if _, err := js.GetMsg(Stream, seq); err != nil {
+			t.Fatalf("stored message %d: %v", seq, err)
+		}
 	}
 }
 
-// Recreating an older generation alongside a newer one must not alter the newer keeper or its message.
-func TestOlderKeeperBesideNewerKeepsNewerMessages(t *testing.T) {
+// lowerRetentionDurable is the retention durable of the generation before this build's, with one
+// filter fewer than this build's, so every filter it has lies inside one of this build's.
+func lowerRetentionDurable() nats.ConsumerConfig {
+	lower := RetentionDurableConfig()
+	lower.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration-1)
+	lower.FilterSubjects = slices.DeleteFunc(lower.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
+	return lower
+}
+
+// A start creates its generation's durable, then deletes the lower generation's, and every message
+// the lower one held stays stored.
+func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Replicas = 1
-	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(streamConfigGeneration + 1)}
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
+	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, lowerRetentionDurable())
+	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
+	if _, err := js.ConsumerInfo(Stream, own); err != nil {
+		t.Fatalf("this generation's retention durable %s: %v", own, err)
 	}
-	newer := AddressedDurableConfig()
+	if _, err := js.ConsumerInfo(Stream, lowerRetentionDurable().Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("the lower retention durable after the start: %v; want it deleted", err)
+	}
+	requireStored(t, js, stored)
+}
+
+// An older pod that creates its lower durable again during a roll changes no stored message, and
+// the next start of the newer build deletes it.
+func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, RetentionDurableConfig())
+	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	lower := lowerRetentionDurable()
+	if _, err := js.AddConsumer(Stream, &lower); err != nil {
+		t.Fatalf("the older pod's create: %v", err)
+	}
+	requireStored(t, js, stored)
+	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	if _, err := js.ConsumerInfo(Stream, lower.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("the lower retention durable after the next start: %v; want it deleted", err)
+	}
+	requireStored(t, js, stored)
+}
+
+// A lower durable with a filter outside this build's is left in place and named at WARN.
+func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	lower := lowerRetentionDurable()
+	lower.FilterSubjects = append(lower.FilterSubjects, "notifications.github.*.*.ci.>")
+	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, lower)
+	logs := captureLogs()
+	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
+	if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {
+		t.Fatalf("the lower retention durable that keeps CI copies: %v; want it left in place", err)
+	}
+	records := logs.recordsWithMsg(t, "envoy nats older retention durable left in place: it keeps subjects this generation's does not")
+	if len(records) != 1 || records[0]["level"] != "WARN" || records[0]["durable"] != lower.Durable {
+		t.Fatalf("records = %v; want one WARN naming %s", records, lower.Durable)
+	}
+	requireStored(t, js, stored)
+}
+
+// A build on a stream a newer generation stamped creates and deletes no retention durable: the
+// newer durable keeps its filters and every message it holds.
+func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	newer := RetentionDurableConfig()
 	newer.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration+1)
 	newer.FilterSubjects = append(newer.FilterSubjects, "notifications.envoy.future.>")
-	if _, err := js.AddConsumer(Stream, &newer); err != nil {
-		t.Fatal(err)
-	}
-	old := AddressedDurableConfig()
-	old.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
-	if _, err := js.AddConsumer(Stream, &old); err != nil {
-		t.Fatal(err)
-	}
-	ack, err := js.Publish("notifications.github.example.repo.pr.7.review", []byte("review"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Retention = nats.InterestPolicy
-	if _, err := js.UpdateStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
+	stored := interestStreamOfGeneration(t, js, streamConfigGeneration+1, newer)
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
 	info, err := js.ConsumerInfo(Stream, newer.Durable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(info.Config.FilterSubjects, "notifications.envoy.future.>") {
-		t.Fatalf("newer keeper lost its future filter: %v", info.Config.FilterSubjects)
+		t.Fatalf("the newer durable's filters are %v; want its future filter kept", info.Config.FilterSubjects)
 	}
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("message lost beside old keeper: %v", err)
+	if _, err := js.ConsumerInfo(Stream, fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("this build's durable on a newer stream: %v; want none created", err)
 	}
+	requireStored(t, js, stored)
 }
 
-func TestConcurrentSameGenerationKeeperCreatesSucceed(t *testing.T) {
+// Two starts of one build that create the durable together both succeed.
+func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
@@ -127,11 +182,13 @@ func TestConcurrentSameGenerationKeeperCreatesSucceed(t *testing.T) {
 		return
 	}
 	if _, err := js.ConsumerInfo(Stream, fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)); err != nil {
-		t.Fatalf("generation keeper: %v", err)
+		t.Fatalf("this generation's retention durable: %v", err)
 	}
 }
 
-func TestExistingKeeperWithDifferentFiltersIsNotUpdated(t *testing.T) {
+// A durable of this build's name with other filters is neither updated nor taken for this build's:
+// the stream stays at limits retention and the start logs it at ERROR.
+func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
@@ -140,21 +197,26 @@ func TestExistingKeeperWithDifferentFiltersIsNotUpdated(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	keeper.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
 	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	logs := captureLogs()
+	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
 	info, err := js.ConsumerInfo(Stream, keeper.Durable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(info.Config.FilterSubjects, "notifications.dispatch.>") {
-		t.Fatal("a different existing keeper was updated")
+		t.Fatal("a differing retention durable was updated")
 	}
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
-		t.Fatalf("retention = %s; want limits after differing keeper was refused", got)
+		t.Fatalf("retention = %s; want limits while the durable differs", got)
+	}
+	records := logs.recordsWithMsg(t, "envoy nats retention durable differs from this build; the stream's retention is left as it is")
+	if len(records) == 0 || records[0]["level"] != "ERROR" {
+		t.Fatalf("records = %v; want an ERROR", records)
 	}
 }

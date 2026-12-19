@@ -2480,7 +2480,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 			return logs, strings.Contains(logs, `Publish Violation - Subject "`+marker+`"`)
 		})
 		var got, keeper int
-		keeperSubject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.AddressedDurable
+		keeperSubject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.RetentionDurable
 		for line := range strings.SplitSeq(logs, "\n") {
 			if !strings.Contains(line, "Publish Violation") || !strings.Contains(line, "$JS.API.CONSUMER.") {
 				continue

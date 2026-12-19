@@ -31,7 +31,7 @@ func main() {
 			fail("stream retention: info=%v error=%v, want %s", info, err, want)
 		}
 		if want == nats.InterestPolicy {
-			if _, err := client.JS().ConsumerInfo(bus.Stream, "keep-to-max-age"); err != nil {
+			if _, err := client.JS().ConsumerInfo(bus.Stream, retentionDurable()); err != nil {
 				fail("keeper: %v", err)
 			}
 		}

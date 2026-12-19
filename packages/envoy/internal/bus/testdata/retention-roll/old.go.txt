@@ -6,3 +6,5 @@ import (
 )
 
 func retentionOption(_ nats.RetentionPolicy) []bus.ConnectOption { return nil }
+
+func retentionDurable() string { return "" }

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ func TestKeeperFiltersAreAcceptedAndOverlappingControlIsRefused(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	control := AddressedDurableConfig()
+	control := RetentionDurableConfig()
 	control.Durable = "overlapping-control"
 	control.FilterSubjects = append(control.FilterSubjects, "notifications.legion.wake")
 	if _, err := js.AddConsumer(Stream, &control); err == nil {
@@ -30,79 +29,9 @@ func TestKeeperFiltersAreAcceptedAndOverlappingControlIsRefused(t *testing.T) {
 			t.Fatalf("overlap control returned %v; want JetStream error 10138", err)
 		}
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatalf("create keeper: %v", err)
-	}
-}
-
-// An older stream read must not remove a filter a newer build already added to the keeper.
-func TestKeeperUpdatePreservesNewerFilters(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Replicas = 1
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	const future = "notifications.envoy.future.>"
-	keeper := AddressedDurableConfig()
-	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(subject string) bool {
-		return subject == "notifications.dispatch.>"
-	})
-	keeper.FilterSubjects = append(keeper.FilterSubjects, future)
-	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
-		t.Fatalf("create newer keeper: %v", err)
-	}
-	if _, err := ensureAddressedDurable(testwait.Context(t), js, streamCarriedSubjects); err != nil {
-		t.Fatalf("older build's keeper update: %v", err)
-	}
-	info, err := js.ConsumerInfo(Stream, AddressedDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(info.Config.FilterSubjects, future) || !slices.Contains(info.Config.FilterSubjects, "notifications.dispatch.>") {
-		t.Fatalf("keeper filters after older update = %v; want both %s and notifications.dispatch.>", info.Config.FilterSubjects, future)
-	}
-}
-
-func TestOverlappingKeeperUnionDoesNotSwitchRetentionOrRemoveFilters(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Replicas = 1
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	keeper := AddressedDurableConfig()
-	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(subject string) bool {
-		return subject == "notifications.dispatch.>"
-	})
-	keeper.FilterSubjects = append(keeper.FilterSubjects, "notifications.dispatch.issue.>")
-	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
-		t.Fatalf("create the narrower keeper: %v", err)
-	}
-	logs := captureLogs()
-	cfg.Retention = nats.InterestPolicy
-	switched, err := holdAddressedLanes(testwait.Context(t), logs.logger, js, &cfg, &addressedLanes{})
-	var api *nats.APIError
-	if switched || !errors.As(err, &api) || api.ErrorCode != 10138 {
-		t.Fatalf("overlapping union switched=%v error=%v; want error 10138 and no switch", switched, err)
-	}
-	if records := logs.recordsWithMsg(t, "envoy nats keeper filter union overlaps"); len(records) != 1 || records[0]["level"] != "ERROR" {
-		t.Fatalf("overlap log = %v; want one ERROR", records)
-	}
-	info, err := js.ConsumerInfo(Stream, AddressedDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(keeper.FilterSubjects)
-	slices.Sort(info.Config.FilterSubjects)
-	if !slices.Equal(info.Config.FilterSubjects, keeper.FilterSubjects) {
-		t.Fatalf("keeper filters changed to %v; want %v", info.Config.FilterSubjects, keeper.FilterSubjects)
-	}
-	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
-		t.Fatalf("retention = %s, want limits", got)
 	}
 }
 
@@ -116,7 +45,7 @@ func TestKeeperRetainsNonCIWhenAConsumerIsDeleted(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatalf("create the keeper on the full stream: %v", err)
 	}
@@ -158,7 +87,7 @@ func TestKeeperDoesNotCoverCICopies(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatalf("create the keeper on the full stream: %v", err)
 	}
@@ -184,7 +113,7 @@ func TestKeeperRetainsNonCIUntilMaxAge(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +139,7 @@ func TestCICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := AddressedDurableConfig()
+	keeper := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +204,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
 	}
-	if _, err := js.ConsumerInfo(Stream, AddressedDurable); err != nil {
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("keeper is missing before switch: %v", err)
 	}
 	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)

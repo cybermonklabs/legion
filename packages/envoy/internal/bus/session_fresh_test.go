@@ -168,7 +168,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 			if health := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); health == nil {
 				t.Fatal("SelectionHealth names nothing after a refusal")
 			}
-			if names := slices.DeleteFunc(streamConsumers(t, owner), func(name string) bool { return name == AddressedDurable }); len(names) != 0 {
+			if names := slices.DeleteFunc(streamConsumers(t, owner), func(name string) bool { return name == RetentionDurable }); len(names) != 0 {
 				t.Fatalf("the stream holds %v after the refusals; want no consumer, fixed or fresh", names)
 			}
 		})

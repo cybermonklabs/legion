@@ -162,12 +162,12 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	}
 	if err == nil {
 		err = c.keeperStep(ctx, func(ctx context.Context) error {
-			_, err := holdAddressedLanes(ctx, c.log(), js, cfg, &c.addressed)
+			_, err := c.holdRetention(ctx, js, cfg, false)
 			return err
 		})
 		if err != nil && !c.stopped() {
 			c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
-				slog.String("stream", Stream), slog.String("durable", AddressedDurable), slog.String("error", err.Error()))
+				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
 		}
 	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
