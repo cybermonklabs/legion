@@ -58,6 +58,7 @@
       "Cores.Workflow.Faults.StartWhileBusy",
       "Cores.Workflow.StartAgentStep",
       "Cores.Workflow.Faults.StaleEntryReowes",
+      "Cores.Workflow.Faults.MergeReservesNothing",
       "Cores.Workflow.StartAgentMove",
       "Cores.Workflow.StartAgentSettle",
       "Cores.Workflow.StartAgentRelease",
@@ -5096,6 +5097,26 @@
       "test": "TestLean_Faults_StaleEntryReowes_control"
     },
     {
+      "name": "Workflow.Faults.MergeReservesNothing.copy_decides",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_copy_decides"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.fires",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.refutes",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.control",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_control"
+    },
+    {
       "name": "Workflow.waitAttestation_keeps",
       "module": "Cores.Workflow.StartAgentMove",
       "test": "TestLean_waitAttestation_keeps"
@@ -6973,6 +6994,16 @@
       "test": "TestLean_Faults_StaleEntryReowes_refutes",
       "valid": "Workflow.Faults.StaleEntryReowes.control",
       "valid_test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "id": "merge-reserves-nothing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "refutes": "Workflow.Faults.MergeReservesNothing.HandoffDecidesOneLiveStart",
+      "witness": "Workflow.Faults.MergeReservesNothing.refutes",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes",
+      "valid": "Workflow.Faults.MergeReservesNothing.control",
+      "valid_test": "TestLean_Faults_MergeReservesNothing_control"
     },
     {
       "id": "attest-wait-keeps-owed",

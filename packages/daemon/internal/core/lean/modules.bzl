@@ -501,6 +501,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MergeReservesNothing",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -765,6 +766,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.MergeReservesNothing": [
+        "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
@@ -1298,6 +1302,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.GatedInputJoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.MergeReservesNothing",
             "Cores.Workflow.Faults.MergerAgentFree",
             "Cores.Workflow.Faults.OwingStart",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
