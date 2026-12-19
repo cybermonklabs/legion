@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, processStartedLater, SessionIdentity } from "../session-identity"
+import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -84,6 +84,7 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
+import { processStarted, processStartedLater } from "./codex-process-reads"
 import {
   type CodexSessionRecord,
   codexEndedFile,

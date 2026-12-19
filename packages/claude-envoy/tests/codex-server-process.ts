@@ -14,8 +14,8 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Subprocess } from "bun"
+import { processStartedLater } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
-import { processStartedLater } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")

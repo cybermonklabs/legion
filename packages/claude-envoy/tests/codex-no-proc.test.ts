@@ -1,9 +1,9 @@
 // The Codex plugin's reads of a process on a host with no /proc (macOS), run on any host by
-// pointing `processReads` at a directory that is no /proc and at a stand-in `ps`: the start and the
-// arguments `ps` gives, the line a real `ps` printed of arguments one of which holds blanks, a `ps`
-// that does not answer in the time a hook has, one that cannot run, a spawn that fails (`ENOENT`,
-// `EAGAIN`, `EMFILE`) where the server reads without a deadline, the owner probe, and the
-// `SessionStart` hook's budget against Codex's timeout.
+// pointing `processReads` at a directory that is no /proc and `psReads` at a stand-in `ps`: the
+// start and the arguments `ps` gives, the line a real `ps` printed of arguments one of which holds
+// blanks, a `ps` that does not answer in the time a hook has, one that cannot run, a spawn that
+// fails (`ENOENT`, `EAGAIN`, `EMFILE`) where the server reads without a deadline, the owner probe,
+// and the hooks' budgets against Codex's timeouts.
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -12,6 +12,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { codexServersDirectory, registerServer, serverAlive } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater, psReads } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -25,7 +26,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { shellWord } from "../src/send-arguments"
-import { processReads, processStarted, processStartedLater } from "../src/session-identity"
+import { processReads } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -48,6 +49,7 @@ const root = temporaryDirectory("codex-no-proc")
 /** Where the hook's preload goes: Bun loads it as a module. */
 const moduleRoot = temporaryDirectory("codex-no-proc-preload", { root: bunModuleRoot() })
 const saved = { ...processReads }
+const savedPs = { ...psReads }
 
 /** A stand-in `ps` at `name` running `body` (sh), which logs each call to `<name>.calls`. */
 function standInPs(name: string, body: string): string {
@@ -90,11 +92,12 @@ beforeAll(() => {
 function noProc(ps: string): void {
   processReads.hasProc = false
   processReads.proc = join(root, "no-proc")
-  processReads.ps = ps
+  psReads.ps = ps
 }
 
 afterEach(() => {
   Object.assign(processReads, saved)
+  Object.assign(psReads, savedPs)
 })
 
 /** A spawn that fails as Bun's does when it cannot start a process, with errno `code`. */
@@ -153,7 +156,7 @@ describe("with no /proc, the server's read of a process", () => {
   for (const code of ["ENOENT", "EAGAIN", "EMFILE"]) {
     test(`reads as unknown, never a rejection, when the spawn fails with ${code}`, async () => {
       noProc(answering)
-      processReads.spawn = failingSpawn(code)
+      psReads.spawn = failingSpawn(code)
       expect(await processStartedLater(process.pid)).toBeUndefined()
       expect(await sharedAppServerLater(process.pid)).toBe(false)
     })
@@ -161,7 +164,7 @@ describe("with no /proc, the server's read of a process", () => {
 
   test("in the owner probe, a start not read says nothing, is not kept, and is read again", async () => {
     noProc(answering)
-    processReads.spawn = failingSpawn("EAGAIN")
+    psReads.spawn = failingSpawn("EAGAIN")
     const holder = Bun.spawn(["sh", "-c", "read line"], { stdin: "pipe" })
     const entry = { pid: holder.pid, seq: 1, started: "ps:another start" }
     try {
@@ -169,7 +172,7 @@ describe("with no /proc, the server's read of a process", () => {
       expect(serverAlive(entry)).toBe(true)
       // With ps working again, the probe reads anew rather than keeping the failure, and the start
       // it reads is not the entry's: the pid was used again.
-      processReads.spawn = saved.spawn
+      psReads.spawn = savedPs.spawn
       await until("the owner probe to read the start ps gives now", () => !serverAlive(entry))
       expect(serverAlive(entry)).toBe(false)
     } finally {
@@ -222,8 +225,9 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
     writeFileSync(
       preload,
       `import { processReads } from ${JSON.stringify(join(packageRoot, "src", "session-identity.ts"))}\n` +
+        `import { psReads } from ${JSON.stringify(join(packageRoot, "src", "codex", "codex-process-reads.ts"))}\n` +
         `processReads.hasProc = false\nprocessReads.proc = ${JSON.stringify(join(root, "no-proc"))}\n` +
-        `processReads.ps = ${JSON.stringify(hookHanging)}\n`,
+        `psReads.ps = ${JSON.stringify(hookHanging)}\n`,
     )
     const hook = Bun.spawn(
       [
@@ -285,8 +289,8 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
 
 /** Runs the Codex hook's `event` as Codex does, with `input` on its stdin and `data` as its
  *  PLUGIN_DATA, in a process whose reads see no /proc and run the stand-in `ps` at `ps` (a preload
- *  sets `processReads` there); answers its exit and what it printed. Its parent, this process, is
- *  the codex process it reads (`codexProcessId`). */
+ *  sets `processReads` and `psReads` there); answers its exit and what it printed. Its parent, this
+ *  process, is the codex process it reads (`codexProcessId`). */
 async function runCodexHook(
   event: "session-start" | "session-end",
   input: Readonly<Record<string, unknown>>,
@@ -297,8 +301,9 @@ async function runCodexHook(
   writeFileSync(
     preload,
     `import { processReads } from ${JSON.stringify(join(packageRoot, "src", "session-identity.ts"))}\n` +
+      `import { psReads } from ${JSON.stringify(join(packageRoot, "src", "codex", "codex-process-reads.ts"))}\n` +
       `processReads.hasProc = false\nprocessReads.proc = ${JSON.stringify(join(root, "no-proc"))}\n` +
-      `processReads.ps = ${JSON.stringify(ps)}\n`,
+      `psReads.ps = ${JSON.stringify(ps)}\n`,
   )
   const home = join(data, "home")
   const hook = Bun.spawn(

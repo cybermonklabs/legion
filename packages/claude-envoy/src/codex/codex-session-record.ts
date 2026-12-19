@@ -4,16 +4,10 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import {
-  type PsOutcome,
-  processExists,
-  processReads,
-  processStarted,
-  psLater,
-  psNow,
-} from "../session-identity"
+import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
+import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -607,20 +601,13 @@ function commandLine(
   why: (failure: string) => void = () => {},
 ): ProcessArguments | undefined {
   const argv = procArguments(pid)
-  if (argv !== undefined) return { argv }
-  if (processReads.hasProc) {
-    why(`process ${pid} has no ${processReads.proc} entry`)
-    return undefined
-  }
-  return psLine(psNow("args", pid, psTimeoutMs), why)
+  return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
 }
 
 /** `commandLine` for a caller with no deadline: `ps` without holding the event loop (`psLater`). */
 async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
   const argv = procArguments(pid)
-  if (argv !== undefined) return { argv }
-  if (processReads.hasProc) return undefined
-  return psLine(await psLater("args", pid))
+  return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
 }
 
 /** Process `pid`'s arguments by `/proc/<pid>/cmdline`; undefined where that cannot be read. */

@@ -32,6 +32,7 @@ import {
   waitForOwnership,
   withSharedCodexMutation,
 } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -40,7 +41,6 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted, processStartedLater } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 

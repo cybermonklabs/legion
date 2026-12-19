@@ -3,7 +3,8 @@ import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "nod
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { processStarted, processStartedLater, procStarted } from "../session-identity"
+import { procStarted } from "../session-identity"
+import { processStarted, processStartedLater } from "./codex-process-reads"
 
 /**
  * Which of a `codex` process's plugin servers owns its Envoy session.

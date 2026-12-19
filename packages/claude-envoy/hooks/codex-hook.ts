@@ -25,6 +25,7 @@ import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
+import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -49,12 +50,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
-import {
-  PS_TIMEOUT_MS,
-  processStarted,
-  sessionHandoffFile,
-  writeSessionHandoff,
-} from "../src/session-identity"
+import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
