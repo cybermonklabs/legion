@@ -5226,7 +5226,6 @@ theorem reviewOnMain_rejoins :
     by decide +kernel, by decide +kernel, by decide +kernel⟩
   exact EngineWrite.reviewHandler _ _ _ (by decide +kernel)
     (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel))
-    (fun hw _ => absurd hw (by decide +kernel))
 
 
 /-! ## Every write, every act list, every fact and every run -/
@@ -6387,9 +6386,9 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15} :
       HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15)
   | wanted {s} : HeadsNarrowed (EngineWrite.wanted s)
-  | reviewHandler {s t0 v h1 h2 h3} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2 h3)
-  | roundSettle {s t0 task before said answered h1 h2 h3} :
-      HeadsNarrowed (EngineWrite.roundSettle s t0 task before said answered h1 h2 h3)
+  | reviewHandler {s t0 v h1 h2} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2)
+  | roundSettle {s t0 task before said answered h1 h2} :
+      HeadsNarrowed (EngineWrite.roundSettle s t0 task before said answered h1 h2)
   | moved {s m h1} : HeadsNarrowed (EngineWrite.moved s m h1)
   | closeHeldWrite {s held} : HeadsNarrowed (EngineWrite.closeHeldWrite s held)
   | tell {s m h1 h2} : HeadsNarrowed (EngineWrite.tell s m h1 h2)
