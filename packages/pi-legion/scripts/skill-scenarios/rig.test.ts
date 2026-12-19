@@ -20,9 +20,8 @@ import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
-import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
+import { fileLimit, ROW_MARGIN_MS, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
@@ -3953,7 +3952,9 @@ function rpcRun(
     script,
     [root, R, String(bound), ...files("start", starts), "--", ...files("then", thens)],
     {
-      LEGION_PROOF_DEADLINE_MS: String(Math.floor(Date.now() + timeLeft())),
+      // bash() kills the bash at RIG_STEP's bound; the deadline ends before that kill, so a
+      // claims/ready that never comes fails naming it, not the step.
+      LEGION_PROOF_DEADLINE_MS: String(Date.now() + RIG_STEP.boundMs - ROW_MARGIN_MS),
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
       SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),

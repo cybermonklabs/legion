@@ -1163,6 +1163,7 @@ describe("owner_cases_session", () => {
         "owner_cases_world_request",
         "owner_cases_world",
         "owner_cases_task",
+        "run_deadline",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
