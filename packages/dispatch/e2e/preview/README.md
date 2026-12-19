@@ -22,8 +22,8 @@ Three Jobs make it, each on the MultiKueue manager in the namespace `builds`:
 
 ## The copy scope
 
-`scope.json` names the issues and the projects they may come from: INFRA-1098, INFRA-1196 and
-INFRA-1253, of INFRA.
+`scope.json` names the issues and the projects they may come from: INFRA-1196 and INFRA-1253, of
+INFRA.
 
 For each, the copy holds the issue at its own key, its spec and its Verification document at
 their newest text, its asks with their answers and resolutions, its comments with their replies,
@@ -42,14 +42,13 @@ This is the smallest scope on which all three views can be judged:
 - **INFRA-1196** is the page S3.7's speed checks name, and the largest real Verification
   document: 110 checks with 434 results, all recorded by INFRA-1196 itself. The Verification view
   is judged on it, at full size.
-- **INFRA-1098** is INFRA-1253's parent, the root of the conversation-tree work. Every check of
-  INFRA-1253's Verification document serves a requirement of INFRA-1098's spec, so that document
-  is refused without it, and the owner's words that started the work stand in its spec's
-  conversation.
 
-INFRA-6968 adds no shape a view needs that these three lack. Children, plans and the other
-documents serve no view of the three. Requirement and check nodes are not in production yet; once
-S3.2 is released, the copy also takes each node with its parent and state (S3.5p, step 2).
+INFRA-1098 (INFRA-1253's parent) and INFRA-6968 add no shape a view needs that these two lack.
+Children, plans and the other documents serve no view of the three. INFRA-1253's Verification
+document is not copied: its checks serve `r-node-store`, a requirement INFRA-1098's spec no longer
+holds, and Dispatch refuses a new version with that pointer (the run lists it as refused); copying
+INFRA-1098 does not change that. Requirement and check nodes are not in production yet; once S3.2
+is released, the copy also takes each node with its parent and state (S3.5p, step 2).
 
 ## What never reaches the copy
 
@@ -102,4 +101,11 @@ the copy refuses a key the preview already holds.
 
 ## The first run
 
-Filled in by the run that delivered this directory (see the pull request).
+On 2026-12-19, from a dev box, at commit `a204058a` (the later commits of the pull request format
+files and change no behaviour):
+
+- Build Job `dispatch-preview-build-87ljl`: created 06:55:46Z, receipt at 07:04:05Z, archive
+  729,583,004 bytes, SHA-256 `4d1bc4e0…76f5`, generation 1797663845932675.
+- Clean restore: serving Job `dispatch-preview-v5945` restored the archive by its generation and
+  SHA-256 at 07:05:21Z and served at 07:05:29Z, with no install and no build.
+- Copy of INFRA-1196 and INFRA-1253 into a fresh serving Job: see the pull request's Verification.
