@@ -464,11 +464,11 @@ def r1Run : OpenRun :=
 def r1Acts0 : List Act :=
   [.write r1Readmitted, .event (NewAwaitAgent 150 r1Start), .write { r1Readmitted with openRuns := [r1Run] }]
 
-def r1Mid : State := factOf step r1Pre r1Acts0 160 []
+def r1Mid : State := factOf step r1Pre r1Acts0 160 [] []
 
 def r1Acts1 : List Act := [.event (NewDelivered 200 5), .event (NewReport 210 (testerAt 4 2))]
 
-def r1Out : State := factOf step r1Mid r1Acts1 300 []
+def r1Out : State := factOf step r1Mid r1Acts1 300 [] []
 
 theorem r1_handOff_noop : step r1Readmitted (NewAwaitAgent 150 r1Start) = (r1Readmitted, []) := by decide +kernel
 
@@ -476,8 +476,8 @@ theorem r1_handOff_noop : step r1Readmitted (NewAwaitAgent 150 r1Start) = (r1Rea
 test run in the new generation with no run row; the tester's report finds no run of its place, so its pass is of
 entry 0 and `putAttestation` keeps the older pass at `h0`; `a` passes at `h1` and is stuck. -/
 theorem r1_route :
-    Inv r1Pre ∧ SelfCovered r1Pre ∧ FactActs step 160 [] r1Pre [] r1Acts0 ∧ Inv r1Mid ∧
-      FactActs step 300 [] r1Mid [] r1Acts1 ∧ Inv r1Out ∧ ¬ SelfCovered r1Out ∧
+    Inv r1Pre ∧ SelfCovered r1Pre ∧ FactActs step 160 [] [] r1Pre [] r1Acts0 ∧ Inv r1Mid ∧
+      FactActs step 300 [] [] r1Mid [] r1Acts1 ∧ Inv r1Out ∧ ¬ SelfCovered r1Out ∧
       ¬ Progressing (fun _ => True) r1Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, [], [], .readmit _ _ (by decide +kernel), by contract_dec rank,
@@ -486,9 +486,9 @@ theorem r1_route :
     rw [r1_handOff_noop]
     refine ⟨trivial, [], [(r1Run.task, r1Run.place)], .startRun _ r1Run (by decide +kernel) (by decide +kernel),
       by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r1Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r1Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -511,16 +511,16 @@ def r2Pre : State :=
 
 def r2Acts : List Act := [.event (NewReport 210 (testerAt 3 2))]
 
-def r2Out : State := factOf step r2Pre r2Acts 300 []
+def r2Out : State := factOf step r2Pre r2Acts 300 [] []
 
 /-- **R2**: `a`'s own pass at `h0` is of entry 9, above every run and entry of the tester (2); the tester's pass at
 `h1` (entry 2) is lower, so `putAttestation` keeps the old one; `a` passes at `h1` and is stuck. -/
 theorem r2_route :
-    Inv r2Pre ∧ SelfCovered r2Pre ∧ FactActs step 300 [] r2Pre [] r2Acts ∧ Inv r2Out ∧ ¬ SelfCovered r2Out ∧
+    Inv r2Pre ∧ SelfCovered r2Pre ∧ FactActs step 300 [] [] r2Pre [] r2Acts ∧ Inv r2Out ∧ ¬ SelfCovered r2Out ∧
       ¬ Progressing (fun _ => True) r2Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r2Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r2Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -529,7 +529,7 @@ theorem r2_excluded : ¬ ReportFresh r2Pre (testerAt 3 2) := by decide +kernel
 
 /-- R2's control: where the old pass is of entry 1 the report's pass replaces it. -/
 theorem r2_control : ReportFresh { r2Pre with evidence := [r1Old] } (testerAt 3 2) ∧
-    SelfCovered (factOf step { r2Pre with evidence := [r1Old] } r2Acts 300 []) := by
+    SelfCovered (factOf step { r2Pre with evidence := [r1Old] } r2Acts 300 [] []) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-! ### R3: an attesting planning step -/
@@ -554,17 +554,17 @@ def r3Report : Report :=
 
 def r3Acts : List Act := [.event (NewReport 210 r3Report)]
 
-def r3Out : State := factOf step r3Pre r3Acts 300 []
+def r3Out : State := factOf step r3Pre r3Acts 300 [] []
 
 /-- **R3** (`selfFail`'s configuration, with no re-admission): the planner's step attests `a`; its failing report keeps
 a fail of `a` at `h1`, and the planning step moves on whatever the verdict (`Step.lean:700-701`); `a` passes at `h1`
 holding its own fail, and is stuck. -/
 theorem r3_route :
-    Inv r3Pre ∧ SelfCovered r3Pre ∧ FactActs step 300 [] r3Pre [] r3Acts ∧ Inv r3Out ∧ ¬ SelfCovered r3Out ∧
+    Inv r3Pre ∧ SelfCovered r3Pre ∧ FactActs step 300 [] [] r3Pre [] r3Acts ∧ Inv r3Out ∧ ¬ SelfCovered r3Out ∧
       ¬ Progressing (fun _ => True) r3Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r3Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r3Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -616,29 +616,29 @@ theorem moveActs_ok (moved : Task) (hm : EngineWrite r4Pre (withTask r4Pre 0 mov
     (hl : (lintRun.task, lintRun.place) = ("a", (3 : Int64)))
     (hrun : EngineWrite (withTask r4Pre 0 moved) { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] } [] [(lintRun.task, lintRun.place)])
-    (hrest : ActsOK step (fun _ _ => True) (CloseOK step 300 [])
+    (hrest : ActsOK step (fun _ _ => True) (CloseOK step 300 [] [])
       { withTask r4Pre 0 moved with openRuns := r4Pre.openRuns ++ [lintRun] } []
       [.event (NewReport 210 (lintAt moved.passedHead))]) :
-    FactActs step 300 [] r4Pre [] (moveActs moved) := by
+    FactActs step 300 [] [] r4Pre [] (moveActs moved) := by
   refine ⟨trivial, [("a", 3)], [], hm, hc, hn, ho, ?_⟩
   refine ⟨trivial, [], [(lintRun.task, lintRun.place)], hrun, hc', hn, ho, ?_⟩
   rw [hl]
   exact hrest
 
-def r4Out : State := factOf step r4Pre (moveActs r4Moved) 300 []
-def r4'Out : State := factOf step r4Pre (moveActs r4'Moved) 300 []
+def r4Out : State := factOf step r4Pre (moveActs r4Moved) 300 [] []
+def r4'Out : State := factOf step r4Pre (moveActs r4'Moved) 300 [] []
 
 /-- **R4**: the engine moves `a` from its implementation step to place 3, past its test step, at a new passed head;
 the lint step passes and `a` passes holding no own pass at its test place, and is stuck. -/
 theorem r4_route :
-    Inv r4Pre ∧ SelfCovered r4Pre ∧ FactActs step 300 [] r4Pre [] (moveActs r4Moved) ∧ Inv r4Out ∧
+    Inv r4Pre ∧ SelfCovered r4Pre ∧ FactActs step 300 [] [] r4Pre [] (moveActs r4Moved) ∧ Inv r4Out ∧
       ¬ SelfCovered r4Out ∧ ¬ Progressing (fun _ => True) r4Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine moveActs_ok _ (.engineMove r4Pre 0 r4Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩))
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r4Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r4Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -648,14 +648,14 @@ theorem r4_excluded : ¬ EngineMoveFields r4Pre 0 r4Moved := by decide +kernel
 /-- **R4'**: the same jump with every field kept: it keeps `EngineMoveFields`, and still reaches a passed task with no
 own pass at its test place, stuck. -/
 theorem r4'_route :
-    EngineMoveFields r4Pre 0 r4'Moved ∧ FactActs step 300 [] r4Pre [] (moveActs r4'Moved) ∧ Inv r4'Out ∧
+    EngineMoveFields r4Pre 0 r4'Moved ∧ FactActs step 300 [] [] r4Pre [] (moveActs r4'Moved) ∧ Inv r4'Out ∧
       ¬ SelfCovered r4'Out ∧ ¬ Progressing (fun _ => True) r4'Out := by
   refine ⟨by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine moveActs_ok _ (.engineMove r4Pre 0 r4'Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩))
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r4'Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r4'Out) (by decide +kernel) _ hn (by decide +kernel))
 
@@ -669,16 +669,16 @@ def r5Other : Attestation := { (default : Attestation) with task := "0", atteste
 
 def r5Pre : State := { r2Pre with evidence := [r1Old, r5Other] }
 
-def r5Out : State := factOf step r5Pre r2Acts 300 []
+def r5Out : State := factOf step r5Pre r2Acts 300 [] []
 
 /-- **R5**: the evidence is not in key order; the tester's pass of entry 2 is accepted, but `put`'s binary search
 inserts it after the old row, which `evidenceOf`'s first match still finds; `a` passes at `h1` and is stuck. -/
 theorem r5_route :
-    Inv r5Pre ∧ SelfCovered r5Pre ∧ ReportFresh r5Pre (testerAt 3 2) ∧ FactActs step 300 [] r5Pre [] r2Acts ∧
+    Inv r5Pre ∧ SelfCovered r5Pre ∧ ReportFresh r5Pre (testerAt 3 2) ∧ FactActs step 300 [] [] r5Pre [] r2Acts ∧
       Inv r5Out ∧ ¬ SelfCovered r5Out ∧ ¬ Progressing (fun _ => True) r5Out := by
   refine ⟨by inv_dec rank, by decide +kernel, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
   · refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-    exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+    exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
   · exact not_progressing_of (t := r5Out.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (fun hn => no_move_all (s := r5Out) (by decide +kernel) _ hn (by decide +kernel))
 

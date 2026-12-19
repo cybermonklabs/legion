@@ -5,11 +5,11 @@ import Cores.Workflow.ProgressStalls
 
 b66fed97's `ProgressCloseCx.lean` read the close over the copy with the SHARED fixes. This module reads the same states
 over #10082's copy, where those fixes are absent. Each counterexample has the close's shape (`CloseCx`): the state `s`
-keeps the invariant (`Inv`), the close at time 300 with no engine acts between its events (`closeFact step s 300 []`,
-`mid = []`) keeps it and meets its contract (`CloseOK`), its result keeps `Kept` and holds the configuration named, and
-the issue, which wants agents, has an open task with no next move (`¬ Progressing`). These are the hypotheses of the
-close's guarantee (`ProgressCloseWhole.lean`), so each refutes it at the branch of its configuration. Every state is
-decided by the kernel (`decide +kernel`).
+keeps the invariant (`Inv`), the close at time 300 with no engine acts between its events (`closeFact step s 300 [] []`,
+`mid = post = []`) keeps it and meets its contract (`CloseOK`), its result keeps `Kept` and holds the configuration
+named, and the issue, which wants agents, has an open task with no next move (`¬ Progressing`). These are the
+hypotheses of the close's guarantee (`ProgressCloseWhole.lean`), so each refutes it at the branch of its
+configuration. Every state is decided by the kernel (`decide +kernel`).
 
 - `cx_mergeAtClosedPull` (the stall `MergeAtClosedPull`, its fact `Stalls.mergeAtClosedPull_stalls`) and
   `factKeepsProgress_false : ¬ FactKeepsProgress step`.
@@ -42,18 +42,18 @@ open Stalls
 
 /-! ## The close's shape -/
 
-/-- The close with no engine acts between its events (`mid = []`) meets its contract where its `Settle` and its
+/-- The close with no engine acts between its events (`mid = post = []`) meets its contract where its `Settle` and its
 `AgentAvailable` each mint ids above 0. -/
 theorem closeOK_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
-    CloseOK step tm [] s :=
-  ⟨h1, rfl, h2⟩
+    CloseOK step tm [] [] s :=
+  ⟨h1, h2, rfl, trivial⟩
 
 /-- **A counterexample to the close**: `s` and its close at `tm` with no engine acts keep the invariant, the close meets
 its contract, its result keeps `Kept` and holds `P`, and the issue does not progress there, whatever notices reach. -/
 def CloseCx (s : State) (tm : Core.Time) (P : State → Prop) : Prop :=
-  Inv s ∧ Inv (closeFact step s tm []) ∧ CloseOK step tm [] s ∧ Kept (closeFact step s tm []) ∧
-    P (closeFact step s tm []) ∧ ¬ Progressing (fun _ => True) (closeFact step s tm [])
+  Inv s ∧ Inv (closeFact step s tm [] []) ∧ CloseOK step tm [] [] s ∧ Kept (closeFact step s tm [] []) ∧
+    P (closeFact step s tm [] []) ∧ ¬ Progressing (fun _ => True) (closeFact step s tm [] [])
 
 /-- An issue that wants agents with an open task that has no next move does not progress. -/
 theorem not_progressing_of {reaches : Notice → Prop} {s : State} {t : Task} (hout : s.outOfWorkflow = false)
@@ -61,7 +61,7 @@ theorem not_progressing_of {reaches : Notice → Prop} {s : State} {t : Task} (h
   fun hp => h (hp hout t ⟨ht, hF⟩)
 
 /-- A close that changes nothing: the counterexample is read on `s` itself. -/
-theorem closeCx_static {s : State} {tm : Core.Time} {P : State → Prop} (hc : closeFact step s tm [] = s) (hI : Inv s)
+theorem closeCx_static {s : State} {tm : Core.Time} {P : State → Prop} (hc : closeFact step s tm [] [] = s) (hI : Inv s)
     (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2)
     (hK : Kept s) (hP : P s) (hN : ¬ Progressing (fun _ => True) s) : CloseCx s tm P := by
@@ -110,7 +110,7 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
 /-! ## The merge at rest on no pull request of its own (`MergeAtClosedPull`) -/
 
 /-- The merge at rest is a fixpoint of the close. -/
-theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] = mergeAtRest := by decide +kernel
+theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] [] = mergeAtRest := by decide +kernel
 
 /-- **Stall `MergeAtClosedPull`, at the close** (the classification's row "Merger report with no pull request").
 `mergeAtRest`, the state the merger's report leaves (`Stalls.mergeAtClosedPull_stalls`): `m` idle at its merge, its
@@ -158,7 +158,7 @@ done attester, and `returnLacking` does not return `a`. `WaitsFor.attester` need
 `WaitsFor.throughFinished` an input of it that has not passed, so `a` has no next move. The off-main case is
 `Stalls.finishedAttester_stalls`; `Witnesses/ReachFinishedOnMain.lean` reaches this one by facts. -/
 theorem cx_finishedAttesterOnMain : CloseCx testerOnMain 300 FinishedAttesterUncovered := by
-  have hc : closeFact step testerOnMain 300 [] = testerOnMain := by decide +kernel
+  have hc : closeFact step testerOnMain 300 [] [] = testerOnMain := by decide +kernel
   refine closeCx_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩ ?_
@@ -182,7 +182,7 @@ def selfStale : State :=
       task := "a", attester := "a", position := 2, sourceHead := "h0", readHead := "r0", verdict := VerdictPass }] }
 
 /-- The close leaves `selfStale` as it is. -/
-theorem selfStale_close : closeFact step selfStale 300 [] = selfStale := by decide +kernel
+theorem selfStale_close : closeFact step selfStale 300 [] [] = selfStale := by decide +kernel
 
 /-- **Gap `SelfCovered` (one implementing task whose own attestation went stale).** Task `a` passed at `h1`, its own
 head read, while its own test's evidence attests it at `h0`. The close changes nothing (`selfStale_close`):
@@ -227,11 +227,11 @@ def rejoinedMerge : Task := { staleJoinMerge with wait := WaitJoin, pass := 1, j
 `m`'s join reading `t` at `h0`: the settle finds `m`'s join stale and rejoins it (`rejoinAttester`), so `m` waits for
 its join (M5), and `t` waits for its attester `m` (M6). -/
 theorem gate_stale_control :
-    Inv gateStale ∧ (closeFact step gateStale 300 []).tasks = [gateInput, rejoinedMerge] ∧
-      ∀ reaches, Progressing reaches (closeFact step gateStale 300 []) := by
-  have hl : (closeFact step gateStale 300 []).tasks = [gateInput, rejoinedMerge] := by decide +kernel
+    Inv gateStale ∧ (closeFact step gateStale 300 [] []).tasks = [gateInput, rejoinedMerge] ∧
+      ∀ reaches, Progressing reaches (closeFact step gateStale 300 [] []) := by
+  have hl : (closeFact step gateStale 300 [] []).tasks = [gateInput, rejoinedMerge] := by decide +kernel
   refine ⟨by inv_dec gateRank, hl, fun reaches => ?_⟩
-  have hm : NextMove reaches (closeFact step gateStale 300 []) rejoinedMerge :=
+  have hm : NextMove reaches (closeFact step gateStale 300 [] []) rejoinedMerge :=
     NextMove.join (by decide +kernel) (by decide +kernel)
   intro _ x ⟨hx, _⟩
   rw [hl, List.mem_cons, List.mem_singleton] at hx
@@ -261,9 +261,9 @@ and its close keep the invariant, and every open task has a next move: `t` waits
 and `m` waits on its need `t` (M6). When `t` passes again at `h1`, `m`'s join is stale and the settle rejoins `m`
 (`gate_stale_control`). -/
 theorem read_after_return_control :
-    Inv readAfterReturn ∧ Inv (closeFact step readAfterReturn 300 []) ∧
-      ∀ reaches, Progressing reaches (closeFact step readAfterReturn 300 []) := by
-  have hc : closeFact step readAfterReturn 300 [] = readAfterReturn := by decide +kernel
+    Inv readAfterReturn ∧ Inv (closeFact step readAfterReturn 300 [] []) ∧
+      ∀ reaches, Progressing reaches (closeFact step readAfterReturn 300 [] []) := by
+  have hc : closeFact step readAfterReturn 300 [] [] = readAfterReturn := by decide +kernel
   rw [hc]
   refine ⟨by inv_dec gateRank, by inv_dec gateRank, fun reaches => ?_⟩
   have ht : NextMove reaches readAfterReturn returnedInput := NextMove.owed (by decide +kernel) (by decide +kernel)
@@ -294,8 +294,8 @@ def unreadableGate : State :=
 own head stands, and no run of the generation stands at its place: the settle's last pass rejoins it, so it waits for
 its join (M5). -/
 theorem unreadableGate_control :
-    Inv unreadableGate ∧ ((closeFact step unreadableGate 300 []).tasks.getD 0 default).wait = WaitJoin ∧
-      ∀ reaches, Progressing reaches (closeFact step unreadableGate 300 []) := by
+    Inv unreadableGate ∧ ((closeFact step unreadableGate 300 [] []).tasks.getD 0 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step unreadableGate 300 [] []) := by
   refine ⟨by inv_dec (fun _ => 0), by decide +kernel, fun reaches => ?_⟩
   exact progressing_one (by decide +kernel) fun _ => NextMove.join (by decide +kernel) (by decide +kernel)
 
@@ -315,7 +315,7 @@ def implUnstood : State :=
     runs := [ran "a" Reviewer "r" 2 1] }
 
 /-- The close leaves `implUnstood` as it is. -/
-theorem implUnstood_close : closeFact step implUnstood 300 [] = implUnstood := by decide +kernel
+theorem implUnstood_close : closeFact step implUnstood 300 [] [] = implUnstood := by decide +kernel
 
 /-- **Stall `WorkNotStanding`, of a task that implements** (the classification's row "Review handler: ..., the unstood
 rejoin"). Task `a` implements and waits for its attestation at its review, its read standing, while its reviewer's row
@@ -340,7 +340,7 @@ def mainUnstood : State :=
   { (default : State) with attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
 
 /-- The close leaves `mainUnstood` as it is. -/
-theorem mainUnstood_close : closeFact step mainUnstood 300 [] = mainUnstood := by decide +kernel
+theorem mainUnstood_close : closeFact step mainUnstood 300 [] [] = mainUnstood := by decide +kernel
 
 /-- **Stall `WorkNotStanding`, of a task on main.** The merge task `m` implements nothing, its own pull request merged
 to main, and waits for its attestation at its test, whose row is not completed and holds no approval. The close

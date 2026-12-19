@@ -40,7 +40,7 @@ settle rejoins a passed task only where its join is stale. `w` and `v` are done,
 stands. -/
 theorem cx_mergeMissingAttestationHead : CloseCx sM 5 MergeMissingAttestationHead := by
   obtain ⟨h, hc, hK, hX⟩ := mergeMissingHead_stalls
-  have hc' : closeFact step sM 5 [] = sM := hc
+  have hc' : closeFact step sM 5 [] [] = sM := hc
   refine closeCx_static hc' h.inv (by decide +kernel) (by decide +kernel) hK hX ?_
   exact not_progressing_of (t := tM) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
@@ -50,13 +50,13 @@ head, so `t`'s join is never ready, no read of its head is asked, and `returnLac
 ready. `u` is done, so `t` waits for no task (M6 needs `u` open), and no run of `t` stands, so no read is due. -/
 theorem cx_headsRecorded : CloseCx sE 5 (fun x => ¬ HeadsRecorded x) := by
   obtain ⟨h, hc, hK, hX⟩ := headsUnrecorded_stalls
-  have hc' : closeFact step sE 5 [] = sE := hc
+  have hc' : closeFact step sE 5 [] [] = sE := hc
   refine closeCx_static hc' h.inv (by decide +kernel) (by decide +kernel) hK hX ?_
   exact not_progressing_of (t := tE) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
 /-- **The two configurations are static: the close changes no task.** -/
-theorem close_static : (closeFact step sM 5 []).tasks = sM.tasks ∧ (closeFact step sE 5 []).tasks = sE.tasks := by
+theorem close_static : (closeFact step sM 5 [] []).tasks = sM.tasks ∧ (closeFact step sE 5 [] []).tasks = sE.tasks := by
   decide +kernel
 
 /--
