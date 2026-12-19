@@ -635,6 +635,16 @@ func clearLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 }
 
+// recordLedgerAttempt records attempt's pair, item to sessionID, delivered, so no lane of any pod of
+// the machine delivers it again. A record the ledger cannot write leaves the pair's attempted
+// record as it stands, and logs that.
+func recordLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+	if err := cfg.ledger.Record(attempt); err != nil {
+		cfg.logger.Warn(ledgerUnavailableLine, slog.String("operation", "record"), slog.String("session_id", sessionID),
+			slog.String("event_id", item.EventID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
+	}
+}
+
 // ledgerAttempt asks the delivery ledger for (item, sessionID) before a delivery path acts on the
 // pair, and logs and counts any skip: under the role lane's own line, `listener role dedupe
 // skip`, for a role-lane message (contracts.RoleTopicPrefix) that is not a role forward's copy on

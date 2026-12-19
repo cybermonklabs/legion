@@ -169,8 +169,14 @@ func settleClearIf(clear bool) ledgerSettle {
 // exception (and how an exception-publish failure should be treated), and
 // how to settle the pair's delivery-ledger attempt. Each branch of the three
 // delivery paths in delivery.go (roleTopicDelivery, agentSubjectDelivery and
-// fanoutDelivery) produces one of these; applyDeliveryOutcome performs
-// the mechanical side effects so they happen in exactly one place.
+// fanoutDelivery) produces one of these, and applyDeliveryOutcome performs its
+// side effects. A ledger write made outside an outcome - the clear of a stale
+// role forward's attempt before it resolves again (role_lane.go), the kept
+// lane's clears (role_keep.go), an unplaceable delivery's keep or clear
+// (unplaceable_delivery.go) and the publish route's record
+// (listenerDeps.confirm) - clears and records through the same helpers
+// (clearLedgerAttempt, recordLedgerAttempt), so a write that fails is logged
+// one way wherever it is made; a keep cannot fail.
 type deliveryOutcome struct {
 	// sessionID is the recipient the outcome is about, named in its exception; "" when there is
 	// none (e.g. a role that was never assigned a holder).
@@ -240,9 +246,7 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	case settleClear:
 		clearLedgerAttempt(cfg, item, outcome.attempt)
 	case settleRecord:
-		if err := cfg.ledger.Record(outcome.attempt); err != nil {
-			cfg.logger.Warn(ledgerUnavailableLine, slog.String("operation", "record"), slog.String("session_id", outcome.sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
-		}
+		recordLedgerAttempt(cfg, item, outcome.sessionID, outcome.attempt)
 	case settleKeep:
 		cfg.ledger.Keep(outcome.attempt)
 	}

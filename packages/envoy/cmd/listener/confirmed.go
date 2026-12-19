@@ -160,9 +160,7 @@ func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequen
 	if attempt.Verdict != dedupe.Proceed {
 		return
 	}
-	if err := d.delivery.ledger.Record(attempt); err != nil {
-		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "record"), slog.String("session_id", sessionID), slog.String("dedupe_key", dedupeKey), slog.String("error", err.Error()))
-	}
+	recordLedgerAttempt(*d.delivery, item, sessionID, attempt)
 }
 
 // forwardRequest is the key the route's record keeps a role forward under for an echo to read:
