@@ -195,6 +195,40 @@ check "counts its two targets not compared" "$(is "$(counts)" "5/1/1/0/0/0/2/1/2
 check "names the leg once" "$(contains "$err" "::error::daily comparison: UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read (2 of its targets not compared)")"
 check "and nothing more for it" "$(is "$(grep -c "test-arm64 leg 1" <<< "$err")" 1)"
 
+# actions/download-artifact extracts a pattern's lone match into its path, with no directory of the
+# artifact's name: a labelled dispatch that runs one leg uploads one artifact.
+ONE_LEG='{"test-arm64": {"1": {"labels": ["//a:one_test"], "daily": ["//a:one_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+
+new_case "the one owed leg's artifact extracted into the legs directory itself is read"
+selection "$ONE_LEG"
+leg_ran test-arm64 1 //a:one_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+mv "$case/legs/bazel-bep-test-arm64-1" "$case/flat"
+rmdir "$case/legs"
+mv "$case/flat" "$case/legs"
+report
+check "exits 0" "$(is "$status" 0)"
+check "counts it compared and served" "$(is "$(counts)" "1/1/1/0/0/0/0/0/0/0")"
+check "annotates nothing" "$(is "$err" "")"
+
+new_case "with more than one leg owed, an artifact extracted into the legs directory is read as no leg's"
+selection "$USUAL"
+usual_legs
+rm -rf "$case/legs/bazel-bep-test-x86_64-"*
+mv "$case/legs/bazel-bep-test-arm64-1"/* "$case/legs/"
+rmdir "$case/legs/bazel-bep-test-arm64-1"
+report
+check "exits 1" "$(is "$status" 1)"
+check "names each owed leg's artifact missing" \
+  "$(is "$(grep -c "no evidence artifact" <<< "$err")" 3)"
+
+new_case "with one leg owed and the download empty, the leg's artifact is missing"
+selection "$ONE_LEG"
+report
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read")"
+
 new_case "a leg with an empty daily set and no record is UNKNOWN"
 selection "$USUAL"
 usual_legs

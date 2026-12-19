@@ -21,6 +21,7 @@ record() { printf '%s\n' "$1" >> "$records"; }
 leg_record() {
   local job=$1 leg=$2 entry=$3
   local dir=$legs/bazel-bep-$job-$leg base
+  [ "bazel-bep-$job-$leg" != "$lone" ] || dir=$legs
   base=$(jq -c --arg job "$job" --arg leg "$leg" '{job: $job, leg: $leg, labels: .labels, daily: .daily,
     withheld: (.daily_withheld // {})}' <<< "$entry")
   if [ "$(jq '.labels | length' <<< "$entry")" -eq 0 ]; then
@@ -95,6 +96,15 @@ elif [ -n "${GITHUB_RUN_ID:-}" ] && [ "$(jq -r '.run_id' "$selection")" != "$GIT
   run_unknown "the selection manifest is run $(jq -r '.run_id' "$selection")'s, and this is run $GITHUB_RUN_ID"
 else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
+  # actions/download-artifact extracts a pattern's lone match into its path, with no directory of
+  # the artifact's name; with one leg owed, an artifact there and no named one is that leg's.
+  lone=
+  owed=$(jq -r '.legs | to_entries[] | .key as $job | .value | to_entries[]
+    | select(.value.labels | length > 0) | "bazel-bep-\($job)-\(.key)"' "$selection")
+  if [ -n "$owed" ] && [ "$(wc -l <<< "$owed")" -eq 1 ] && [ -n "$(ls -A "$legs" 2> /dev/null)" ] \
+    && ! compgen -G "$legs/bazel-bep-*" > /dev/null; then
+    lone=$owed
+  fi
   while IFS= read -r line; do
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"
   done < <(jq -c '.legs | to_entries[] | .key as $job | .value | to_entries[]
