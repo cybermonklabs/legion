@@ -468,7 +468,8 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "Before completing a planning, implementing, testing or reviewing phase, write a handoff record on the " +
     "Dispatch issue with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>`. " +
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +

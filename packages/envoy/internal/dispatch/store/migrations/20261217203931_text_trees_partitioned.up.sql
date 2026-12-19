@@ -34,6 +34,27 @@
 -- text_trees back whether retention has dropped the legacy partition or not and leaves the three
 -- migrations' versions recorded, so a boot of this build after the revert refuses to start rather
 -- than partition the table again; the .down.sql header gives the by-hand command, which deletes them.
+--
+-- On a copy of production's table (136 GB of TOAST) under a load of reads and stores, the three
+-- migrations took 0.15 s, 2.31 s and 0.20 s, and the longest store in flight 25.4 ms, 38.8 ms and
+-- 24.8 ms.
+--
+-- A rollback to a build of this change whose version's partition a newer build's retention left
+-- detach-pending is repaired off the request path: the boot's ensure, which tries again for a
+-- minute after a lock timeout or while another process holds the partition key for its own
+-- repair, or else the display tree fill's ensure before its first store, finishes the detach with
+-- FINALIZE and attaches the same table again with its rows. A store on the request path never runs
+-- FINALIZE, which waits for every older snapshot: until the repair it returns at once with an error
+-- naming the partition, and its read answers from the markdown.
+--
+-- The release before this one still deletes by ctid in its retention, and on a partitioned table a
+-- ctid names one row in each partition, so its delete also removes the rows of other partitions
+-- that share the ctids it deletes: it loses only cached trees, which readers store again, and on
+-- production only after a raise, since until then the legacy partition is its only partition.
+--
+-- No display-tree version may be raised in a release before this one is live (the raise would put
+-- two versions in the legacy partition, and the release before would delete the older one row by
+-- row during this release's roll); it may ship with it.
 set local lock_timeout = '1s';
 set local statement_timeout = '2s';
 create table public.text_trees_partitioned (

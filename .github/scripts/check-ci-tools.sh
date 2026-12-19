@@ -96,14 +96,11 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
-#      nats-server (each version's rows), natscli, prometheus-nats-exporter, shfmt, shellcheck,
-#      actionlint, squawk, jq and docker-compose-2.12.2 rows are their own pins. The lean rows
-#      answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which
-#      bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it fetches them,
-#      not this gate.
+#      The lean rows answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain,
+#      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
+#      fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
-#      The pyyaml row is its own pin too.
+#      Every other row is its own pin, but for the -aarch64 rows below.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one

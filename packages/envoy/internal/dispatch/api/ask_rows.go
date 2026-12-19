@@ -447,13 +447,13 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 // refs holds the count's generic plan and its custom one to the same bound of buffers read, for
 // six asks cited at most three times each under statistics taken before the store held any block
 // (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
-// the batch's own implicit transaction alone.
+// the batch's own implicit transaction alone (queueLocalSetting).
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(`set local plan_cache_mode = force_generic_plan`)
+	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
 	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
 	if err != nil {
 		return err

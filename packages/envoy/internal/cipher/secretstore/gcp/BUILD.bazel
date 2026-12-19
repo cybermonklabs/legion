@@ -61,6 +61,7 @@ go_test(
     name = "gcp_test",
     srcs = [
         "backend_test.go",
+        "broker_writer_test.go",
         "client_errors_test.go",
         "export_test.go",
         "gcloud_linux_test.go",

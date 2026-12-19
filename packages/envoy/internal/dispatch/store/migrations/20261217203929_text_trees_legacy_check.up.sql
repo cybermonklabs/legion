@@ -8,7 +8,7 @@
 -- text_trees_legacy, for every version below H, H being one above the highest version the table can
 -- hold when this runs: the highest of its rows and of text_tree_builds, whose rows include the
 -- build serving during the roll, which recorded itself at its boot (texttreefill.RecordBuild),
--- while this release records itself only after its migrations.
+-- while this release records itself only after its migrations. On production H is 11.
 --
 -- This one adds `check (version < H)` NOT VALID, which reads no row: from here every insert must
 -- satisfy it, and the serving build's version is below H, so its inserts pass. The next migration

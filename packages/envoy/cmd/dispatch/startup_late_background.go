@@ -13,6 +13,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
 	legionFactsLeases, maintenanceSweepLeases, checkStatesLeases := leases.legionFacts, leases.maintenanceSweep, leases.checkStates
 	if wakes.gitHubAuthority != nil {
+		// Woken loop.
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -21,14 +22,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
+	// Woken loop.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
-	// Each change of the state of a `before_merge` check at an open pull request head, or at a
-	// head an open pull request left, is stored by this process's settler, which appends no
-	// check.state_changed for it in this release (api/check_states.go): the triggers of the tables
-	// a state is computed from mark the issue owed and notify api.CheckStatesOwedChannel at the
-	// writer's commit, and the settler stores the change under the issue's lease, with a pass at
-	// start and one after each LISTEN of the hub for a mark no notification reached, and no
-	// periodic pass. It reads CI from the listener's record alone, never from GitHub.
+	// Woken loop.
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
@@ -40,6 +36,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// transaction, so two processes woken by one commit must not run a pass at once. It reads the
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
+	// Woken loop.
 	go legionfacts.Run(ctx, legionfacts.Deps{
 		Pool:         database.Pool,
 		Build:        processBuild(),
@@ -59,6 +56,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
+	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()

@@ -411,6 +411,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if attestationRefusal != nil {
 		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
 	}
+	onMain, err := e.onMainFailure(ctx, tx, s, fact, attestations)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if onMain != nil {
+		return intake.Result{Refusal: onMain, Unspent: true}, nil
+	}
 	if word, _, ok := phase.Handoff(reported); ok {
 		// A phase with a handoff ends with a Dispatch handoff record, which the route read back
 		// and held to this issue, the phase's word, the reported version and the claim's session:

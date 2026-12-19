@@ -61,6 +61,7 @@ internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
 internal/store IssueHasLiveRoleTx 1 issue
 internal/store MarkClaimMessageTx 1 token
+internal/store MarkClaimMessageTx 2 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
 internal/store PodRecords.ClaimInReleaseBySession 1 session
@@ -128,6 +129,7 @@ internal/store lockCompletionTarget 1 token
 internal/store lockedClaim 1 token
 internal/store lockedClaim 2 issue
 internal/store markClaimSignOffTx 1 token
+internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live
 internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue
