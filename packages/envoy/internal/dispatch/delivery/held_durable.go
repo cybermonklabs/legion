@@ -651,8 +651,9 @@ func (d *heldDurable) check(ctx context.Context) {
 
 // recordLoss says at ERROR that the durable this intake had bound is gone, and records resumeAt as
 // the start in the hold's token, where the next take-over reads it (check). A token write that
-// fails is logged and leaves the start in this intake's own record, so its own next take-over
-// creates the durable there all the same; only another holder's would not.
+// fails is logged and leaves the start in this intake's own record, so its own next take-over under
+// the same hold creates the durable there all the same; a take-over under a later hold, this
+// intake's or another holder's, reads the token and would not.
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
 	pending := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}

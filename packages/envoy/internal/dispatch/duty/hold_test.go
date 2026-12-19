@@ -417,7 +417,9 @@ func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	ctx := context.Background()
-	read := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, CompareToken: true}
+	// The holds renew on a fake clock the test never moves, so no renewal that Lapse gives up can
+	// land after the lapse and make the row live again.
+	read := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, CompareToken: true, Clock: clocktest.New(tickDue)}
 
 	holder := uuid.New()
 	first := mustTakeHold(t, database.Pool, holder, read)
