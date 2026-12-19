@@ -44,10 +44,11 @@ const catalogOfTheSchema = `
 	) catalog`
 
 // TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem: the runner applies
-// every version its version table does not record, whatever its number, so a migration numbered
-// below one a store already applied runs there after it, out of version order. No migration of
-// another set is numbered among pullRequestReadMigrations, so a store migrated through the newest
-// migration below them applies them in the order a store migrated from empty does. Such a store,
+// every version its version table does not record and no file of its set supersedes, whatever its
+// number, so a migration numbered below one a store already applied runs there after it, out of
+// version order. No migration of another set is numbered among pullRequestReadMigrations, so a
+// store migrated through the newest migration below them applies them in the order a store
+// migrated from empty does. Such a store,
 // holding an issue, its link to a pull request, the pull request's head row and its timeline row,
 // applies them all, keeps every row, writes no owed read and ends with the schema of a store
 // migrated from empty.

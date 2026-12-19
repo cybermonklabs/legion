@@ -77,11 +77,11 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 }
 
 // A set in which two files share a version is refused whole, before the runner touches the
-// database. The runner applies every version it has not recorded, so a set it accepted would apply
-// the first file of the pair, pass over the second as already applied, and report success. Two
-// timestamped files share a version only where one author's file carries the moment another's was
-// created rather than its own; the refusal is the same, since the runner reads the identifier and
-// not the name beside it.
+// database. The runner applies every version it has not recorded and no file supersedes, so a set
+// it accepted would apply the first file of the pair, pass over the second as already applied, and
+// report success. Two timestamped files share a version only where one author's file carries the
+// moment another's was created rather than its own; the refusal is the same, since the runner
+// reads the identifier and not the name beside it.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

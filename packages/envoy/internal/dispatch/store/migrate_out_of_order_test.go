@@ -110,9 +110,9 @@ func databaseFromBeforeTheWidening(t *testing.T, store *Store) {
 }
 
 // A migration that merges below one a database has already applied still runs, exactly once, at
-// the next boot: the runner applies every version schema_migrations does not record, not only
-// those above the highest it does. That is what lets two authors take timestamps and merge in
-// either order.
+// the next boot: the runner applies every version schema_migrations does not record and no file
+// of its set supersedes, not only those above the highest it records. That is what lets two
+// authors take timestamps and merge in either order.
 func TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -46,13 +46,8 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
 		return bootConfig{}, err
 	}
-	switch value := env.get("DISPATCH_MERGE_BOT_CI"); value {
-	case "", "staging":
-		boot.MergeBotCI = "staging"
-	case "dispatch":
-		boot.MergeBotCI = value
-	default:
-		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_CI must be staging, dispatch or unset")
+	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
 	}
 	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
 	case "", "off":
@@ -61,6 +56,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		boot.MergeBotRetryRecord = "on"
 	default:
 		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
+	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err

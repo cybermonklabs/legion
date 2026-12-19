@@ -30,7 +30,8 @@ import (
 )
 
 // This file holds the apply-order test. The runner applies every version schema_migrations
-// lacks, in version order, so a migration a pull request adds below a version its base already
+// lacks that no file of its set supersedes, in version order, and records each superseded one as
+// skipped, so a migration a pull request adds below a version its base already
 // holds runs after that version on a deployed database, which ran the base's release first, and
 // before it on a fresh one. compareApplyOrders applies both orders to clones of one seeded
 // database and compares their schemas and rows; seedEveryTable writes the rows the real set is
@@ -689,9 +690,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_outcomes.kind":      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
+	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -706,6 +709,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"action": "'checks_requested'", "decided_at": "null", "outcome": "null"},
 			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
+		},
+	},
+	"merge_window_decisions": {
+		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
+		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
+	},
+	"merge_window_stack_lending": {
+		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
+			"where the seed gives every integer column of a row the row's own number",
+		rows: []map[string]string{
+			{"lender_pr": "101"},
+			{"lender_pr": "102"},
 		},
 	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
