@@ -4844,11 +4844,16 @@ script's header describes in full:
 - `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head and the
   image's PostgreSQL 18, `start`, and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
+  `issues_rank_list_order` built again on the seeded template by its migration's own `create index
+  concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
+  `rank-index-build.tsv`, since the migration built it at setup over an empty `issues`; then
   `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` against the
   Job's own PostgreSQL 18, beside a base server built from a `git archive` of the pinned base
   `f7f505871338dfc9b4a39771776c6cbdf2920f12`, its captured fixtures in
   `continuation-fixtures.tgz` (the place section 10's test runs where the issue pod cannot compile
-  it); then `stack.sh reset` and `loadgen continuation-cost`, below.
+  it); then `stack.sh reset` and `loadgen continuation-cost`, below; then the run's updates of
+  `issues` and how many of them were heap-only (`pg_stat_user_tables`), read until two readings 11 s
+  apart agree, in `issues-updates.tsv`.
 - `negative-control`: the same without the built-server test, after `git apply` of
   `job/continuation-negative-control.patch` onto the cloned head before anything is built, so
   `loadgen` and `envoy-dispatch` (built from the patched checkout) both carry it. The patch changes

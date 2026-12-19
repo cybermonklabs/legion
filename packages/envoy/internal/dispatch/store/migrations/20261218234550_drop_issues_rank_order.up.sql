@@ -1,0 +1,18 @@
+-- pgmigrate:non-transactional
+-- 20261218234550_drop_issues_rank_order.up.sql
+--
+-- issues_rank_order (20261217112820) is the index of the one board order keyed by rank, created_at
+-- and key alone. issues_rank_list_order (20261218234549) holds the same keys in the same order,
+-- with project_key and status included, so every read that issues_rank_order served reads that
+-- index in its place, and this one serves nothing and is write cost on every rank and status move
+-- of an issue.
+--
+-- Dropping it in the release that builds its replacement is safe while the release before this one
+-- still serves: an index is not a shape the running code reads, so that build's planner reads the
+-- new index for the same order by, and neither release loses an answer, only a plan choice.
+--
+-- It is dropped `concurrently`, as 20261207080201 drops issues_in_flight and for the reason it
+-- gives: a plain `drop index` takes ACCESS EXCLUSIVE on issues, and every new read and write of an
+-- issue queues behind its wait for that lock. IF EXISTS makes a repeat after a failed version
+-- record drop nothing, and a drop that failed part-way is finished by the next attempt.
+drop index concurrently if exists issues_rank_order;

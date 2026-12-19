@@ -92,6 +92,7 @@ Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE I
 `20261116172615_graph_nodes_proposed_index` builds a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds a partial index of the interaction nodes of source `going_requests` that are not gone, which the sweep reads for runs past the hour whose row is gone.
 `20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build the indexes of the one board order, `(rank, created_at, key collate "C")` and the same after `project_key`, which a page of `order=rank` or `sort=rank` reads in order instead of sorting every issue.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
+`20261218234549_issues_rank_list_order` builds `issues_rank_list_order`, the keys of `issues_rank_order` with `include (project_key, status)`, so the first page of a continued list in `sort=rank` or `sort=-rank` reads every key of the list by an index-only scan, as `issues_list_order` serves the status order; `20261218234550_drop_issues_rank_order` then drops `issues_rank_order` concurrently.
 The loader refuses a UNIQUE build in the concurrent mode.
 
 **A migration must leave the release before it able to read and write the schema.**

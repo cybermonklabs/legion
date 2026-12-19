@@ -111,7 +111,7 @@ const (
 	// pages of a list sent once a tenth of issues' heap pages are dirtied.
 	continuationDirtySuffix = "-dirty10"
 	// continuationRankSuffix ends the form of the largest list's first pages in the one board order
-	// (first-issues-rank): sort=rank, which reads issues_rank_order.
+	// (first-issues-rank): sort=rank, which reads issues_rank_list_order.
 	continuationRankSuffix = "-rank"
 	// dirtyShareMinPercent and dirtyShareMaxPercent bound the share of issues' pages a dirty group
 	// dirties, in percent of relpages, and dirtyShareMinPercent the share the visibility map then

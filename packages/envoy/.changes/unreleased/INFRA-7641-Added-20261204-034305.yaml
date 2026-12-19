@@ -18,7 +18,10 @@ body: |-
   stay reads (`readWritesNothing`, with `issueContinuationWriteNote`) so read-only tokens can walk a
   continued list. The maintenance sweep (`RunMaintenanceSweep`) deletes up to 1,000 expired
   continuations oldest `expires_at` first per pass (`sweepIssueContinuations`), and the access-log
-  line logs `continuation=first` or `continuation=later` without any token value.
+  line logs `continuation=first` or `continuation=later` without any token value. Migrations
+  `20261218234549_issues_rank_list_order` and `20261218234550_drop_issues_rank_order` replace
+  `issues_rank_order` with `issues_rank_list_order`, the same keys with `include (project_key,
+  status)`, so a first page in `sort=rank` or `sort=-rank` reads its list by an index-only scan.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641

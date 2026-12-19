@@ -9,8 +9,11 @@
 #                     at the head and LOADTEST_PG_BINDIR at the image's PostgreSQL 18, start, and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
-#                     projects scaled, with no other seed beside it). With CONTINUATION_SQL_BEFORE,
-#                     its SQL file then runs on the seeded template (the SQL hooks, below). Then
+#                     projects scaled, with no other seed beside it). Then issues_rank_list_order is
+#                     built again on the seeded template by its migration's own statement, its size
+#                     and the build's time and WAL bytes to rank-index-build.tsv (rank_index_build).
+#                     With CONTINUATION_SQL_BEFORE, its SQL file then runs on the seeded template (the
+#                     SQL hooks, below). Then
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
 #                     with the settings of CI's Postgres services), beside a base server built from a
@@ -39,8 +42,10 @@
 #                     measurements of the server's own executions and its judge over Dispatch's
 #                     access log, into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
-#                     each write. With CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch
-#                     (the SQL hooks, below), before the verdict.
+#                     each write. Then the run's updates of issues on dispatch and how many of them
+#                     were heap-only, to issues-updates.tsv (issues_updates). With
+#                     CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch (the SQL hooks,
+#                     below), before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
 #                     `git apply` of job/continuation-negative-control.patch onto the cloned head
 #                     before anything is built: a later page reads its key rows from chunk 0 (a
@@ -740,6 +745,53 @@ run_sql_hook() {
   note "CONTINUATION_SQL_${name^^}: $uri ran on $db (sql-$name.log)"
 }
 
+# rank_index_build PORT: issues_rank_list_order built again on the seeded template dispatch_seed by
+# its migration's own statement, concurrently as a boot builds it. The migration built it at setup,
+# over an empty issues; the seed then wrote 178,440 issues into it, so the build a deployed
+# database runs at that size is measured here. A checkpoint first, so the WAL bytes count each
+# page's first write after it, as a build on a database in service writes it. The index's bytes,
+# the build's milliseconds and its WAL bytes to rank-index-build.tsv and the bucket.
+rank_index_build() {
+  local port=$1 migration=$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql
+  local sql=$work/sql/rank-index-build.sql
+  [ -f "$migration" ] || fail "the tree at $head_commit holds no migration $(basename -- "$migration")"
+  mkdir -p -- "$work/sql"
+  {
+    printf 'drop index concurrently if exists issues_rank_list_order;\ncheckpoint;\n'
+    printf 'select pg_current_wal_lsn() as lsn0, clock_timestamp() as t0 \\gset\n'
+    grep -v '^--' "$migration"
+    printf "select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000) as build_ms,\n"
+    printf "  pg_wal_lsn_diff(pg_current_wal_lsn(), :'lsn0') as wal_bytes \\\\gset\n"
+    printf "select pg_relation_size('issues_rank_list_order') as bytes, :build_ms as build_ms, :wal_bytes as wal_bytes,\n"
+    printf "  count(*) as issues from issues;\n"
+  } >"$sql"
+  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -A -F $'\t' -P footer=off \
+    -d "postgres://postgres@127.0.0.1:$port/dispatch_seed?sslmode=disable" -f "$sql" >"$out/rank-index-build.tsv" 2>"$out/rank-index-build.log" ||
+    fail "the build of issues_rank_list_order on dispatch_seed failed (rank-index-build.log)"
+  upload "$out/rank-index-build.tsv"
+  note "issues_rank_list_order built again on dispatch_seed: $(tail -n 1 "$out/rank-index-build.tsv")"
+}
+
+# issues_updates PORT: the run's updates of issues on dispatch, the database the timed phases ran
+# on, and how many of them were heap-only (pg_stat_user_tables' n_tup_upd and n_tup_hot_upd), to
+# issues-updates.tsv and the bucket. A backend reports its counters within PGSTAT_IDLE_INTERVAL
+# (10 s) of going idle, so the counters are read 11 s apart until two readings agree.
+issues_updates() {
+  local port=$1 last="" reading try
+  local query="select n_tup_upd as updates, n_tup_hot_upd as heap_only, round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 2) as heap_only_percent from pg_stat_user_tables where relid = 'public.issues'::regclass"
+  for try in 1 2 3 4 5 6; do
+    reading=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -A -F $'\t' -P footer=off \
+      -d "postgres://postgres@127.0.0.1:$port/dispatch?sslmode=disable" -c "$query") ||
+      fail "could not read the counters of issues on dispatch"
+    [ "$reading" != "$last" ] || break
+    last=$reading
+    ((try == 6)) || sleep 11
+  done
+  printf '%s\n' "$reading" >"$out/issues-updates.tsv"
+  upload "$out/issues-updates.tsv"
+  note "the run's updates of issues: $(tail -n 1 "$out/issues-updates.tsv")"
+}
+
 # setup_stack: stack.sh setup with the image's PostgreSQL 18 and Dispatch's GOMAXPROCS at the CPU
 # limit; envoy-dispatch at LOADTEST_DISPATCH_COMMIT, the head, for cost and copy, and from the
 # patched checkout for the negative control, whose build record must name the head and a dirty
@@ -793,6 +845,7 @@ run_cost() {
     fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
+  rank_index_build "$pg_port"
   run_sql_hook before "$pg_port" dispatch_seed
 
   local -a why=()
@@ -814,6 +867,7 @@ run_cost() {
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues"
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  issues_updates "$pg_port"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
   cost_verdict "${why[@]}"

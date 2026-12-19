@@ -309,10 +309,11 @@ const issueContinuedColumns = `i.key, i.project_key, i.status, i.rank, i.created
 // route_status, in order: `filtered` reads `issues i` under issuePlainIndexFiltersV2(oneProject),
 // the same where clause as issuePlainIndexListingV2Query. In the status order, either way, the
 // columns it reads are all held by issues_list_order and issues_project_list_order, so the plan
-// reads them by an index-only scan, forwards or backwards, with no sort; in the one board order it
-// reads issues_rank_order or issues_project_rank_order in that order, and each issue's row for its
-// project and status. It then gathers the ordered keys into `listed` and writes the continuation
-// row and its three-level key chunks through issueContinuedKeyWrite.
+// reads them by an index-only scan, forwards or backwards, with no sort. In the one board order
+// across every project issues_rank_list_order holds them too; over one project it reads
+// issues_project_rank_order in that order, and each issue's row for its status. It then gathers
+// the ordered keys into `listed` and writes the continuation row and its three-level key chunks
+// through issueContinuedKeyWrite.
 //
 // Parameters: $1 projects text[], $2 statuses text[], $3 viewer jsonb, $4 page limit int, then the
 // row's id, owner, route, path and filters (issueContinuationRow.arguments).

@@ -3257,11 +3257,13 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // plain_project_index_continued), under plan_cache_mode = force_generic_plan and the three plan
 // pins (enable_seqscan, enable_bitmapscan, enable_sort off), plans an Index Only Scan of
 // issues_list_order (every project) or issues_project_list_order (one project) with no Sort node
-// over issues. Its negative control runs the same generic-plan EXPLAIN on the lean plain form
-// (plain_continued, which names columns no index holds) without the pins and verifies that the
-// planner picks a Seq Scan on issues (failing requireContinuedIndexPlan). It also logs the plans
-// and execution times of an ancestor= key statement on a small subtree under the pins and without
-// them, recording the evidence behind leaving ancestor= unpinned (spec v9).
+// over issues, and across every project in sort=rank and sort=-rank an Index Only Scan of
+// issues_rank_list_order, forward or backward. Its negative control runs the same generic-plan
+// EXPLAIN on the lean plain form (plain_continued, which names columns no index holds) without
+// the pins and verifies that the planner picks a Seq Scan on issues (failing
+// requireContinuedIndexPlan). It also logs the plans and execution times of an ancestor= key
+// statement on a small subtree under the pins and without them, recording the evidence behind
+// leaving ancestor= unpinned (spec v9).
 //
 // Base verdict: fails at the base commit (the builder writes neither plain_index_continued nor
 // plain_project_index_continued).
@@ -3316,6 +3318,14 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		{
 			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_list_order",
 			route: "GET /api/v2/projects/{key}/issues", path: corpus.PublicProject, projects: []string{corpus.PublicProject},
+		},
+		{
+			name: "every project by rank", keyName: "plain_index_continued_rank", wantIndex: "issues_rank_list_order",
+			route: "GET /api/v2/issues", path: "", projects: []string{},
+		},
+		{
+			name: "every project by rank descending", keyName: "plain_index_continued_rank_desc", wantIndex: "issues_rank_list_order",
+			route: "GET /api/v2/issues", path: "", projects: []string{},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

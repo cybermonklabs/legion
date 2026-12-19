@@ -698,7 +698,7 @@ func issuePlainIndexFiltersV2(oneProject bool) string {
 
 // issuePlainRankListingV2Query writes the keys of an unpinned plain /api/v2 page in the one board
 // order (k.order), as the listings of /api/v1 in that order read theirs (rankListingTextsOf): its
-// `page` reads issues straight from issues_rank_order, or issues_project_rank_order over one
+// `page` reads issues straight from issues_rank_list_order, or issues_project_rank_order over one
 // project, in that order, and stops at the page's limit. The project arm stays a condition of that
 // scan: a test of no column, which the plan answers once, over every project (k.everyProject), an
 // equality over one (k.filters.ProjectScan), and `= any` over the several a request names. Every
