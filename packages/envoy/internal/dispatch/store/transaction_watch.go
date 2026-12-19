@@ -893,7 +893,7 @@ func (c *watchedConn) sent(begins, ends bool) {
 	defer c.mu.Unlock()
 	if begins {
 		c.groupStart = time.Now()
-		if c.idleSeen && c.idleAfter.IsZero() {
+		if c.idleAfter.IsZero() {
 			c.idleAfter = c.groupStart
 		}
 	}
