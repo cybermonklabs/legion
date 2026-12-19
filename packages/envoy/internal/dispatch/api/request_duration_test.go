@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -228,7 +229,9 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		},
 		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
-		"GET /ws/live":                           upgrade(func(*testing.T, durationRig) string { return "/ws/live" }),
+		"GET /ws/live": upgrade(func(*testing.T, durationRig) string {
+			return "/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev"
+		}),
 		"GET /ws/doc/{room}": upgrade(func(t *testing.T, rig durationRig) string {
 			document := uploadVersions(t, rig.handler, "/api/v1/issues/"+fileIssue(t, rig.handler), "notes.md", "text/markdown", []byte("# Notes"))
 			return "/ws/doc/" + document.ID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())

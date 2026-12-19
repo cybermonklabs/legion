@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -193,7 +192,7 @@ func planComments(is *replayIssue) commentPlan {
 
 // splitAtAnswer splits an ask's thread at its answer: the comments made before the answer, then
 // the rest. Without an answer every comment comes before it.
-func splitAtAnswer(thread []commentStep, answer *model.AskAnswer) (before, after []commentStep) {
+func splitAtAnswer(thread []commentStep, answer *servedAskAnswer) (before, after []commentStep) {
 	if answer == nil {
 		return thread, nil
 	}
@@ -209,7 +208,7 @@ func splitAtAnswer(thread []commentStep, answer *model.AskAnswer) (before, after
 
 // loggedQuote is the logged quote an anchor is recreated on, when it can hold it: it is not
 // orphaned and occurs exactly once in the document's text.
-func loggedQuote(text string, a *model.Anchor) (string, bool) {
+func loggedQuote(text string, a *servedAnchor) (string, bool) {
 	if a == nil || a.Orphaned || a.Quote == "" || strings.Count(text, a.Quote) != 1 {
 		return "", false
 	}
@@ -359,7 +358,7 @@ func approvalSummary(question string) string {
 }
 
 // reviewFor maps an approval ask's answer onto POST /api/v1/artifacts/{id}/reviews.
-func reviewFor(ans *model.AskAnswer) (map[string]any, error) {
+func reviewFor(ans *servedAskAnswer) (map[string]any, error) {
 	if ans == nil || len(ans.Selected) != 1 {
 		return nil, fmt.Errorf("an approval answer selects exactly one option")
 	}
@@ -384,7 +383,7 @@ func reviewFor(ans *model.AskAnswer) (map[string]any, error) {
 // issuePatch is the closing PATCH body: each field of want that differs from the issue as it
 // stands (GET /api/v1/issues/{key}'s answer, which embeds model.Issue), nil when none does. A
 // placeholder wants only status done.
-func issuePatch(cur model.Issue, want *replayIssue) map[string]any {
+func issuePatch(cur servedIssue, want *replayIssue) map[string]any {
 	body := map[string]any{}
 	if want == nil {
 		if cur.Status != "done" {
@@ -441,7 +440,7 @@ func sameSet(a, b []string) bool {
 
 // claimWanted says whether the issue still needs its logged claim: it had one at the instant and
 // the claim in force is not that actor's.
-func claimWanted(cur model.Issue, want *replayIssue) bool {
+func claimWanted(cur servedIssue, want *replayIssue) bool {
 	if want == nil || want.Claim == nil {
 		return false
 	}
@@ -511,7 +510,7 @@ func countWindowWrites(window []replayEvent) windowWrites {
 		case evArtifactVersion:
 			ww.Writes[*ev.IssueKey]++
 		case evCommentCreated:
-			var p model.CommentEventPayload
+			var p servedCommentEventPayload
 			if decodePayload(ev, &p) != nil || (p.Anchor == nil && p.ReplyTo == nil) {
 				continue
 			}

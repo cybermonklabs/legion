@@ -1789,7 +1789,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
             - pkg: github.com/sjawhar/envoy/steprecord$
-            - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
@@ -3326,12 +3325,6 @@ linters:
       - linters: [depguard]
         path: ^loadtest/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/cipher/oauthwire' is not allowed from list 'dispatch-cipher-published-only'
-      - linters: [depguard]
-        path: ^loadtest/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-loadtest'
-      - linters: [depguard]
-        path: ^loadtest/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/embed' is not allowed from list 'dispatch-module-order-loadtest'
       - linters: [depguard]
         path: ^loadtest/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-loadtest'

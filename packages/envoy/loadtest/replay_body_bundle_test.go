@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // localPlaceholder stands for every local id a body names (a Dispatch uuid's length).
@@ -259,7 +257,7 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 			askBodies(t, s, *a, docs, sizes, false)
 		}
 	}
-	if patch := issuePatch(model.Issue{}, is); patch != nil {
+	if patch := issuePatch(servedIssue{}, is); patch != nil {
 		patch["actor"] = sessionActor(replaySeedActorID)
 		sizes.body("seed patch", p.Key, patch)
 	}
@@ -297,7 +295,7 @@ func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issu
 
 // anchoredBodies measures body anchored at every quote anchored may try for the logged anchor:
 // the choice's candidates, and the choice's without the logged quote.
-func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *model.Anchor, body map[string]any, sizes *bodySizes) {
+func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *servedAnchor, body map[string]any, sizes *bodySizes) {
 	if d == nil {
 		sizes.body(kind, where, body)
 		return

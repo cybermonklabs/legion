@@ -1,10 +1,6 @@
 package main
 
-import (
-	"fmt"
-
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-)
+import "fmt"
 
 // The live hub's measures, for a run that drove the merges driver (merges.json): the dirty age at
 // p99, held to viewMaxWait and one recompute at its p99; the recompute time at p95 and p99, the
@@ -24,8 +20,10 @@ const (
 	hubRecomputeP95Limit    = 0.3
 	hubRecomputeP99Limit    = 1.0
 	hubObservationsJudged   = 100
-	hubDirtyAgeMetric       = dispatchapi.DeliveryViewDirtyAgeMetric
-	hubRecomputeMetric      = dispatchapi.DeliveryViewRecomputeMetric
+	// The hub's two series, by the names the server registers them under; the load test does not
+	// import the server, so TestTheHubSeriesAreTheServers holds these to the server's own names.
+	hubDirtyAgeMetric  = "envoy_dispatch_delivery_view_dirty_age_seconds"
+	hubRecomputeMetric = "envoy_dispatch_delivery_view_recompute_seconds"
 )
 
 func keepAll(map[string]string) bool { return true }

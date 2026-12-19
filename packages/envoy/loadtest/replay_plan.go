@@ -447,7 +447,7 @@ type replayPlanner struct {
 	issueComments map[string][]string
 	snap          map[string]map[string]json.RawMessage
 	stateIssue    map[string]*replayIssue
-	claim         map[string]*model.Actor
+	claim         map[string]*servedActor
 	firstSize     map[string]int // the first logged version size of each artifact in the window
 	// bornAt is the offset of the write that creates each comment and document the window creates:
 	// a read sent before it never names the object.
@@ -472,7 +472,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		}},
 		artifacts: map[string]*replayArtifact{}, docs: map[string]*rpDoc{}, issueDocs: map[string][]string{},
 		issueComments: map[string][]string{}, snap: map[string]map[string]json.RawMessage{}, stateIssue: map[string]*replayIssue{},
-		claim: map[string]*model.Actor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
+		claim: map[string]*servedActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
 		threadDoc: map[string]string{}, askDoc: map[string]string{}, messages: map[string]bool{},
 	}
 	pl.key = func(k string) bool { return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) }
@@ -620,7 +620,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			readsOn := *ev.IssueKey
 			if ev.Type == evIssueCreated {
 				readsOn = ""
-				var is model.IssueEventPayload
+				var is servedIssueEventPayload
 				if decodePayload(ev, &is) == nil && is.Parent != nil {
 					readsOn = *is.Parent
 				}
@@ -759,12 +759,12 @@ func (pl *replayPlanner) doc(id string) (*rpDoc, error) {
 
 // --- payloads --------------------------------------------------------------------------------------
 
-// Every payload the planner reads is the server's own type of it (decodePayload): a comment.* the
-// comment (model.CommentEventPayload), an artifact.version or artifact.created the record of the
-// map the server writes (artifactVersionPayload, artifactCreatedPayload), an issue.created or
-// issue.updated the issue (model.IssueEventPayload), an issue.claimed the claim
-// (model.IssueClaimEventPayload), a message.* the message (model.MessageEventPayload) and an ask.*
-// the ask (model.AskEventPayload).
+// Every payload the planner reads is the server's own type of it or a record of that type
+// (decodePayload): a comment.* the comment (servedCommentEventPayload), an artifact.version or
+// artifact.created the record of the map the server writes (artifactVersionPayload,
+// artifactCreatedPayload), an issue.created or issue.updated the issue (servedIssueEventPayload),
+// an issue.claimed the claim (servedIssueClaimEventPayload), a message.* the message
+// (model.MessageEventPayload) and an ask.* the ask (servedAskEventPayload).
 
 // replayPatchFields are the issue fields an issue.updated is re-sent with when they changed.
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
@@ -774,7 +774,7 @@ var replayPatchFields = []string{"title", "status", "labels", "priority", "route
 // actorFor is how a logged actor writes: a session through the bearer with the session in the
 // body, a person through the identity header. A session re-sends the part of its origin the replay
 // re-sends (sentOrigin).
-func actorFor(a model.Actor) (person string, actor map[string]any) {
+func actorFor(a servedActor) (person string, actor map[string]any) {
 	if a.Kind == "user" {
 		return a.ID, nil
 	}
@@ -787,8 +787,8 @@ func actorFor(a model.Actor) (person string, actor map[string]any) {
 
 // sentOrigin is the part of a logged origin the replay re-sends: the session's title, machine and
 // working directory.
-func sentOrigin(o model.ActorOrigin) *model.ActorOrigin {
-	return &model.ActorOrigin{SessionTitle: o.SessionTitle, Machine: o.Machine, Cwd: o.Cwd}
+func sentOrigin(o servedActorOrigin) *servedActorOrigin {
+	return &servedActorOrigin{SessionTitle: o.SessionTitle, Machine: o.Machine, Cwd: o.Cwd}
 }
 
 func issueRef(key string) replayRef { return replayRef{Kind: idIssue, Logged: key} }
@@ -811,7 +811,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 	eid := strconv.FormatInt(ev.ID, 10)
 	switch ev.Type {
 	case evCommentCreated:
-		var c model.CommentEventPayload
+		var c servedCommentEventPayload
 		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
@@ -939,7 +939,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err := decodePayload(ev, &cur); err != nil {
 			return nil, "", err
 		}
-		var is model.IssueEventPayload
+		var is servedIssueEventPayload
 		typed := decodePayload(ev, &is) == nil
 		prev := pl.snap[key]
 		if prev == nil {
@@ -988,7 +988,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			}
 		}
 	case evIssueCreated:
-		var is model.IssueEventPayload
+		var is servedIssueEventPayload
 		if err := decodePayload(ev, &is); err != nil {
 			return nil, "", err
 		}
@@ -1081,7 +1081,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		pl.issueDocs[key] = append(pl.issueDocs[key], a.ID)
 		pl.bornAt[a.ID] = offset
 	case evCommentResolved:
-		var c model.CommentEventPayload
+		var c servedCommentEventPayload
 		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
@@ -1093,7 +1093,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		act.Stages = [][]*replayReq{{r}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evCommentDeleted:
-		var c model.CommentEventPayload
+		var c servedCommentEventPayload
 		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}
@@ -1143,7 +1143,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		act.Stages = [][]*replayReq{{r}}
 	case evAskOpened, evAskAnswered, evAskResolved:
-		var a model.AskEventPayload
+		var a servedAskEventPayload
 		if err := decodePayload(ev, &a); err != nil {
 			return nil, "", err
 		}
@@ -1193,7 +1193,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Doc = pl.askDoc[a.ID]
 		}
 	case evIssueClaimed:
-		var c model.IssueClaimEventPayload
+		var c servedIssueClaimEventPayload
 		if err := decodePayload(ev, &c); err != nil {
 			return nil, "", err
 		}

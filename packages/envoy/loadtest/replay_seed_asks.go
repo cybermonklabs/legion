@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *replaySeeder) ask(ctx context.Context, key string, docs map[string]*issueDoc, a *replayAsk, thread []commentStep, orphans *[]localComment) error {
@@ -126,7 +124,7 @@ func questionBody(a *replayAsk) (who, map[string]any, error) {
 	}
 	options := a.Options
 	if options == nil {
-		options = []model.AskOption{}
+		options = []servedAskOption{}
 	}
 	body := withActor(map[string]any{"question": a.Question, "kind": "question", "options": options, "multiple": a.Multiple}, actor)
 	if a.Urgency != "" {
@@ -267,7 +265,7 @@ func (s *replaySeeder) waitVersion(ctx context.Context, d *issueDoc, want int) e
 
 // askReadAnswer is the answer of GET /api/v1/asks/{id}: the ask, beside its thread.
 type askReadAnswer struct {
-	Ask *model.Ask `json:"ask"`
+	Ask *servedAsk `json:"ask"`
 }
 
 // askEditedAt is the ask's edited_at as Dispatch serves it (GET /api/v1/asks/{id}), which an
@@ -283,7 +281,7 @@ func (s *replaySeeder) askEditedAt(ctx context.Context, logged, local string) (j
 		return nil, fmt.Errorf("ask-read %s: undecodable response", logged)
 	}
 	if r.Ask == nil {
-		r.Ask = &model.Ask{}
+		r.Ask = &servedAsk{}
 		if err := json.Unmarshal(res.body, r.Ask); err != nil {
 			return nil, fmt.Errorf("ask-read %s: undecodable response", logged)
 		}
@@ -301,7 +299,7 @@ func (s *replaySeeder) finishIssue(ctx context.Context, p seedIssuePlan) error {
 	if !res.ok() {
 		return &seedError{step: "issue-read", logged: p.Key, status: res.status, code: errorCode(res.body)}
 	}
-	var cur model.Issue
+	var cur servedIssue
 	if err := json.Unmarshal(res.body, &cur); err != nil {
 		return fmt.Errorf("issue-read %s: undecodable response", p.Key)
 	}

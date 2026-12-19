@@ -14,7 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
@@ -305,7 +305,7 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 		if err != nil {
 			return
 		}
-		var m dispatchapi.LiveEventFrame
+		var m dispatchlive.LiveEventFrame
 		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub || m.Type != "event" {
 			continue
 		}

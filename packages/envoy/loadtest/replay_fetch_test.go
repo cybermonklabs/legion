@@ -13,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var (
@@ -113,7 +111,7 @@ func TestBuildStateMergesSnapshotsAndClaims(t *testing.T) {
 }
 
 func TestVersionAtPicksLargestBeforeAt(t *testing.T) {
-	vs := []model.Version{{Number: 1, CreatedAt: mins(-60)}, {Number: 3, CreatedAt: mins(-1)}, {Number: 2, CreatedAt: mins(-30)}, {Number: 4, CreatedAt: tAt}}
+	vs := []servedVersion{{Number: 1, CreatedAt: mins(-60)}, {Number: 3, CreatedAt: mins(-1)}, {Number: 2, CreatedAt: mins(-30)}, {Number: 4, CreatedAt: tAt}}
 	v, ok := versionAt(vs, tAt)
 	if !ok || v.Number != 3 {
 		t.Fatalf("versionAt = %d %v, want 3", v.Number, ok)
@@ -126,10 +124,10 @@ func TestVersionAtPicksLargestBeforeAt(t *testing.T) {
 func TestAttachArtifactsAndUnlisted(t *testing.T) {
 	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Number: 1, Exists: true}}}
 	size := 10
-	listings := map[string][]model.Artifact{"PRJ-1": {
-		{ID: "d1", Kind: "doc", CreatedAt: mins(-60), Versions: []model.Version{{Number: 1, CreatedAt: mins(-60), Size: &size}, {Number: 2, CreatedAt: mins(5)}}},
-		{ID: "d2", Kind: "doc", CreatedAt: mins(5), Versions: []model.Version{{Number: 1, CreatedAt: mins(5)}}},
-		{ID: "f1", Kind: "file", CreatedAt: mins(-60), Versions: []model.Version{{Number: 1, CreatedAt: mins(-60)}}},
+	listings := map[string][]servedArtifact{"PRJ-1": {
+		{ID: "d1", Kind: "doc", CreatedAt: mins(-60), Versions: []servedVersion{{Number: 1, CreatedAt: mins(-60), Size: &size}, {Number: 2, CreatedAt: mins(5)}}},
+		{ID: "d2", Kind: "doc", CreatedAt: mins(5), Versions: []servedVersion{{Number: 1, CreatedAt: mins(5)}}},
+		{ID: "f1", Kind: "file", CreatedAt: mins(-60), Versions: []servedVersion{{Number: 1, CreatedAt: mins(-60)}}},
 	}}
 	unlisted := attachArtifacts(&st, listings, map[string][]string{"PRJ-1": {"d1", "gone"}}, tAt)
 	arts := st.Issues[0].Artifacts
@@ -326,17 +324,17 @@ func TestOpenAsks(t *testing.T) {
 func TestRosterOrderAndDedupe(t *testing.T) {
 	route := func(s string) *string { return &s }
 	st := replayState{Issues: []replayIssue{
-		{Key: "PRJ-1", Exists: true, Route: route("session:r1"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "c2", Origin: &model.ActorOrigin{SessionTitle: "own"}}}},
-		{Key: "PRJ-2", Exists: true, Route: route("role:x"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "c1"}}},
-		{Key: "PRJ-3", Exists: true, Route: route("session:c1"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "u"}}},
+		{Key: "PRJ-1", Exists: true, Route: route("session:r1"), Claim: &servedIssueClaim{Actor: servedActor{Kind: "session", ID: "c2", Origin: &servedActorOrigin{SessionTitle: "own"}}}},
+		{Key: "PRJ-2", Exists: true, Route: route("role:x"), Claim: &servedIssueClaim{Actor: servedActor{Kind: "session", ID: "c1"}}},
+		{Key: "PRJ-3", Exists: true, Route: route("session:c1"), Claim: &servedIssueClaim{Actor: servedActor{Kind: "user", ID: "u"}}},
 	}}
 	window := []replayEvent{
-		{Actor: model.Actor{Kind: "session", ID: "w1"}},
-		{Actor: model.Actor{Kind: "user", ID: "u2"}},
-		{Actor: model.Actor{Kind: "session", ID: "r1"}},
-		{Actor: model.Actor{Kind: "session", ID: "w1"}},
+		{Actor: servedActor{Kind: "session", ID: "w1"}},
+		{Actor: servedActor{Kind: "user", ID: "u2"}},
+		{Actor: servedActor{Kind: "session", ID: "r1"}},
+		{Actor: servedActor{Kind: "session", ID: "w1"}},
 	}
-	got := buildRoster(st, window, map[string]model.ActorOrigin{"c1": {Machine: "mx"}})
+	got := buildRoster(st, window, map[string]servedActorOrigin{"c1": {Machine: "mx"}})
 	want := []replayRosterEntry{
 		{SessionID: "c2", Source: "claim", SessionTitle: "own"},
 		{SessionID: "c1", Source: "claim", Machine: "mx"},
@@ -354,7 +352,7 @@ func TestRosterOrderAndDedupe(t *testing.T) {
 }
 
 func TestStateCountsWrittenDocs(t *testing.T) {
-	anchored := func(doc string) *model.Anchor { return &model.Anchor{ArtifactID: doc} }
+	anchored := func(doc string) *servedAnchor { return &servedAnchor{ArtifactID: doc} }
 	reply := "x"
 	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Exists: true,
 		Artifacts: []replayArtifact{{ID: "d1", Kind: "doc"}, {ID: "d2", Kind: "doc"}, {ID: "d3", Kind: "doc"}},

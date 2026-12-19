@@ -20,8 +20,6 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // refsSampleJSON is the measured shape of production's references answers on 2026-10-27: an array
@@ -349,7 +347,7 @@ func refReadBack(ctx context.Context, a *api, issue, name string) (string, error
 	if !res.ok() {
 		return "", fmt.Errorf("read back %s on %s: %d %s %v, want 200", name, issue, res.status, trunc(res.body), res.err)
 	}
-	var rows []model.Artifact
+	var rows []servedArtifact
 	if err := json.Unmarshal(res.body, &rows); err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}
@@ -396,6 +394,18 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	return issues, cites, nil
 }
 
+// refsAnswer is what the shape check reads of a references answer: the author list of every
+// version row of every member, as the answer's own bytes.
+type refsAnswer struct {
+	Members []struct {
+		Artifact struct {
+			Versions []struct {
+				Authors json.RawMessage `json:"authors"`
+			} `json:"versions"`
+		} `json:"artifact"`
+	} `json:"members"`
+}
+
 func runRefsShape(args []string) error {
 	fs := newCommandFlagSet("refs-shape", "[flags]", `Compares the seeded LGA issues' references responses with production's shape.
 Prints response sizes, version counts, author-list statistics and PASS or FAIL.
@@ -431,7 +441,7 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 		if !res.ok() {
 			return fmt.Errorf("references of %s: %d %s %v", is.Key, res.status, trunc(res.body), res.err)
 		}
-		var answer model.IssueReferences
+		var answer refsAnswer
 		if err := json.Unmarshal(res.body, &answer); err != nil {
 			return fmt.Errorf("references of %s: %w", is.Key, err)
 		}
