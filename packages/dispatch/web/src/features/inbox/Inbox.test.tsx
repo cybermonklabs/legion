@@ -5337,7 +5337,7 @@ test("Clear filters under Blocked on you takes the field off and keeps the secti
   }
 });
 
-test("Snooze folds a row into Later until the reader un-snoozes it", async () => {
+test("Snooze folds a row into Snoozed until the reader un-snoozes it", async () => {
   const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
   const askB = issueAsk({
@@ -5409,7 +5409,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
   }
 });
 
-test("an agent's reply on a snoozed row leaves it in Later and off Waiting on you", async () => {
+test("an agent's reply on a snoozed row leaves it in Snoozed and off Waiting on you", async () => {
   const user = userEvent.setup();
   const snoozed = issueAsk({
     id: "ask-snoozed",
@@ -5814,8 +5814,8 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
 // answer - the optimistic moment would draw the Snooze list in its place - so it goes with its row
 // in the commit its hold ends. The write is out for two frames and their tasks here, as a server
 // slower than a frame keeps it. The reader has folded the band the row returns to, so the row
-// leaves the page as it leaves Later.
-test("an Un-snooze press keeps its button held in Later through the commit after its answer, and its row leaves Later with the button still held", async () => {
+// leaves the page as it leaves Snoozed.
+test("an Un-snooze press keeps its button held in Snoozed through the commit after its answer, and its row leaves Snoozed with the button still held", async () => {
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?", { snoozed_until: soon() });
@@ -7440,8 +7440,8 @@ test("a band of more than a page the reader folds and unfolds above the list's c
 // A row the bar's Snooze is saving is held as a row's own Snooze pick holds it: the optimistic
 // moment would draw Un-snooze, so the list stays drawn, held, with the moment being saved before
 // it and `Snoozing…` on its badge, and its status says what is being saved. The hold lasts through
-// the commit in which the bar lets go of the row, which is the commit the row moves into Later in.
-test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing, until the rows move into Later", async () => {
+// the commit in which the bar lets go of the row, which is the commit the row moves into Snoozed in.
+test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing, until the rows move into Snoozed", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -7507,7 +7507,7 @@ test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing
 // own Snooze draws: on a row the bar is taking out of its band, and on a row in Later the bar is
 // snoozing again, whose moment would draw Un-snooze, a press sends neither a snooze of its own nor
 // an un-snooze to race the bar's write.
-test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, in its band or in Later", async () => {
+test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, in its band or in Snoozed", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -7920,7 +7920,7 @@ test("a refused snooze keeps its row where it was while it is out, and leaves it
 // Here another device has snoozed the row meanwhile, so the read puts it in Later, which starts
 // folded. The reader's hand leaves the row first, since a row under the hand is held for that
 // reason alone.
-test("a refused snooze holds nothing, so a read in which another device snoozed the row puts it in Later", async () => {
+test("a refused snooze holds nothing, so a read in which another device snoozed the row puts it in Snoozed", async () => {
   const user = userEvent.setup();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -9166,7 +9166,7 @@ test("a search that leaves no row keeps the selection and ?item=, so clearing it
   }
 });
 
-test("?item= naming a row in the folded Later band opens the band and selects it", async () => {
+test("?item= naming a row in the folded Snoozed band opens the band and selects it", async () => {
   const narrow = widenToReadingPane();
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
@@ -12669,8 +12669,8 @@ test("a snooze from the column's head keeps its row in its band after the select
 });
 
 // The same snooze landing after the selection moved: the row stays in its band while the write
-// is out, and moves into Later, which starts folded, once the write lands.
-test("a snooze from the column's head moves its row into Later once it lands after the selection moved, not before", async () => {
+// is out, and moves into Snoozed, which starts folded, once the write lands.
+test("a snooze from the column's head moves its row into Snoozed once it lands after the selection moved, not before", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [

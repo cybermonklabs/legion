@@ -1676,6 +1676,24 @@ test("a ?q= over the cap from a link is cut on a code point, never leaving half 
   }
 });
 
+// The Board's search matches an issue's key and title alone (`issue-filters.ts`), where the
+// List's matches more fields, so its placeholder says what it matches.
+test("the Board's search box says it matches a key or a title", async () => {
+  const { getMyState, listIssues, view } = renderControlRow([issue({ title: "Core work" })]);
+  try {
+    await screen.findByText("Core work");
+    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
+      "placeholder",
+      "Search by key or title"
+    );
+  } finally {
+    view.unmount();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    window.localStorage.clear();
+  }
+});
+
 test("collapses filter controls by default and retains the disclosure preference per login", async () => {
   const user = userEvent.setup();
   window.localStorage.clear();

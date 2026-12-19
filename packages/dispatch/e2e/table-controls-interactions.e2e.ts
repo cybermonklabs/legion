@@ -217,8 +217,8 @@ const BOARD_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "
 // SLOW(>=2s): four seeded issues, read at three widths with and without nine narrowings.
 // R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
 // the line draws the chips that fit and one `+N more` for the rest; below it no chip stands in
-// the line, **Filters**' badge says their number, and its panel lists every one.
-test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filters panel", async ({
+// the line, **Filter**'s badge says their number, and its panel lists every one.
+test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -263,7 +263,7 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
       `${at}: the Board's Filter panel stayed open over the row`
     ).toHaveCount(0);
     await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
-    // Filters' count was waited for above, so the bar is drawn, and its width follows the
+    // Filter's count was waited for above, so the bar is drawn, and its width follows the
     // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     let split: string;
@@ -275,7 +275,7 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
     } else {
       // Below 640 px of the bar's width no chip stands in the line: the badge says their number,
       // and the panel lists every one with its remove control.
-      await expect(trigger, `${at}: Filters' badge`).toHaveText("9");
+      await expect(trigger, `${at}: Filter's badge`).toHaveText("9");
       await expect(
         control(row, CONTROL.chip),
         `${at}: chips stand in the narrow bar's line`
@@ -283,10 +283,10 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
       const panel = await openFilterPanel(page, main);
       await expect(
         panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filters panel does not list the nine narrowings`
+        `${at}: the Filter panel does not list the nine narrowings`
       ).toHaveCount(9);
       await closeControlPanel(main);
-      split = "no chip in the line, nine in the Filters panel";
+      split = "no chip in the line, nine in the Filter panel";
     }
     // Nothing in the row scrolls sideways. The chips were read above from a settled line, so
     // the boxes read here are the narrowed row's.
@@ -329,7 +329,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   await showPhoneOptions(page);
   await expect(
     control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
-  ).toHaveAccessibleName(/^Filters? · \d+$/);
+  ).toHaveAccessibleName(/^Filter · \d+$/);
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -695,11 +695,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         ).toHaveCount(0);
         await trigger.focus();
         await page.keyboard.press("Enter");
-        const filters = page.getByRole("dialog", { name: /^Filters?$/ });
+        const filters = page.getByRole("dialog", { name: /^Filter$/ });
         const listed = filters.getByRole("button", { name: REMOVE_CHIP });
         await expect(
           listed,
-          `${where}: the Filters panel does not list every narrowing`
+          `${where}: the Filter panel does not list every narrowing`
         ).toHaveCount(surface.chips);
         // The panel's count of listed chips was waited for above, so the names read here are
         // those of the panel the press opened.
@@ -713,7 +713,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
           await page.keyboard.press(key);
           await expect(
             chip,
-            `${where}: ${key} on "${taken}" in the Filters panel took it not off`
+            `${where}: ${key} on "${taken}" in the Filter panel took it not off`
           ).toHaveCount(0);
           order = order.filter((name) => name !== taken);
           const next = order[index] ?? order[index - 1];
@@ -726,7 +726,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
               };
             });
           const right = (focus: { label: string; panel: string }) =>
-            /^Filters?$/.test(focus.panel) &&
+            focus.panel === "Filter" &&
             (next === undefined ? !REMOVE_CHIP.test(focus.label) : focus.label === next);
           const settled = await expect
             .poll(async () => right(await landed()), { timeout: 2_000 })
@@ -738,11 +738,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
             // it did, for the line the failure records.
             const focus = await landed();
             wrong.push(
-              `${where}: after ${key} took "${taken}" off in the Filters panel the focus is on "${focus.label}"${/^Filters?$/.test(focus.panel) ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
+              `${where}: after ${key} took "${taken}" off in the Filter panel the focus is on "${focus.label}"${focus.panel === "Filter" ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
             );
           }
         }
-        await expect(filters, `${where}: the Filters panel shut as its chips went`).toHaveCount(1);
+        await expect(filters, `${where}: the Filter panel shut as its chips went`).toHaveCount(1);
         await page.keyboard.press("Escape");
         await expect(filters).toHaveCount(0);
         continue;
@@ -976,7 +976,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       "Escape from the bar's Clear selection",
       (await inboxBox(3).getAttribute("aria-label")) ?? ""
     );
-    // A snooze picked in the bar folds every marked row into Later, the row marked last with
+    // A snooze picked in the bar folds every marked row into Snoozed, the row marked last with
     // them. Record the next item's ID before the write removes the marked rows. That row
     // must take focus when the bar closes.
     await mark(inboxBox(2));
@@ -1693,7 +1693,7 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     const at = `${size.width}x${size.height}`;
 
     // The Inbox's reading column: a Snooze pick in its head. The row stays in its band while the
-    // snooze saves, and folds into Later, which starts folded, once the snooze lands; the column
+    // snooze saves, and folds into Snoozed, which starts folded, once the snooze lands; the column
     // then shows the question seeded before it and hands the focus to its own stop. Below the
     // column's width a row's own Snooze takes its row away with no hand-off of the Inbox's own,
     // so the row presses it only where the column is drawn.

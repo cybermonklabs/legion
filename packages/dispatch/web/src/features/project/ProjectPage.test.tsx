@@ -485,7 +485,7 @@ test("List table and Board control row share the URL's status, labels and search
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
     expect(await screen.findByRole("button", { name: "Filter · 2" })).toBeTruthy();
-    // Read in the Board's bar: its Filters panel, open while a narrowing is on, lists the same
+    // Read in the Board's bar: its Filter panel, open while a narrowing is on, lists the same
     // chips again at its top.
     const bar = within(controlBar("the Board", page.view.container));
     expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();

@@ -1058,7 +1058,6 @@ function AgentFilterBar({
           </>
         ),
         count: chosen.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,

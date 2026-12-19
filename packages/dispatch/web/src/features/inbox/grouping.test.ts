@@ -162,7 +162,7 @@ test("Waiting on bands by whose turn it is, and a thread waits on the reader", (
   expect(bands[0]?.rows.map(rowKey)).toEqual(["t1", "human"]);
 });
 
-test("None is one unheaded band, and a snoozed ask folds into Later under every grouping", () => {
+test("None is one unheaded band, and a snoozed ask folds into Snoozed under every grouping", () => {
   const rows = [
     ask({ id: "open" }),
     ask({ id: "deferred", snoozed_until: "2026-10-13T00:00:00Z" }),

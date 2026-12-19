@@ -393,7 +393,6 @@ export function IssueTableToolbar({
             </>
           ),
           count: flagged.length + columned.length,
-          label: "Filter",
           onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
           open: openPanel === "flags",
           stacked: true,

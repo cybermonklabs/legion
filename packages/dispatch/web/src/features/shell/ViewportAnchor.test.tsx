@@ -3464,7 +3464,6 @@ function NarrowedByControlRow(): ReactNode {
         trigger={{
           children: () => null,
           count: narrowed ? 1 : 0,
-          label: "Filter",
           onOpenChange: () => undefined,
           open: false,
         }}
