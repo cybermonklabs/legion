@@ -209,8 +209,8 @@ filegroup(
 )
 
 # The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
-# e2e/__tests__/preview-links-seed.test.ts and referenced-by-reading.test.ts of //packages/dispatch
-# read.
+# the e2e/__tests__ files of //packages/dispatch read, through source-shapes.ts and
+# production-shapes.ts.
 # keep
 filegroup(
     name = "reads_dispatch",

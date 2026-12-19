@@ -221,6 +221,11 @@ describe("the access-log parser", () => {
         'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent=a status=two hundred'
       )
     ).toBeUndefined();
+    expect(
+      parseAccessLogLine(
+        'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent="a b status=200 elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
+      )
+    ).toBeUndefined();
   });
 
   test("gives each read a user agent of its own that the log keeps whole", () => {

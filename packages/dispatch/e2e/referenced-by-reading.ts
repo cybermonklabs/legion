@@ -59,14 +59,15 @@
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "../web/src/api/types";
+import { sourceKey } from "../web/src/features/refs/referenced-by-keys";
 import { drawnKinds, drawsEdge } from "../web/src/features/refs/referenced-by-kinds";
 import {
   citesFromIssueConversation,
   edgesBySource,
-  sourceKey,
 } from "../web/src/features/refs/referenced-by-sources";
 import { issueProject } from "../web/src/lib/issue-key";
 import { median } from "./shard-split";
+import { parseServerLine } from "./tools/excerpt-log-lines";
 
 /** The access log's message of a served request. Matched whole: the previous-shared-token
  *  warning's message starts with the same words. */
@@ -124,123 +125,29 @@ const NUMBER_FIELDS = [
 /** `kubectl logs --prefix`' prefix, which `--all-pods` and `--all-containers` write. */
 const POD_PREFIX = /^\[pod\/([^/\]]+)\/([^\]]+)\] /;
 
-/** The end of the Go-quoted value that opens at `open`, a `"`: the index of its closing quote, or
- *  -1 where the line ends first. */
-function quotedEnd(text: string, open: number): number {
-  for (let at = open + 1; at < text.length; at++) {
-    if (text[at] === "\\") at++;
-    else if (text[at] === '"') return at;
-  }
-  return -1;
-}
-
-const SIMPLE_ESCAPES: Record<string, number> = {
-  '"': 0x22,
-  "'": 0x27,
-  "\\": 0x5c,
-  a: 0x07,
-  b: 0x08,
-  f: 0x0c,
-  n: 0x0a,
-  r: 0x0d,
-  t: 0x09,
-  v: 0x0b,
-};
-
-/** The hex digits of each of Go's hex escapes: a byte, and a code point of 4 or 8 digits. */
-const HEX_ESCAPES: Record<string, number> = { U: 8, u: 4, x: 2 };
-
-/** `inner`, the text between the quotes of a value slog's text handler quoted with Go's
- *  `strconv.Quote`, read back: undefined where an escape is none Go writes. A `\x` escape is a
- *  byte, so the text is read as bytes and decoded once at the end. */
-function unquote(inner: string): string | undefined {
-  if (!inner.includes("\\")) return inner;
-  const encoder = new TextEncoder();
-  const bytes: number[] = [];
-  let at = 0;
-  while (at < inner.length) {
-    const slash = inner.indexOf("\\", at);
-    const plain = slash < 0 ? inner.slice(at) : inner.slice(at, slash);
-    bytes.push(...encoder.encode(plain));
-    if (slash < 0) break;
-    const escaped = inner[slash + 1] ?? "";
-    const simple = SIMPLE_ESCAPES[escaped];
-    const hex = HEX_ESCAPES[escaped];
-    if (simple !== undefined) {
-      bytes.push(simple);
-      at = slash + 2;
-    } else if (hex !== undefined) {
-      const digits = inner.slice(slash + 2, slash + 2 + hex);
-      if (!/^[0-9a-fA-F]+$/.test(digits) || digits.length !== hex) return undefined;
-      const value = Number.parseInt(digits, 16);
-      if (escaped === "x") bytes.push(value);
-      else if (value > 0x10ffff) return undefined;
-      else bytes.push(...encoder.encode(String.fromCodePoint(value)));
-      at = slash + 2 + hex;
-    } else if (/^[0-7]{3}$/.test(inner.slice(slash + 1, slash + 4))) {
-      bytes.push(Number.parseInt(inner.slice(slash + 1, slash + 4), 8));
-      at = slash + 4;
-    } else {
-      return undefined;
-    }
-  }
-  return new TextDecoder().decode(Uint8Array.from(bytes));
-}
-
-/** The `key=value` fields of a line slog's text handler wrote, each value bare or Go-quoted (a
- *  value that holds a space, a quote or an `=`, or none at all); undefined where the text is no
- *  such line. */
-function logfmtFields(text: string): Map<string, string> | undefined {
-  const fields = new Map<string, string>();
-  let at = 0;
-  while (at < text.length) {
-    if (text[at] === " ") {
-      at++;
-      continue;
-    }
-    const equals = text.indexOf("=", at);
-    const key = equals < 0 ? "" : text.slice(at, equals);
-    if (key === "" || key.includes(" ")) return undefined;
-    let value: string | undefined;
-    if (text[equals + 1] === '"') {
-      const end = quotedEnd(text, equals + 1);
-      if (end < 0) return undefined;
-      value = unquote(text.slice(equals + 2, end));
-      at = end + 1;
-    } else {
-      const end = text.indexOf(" ", equals + 1);
-      value = text.slice(equals + 1, end < 0 ? text.length : end);
-      at = end < 0 ? text.length : end;
-    }
-    if (value === undefined) return undefined;
-    if (!fields.has(key)) fields.set(key, value);
-  }
-  return fields;
-}
-
 /** The request line `line` holds, or undefined for any other line: another message's, another
  *  container's (a JSON line of the database proxy), or one that is no line of slog's text handler.
  *  A prefix before the line's `time=` is read as the pod and container it names where it is
  *  `kubectl logs --prefix`', and passed over where it is any other. */
 export function parseAccessLogLine(line: string): AccessLogLine | undefined {
   const prefix = POD_PREFIX.exec(line);
-  const rest = (prefix === null ? line : line.slice(prefix[0].length)).trimEnd();
+  const rest = prefix === null ? line : line.slice(prefix[0].length);
   const start = rest.startsWith("time=") ? 0 : rest.indexOf(" time=");
   if (start < 0) return undefined;
-  const fields = logfmtFields(start === 0 ? rest : rest.slice(start + 1));
-  if (fields?.get("msg") !== ACCESS_LOG_MESSAGE) return undefined;
+  const record = parseServerLine(start === 0 ? rest : rest.slice(start + 1));
+  if (record?.msg !== ACCESS_LOG_MESSAGE) return undefined;
   const read: Record<string, string | number> = {};
   if (prefix !== null) {
     read.pod = prefix[1] as string;
     read.container = prefix[2] as string;
   }
   for (const field of TEXT_FIELDS) {
-    const value = fields.get(field);
+    const value = record.fields[field];
     if (value === undefined) return undefined;
     read[field] = value;
   }
   for (const field of NUMBER_FIELDS) {
-    const value = fields.get(field);
+    const value = record.fields[field];
     if (value === undefined || !/^-?[0-9]+$/.test(value)) return undefined;
     read[field] = Number(value);
   }

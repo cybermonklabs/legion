@@ -24,13 +24,70 @@ export interface ServerLine {
   readonly fields: Readonly<Record<string, string>>;
 }
 
+const SIMPLE_ESCAPES: Record<string, number> = {
+  '"': 0x22,
+  "'": 0x27,
+  "\\": 0x5c,
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  v: 0x0b,
+};
+
+/** The hex digits of each of Go's hex escapes: a byte, and a code point of 4 or 8 digits. */
+const HEX_ESCAPES: Record<string, number> = { U: 8, u: 4, x: 2 };
+
+/** `inner`, the text between the quotes of a value slog's text handler quoted with Go's
+ *  `strconv.Quote`, read back: undefined where an escape is none Go writes. A `\x` escape is a
+ *  byte, so the text is read as bytes and decoded once at the end. */
+function unquote(inner: string): string | undefined {
+  if (!inner.includes("\\")) return inner;
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  let at = 0;
+  while (at < inner.length) {
+    const slash = inner.indexOf("\\", at);
+    const plain = slash < 0 ? inner.slice(at) : inner.slice(at, slash);
+    bytes.push(...encoder.encode(plain));
+    if (slash < 0) break;
+    const escaped = inner[slash + 1] ?? "";
+    const simple = SIMPLE_ESCAPES[escaped];
+    const hex = HEX_ESCAPES[escaped];
+    if (simple !== undefined) {
+      bytes.push(simple);
+      at = slash + 2;
+    } else if (hex !== undefined) {
+      const digits = inner.slice(slash + 2, slash + 2 + hex);
+      if (!/^[0-9a-fA-F]+$/.test(digits) || digits.length !== hex) return undefined;
+      const value = Number.parseInt(digits, 16);
+      if (escaped === "x") bytes.push(value);
+      else if (value > 0x10ffff) return undefined;
+      else bytes.push(...encoder.encode(String.fromCodePoint(value)));
+      at = slash + 2 + hex;
+    } else if (/^[0-7]{3}$/.test(inner.slice(slash + 1, slash + 4))) {
+      bytes.push(Number.parseInt(inner.slice(slash + 1, slash + 4), 8));
+      at = slash + 4;
+    } else {
+      return undefined;
+    }
+  }
+  return new TextDecoder().decode(Uint8Array.from(bytes));
+}
+
 /** The fields of a `log/slog` text handler line (`key=value`, a value with a space quoted as Go
- *  quotes it), or undefined for a line that is no such record. */
+ *  quotes it), or undefined for a line that is no such record: one with no `time` or no `msg`, or
+ *  with a quoted value the line ends inside or that holds an escape `unquote` refuses. */
 export function parseServerLine(line: string): ServerLine | undefined {
   const fields: Record<string, string> = {};
-  const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
-  for (const [, key, raw] of line.matchAll(field)) {
-    fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
+  const field = /([A-Za-z_][\w.]*)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g;
+  for (const [, key, quoted, bare] of line.matchAll(field)) {
+    // A bare value that opens with a quote is a quoted one whose closing quote never came.
+    const value = quoted !== undefined ? unquote(quoted) : bare.startsWith('"') ? undefined : bare;
+    if (value === undefined) return undefined;
+    fields[key] = value;
   }
   if (fields.time === undefined || fields.msg === undefined) return undefined;
   return { fields, line, msg: fields.msg };

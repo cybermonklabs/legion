@@ -34,15 +34,21 @@
  *  it for.
  *
  *  It also names what the rows of `e2e/referenced-by-pages.e2e.ts` and
- *  `e2e/referenced-by-as-main.main-bundle.e2e.ts` find the list by on the page: the panel of each
+ *  `e2e/referenced-by-as-main.main-bundle.ts` find the list by on the page: the panel of each
  *  surface, the control under its rows, and the routes of the paged read and its count.
  *
  *  This module, `e2e/act-clocks.ts` and `e2e/referenced-by-pages.e2e.ts` import only what the
- *  merge base of the paging holds, since one of the rows is run there too and must fail on what it
+ *  merge base of the paging holds and `web/src/features/refs/referenced-by-keys.ts`: a check
+ *  copies the four into that tree and runs one of the rows there, which must fail on what it
  *  asserts rather than on an import. */
 import type { GraphReferences } from "../web/src/api/types";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { isBlockItemKind } from "../web/src/features/refs/block-reference";
+import {
+  blockItem,
+  referencedByRowKey,
+  sourceKey,
+} from "../web/src/features/refs/referenced-by-keys";
 import {
   baseUrl,
   createAsk,
@@ -178,29 +184,6 @@ export interface ReferencedBySeed {
   readonly hidden: string;
 }
 
-/** The ask, comment or message a block node of no document is a block of, else null
- *  (`blockItem`, `ReferencedBy.tsx`). */
-function blockItem(node: WholeEdge["node"]): WholeEdge["node"]["parent"] {
-  return node.kind === "block" && node.document === undefined && isBlockItemKind(node.parent?.kind)
-    ? node.parent
-    : null;
-}
-
-/** The source the list draws `edge` under (`groupBySource`, `ReferencedBy.tsx`). */
-export function sourceOf(edge: WholeEdge): string {
-  return (
-    edge.node.document ??
-    blockItem(edge.node)?.ref ??
-    edge.node.ref ??
-    `${edge.node.kind}:${edge.node.id}`
-  );
-}
-
-/** What tells one row of a list from every other (the key `ReferencedBy.tsx` draws a row by). */
-export function rowKey(edge: WholeEdge): string {
-  return `${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`;
-}
-
 /** Whether the access rule withholds `edge` from `login`: a row of the private project's issue, or
  *  of an item on it, which only alice may read. Whether today's whole read draws such a row for
  *  bob or not, the paged read gives him none, so every reference a row holds him to leaves it
@@ -212,7 +195,7 @@ export function withheldFrom(
   const own = `dispatch://${seeded.hidden}`;
   return (edge) => {
     if (login === "alice") return false;
-    const source = sourceOf(edge);
+    const source = sourceKey(edge);
     return source === own || source.startsWith(`${own}/`);
   };
 }
@@ -235,7 +218,7 @@ export function surfaceRows(
     if (surface === "details" && isBlockItemKind(item.kind) && edge.node.issue_key === issue) {
       continue;
     }
-    const source = sourceOf(edge);
+    const source = sourceKey(edge);
     sources.set(source, [...(sources.get(source) ?? []), edge]);
   }
   return [...sources.values()].flat();
@@ -409,7 +392,7 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
     bob: await wholeList(seeded.reference, "bob"),
   };
   const hiddenRows = whole.alice.filter(withheldFrom(seeded, "bob"));
-  const hiddenSources = new Set(hiddenRows.map(sourceOf));
+  const hiddenSources = new Set(hiddenRows.map(sourceKey));
   if (hiddenRows.length !== 2 || hiddenSources.size !== 2) {
     refuse(
       `alice reads ${hiddenRows.length} rows of ${hiddenSources.size} sources of the private project, where its issue and its comment's block are one row each`
@@ -419,11 +402,13 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
     alice: whole.alice,
     bob: whole.bob.filter((edge) => !withheldFrom(seeded, "bob")(edge)),
   };
-  const alicesKeys = new Set(listed.alice.map(rowKey));
-  const bobsKeys = new Set(listed.bob.map(rowKey));
+  const alicesKeys = new Set(listed.alice.map(referencedByRowKey));
+  const bobsKeys = new Set(listed.bob.map(referencedByRowKey));
   const alicesAlone = listed.alice
-    .filter((edge) => !bobsKeys.has(rowKey(edge)) && !hiddenSources.has(sourceOf(edge)))
-    .map(rowKey);
+    .filter(
+      (edge) => !bobsKeys.has(referencedByRowKey(edge)) && !hiddenSources.has(sourceKey(edge))
+    )
+    .map(referencedByRowKey);
   const bobsAlone = [...bobsKeys].filter((key) => !alicesKeys.has(key));
   if (alicesAlone.length !== 1 || !alicesAlone[0]?.startsWith("block:") || bobsAlone.length > 0) {
     refuse(
@@ -437,7 +422,9 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
         !SEEDED_EDGE_KINDS.includes(edge.kind) || !SEEDED_NODE_KINDS.includes(edge.node.kind)
     );
     if (undrawn.length > 0) {
-      refuse(`${login} reads edges of kinds it wrote none of: ${undrawn.map(rowKey).join(", ")}`);
+      refuse(
+        `${login} reads edges of kinds it wrote none of: ${undrawn.map(referencedByRowKey).join(", ")}`
+      );
     }
     for (const surface of ["header", "details"] as const) {
       const rows = surfaceRows(edges, seeded.issue, surface);
@@ -448,7 +435,7 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
         beforeLast === undefined ||
         last === undefined ||
         next === undefined ||
-        new Set([sourceOf(beforeLast), sourceOf(last), sourceOf(next)]).size !== 1
+        new Set([sourceKey(beforeLast), sourceKey(last), sourceKey(next)]).size !== 1
       ) {
         refuse(`${where} holds no source with two rows on its first page and one after it`);
       }
@@ -457,7 +444,7 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
     const tied = header.some((edge, index) =>
       header.some(
         (other, at) =>
-          at > index && other.created_at === edge.created_at && sourceOf(other) !== sourceOf(edge)
+          at > index && other.created_at === edge.created_at && sourceKey(other) !== sourceKey(edge)
       )
     );
     if (!tied) refuse(`${login}'s list holds no two sources with one created_at`);
@@ -470,12 +457,12 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
       );
     }
     const interleaved = header.some((edge) => {
-      const own = header.filter((other) => sourceOf(other) === sourceOf(edge));
+      const own = header.filter((other) => sourceKey(other) === sourceKey(edge));
       const first = Math.min(...own.map(timeOf));
       const latest = Math.max(...own.map(timeOf));
       return header.some(
         (other) =>
-          sourceOf(other) !== sourceOf(edge) && timeOf(other) > first && timeOf(other) < latest
+          sourceKey(other) !== sourceKey(edge) && timeOf(other) > first && timeOf(other) < latest
       );
     });
     if (!interleaved) refuse(`${login}'s list holds no source whose rows stand around another's`);
