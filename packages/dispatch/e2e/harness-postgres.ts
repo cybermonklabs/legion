@@ -155,13 +155,12 @@ const settings = [
   "full_page_writes=off",
   "synchronous_commit=off",
   // The buffer pool, against the image's 128MB. 1GB holds the whole database of the stack the
-  // c-open gate seeds with production's largest lists (e2e/inbox-open-press-seed.ts), 599 to 656
-  // MiB in six runs. At 64MB that stack's presses read one block in fifty to seventy from the
+  // c-open gate seeds with production's largest lists (e2e/inbox-open-press-seed.ts), about
+  // 600 to 660 MiB. At 64MB that stack's presses read one block in fifty to seventy from the
   // operating system, and a block the page cache no longer held waited on the node's disk, which
-  // other Jobs share: with the page cache dropped, run 20261215T072306Z-08be8b340883-c701 held 20
-  // requests 100 to 1,004 ms waiting on such reads. A server takes a buffer's memory only once it
-  // holds a page there, so a stack whose database is small starts with about 43 MiB more shared
-  // memory.
+  // other Jobs share, so a press's time held another Job's disk load. A server takes a buffer's
+  // memory only once it holds a page there, so a stack whose database is small starts with about
+  // 43 MiB more shared memory.
   "shared_buffers=1GB",
   // Expression JIT. Compiling an expression costs a tenth of a second of pure CPU and earns it
   // back only over a long scan; no table here is long enough, so a plan whose estimate passes

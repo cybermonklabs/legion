@@ -944,6 +944,26 @@ describe("the two-build judge", () => {
     expect(report.verdict).toBe("pass");
   });
 
+  test.each([
+    ["ab", "candidate/base"],
+    ["bb", "base/base"],
+  ] as const)(
+    "decides nothing of a kind none of whose %s pairs recorded the frame both pages painted in, so its witness test read nothing",
+    (pairing, name) => {
+      const { launch, blocks } = launchOf(healthy);
+      for (const pair of lastPairs(blocks, "candidate", pairing, "issue-comment/add"))
+        pair.witness = null;
+      const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+      expect(report.findings).toEqual([
+        {
+          step: "instrument",
+          reason: `issue-comment/add: no ${name} pair recorded the frame both pages had painted in, so the witness safeguard decides nothing of it`,
+        },
+      ]);
+      expect(report.verdict).toBe("no pass");
+    }
+  );
+
   test("lets candidate/candidate frames decide nothing, however often it paints later", () => {
     const { launch, blocks } = launchOf((arm, pairing, kind, first) =>
       arm === "candidate" && pairing === "aa" && kind === REFRESH

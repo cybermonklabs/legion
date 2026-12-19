@@ -519,7 +519,8 @@ A SIGKILLed process runs no deregister, so its registry row would stay for the p
 The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` specs, and the before-merge proof of check df2038f1 also runs it by name over an already-built dashboard: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
-The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
+The proxy sends four test hooks that act on a whole server, `/api/v1/live/_test/disconnect`, `/api/v1/live/_test/rotate`, `/api/v1/artifacts/_test/quiesce` and an agent stream's `/_test/publish`, to A alone, or to B where only B runs; it sends every other `/_test/` request to both running processes and answers with B's where only B's failed, else with A's.
+So a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
 `e2e/ordinary-edits-checked.multiprocess.e2e.ts` compares its two concurrent body-row deletions with what `main` gives in one row that starts both processes on the envoy-dispatch `DISPATCH_E2E_MAIN_BINARY` names (a path, absolute or from `packages/envoy`, built from `main`), then on the run's own build; without the variable that row alone is skipped, naming it, and the file's row that asserts the same deletions on this build alone always runs.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
@@ -959,7 +960,7 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
 The witness reads only the routes, test hooks and tables the server already has and adds no hook of its own, so it measures a build's server and web unchanged.
-Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
+Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends a process-local `/_test/` request to both processes and answers with one of them.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
 

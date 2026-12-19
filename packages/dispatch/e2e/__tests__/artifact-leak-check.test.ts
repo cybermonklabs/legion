@@ -14,7 +14,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { deflateRawSync, gzipSync } from "node:zlib";
 
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -145,6 +145,55 @@ function file(name: string, content: string | Uint8Array): string {
   writeFileSync(path, content);
   return path;
 }
+
+/** `entries` as a zip archive whose entries are each deflated, as Playwright writes a trace. */
+function zipOf(entries: Readonly<Record<string, string>>): Buffer {
+  const parts: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(entries)) {
+    const data = Buffer.from(text);
+    const deflated = deflateRawSync(data);
+    const path = Buffer.from(name);
+    const crc = Bun.hash.crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(deflated.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(path.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(deflated.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(path.length, 28);
+    central.writeUInt32LE(offset, 42);
+    parts.push(local, path, deflated);
+    directory.push(central, path);
+    offset += local.length + path.length + deflated.length;
+  }
+  const listed = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(directory.length / 2, 8);
+  end.writeUInt16LE(directory.length / 2, 10);
+  end.writeUInt32LE(listed.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, listed, end]);
+}
+
+/** A Playwright trace whose network log holds the read of `url`. */
+const trace = (url: string) =>
+  zipOf({
+    "trace.network": `${JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url } } })}\n`,
+    "trace.trace": `${JSON.stringify({ type: "context-options", title: "registry rename" })}\n`,
+  });
 
 let forbidden = "";
 
@@ -352,6 +401,78 @@ test(
       code: 1,
       lines: [`${body}: 1 file, forbidden 1`, `${archive}: 7 files, forbidden 1`],
       stderr: "",
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the deployment origin planted in a Playwright trace.zip counts under forbidden, read from its inflated entries, whether the trace is an archive's member or an input of its own",
+  async () => {
+    const clean = pack("trace-clean", {
+      ...oldClient,
+      [`${attachmentDirectory}/trace.zip`]: trace("http://127.0.0.1:41234/api/v1/inbox"),
+    });
+    const planted = trace(`${origin}/api/v1/inbox`);
+    const archive = pack("trace-origin", {
+      ...oldClient,
+      [`${attachmentDirectory}/trace.zip`]: planted,
+    });
+    const alone = file("trace.zip", planted);
+    const run = await check("--forbidden", forbidden, clean, archive, alone);
+    expect({ ...verdict(run), printed: printedAny(run, [origin]) }, said(run)).toEqual({
+      code: 1,
+      lines: [
+        `${clean}: 3 files, no finding`,
+        `${archive}: 3 files, forbidden 1`,
+        `${alone}: 1 file, forbidden 1`,
+      ],
+      stderr: "",
+      printed: [],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a bearer token planted in a gzip attachment counts under authorization, read from the inflated attachment, and a gzip attachment that cannot be inflated exits 2",
+  async () => {
+    const bearer = randomBytes(24).toString("base64url");
+    const attachment = (header: string) =>
+      gzipSync(
+        `${JSON.stringify({ traceEvents: [{ name: "ResourceSendRequest", args: { header } }] })}\n`
+      );
+    const clean = pack("gz-clean", {
+      ...oldClient,
+      [`${attachmentDirectory}/retention-trace-selected.json.gz`]: attachment("Accept: */*"),
+    });
+    const archive = pack("gz-bearer", {
+      ...oldClient,
+      [`${attachmentDirectory}/retention-trace-selected.json.gz`]: attachment(
+        `Authorization: Bearer ${bearer}`
+      ),
+    });
+    const broken = pack("gz-broken", {
+      ...oldClient,
+      [`${attachmentDirectory}/retention-trace-control.json.gz`]: Buffer.concat([
+        Buffer.from([0x1f, 0x8b]),
+        Buffer.from("no deflate stream follows\n"),
+      ]),
+    });
+    const run = await check("--forbidden", forbidden, clean, archive, broken);
+    expect(
+      {
+        code: run.code,
+        lines: run.lines,
+        unread: run.stderr.startsWith(`${broken}: cannot be read: `),
+        printed: printedAny(run, [bearer]),
+      },
+      said(run)
+    ).toEqual({
+      code: 2,
+      lines: [`${clean}: 3 files, no finding`, `${archive}: 3 files, authorization 1`],
+      unread: true,
+      printed: [],
     });
   },
   rowLimit("short")

@@ -680,3 +680,81 @@ test("a profile cell none of whose presses has an own read gets one row per read
     ],
   ]);
 });
+
+test("an access line with no database wait or elapsed time gives no figure of it, never 0", () => {
+  const clicked = Date.parse("2026-12-17T09:26:40.000Z");
+  const origin = "http://127.0.0.1:36907";
+  const userAgent = "inbox-open-press/desktop/decision/first/1";
+  const candidate = profileDirectory(
+    {
+      side: "candidate",
+      builtCommit: "d2cef9db9d36f35273ee",
+      runId: "20261217T092014Z-d2cef9db9d36-9c39",
+    },
+    [
+      {
+        access: [
+          accessLine({
+            time: "2026-12-17T09:26:40.040Z",
+            route: "/api/v1/issues/{key}",
+            path: "/api/v1/issues/PRESS-1",
+            user_agent: userAgent,
+            status: 200,
+          }),
+        ],
+        attribution: {
+          answeredBytes: null,
+          beforeRequestMs: 92.4,
+          bodyReadMs: null,
+          dbCalls: null,
+          dbMs: null,
+          drawMs: null,
+          index: 1,
+          kind: "decision",
+          layout: "desktop",
+          nativeMs: 90.1,
+          networkMs: null,
+          ownRead: null,
+          parseMs: null,
+          pressMs: 92.4,
+          reads: [
+            {
+              bytes: 11385,
+              endMs: 44,
+              path: "/api/v1/issues/PRESS-1",
+              serverMs: null,
+              startMs: 31,
+            },
+          ],
+          requestMs: null,
+          sequence: "first",
+          serverMs: null,
+          transferMs: null,
+        },
+        record: {
+          clickedAt: clicked,
+          inputAt: 4000,
+          resources: [
+            {
+              decodedBodySize: 11385,
+              encodedBodySize: 2096,
+              name: `${origin}/api/v1/issues/PRESS-1`,
+              responseEnd: 4044,
+              startTime: 4031,
+            },
+          ],
+          responses: [{ timingId: null, url: `${origin}/api/v1/issues/PRESS-1` }],
+          userAgent,
+        },
+      },
+    ]
+  );
+
+  expect(
+    rowsOf(causeTables([candidate])).get(
+      "candidate at `d2cef9db9d36`, profile reads of the kinds with no own read, first presses"
+    )
+  ).toEqual([
+    ["desktop", "decision", "`/api/v1/issues/{key}`", "1", "31", "44", "11385", "2096", "-", "-"],
+  ]);
+});

@@ -7,8 +7,9 @@
  *  count of later pairs with the base/base count of the same launch, with Holm's correction
  *  across the list at the fixed family level, and the same test must fail both controls' kinds.
  *  A second family of the same tests compares how often each pairing's pages drew different
- *  content in the frame both had painted in (the witness safeguard). The verdict is that of the
- *  first step of `VERDICT_STEPS` with a finding. */
+ *  content in the frame both had painted in (the witness safeguard); a kind whose candidate/base
+ *  or base/base pairs never recorded that frame is one the safeguard cannot decide. The verdict
+ *  is that of the first step of `VERDICT_STEPS` with a finding. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -213,10 +214,10 @@ export const STATE_PHRASES: Record<PairState, string> = {
 /** The verdict's steps in order: the first step with a finding decides the verdict, and the
  *  report lists every finding of every step. `harness` is a fault of the harness or the builds,
  *  `content` content the candidate drew unlike its partner's, `instrument` a launch whose pair
- *  counts, controls or caps cannot show what it claims, `frames` a kind the candidate paints
- *  later than base/base beyond chance, `witness` a kind whose candidate/base pages drew
- *  different content in the frame both had painted in more often than base/base's beyond
- *  chance, and `seats` pairs not balanced by seat. */
+ *  counts, controls, caps or witness frames cannot show what it claims, `frames` a kind the
+ *  candidate paints later than base/base beyond chance, `witness` a kind whose candidate/base
+ *  pages drew different content in the frame both had painted in more often than base/base's
+ *  beyond chance, and `seats` pairs not balanced by seat. */
 const VERDICT_STEPS = [
   { step: "harness", verdict: "no pass" },
   { step: "content", verdict: "fail" },
@@ -1323,6 +1324,16 @@ export function judgeLaunch(
         step: "witness",
         reason: `${entry.kind}: the candidate's and the base's pages drew different content in the frame both had painted in more often than two base pages beyond chance (p ${figure(entry.witness.p)} at Holm threshold ${figure(entry.witness.threshold)})`,
       });
+  for (const entry of candidateKinds) {
+    const unread = (["ab", "bb"] as const).filter(
+      (pairing) => entry.pairings[pairing]?.witnessRead === 0
+    );
+    if (unread.length > 0)
+      findings.push({
+        step: "instrument",
+        reason: `${entry.kind}: no ${unread.map((pairing) => PAIRING_NAMES.candidate[pairing]).join(" and no ")} pair recorded the frame both pages had painted in, so the witness safeguard decides nothing of it`,
+      });
+  }
   for (const entry of position)
     if (!entry.balanced && entry.beyondChance)
       findings.push({

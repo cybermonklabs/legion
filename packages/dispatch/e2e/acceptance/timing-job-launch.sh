@@ -5,10 +5,10 @@
 # dev box or an issue pod, in a checkout that holds --ref:
 #
 #   TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
-#     packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <40-hex commit> \
-#     --side candidate|base (--held <reason> | --untimed) --record <path> \
+#     TIMING_CLUSTER=<cluster> packages/dispatch/e2e/acceptance/timing-job-launch.sh launch \
+#     --ref <40-hex commit> --side candidate|base (--held <reason> | --untimed) --record <path> \
 #     --out <new dir> -- <legion-remote-test.sh arguments> --sh <command>
-#   LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+#   LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_CLUSTER=<cluster> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh render <the arguments of launch>
 #   TIMING_KUBECONFIG=<manager kubeconfig> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh status <dir>
@@ -31,10 +31,11 @@
 #   places no Job of the issue on its node while it runs (it reads existing pods' required
 #   anti-affinity too); a node selector on node.kubernetes.io/instance-type with the one machine
 #   type committed in timing-instance-type beside this script, and the annotation
-#   theorem.dev/cluster that gives the Job to theorem-us-central1 alone, so every timed Job, base
-#   and candidate, runs on that type, and one with no such node free waits for one rather than
-#   running elsewhere; a wait for a node is a wait, not a failure; and the annotation
-#   size.theorem.dev/held, whose value is <reason>. An --untimed Job carries none of these;
+#   theorem.dev/cluster that gives the Job to the cluster TIMING_CLUSTER names alone, one whose
+#   build class takes that node selector, so every timed Job, base and candidate, runs on that
+#   type, and one with no such node free waits for one rather than running elsewhere; a wait for a
+#   node is a wait, not a failure; and the annotation size.theorem.dev/held, whose value is
+#   <reason>. An --untimed Job carries none of these and needs no TIMING_CLUSTER;
 # - on the test container, from the downward API, NODE_NAME (spec.nodeName),
 #   TIMING_CPU_REQUEST_MILLIS (requests.cpu, divisor 1m, so the request after the admission
 #   policy's change) and TIMING_LABEL_VALUE (the pod's own value of the label). The runner starts
@@ -88,9 +89,6 @@ instance_key=node.kubernetes.io/instance-type
 # The machine type every timed Job runs on, which the record check reads too: the open's time
 # depends on the processor, and the build class alone leaves the scheduler a choice of types.
 instance_type=$(<"$here/timing-instance-type") || exit 2
-# GKE Warden refuses a node selector on the machine type on dispatch, an Autopilot cluster; on
-# theorem-us-central1 the build class has no Autopilot mode, takes it, and holds that type.
-pin_cluster=theorem-us-central1
 wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
 
@@ -140,6 +138,8 @@ render() {
   ((timed)) && pinned=$instance_type
   if ((timed)); then
     [[ -n $held ]] || refuse "--held takes the reason the Job keeps its requests"
+    [[ -n ${TIMING_CLUSTER:-} ]] ||
+      refuse "TIMING_CLUSTER names the cluster a timed Job runs on, one whose build class takes the node selector on the machine type"
   else
     [[ -z $held ]] || refuse "an --untimed Job keeps no requests, so it takes no --held"
   fi
@@ -190,7 +190,7 @@ render() {
   prefix="export NODE_NAME=\"\$(NODE_NAME)\" TIMING_CPU_REQUEST_MILLIS=\"\$(TIMING_CPU_REQUEST_MILLIS)\" TIMING_LABEL_VALUE=\"\$(TIMING_LABEL_VALUE)\"$literal; "
   # The downward-API values come first, since Kubernetes expands $(NAME) only from those above.
   jq --arg key "$label_key" --arg value "$label" --arg held "$held" --arg prefix "$prefix" \
-    --arg timed "$timed" --arg typeKey "$instance_key" --arg type "$pinned" --arg cluster "$pin_cluster" '
+    --arg timed "$timed" --arg typeKey "$instance_key" --arg type "$pinned" --arg cluster "${TIMING_CLUSTER:-}" '
     .spec.template.metadata.labels[$key] = $value
     | if $timed == "1" then
         .spec.template.metadata.annotations["size.theorem.dev/held"] = $held

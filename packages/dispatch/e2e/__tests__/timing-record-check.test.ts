@@ -131,6 +131,33 @@ test(
   rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
 );
 
+test(
+  "the command line fails records none of which is timed, since an untimed record is never of record",
+  async () => {
+    const untimed = join(fixtures, "untimed.json");
+    const checked = await runBounded({
+      argv: [
+        process.execPath,
+        "e2e/acceptance/timing-record-check.ts",
+        "--head",
+        head,
+        "--base",
+        base,
+        untimed,
+      ],
+      bound: "short",
+      cwd: dispatchPackage,
+      env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+      from: import.meta.url,
+    }).then(printed);
+    expect({ code: checked.code, lines: checked.lines }, said(checked)).toEqual({
+      code: 1,
+      lines: [`untimed ${untimed}: never of record`, "fail: no record is timed"],
+    });
+  },
+  rowLimit("short")
+);
+
 test("a node that one timing Job used after another Job had left it is not shared", () => {
   const later = variant("later.json", {
     job: "legion-rt-later",

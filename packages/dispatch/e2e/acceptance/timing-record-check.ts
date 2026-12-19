@@ -27,7 +27,8 @@
  * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later, and
  * `--calibration-bound` the bound the terms post for both calibration durations. It prints
  * `pass <file>`, `untimed <file>: never of record` or `fail <file>: <reasons>` for each record, and
- * exits 0 when no record fails, 1 when one fails and 2 when it cannot read its arguments or a file.
+ * `fail: no record is timed` where none is. It exits 0 when no record fails and one is timed, 1
+ * when one fails or none is timed, and 2 when it cannot read its arguments or a file.
  */
 
 import { readFileSync } from "node:fs";
@@ -323,5 +324,7 @@ if (import.meta.main) {
           ? `pass ${name}`
           : `untimed ${name}: never of record`
     );
-  process.exitCode = verdicts.every(({ problems }) => problems.length === 0) ? 0 : 1;
+  const anyTimed = verdicts.some((verdict) => verdict.timed);
+  if (!anyTimed) console.log("fail: no record is timed");
+  process.exitCode = anyTimed && verdicts.every(({ problems }) => problems.length === 0) ? 0 : 1;
 }

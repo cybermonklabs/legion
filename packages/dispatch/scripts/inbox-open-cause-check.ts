@@ -1,13 +1,17 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 /**
  * The check of `c-causes`' cause record against the stored runs of record:
  *
- *   bun scripts/inbox-open-cause-check.ts <record.md> <press directory>...
+ *   bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> \
+ *     --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> \
+ *     <press directory>...
  *
  * The directories are the gate and profile Jobs' `out/press` directories, as
- * `scripts/inbox-open-causes.ts` reads them. It prints each offence and exits 1, or exits 0 when
- * there is none; a directory it cannot read exits 2.
+ * `scripts/inbox-open-causes.ts` reads them. The other inputs are what the record answers to of
+ * its issue (`CauseFacts`). It prints each offence and exits 1, or exits 0 when there is none; a
+ * missing input or a directory it cannot read exits 2.
  *
  * A figure of a run of record carries its source as a code span, which the check computes again:
  *
@@ -28,23 +32,26 @@ import { readFileSync } from "node:fs";
  *
  * - `tables`: each table the script makes from the directories stands in the record unchanged;
  * - `figure`: each tagged figure is the one computed again;
- * - `part-sum`: each profiled press's named parts sum to its time within `PART_SUM_TOLERANCE_MS`:
+ * - `part-sum`: each profiled press's named parts sum to its time within the posted tolerance:
  *   before request, request, the transfer and the body read with the time they share counted
  *   once, parse and draw;
  * - `trace`: each cause row names a profile run of record;
  * - `parts`: each cause row states every named part of a base and of a candidate profile cell;
  * - `handler-only`: no cause row rests on handler or database time alone;
  * - `disposition`: each cause row's repair cell opens with exactly one disposition: `Repaired:`
- *   with a commit and, in its candidate evidence, a head run or row; `LINUX-2465:` with a commit
- *   or a proof link; or `R2:` naming an R2 record of the record;
+ *   with a commit and, in its candidate evidence, a head run or row; `<deferred issue>:` with a
+ *   commit or a proof link; or `R2:` naming an R2 record of the record;
  * - `bound-link`: each candidate press that ended at its bound in the gates of record has a row of
- *   the candidate bound runs naming its run, its press and a cause row;
- * - `over-target`: each candidate cell over `TARGET_MS` at the 90th percentile in the gates of
- *   record has a row of the over-target steps, and each such row names a cause row or an R2
- *   record, never a diagnostic note (ruling Q8: a note is a cause no over-target step names);
- * - `historical`: the historical bound marks number LINUX-2409's all-people count, each with its
- *   evidence or why it has none, and each unknown with its reason, its telemetry work, and no ms
- *   or CPU figure without a joined request-log line;
+ *   the candidate bound runs naming its run, its press and a cause row, and runs with no candidate
+ *   gate run decide none;
+ * - `over-target`: each candidate cell whose 90th percentile can be over `TARGET_MS` in the gates
+ *   of record, each open of unknown time counted over the bound, has a row of the over-target
+ *   steps, and each such row names a cause row or an R2 record, never a diagnostic note, which is
+ *   a cause no over-target step names; runs with no candidate gate run, or a candidate gate run
+ *   that judged no cell, decide none;
+ * - `historical`: the historical bound marks number the production record's all-people count,
+ *   each with its evidence or why it has none, and each unknown with its reason, its telemetry
+ *   work, and no ms or CPU figure without a joined request-log line;
  * - `r2`: each R2 record names its owner, why the cause cannot be changed here and its stance
  *   against R1's exclusions, and no owner is a browser, whose measurement limitation R1 says
  *   cannot qualify as an unchangeable cause.
@@ -66,19 +73,24 @@ import {
   shown,
 } from "./inbox-open-causes";
 
-const usage = "usage: bun scripts/inbox-open-cause-check.ts <record.md> <press directory>...";
+const usage =
+  "usage: bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> <press directory>...";
+
+/** What the record answers to of its issue, which the caller passes. */
+export interface CauseFacts {
+  /** The production record's count of the Inbox open's all-people runs over the bound. */
+  readonly historicalMarks: number;
+  /** The configured login's count, among the all-people runs, named where a record gives it in
+   *  place of the all-people count. */
+  readonly configuredLoginMarks: number;
+  /** How far a profiled press's named parts may sum from its time, posted before the runs. */
+  readonly partSumToleranceMs: number;
+  /** The issue whose fix a cause row may defer to. */
+  readonly deferredIssue: string;
+}
 
 const LAYOUTS = ["desktop", "intermediate", "phone"] as const;
 const TARGET_MS = 200;
-/** Posted before the runs of record: under the 200 ms target, so a part of 200 ms or more missing
- *  from a press's attribution cannot hide in the tolerance, and above the 119 ms by which the
- *  body read's start after the response (or its overlap with the transfer) moved a press's sum
- *  in the profile runs at `d2cef9db`. */
-const PART_SUM_TOLERANCE_MS = 150;
-/** LINUX-2409's production record of 2026-12-11 and 12: the Inbox open row's all-people runs over
- *  the 15 s bound, and the configured login's, which are among them. */
-const HISTORICAL_ALL_PEOPLE = 10;
-const HISTORICAL_CONFIGURED_LOGIN = 5;
 const NAMED_PARTS = ["before", "request", "transfer", "body-read", "parse", "draw"] as const;
 const HANDLER_MEASURES: Record<string, true> = {
   db: true,
@@ -231,6 +243,11 @@ class Records {
     const requests: AccessLine[] = side.flatMap((run) =>
       run.access.filter((line) => line.path.startsWith("/api/"))
     );
+    const elapsed = requests.flatMap((line) => (line.elapsedMs === null ? [] : [line.elapsedMs]));
+    const untimed =
+      elapsed.length < requests.length
+        ? `${requests.length - elapsed.length} of ${requests.length} requests' access lines give no elapsed time`
+        : undefined;
     const [what, name] = words;
     const value = (() => {
       switch (what) {
@@ -247,9 +264,9 @@ class Records {
         case "requests":
           return requests.length;
         case "requests-over-100ms":
-          return requests.filter((line) => line.elapsedMs >= 100).length;
+          return untimed ?? elapsed.filter((ms) => ms >= 100).length;
         case "slowest-request":
-          return Math.max(0, ...requests.map((line) => line.elapsedMs));
+          return untimed ?? Math.max(0, ...elapsed);
         case "route":
           return requests.filter((line) => line.route === name).length;
         default:
@@ -257,6 +274,7 @@ class Records {
       }
     })();
     if (value === undefined) return `no aggregate \`${words.join(" ")}\``;
+    if (typeof value === "string") return value;
     return { actual, expected: [String(value)] };
   }
 
@@ -386,7 +404,7 @@ function readSpanMs(press: ProfilePress, pressMs: number): number {
   return transfer + press.bodyReadMs - overlap;
 }
 
-function checkPartSums(records: Records, offences: Offence[]): void {
+function checkPartSums(records: Records, toleranceMs: number, offences: Offence[]): void {
   for (const run of records.profiles) {
     for (const press of run.presses) {
       if (press.pressMs === null) continue;
@@ -396,7 +414,7 @@ function checkPartSums(records: Records, offences: Offence[]): void {
         readSpanMs(press, press.pressMs) +
         (press.parseMs ?? 0) +
         (press.drawMs ?? 0);
-      if (Math.abs(press.pressMs - sum) <= PART_SUM_TOLERANCE_MS) continue;
+      if (Math.abs(press.pressMs - sum) <= toleranceMs) continue;
       offences.push({
         detail: `its named parts sum to ${sum.toFixed(1)} ms against the press's ${press.pressMs.toFixed(1)} ms`,
         rule: "part-sum",
@@ -416,6 +434,7 @@ interface CauseRow {
 function checkCauseRows(
   rows: readonly CauseRow[],
   r2Titles: readonly string[],
+  deferredIssue: string,
   records: Records,
   offences: Offence[]
 ): void {
@@ -462,24 +481,27 @@ function checkCauseRows(
         where,
       });
     }
-    checkDisposition(row, r2Titles, where, offences);
+    checkDisposition(row, r2Titles, deferredIssue, where, offences);
   }
 }
 
 function checkDisposition(
   row: CauseRow,
   r2Titles: readonly string[],
+  deferredIssue: string,
   where: string,
   offences: Offence[]
 ): void {
-  const named = [...row.repair.matchAll(/(?:^|\s)(Repaired|LINUX-2465|R2):/g)];
-  const disposition = row.repair.match(/^(Repaired|LINUX-2465|R2):/)?.[1];
+  const named = [
+    ...row.repair.matchAll(new RegExp(`(?:^|\\s)(Repaired|${deferredIssue}|R2):`, "g")),
+  ];
+  const disposition = row.repair.match(new RegExp(`^(Repaired|${deferredIssue}|R2):`))?.[1];
   if (disposition === undefined || named.length !== 1) {
     offences.push({
       detail:
         named.length > 1
           ? "names more than one disposition"
-          : "opens with no disposition (`Repaired:`, `LINUX-2465:` or `R2:`)",
+          : `opens with no disposition (\`Repaired:\`, \`${deferredIssue}:\` or \`R2:\`)`,
       rule: "disposition",
       where,
     });
@@ -501,10 +523,10 @@ function checkDisposition(
         where,
       });
     }
-  } else if (disposition === "LINUX-2465") {
+  } else if (disposition === deferredIssue) {
     if (!COMMIT.test(row.repair) && !/dispatch:\/\/\S+|https?:\/\/\S+/.test(row.repair)) {
       offences.push({
-        detail: "names LINUX-2465's fix by neither commit nor proof",
+        detail: `names ${deferredIssue}'s fix by neither commit nor proof`,
         rule: "disposition",
         where,
       });
@@ -533,7 +555,17 @@ function checkBoundsAndSteps(
 ): void {
   const boundLines = parts.get("Bound runs") ?? [];
   const boundRows = tableRows(boundLines, "| Run | Press |");
-  for (const run of records.gates.filter((entry) => entry.placement.side === "candidate")) {
+  const candidates = records.gates.filter((entry) => entry.placement.side === "candidate");
+  if (candidates.length === 0) {
+    for (const rule of ["bound-link", "over-target"]) {
+      offences.push({
+        detail: "no directory holds a candidate gate run, so no candidate run of record is checked",
+        rule,
+        where: "candidate gate runs",
+      });
+    }
+  }
+  for (const run of candidates) {
     for (const { press } of run.presses.filter(({ press }) => press.outcome === "bound")) {
       const name = `${press.layout}/${press.kind}/${press.sequence}-${press.index}`;
       const where = `${run.placement.runId} ${name}`;
@@ -552,10 +584,23 @@ function checkBoundsAndSteps(
   }
 
   const steps = tableRows(parts.get("Over-target steps") ?? [], "| Step | Run |");
-  for (const run of records.gates.filter((entry) => entry.placement.side === "candidate")) {
+  for (const run of candidates) {
+    if (run.cells.length === 0) {
+      offences.push({
+        detail: "its report judged no cell, so no cell's 90th percentile is checked",
+        rule: "over-target",
+        where: run.placement.runId,
+      });
+    }
     for (const entry of run.cells) {
+      // An open of unknown time may have run past the target, so a cell is under it only by the
+      // judge's 90th percentile with each such open taken as over the bound.
+      const upper = entry.p90Range?.[1];
       const over =
-        typeof entry.p90 === "string" || (typeof entry.p90 === "number" && entry.p90 > TARGET_MS);
+        typeof upper !== "number" ||
+        upper > TARGET_MS ||
+        typeof entry.p90 === "string" ||
+        (typeof entry.p90 === "number" && entry.p90 > TARGET_MS);
       if (!over) continue;
       const name = `${entry.layout} ${entry.kind} ${entry.sequence}`;
       if (
@@ -564,7 +609,7 @@ function checkBoundsAndSteps(
         )
       ) {
         offences.push({
-          detail: `p90 ${judged(entry.p90)} is over ${TARGET_MS} ms and no over-target step lists it`,
+          detail: `p90 ${judged(entry.p90)}, ${judged(upper)} with each open of unknown time over the bound, can be over ${TARGET_MS} ms and no over-target step lists it`,
           rule: "over-target",
           where: `${run.placement.runId} ${name}`,
         });
@@ -576,7 +621,7 @@ function checkBoundsAndSteps(
     const named = causeNamed(cause ?? "");
     if (named.row !== undefined && noteIds.has(named.row)) {
       offences.push({
-        detail: `names ${named.row}, which the record keeps as a diagnostic note; a cause an over-target step names is a changeable cause to repair (ruling Q8)`,
+        detail: `names ${named.row}, which the record keeps as a diagnostic note; a cause an over-target step names is a changeable cause to repair`,
         rule: "over-target",
         where,
       });
@@ -592,16 +637,16 @@ function checkBoundsAndSteps(
   }
 }
 
-function checkHistorical(lines: readonly string[], offences: Offence[]): void {
+function checkHistorical(lines: readonly string[], facts: CauseFacts, offences: Offence[]): void {
   const rows = tableRows(lines, "| Mark | At |");
   const stated = Number(lines.join("\n").match(/(\d+) all-people over-bound marks/)?.[1] ?? NaN);
-  if (rows.length !== HISTORICAL_ALL_PEOPLE || stated !== HISTORICAL_ALL_PEOPLE) {
+  if (rows.length !== facts.historicalMarks || stated !== facts.historicalMarks) {
     const login =
-      rows.length === HISTORICAL_CONFIGURED_LOGIN || stated === HISTORICAL_CONFIGURED_LOGIN
-        ? `; ${HISTORICAL_CONFIGURED_LOGIN} is the configured login's count, which the all-people count holds`
+      rows.length === facts.configuredLoginMarks || stated === facts.configuredLoginMarks
+        ? `; ${facts.configuredLoginMarks} is the configured login's count, which the all-people count holds`
         : "";
     offences.push({
-      detail: `states ${Number.isNaN(stated) ? "no" : stated} all-people marks and lists ${rows.length}, where LINUX-2409's record counts ${HISTORICAL_ALL_PEOPLE}${login}`,
+      detail: `states ${Number.isNaN(stated) ? "no" : stated} all-people marks and lists ${rows.length}, where the production record counts ${facts.historicalMarks}${login}`,
       rule: "historical",
       where: "historical bound marks",
     });
@@ -672,8 +717,13 @@ function checkR2(record: string, r2: Map<string, string[]>, offences: Offence[])
   }
 }
 
-/** Each offence of the cause record `record` against the stored runs `runs`. */
-export function checkCauseRecord(record: string, runs: readonly Run[]): Offence[] {
+/** Each offence of the cause record `record` against the stored runs `runs`, by what it answers to
+ *  of its issue, `facts`. */
+export function checkCauseRecord(
+  record: string,
+  runs: readonly Run[],
+  facts: CauseFacts
+): Offence[] {
   const offences: Offence[] = [];
   const records = new Records(runs);
   const parts = sections(record);
@@ -704,28 +754,58 @@ export function checkCauseRecord(record: string, runs: readonly Run[]): Offence[
   }
   checkTables(record, runs, offences);
   checkFigures(record, records, offences);
-  checkPartSums(records, offences);
-  checkCauseRows(causeRows, r2Titles, records, offences);
+  checkPartSums(records, facts.partSumToleranceMs, offences);
+  checkCauseRows(causeRows, r2Titles, facts.deferredIssue, records, offences);
   checkBoundsAndSteps(parts, rowIds, noteIds, r2Titles, records, offences);
-  checkHistorical(parts.get("Bound runs") ?? [], offences);
+  checkHistorical(parts.get("Bound runs") ?? [], facts, offences);
   checkR2(record, r2, offences);
   return offences;
 }
 
+/** The command line's record, directories and facts, or why it is refused. */
+function commandLine(args: string[]): { record: string; directories: string[]; facts: CauseFacts } {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "configured-login-marks": { type: "string" },
+      "deferred-issue": { type: "string" },
+      "historical-marks": { type: "string" },
+      "part-sum-tolerance-ms": { type: "string" },
+    },
+  });
+  const [record, ...directories] = positionals;
+  const count = (value: string | undefined) =>
+    value !== undefined && /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  const facts: CauseFacts = {
+    configuredLoginMarks: count(values["configured-login-marks"]),
+    deferredIssue: values["deferred-issue"] ?? "",
+    historicalMarks: count(values["historical-marks"]),
+    partSumToleranceMs: count(values["part-sum-tolerance-ms"]),
+  };
+  if (
+    record === undefined ||
+    directories.length === 0 ||
+    Number.isNaN(facts.configuredLoginMarks) ||
+    Number.isNaN(facts.historicalMarks) ||
+    Number.isNaN(facts.partSumToleranceMs) ||
+    !/^[A-Z][A-Z0-9]*-\d+$/.test(facts.deferredIssue)
+  )
+    throw new Error(usage);
+  return { directories, facts, record };
+}
+
 if (import.meta.main) {
-  const [recordPath, ...directories] = process.argv.slice(2);
-  if (recordPath === undefined || directories.length === 0) {
-    console.error(usage);
-    process.exit(2);
-  }
-  let runs: Run[];
+  let read: { record: string; runs: Run[]; facts: CauseFacts };
   try {
-    runs = directories.map(readRun);
+    const parsed = commandLine(process.argv.slice(2));
+    read = { facts: parsed.facts, record: parsed.record, runs: parsed.directories.map(readRun) };
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(2);
   }
-  const offences = checkCauseRecord(readFileSync(recordPath, "utf8"), runs);
+  const { facts, runs } = read;
+  const offences = checkCauseRecord(readFileSync(read.record, "utf8"), runs, facts);
   for (const offence of offences) {
     console.log(`${offence.rule}: ${offence.where}: ${offence.detail}`);
   }

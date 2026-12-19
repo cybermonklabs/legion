@@ -1,7 +1,8 @@
 /**
  * The check that no production body or credential is kept in a run's records: every member of a
  * Job's `artifacts.tar.gz` (a gzip tar archive), and plain files such as a `parity.json` or the
- * body of a pull request.
+ * body of a pull request. A member or a file that is a gzip stream (a `.gz` attachment) or a zip
+ * archive (a Playwright `trace.zip`) is read inflated, each zip entry with its name.
  *
  *   bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> \
  *     <artifacts.tar.gz | file>...
@@ -9,8 +10,8 @@
  * The forbidden file names, one per line, what only production holds: the deployment's origin, the
  * configured login, the Cloud Logging project, location, bucket, view and namespace, and the
  * production object ids a sizing read. This repository is public, so that file is kept outside it,
- * and one inside it is refused. Each rule counts its matches in every member's bytes, and in the
- * names of an archive's members:
+ * and one inside it is refused. Each rule counts its matches in every member's bytes, inflated
+ * where they are compressed, and in the names of an archive's members and a zip's entries:
  *
  * - `forbidden`: a line of the forbidden file, in any case, standing whole: no letter, digit or
  *   `_` beside an end of it that is one.
@@ -28,15 +29,15 @@
  * It prints one line for each input, `<input>: <n> files, <rule> <count>, ...` or
  * `<input>: <n> files, no finding`, and never a matched text or a member's name. It exits 0 when no
  * rule counted anything, 1 when one did, and 2 when its command line, the forbidden file or an
- * input cannot be read; each input it cannot read is named on stderr, and the inputs it read still
- * print their counts.
+ * input cannot be read, a compressed member that cannot be inflated included; each input it
+ * cannot read is named on stderr, and the inputs it read still print their counts.
  */
 
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 
 const RULES = [
   "forbidden",
@@ -219,11 +220,71 @@ function* tarMembers(tar: Buffer): Generator<Member> {
   }
 }
 
+const gzipped = (bytes: Buffer) => bytes[0] === 0x1f && bytes[1] === 0x8b;
+const zipped = (bytes: Buffer) =>
+  bytes.length >= 4 &&
+  (bytes.readUInt32LE(0) === 0x04034b50 || bytes.readUInt32LE(0) === 0x06054b50);
+
+/** The entries of a zip archive, by its central directory, each stored or deflated, inflated. An
+ *  archive this cannot read whole (zip64, encrypted, another compression) is refused, never
+ *  skipped. */
+function* zipEntries(zip: Buffer): Generator<{ name: string; content: Buffer }> {
+  let end = -1;
+  for (let at = zip.length - 22; at >= Math.max(0, zip.length - 22 - 0xffff); at -= 1)
+    if (zip.readUInt32LE(at) === 0x06054b50) {
+      end = at;
+      break;
+    }
+  if (end === -1) throw new Error("the zip archive has no end of its central directory");
+  const count = zip.readUInt16LE(end + 10);
+  let at = zip.readUInt32LE(end + 16);
+  if (count === 0xffff || at === 0xffffffff) throw new Error("the zip archive is a zip64 archive");
+  for (let index = 0; index < count; index += 1) {
+    if (at + 46 > zip.length || zip.readUInt32LE(at) !== 0x02014b50)
+      throw new Error(`the zip directory entry at byte ${at} is malformed`);
+    const flags = zip.readUInt16LE(at + 8);
+    const method = zip.readUInt16LE(at + 10);
+    const size = zip.readUInt32LE(at + 20);
+    const nameLength = zip.readUInt16LE(at + 28);
+    const local = zip.readUInt32LE(at + 42);
+    const name = zip.toString("utf8", at + 46, at + 46 + nameLength);
+    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+    if (flags & 1) throw new Error(`the zip entry at byte ${local} is encrypted`);
+    if (size === 0xffffffff || local === 0xffffffff)
+      throw new Error("the zip archive is a zip64 archive");
+    if (local + 30 > zip.length || zip.readUInt32LE(local) !== 0x04034b50)
+      throw new Error(`the zip entry at byte ${local} is malformed`);
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    if (start + size > zip.length)
+      throw new Error(`the zip entry at byte ${local} runs past the end of the archive`);
+    const data = zip.subarray(start, start + size);
+    if (method === 0) yield { name, content: data };
+    else if (method === 8) yield { name, content: inflateRawSync(data) };
+    else throw new Error(`the zip entry at byte ${local} is compressed by method ${method}`);
+  }
+}
+
 function countMatches(found: Map<Rule, number>, scanners: readonly Scanner[], text: string): void {
   for (const { rule, pattern } of scanners) {
     const count = text.match(pattern)?.length ?? 0;
     if (count > 0) found.set(rule, (found.get(rule) ?? 0) + count);
   }
+}
+
+/** Counts the rules in `content`, inflated where it is a gzip stream or a zip archive, and in the
+ *  name of each zip entry. */
+function countContent(
+  found: Map<Rule, number>,
+  scanners: readonly Scanner[],
+  content: Buffer
+): void {
+  if (gzipped(content)) countContent(found, scanners, gunzipSync(content));
+  else if (zipped(content))
+    for (const entry of zipEntries(content)) {
+      countMatches(found, scanners, entry.name);
+      countContent(found, scanners, entry.content);
+    }
+  else countMatches(found, scanners, content.toString("latin1"));
 }
 
 /** What one input holds: its files, and the count of each rule that found anything. */
@@ -234,8 +295,7 @@ interface Scan {
 
 function scanInput(path: string, scanners: readonly Scanner[]): Scan {
   const bytes = readFileSync(path);
-  const archived =
-    path.endsWith(".tar.gz") || path.endsWith(".tgz") || (bytes[0] === 0x1f && bytes[1] === 0x8b);
+  const archived = path.endsWith(".tar.gz") || path.endsWith(".tgz") || gzipped(bytes);
   const members = archived
     ? tarMembers(gunzipSync(bytes))
     : [{ name: basename(path), file: true, content: bytes }];
@@ -248,7 +308,7 @@ function scanInput(path: string, scanners: readonly Scanner[]): Scan {
       found.set("production-record", (found.get("production-record") ?? 0) + 1);
     if (!member.file) continue;
     files += 1;
-    countMatches(found, scanners, member.content.toString("latin1"));
+    countContent(found, scanners, member.content);
   }
   return { files, found };
 }

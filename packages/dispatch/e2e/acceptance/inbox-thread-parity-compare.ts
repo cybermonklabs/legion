@@ -1,6 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInflate, deflateSync, inflateSync } from "node:zlib";
+import { PARITY_KINDS } from "../inbox-open-press-record";
 import {
   eventReceipt,
   type PairBrowserObservation,
@@ -505,7 +506,7 @@ export interface CalibrationSummary {
   comparativeProofAvailable: boolean;
   byKind: Record<string, CalibrationKindSummary>;
 }
-/** The forms of a selected conversation's current read that fail (ruling Q6): its reads by root
+/** The forms of a selected conversation's current read that fail: its reads by root
  *  answered `503 ENVOY_UNAVAILABLE`; its root soft-deleted; the reader's Inbox admission of it
  *  removed, which leaves the read itself as it was; or its reads answered with the refusal the
  *  route writes for a reader it no longer knows (`401 NO_IDENTITY`). */
@@ -1797,7 +1798,7 @@ function selectedFailureDifferences(
     if (read.id === "") out.push(`${path}.${side}: the held read has no proxy id`);
     if (read.reads.some((later) => later.sentAt < read.deliveredAt))
       out.push(`${path}.${side}: the page read its conversation again while its held read was out`);
-    // A dismissal leaves the conversation's read as it was (ruling Q6), so a page owes no read
+    // A dismissal leaves the conversation's read as it was, so a page owes no read
     // of it after its held answer; the row records whether each sent one.
     if (form !== "admission-removed" && !read.reads.some((later) => later.status !== null))
       out.push(`${path}.${side}: no follow-up read was answered after the held answer`);
@@ -1822,8 +1823,8 @@ function selectedFailureDifferences(
     for (const view of new Set(views[side].slice(first === -1 ? views[side].length : first)))
       if (view !== failed) out.push(`${path}.${side}: ${view} drawn after the failure ${failed}`);
   }
-  // Admission-removed only: both builds drop the dismissed thread through a pending view of one
-  // frame or none, the control in run oc-accept2 and the candidate in oc-accept3.
+  // Admission-removed only: either build may drop the dismissed thread through a pending view of
+  // one frame or none, so such a view between two settled views the other side drew is no fault.
   if (form === "admission-removed")
     for (const [side, other] of [
       ["selected", "control"],
@@ -2147,6 +2148,12 @@ export function compareParity(
     if (!updates.has(update.key)) result.push(`missing update ${update.key}`);
   for (const key of updates.keys())
     if (!base.updates.some((update) => update.key === key)) result.push(`unexpected update ${key}`);
+  // A kind whose base completes an open and that neither recording holds compared nothing of it.
+  for (const kind of PARITY_KINDS)
+    if (
+      ![...base.records, ...candidate.records].some((record) => record.key.startsWith(`${kind}/`))
+    )
+      result.push(`${kind}: neither recording holds a record of this kind`);
   return result;
 }
 
