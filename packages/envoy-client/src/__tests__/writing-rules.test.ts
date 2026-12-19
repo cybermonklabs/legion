@@ -47,7 +47,10 @@ function scenario() {
       case "PATCH /api/v1/issues/DSP-1":
         return Response.json(issueBody());
       case "GET /api/v1/projects":
+      case "GET /api/v1/issues":
         return Response.json([]);
+      case "POST /api/v1/issues/DSP-1/status-change":
+        return Response.json({});
       case `PATCH /api/v1/asks/${UUID}`:
         return Response.json(askBody());
       case `PATCH /api/v1/comments/${UUID}`:
@@ -451,6 +454,13 @@ const proseCalls = [
     args: ["issue-update", "--issue", "DSP-1", "--status", "done", "--reason", DEPLOYED],
     route: "POST /api/v1/issues/DSP-1/messages",
   },
+  // A close with a status option runs the status change's dry run, which stores nothing, before
+  // it posts the reason: the held write is the reason's post.
+  ...["--include-children", "--unlink-children", "--include-parent"].map((option) => ({
+    args: ["issue-update", "--issue", "DSP-1", "--status", "done", option, "--reason", DEPLOYED],
+    route: "POST /api/v1/issues/DSP-1/messages",
+    sentFirst: ["POST /api/v1/issues/DSP-1/status-change"],
+  })),
   {
     args: [
       "api",
@@ -478,11 +488,15 @@ const proseCalls = [
 ];
 
 describe("the written-rules held-write scope", () => {
-  for (const { args, route } of proseCalls) {
-    test(`the first ${args[0]} write shows the rules and does not send ${route}`, async () => {
+  for (const { args, route, sentFirst = [] } of proseCalls as readonly {
+    readonly args: readonly string[];
+    readonly route: string;
+    readonly sentFirst?: readonly string[];
+  }[]) {
+    test(`the first ${args.join(" ")} write shows the rules and does not send ${route}`, async () => {
       const { root, dir, dispatch } = scenario();
       const first = await rulesCli(root, "http://dispatch.test", {
-        args,
+        args: [...args],
         fetchImpl: dispatch.fetch,
       });
       expect(first.code, first.stdout).toBe(1);
@@ -492,7 +506,7 @@ describe("the written-rules held-write scope", () => {
         dispatch.requests
           .filter((request) => request.method !== "GET")
           .map((request) => `${request.method} ${request.path}`)
-      ).toEqual(["POST /api/v1/writing-rules"]);
+      ).toEqual([...sentFirst, "POST /api/v1/writing-rules"]);
       expect(dispatch.asked("/api/v1/writing-rules")[0]?.body).toMatchObject({ route });
     });
   }

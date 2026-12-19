@@ -4935,10 +4935,12 @@ export class DispatchClient {
     beforeFirstSend?: () => void,
     extraHeaders?: Readonly<Record<string, string>>
   ): Promise<WriteAnswer> {
-    this.#captureWrite(method, url, body);
+    const stores = rowStores(write.row);
+    // A write that stores nothing (a status change's dry run, a conversion) is no held write: the
+    // call goes on to the write that stores, which the written rules decide on.
+    if (stores) this.#captureWrite(method, url, body);
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
-    const stores = rowStores(write.row);
     // What every attempt presents: the client's credential, or the placeholder's in its place for
     // a write through Cipher's proxy (`ProxyTransport.credential`).
     const credential = via?.credential ?? this.#credential;
