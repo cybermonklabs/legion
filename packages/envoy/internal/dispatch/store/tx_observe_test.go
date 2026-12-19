@@ -464,6 +464,65 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 	})
 }
 
+// A read sent alone on the pool that cannot run in the census's transaction, such as EXPLAIN, runs
+// as sent through Query and QueryRow alike, and the census is told it observed nothing of it,
+// cause bare. A select, which the census's transaction holds, is observed and reported as nothing.
+func TestABareReadTheCensusCannotHoldIsReportedBare(t *testing.T) {
+	// Not parallel: it installs a census of its own as the process's (classCensus), which every
+	// pool reads; the package's parallel tests start only after the tests that are not.
+	ctx := t.Context()
+	database := openTestStore(t)
+	var log censusLog
+	previous := classCensus
+	census := log.census(newSampler(t).Sample)
+	if previous != nil {
+		// Under a census run, the run's census still records these statements, and samples them
+		// when it observes.
+		mine := census
+		census = &txrecord.Census{
+			Record: func(s txrecord.Statement, o *txrecord.Observation) { previous.Record(s, o); mine.Record(s, o) },
+			Sample: mine.Sample, Release: previous.Release,
+			Failed: func(s txrecord.Statement, err error) {
+				if previous.Failed != nil {
+					previous.Failed(s, err)
+				}
+				mine.Failed(s, err)
+			},
+			Unobserved: func(s txrecord.Statement, cause txrecord.Unobserved) {
+				if previous.Unobserved != nil {
+					previous.Unobserved(s, cause)
+				}
+				mine.Unobserved(s, cause)
+			},
+		}
+		if previous.Sample != nil {
+			census.Sample = previous.Sample
+		}
+	}
+	classCensus = census
+	defer func() { classCensus = previous }()
+	var plan string
+	if err := database.Pool.QueryRow(ctx, "explain select 1").Scan(&plan); err != nil {
+		t.Fatalf("explain through QueryRow: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, "explain select 2")
+	if err != nil {
+		t.Fatalf("explain through Query: %v", err)
+	}
+	for rows.Next() {
+	}
+	rows.Close()
+	if err := database.Pool.QueryRow(ctx, "select 3").Scan(new(int)); err != nil {
+		t.Fatalf("select through QueryRow: %v", err)
+	}
+	if want := (map[string]txrecord.Unobserved{"explain select 1": txrecord.UnobservedBare, "explain select 2": txrecord.UnobservedBare}); !maps.Equal(log.unobserved, want) {
+		t.Errorf("the census was told it observed nothing of %v, want %v", log.unobserved, want)
+	}
+	if !slices.ContainsFunc(log.records, func(record censusRecord) bool { return record.sql == "select 3" && record.observation != nil }) {
+		t.Errorf("the census recorded %v, want select 3 observed in its transaction", log.records)
+	}
+}
+
 // Each of a statement's two samples runs without the statement's cancellation: they are no part of
 // the statement, and a deadline or a cancel that ends the statement would otherwise end a sample and
 // fail the census run. Here each sample takes longer than the statement's context lasts, on a

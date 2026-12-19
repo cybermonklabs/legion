@@ -101,39 +101,44 @@ func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 
 // A text no run observed carries its causes in a third column. The label reads such a line and
 // leaves the text's observed class empty, and a text that one file lists as unobserved and another
-// file's run observed keeps the class its observation gives.
+// file's run observed keeps the class its observation gives, whichever of the two files the walk
+// reads first.
 func TestATextNoRunObservedIsLabelledWithNoObservedClass(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	files := map[string]string{
-		"api.txt": `"select 1 / 0"` + "\tnull\t" + `["failed"]` + "\n" +
-			`"select id from things"` + "\tnull\t" + `["bare"]` + "\n",
-		"docs.txt": `"select id from things"` + "\t" + `[{"command":"SELECT 1","rows":1,"xid":false}]` + "\n",
-	}
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+	const (
+		listing   = `"select 1 / 0"` + "\tnull\t" + `["failed"]` + "\n" + `"select id from things"` + "\tnull\t" + `["bare"]` + "\n"
+		observing = `"select id from things"` + "\t" + `[{"command":"SELECT 1","rows":1,"xid":false}]` + "\n"
+	)
+	for _, files := range []map[string]string{
+		{"a.txt": listing, "b.txt": observing},
+		{"a.txt": observing, "b.txt": listing},
+	} {
+		dir := t.TempDir()
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := filepath.Join(dir, "labeled.tsv")
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"label", "--texts", dir, "--out", out}, &stdout, &stderr); err != nil {
+			t.Fatalf("label: %v", err)
+		}
+		labeled, err := os.ReadFile(out)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	out := filepath.Join(dir, "labeled.tsv")
-	var stdout, stderr bytes.Buffer
-	if err := run([]string{"label", "--texts", dir, "--out", out}, &stdout, &stderr); err != nil {
-		t.Fatalf("label: %v", err)
-	}
-	labeled, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	observed := make(map[string]string)
-	for _, row := range strings.Split(strings.TrimSpace(string(labeled)), "\n")[1:] {
-		fields := strings.Split(row, "\t")
-		if len(fields) < 4 {
-			t.Fatalf("labeled row %q has fewer than four fields", row)
+		observed := make(map[string]string)
+		for _, row := range strings.Split(strings.TrimRight(string(labeled), "\n"), "\n")[1:] {
+			fields := strings.Split(row, "\t")
+			if len(fields) < 4 {
+				t.Fatalf("labeled row %q has fewer than four fields", row)
+			}
+			observed[fields[0]] = fields[3]
 		}
-		observed[fields[0]] = fields[3]
-	}
-	if want := map[string]string{"select 1 / 0": "", "select id from things": "Read"}; !maps.Equal(observed, want) {
-		t.Errorf("labeled observed classes %v, want %v", observed, want)
+		if want := map[string]string{"select 1 / 0": "", "select id from things": "Read"}; !maps.Equal(observed, want) {
+			t.Errorf("with a.txt %q, labeled observed classes %v, want %v", files["a.txt"], observed, want)
+		}
 	}
 }
 
