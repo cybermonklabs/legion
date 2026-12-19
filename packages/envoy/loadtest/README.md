@@ -1773,7 +1773,9 @@ document websocket, as the dashboard's editor does
   saturates the server, an editor's upgrade can wait past its 10 s handshake timeout again and
   again, and an editor that is not synced sends nothing, so the step would measure a fraction of
   the editors' rate. An editor whose connection ends or fails connects again 1 s later, with a new
-  copy of the document.
+  copy of the document: the edits its old copy held that the room had not stored are dropped, and
+  nothing sends them again (a real page keeps them and sends them after its reload). So a marker
+  edit whose room closed with 4412 before storing it is lost by the editor, not resent.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
   (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
@@ -1837,6 +1839,17 @@ The two latencies:
   The durable side ends at the commit time (above), so a value also holds the commit's WAL flush
   and Dispatch's read of its answer. On one clock, a value below 0 is a delivery before the edit's
   commit.
+- **Marker deliveries** (`editors.marker_deliveries`): for every in-window marker update, whether
+  the probe found its row, how many other editors of its document were relaying when it was sent,
+  how many of them received it by the step's end and the first receipt's delay, and its delivery:
+  `delivered` when one received it, `not delivered` when it had a receiver and every receiver's
+  connection lasted to the step's end or ended on the room's close frame (any code but 1006) without
+  receiving it, and `unknown` when it had no receiver, or a receiver's connection ended with no close
+  frame, on a read error or on a frame it could not read before receiving it. A receipt after the
+  sender's own connection ended still counts. Of the markers the probe never found,
+  `markers_delivered_not_found` were delivered (an editor read an edit the store never held),
+  `markers_delivery_unknown_not_found` have a delivery that cannot be told, and
+  `markers_neither_stored_nor_delivered` were neither.
 
 The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
@@ -3814,9 +3827,13 @@ The store hold's delivery judgments, for each step with editors.
 Four floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
 editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
 markers, judgment 3 with no store wait measured, and judgments 2 and 3 with a marker the probe
-never found. Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor, and one
-that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells with the
-share sent.
+never found whose delivery cannot be told (Marker deliveries, Editors, above), or that a summary
+written before deliveries were recorded gives no delivery. Under a floor, a judgment that would
+pass is `UNKNOWN`, naming the floor, and one that fails on what was measured is `FAIL`; a step
+short of the rate ends its `FAIL` cells with the share sent. A marker the probe never found that an
+editor received fails judgments 2 and 3, naming the count delivered and never stored. A marker
+neither found nor delivered measures no delivery beyond the store and floors nothing; the cell
+counts it after the verdict, as `PASS (27 / 53 (1,389)), 1 marker neither stored nor delivered`.
 A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the
 measurement's (10x for 1 and 2, 5x for 3), not the table's.
 
@@ -3824,8 +3841,8 @@ measurement's (10x for 1 and 2, 5x for 3), not the table's.
 | --- | --- | --- |
 | `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
 | `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
-| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or when the probe did not find every marker (a marker it never found has no store wait, so its delivery beyond the store is unknown and may be the largest), a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers` |
-| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, a pass is `UNKNOWN`, naming how many of the markers it did not find, since one of their store waits may be the longest, and a failure is `FAIL`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or with a marker the probe never found whose delivery cannot be told, a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. A marker never found that an editor received is `FAIL`. Markers neither found nor delivered are counted after the verdict. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers`, `editors.markers_delivered_not_found`, `editors.markers_delivery_unknown_not_found`, `editors.markers_neither_stored_nor_delivered` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, the markers it did not find are read as in judgment 2: one an editor received is `FAIL`, one whose delivery cannot be told floors a pass to `UNKNOWN`, and one neither found nor delivered is counted after the verdict. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers`, and the three counts of judgment 2 |
 
 ### Requests by route
 
