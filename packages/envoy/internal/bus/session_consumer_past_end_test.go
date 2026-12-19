@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -550,11 +552,12 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	})
 }
 
-// pastStreamEnd judges a sequence past the end of the read it was handed against a second stream
-// read, and answers past the end only where the sequence is past that newer read's end too, so a
-// sequence that is not past the stream's real end is never read as past it. The read it hands
-// back is the one that settled it, which the caller takes its Gap, its StreamID and, for a start
-// it resets, its first sequence from (create, keepAtFloor).
+// pastStreamEnd judges a sequence past the end of the read it was handed against later stream
+// reads, made until one catches it up or the wait's bound has passed, and answers past the end
+// only where the sequence is past the last read's end too, so a sequence that is not past the
+// stream's real end is never read as past it. The read it hands back is the one that settled it,
+// which the caller takes its Gap, its StreamID and, for a start it resets, its first sequence from
+// (create, keepAtFloor).
 //
 // The read a caller holds can trail the sequence it fixed: create's first read can begin before
 // the message its start is then fixed to was stored (Client.NextStoredMessage), and keepAtFloor's
@@ -563,7 +566,9 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 // its last sequence lowered by two, as a read that began two messages ago holds it. Each sequence
 // above that stale end and at or below the sequence after the stream's real last is not past the
 // end, and the read that says so is the real one. A sequence past the stream's real end is the
-// control: it is past the end, from that same second read.
+// control: once the wait's bound, shortened here, has passed, it is past the end, from the last
+// read the wait made, and no error. The bound is never more than half of what the caller's context
+// has left, so a caller keeps time for its own work after the wait.
 func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -582,7 +587,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		var read sessionStreamState
 		var past bool
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			read, past, err = consumers.pastStreamEnd(ctx, stale, seq)
+			read, past, err = consumers.pastStreamEnd(ctx, "ses_past_stream_end", stale, seq)
 			return err
 		}); err != nil {
 			t.Fatalf("pastStreamEnd of %d against a read that ends at %d: %v", seq, stale.lastSeq, err)
@@ -595,11 +600,12 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		}
 	}
 
+	consumers.pastEndWait = 200 * time.Millisecond
 	beyond := live.lastSeq + 2
 	var read sessionStreamState
 	var past bool
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		read, past, err = consumers.pastStreamEnd(ctx, stale, beyond)
+		read, past, err = consumers.pastStreamEnd(ctx, "ses_past_stream_end", stale, beyond)
 		return err
 	}); err != nil {
 		t.Fatalf("pastStreamEnd of %d, past the stream's end: %v", beyond, err)
@@ -608,6 +614,13 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		t.Errorf("pastStreamEnd of %d = not past the end, the stream's last sequence being %d; want it past the end", beyond, live.lastSeq)
 	}
 	if read != live {
-		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the second read it made", beyond, read, live)
+		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the last read it made", beyond, read, live)
+	}
+
+	consumers.pastEndWait = time.Hour
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if wait := consumers.pastEndWaitWithin(bounded); wait > 5*time.Second {
+		t.Errorf("pastStreamEnd may wait %v under a context with 10 s left; want at most half of it, 5 s", wait)
 	}
 }
