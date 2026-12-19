@@ -174,12 +174,18 @@ type CommentActionAnswer = Awaited<ReturnType<typeof submitCommentAction>>;
  *  None for every other answer, and for the answer of a Dispatch older than `tokens`, after which
  *  a queued reject goes held to the tokens of its press and may be refused, which is safe. */
 function writtenTokens(
-  answer: CommentActionAnswer | undefined
+  answer: CommentActionAnswer | null | undefined
 ): { readonly document: string; readonly tokens: WriteTokens } | undefined {
   if (typeof answer !== "object" || answer === null || !("tokens" in answer)) return undefined;
   const { anchor, tokens } = answer;
-  if (anchor === null || anchor === undefined || tokens === undefined) return undefined;
+  if (anchor === null || anchor === undefined || !isWriteTokens(tokens)) return undefined;
   return { document: anchor.artifact_id, tokens };
+}
+
+/** Whether an answer's `tokens` member is the write tokens its route declares: an answer whose
+ *  type has no such member reads it as `unknown`. */
+function isWriteTokens(value: unknown): value is WriteTokens {
+  return typeof value === "object" && value !== null && "document" in value;
 }
 
 /** Swaps, in the cached blocks read and text read of `document`, each token equal to a `before`
