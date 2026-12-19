@@ -184,8 +184,18 @@ type Deps struct {
 	// /api/v1/issues/{key} in any form but none, GET /api/v2/issues/{key} with
 	// include=referenced_by_count) answers the stored counts of the definition it holds at that
 	// read. Nil holds none, as every test server that is given none, and such a read then answers
-	// no stored count. A read only reads it: none registers, refreshes or fills it.
+	// no stored count. A read only reads it. Under the test hooks alone, POST
+	// /api/v1/_test/backlink-sweep sweeps the definition it holds (refs.SweepBacklinksOnce), which
+	// registers one first where it holds none, and GET /api/v1/_test/backlink-owed reads what that
+	// definition still owes; no other route registers, refreshes or fills it.
 	BacklinkCounts *refs.BacklinkIdentity
+	// BacklinkSweepLeases is the lease pool of the backlink count's daily sweep, reserved for
+	// refs.RunBacklinkSweep (cmd/dispatch, startup_leases.go), through which POST
+	// /api/v1/_test/backlink-sweep takes that sweep's lease, under the test hooks alone. The hook
+	// and the daily sweep hold one lease, refs.BacklinkSweepLease, so the two never sweep at once;
+	// a try of the hook while the daily sweep runs holds a second connection of the pool for the
+	// take alone. Nil, as every test server that is given none, answers the hook TEST_HOOK_FAILED.
+	BacklinkSweepLeases duty.Leases
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
@@ -503,6 +513,9 @@ type DepsInput struct {
 	ResolveWriteDestinations WriteDestinationResolver
 	// BacklinkCounts is the process's backlink count definition; see Deps.BacklinkCounts.
 	BacklinkCounts *refs.BacklinkIdentity
+	// BacklinkSweepLeases is the lease pool of the backlink count's daily sweep; see
+	// Deps.BacklinkSweepLeases.
+	BacklinkSweepLeases duty.Leases
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -697,6 +710,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		BacklinkCounts:           input.BacklinkCounts,
+		BacklinkSweepLeases:      input.BacklinkSweepLeases,
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
