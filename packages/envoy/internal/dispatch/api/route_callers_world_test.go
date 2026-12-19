@@ -6,7 +6,12 @@ package api
 // of the writes, each the route tour's server (routeTour), on which each write's request is made
 // fresh. Each world holds every kind of caller's credential (capturedCallers), and every project
 // in it is private and alice's, so a full member that no list names does not see the row a
-// request names.
+// request names. Each world's server signs a person in by cookie or behind an Identity-Aware
+// Proxy (callerIAP), and holds the state a valid request of a mount the drive and the tour leave
+// unanswered needs: a document service with its test hooks on where the server mounts them
+// (callerHookedDocuments), a session that answers a probe of its conversation's history, and
+// GitHub answers for the merge window's repository, an architecture source and a CI job's run
+// (callerReadsGitHub, callerWritesGitHub).
 
 import (
 	"context"
@@ -14,12 +19,18 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -29,9 +40,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -41,8 +56,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The people, the project and the session of every world beside alice, who owns each project:
@@ -55,6 +74,10 @@ const (
 	callerOtherProject = "OTHER"
 	callerOtherSession = "ses_caller_other0001"
 )
+
+// callerArchRepo is the architecture source the writes' world's GitHub answers whole
+// (callerWritesGitHub): archFiles at shaArch, the head of its branch main.
+const callerArchRepo = "callers/arch"
 
 // callerServer is a server setting the table has rows for: whether it mounts the test hooks
 // (Deps.TestHooksEnabled). Every row a deployment mounts and both sockets are sent to a server
@@ -73,14 +96,16 @@ func callerSetting(on bool) string {
 func (s callerServer) String() string { return "test hooks " + callerSetting(s.hooks) }
 
 // callerIdentity is the sign-in of a world's server: a browser's session cookie
-// (identity.CookieIdentity), else the test header the read drive's and the tour's own setups
-// sign in with, which also holds a verified principal for one person (onePrincipalIdentity). A
-// deployment runs one sign-in; this server takes both, so one world answers a cookie and the
-// setups that made its rows. alice's browser holds a verified principal of her own
-// (callerPrincipal), as a person signed in through an issuer does, so a route a verified browser
-// alone may call admits her.
+// (identity.CookieIdentity), else an Identity-Aware Proxy assertion (identity.IAPIdentity), else
+// the test header the read drive's and the tour's own setups sign in with, which also holds a
+// verified principal for one person (onePrincipalIdentity). A deployment runs one sign-in; this
+// server takes all three, so one world answers both forms of a person at a browser and the setups
+// that made its rows. alice's browser holds a verified principal of her own (callerPrincipal),
+// as a person signed in through an issuer does, so a route a verified browser alone may call
+// admits her.
 type callerIdentity struct {
 	cookie identity.CookieIdentity
+	iap    identity.IAPIdentity
 	header *onePrincipalIdentity
 }
 
@@ -88,8 +113,11 @@ type callerIdentity struct {
 var callerPrincipal = auth.Principal{Issuer: "https://issuer.callers.example", Subject: "callers-subject-alice"}
 
 func (i *callerIdentity) Login(r *http.Request) (string, error) {
-	if auth.HasSessionCookie(r) {
+	switch {
+	case auth.HasSessionCookie(r):
 		return i.cookie.Login(r)
+	case identity.HasIAPAssertion(r):
+		return i.iap.Login(r)
 	}
 	return i.header.Login(r)
 }
@@ -103,11 +131,67 @@ func (i *callerIdentity) Principal(r *http.Request, email string) (auth.Principa
 
 var _ identity.PrincipalIdentity = (*callerIdentity)(nil)
 
+// callerIAPAudience is the audience the worlds' Identity-Aware Proxy signs its assertions for.
+const callerIAPAudience = "/projects/123456789012/global/backendServices/7328"
+
+// callerIAPEmail is the address an assertion of the worlds' Identity-Aware Proxy names alice by.
+const callerIAPEmail = "alice@example.com"
+
+// callerIAP is the Identity-Aware Proxy every world's server sits behind beside its cookie: a key
+// set served on this machine in IAP's place, so no test calls Google, and the verifier of the
+// assertions it signs.
+type callerIAP struct {
+	keys     *oidctest.Issuer
+	signing  *oidctest.Key
+	verifier *oidc.IAPVerifier
+}
+
+func newCallerIAP(t *testing.T) *callerIAP {
+	t.Helper()
+	keys := oidctest.New(t)
+	signing := oidctest.NewES256Key(t, "callers-iap-key")
+	keys.Publish(signing)
+	return &callerIAP{keys: keys, signing: signing, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keys.URL()+"/keys"))}
+}
+
+// identity is the sign-in behind the proxy of a world on database, which records the people it
+// admits there.
+func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
+	return identity.IAPIdentity{
+		Verifier: iap.verifier,
+		Rule:     callerIAPRule{identity.DomainRule{Domain: "example.com"}},
+		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+	}
+}
+
+// assertion is an assertion the proxy signed for alice, live past the run.
+func (iap *callerIAP) assertion(t *testing.T) string {
+	t.Helper()
+	now := time.Now()
+	return iap.keys.Mint(t, iap.signing, map[string]any{
+		"iss": oidc.IAPIssuer, "aud": callerIAPAudience, "sub": "accounts.google.com:118000000000000007328",
+		"email": callerIAPEmail, "hd": "example.com", "iat": now.Unix(), "exp": now.Add(pastTheRun).Unix(),
+	})
+}
+
+// callerIAPRule is the rule the worlds' proxy signs people in under: example.com's, as a
+// deployment behind IAP admits them, with callerIAPEmail signed in as alice, the login every
+// world's rows are alice's under.
+type callerIAPRule struct{ identity.DomainRule }
+
+func (rule callerIAPRule) Person(claims oidc.Claims) (string, error) {
+	email, err := rule.DomainRule.Person(claims)
+	if err == nil && email == callerIAPEmail {
+		return "alice", nil
+	}
+	return email, err
+}
+
 // callerWorld is one world: its server, the broker it asks about a broker-issued token and the
 // key every such token is bound to, and the credentials of the kinds of caller that need one
-// made: the three people's cookies, alice's three personal tokens, the two service-account tokens
-// and the cut of the read-only token that carries one. drive is the reads' world's seeded store,
-// and tour the writes' world's tour; each world has one of them.
+// made: the three people's cookies, alice's personal tokens, alice's assertion behind the proxy,
+// the two service-account tokens and the cut of the read-only token that carries one. drive is
+// the reads' world's seeded store, and tour the writes' world's tour; each world has one of them.
 type callerWorld struct {
 	handler  http.Handler
 	database *store.Store
@@ -116,9 +200,10 @@ type callerWorld struct {
 	broker   *ciphertokentest.StubBroker
 	key      *brokerCaller
 	cookies  map[string]*http.Cookie
-	// personalTokens is alice's personal tokens, each minted for one set of scopes and one list
-	// of projects (personalToken).
+	// personalTokens is alice's personal tokens, each minted for one set of scopes (personalToken).
 	personalTokens map[string]string
+	// iapAssertion is the assertion the proxy signed for alice.
+	iapAssertion string
 	// serviceListed is a verified service-account token whose subject
 	// Deps.ProjectRepositoryReaders lists, and serviceUnlisted one whose subject it does not.
 	serviceListed, serviceUnlisted string
@@ -148,24 +233,30 @@ var callerQuiet = slog.New(slog.DiscardHandler)
 var callerProjectRepositoryReaders = []string{projectRepositoryReader}
 
 // newCallerReads is the reads' world of server: the read drive's server and seed (newDriveRig,
-// driveWorld.seed) on a server of the setting, signing in by cookie too, verifying
+// driveWorld.seed) on a server of the setting, signing in by cookie and behind iap too, verifying
 // service-account tokens of service's, and with the agent stream and the secrets broker the
-// conversation and credential reads read through, as the route tour's server has them.
-func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer) *callerWorld {
+// conversation and credential reads read through, as the route tour's server has them. The
+// planner's session answers a probe of its conversation's history with an empty page, so the
+// history read relays an answer.
+func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	drive := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
 	githubBase := drive.github.serve(t)
 	signIn := &callerIdentity{
 		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(raw.Pool)},
+		iap:    iap.identity(raw),
 		header: &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
 	}
+	stream := agentstream.NewMemory()
+	stream.SetHistory(plannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
+		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, plannerSessionID)))
 	drive.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:                    raw,
 		testHooks:                server.hooks,
 		searchItemsWorkerRuns:    true,
 		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: callerAppKey(t)},
-		githubAPIBase:            githubBase,
+		githubAPIBase:            callerReadsGitHub(t, githubBase),
 		identity:                 signIn,
 		githubOAuth:              githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase),
 		envoyURL:                 driveListener(t, driveSessionsJSON, map[string][]string{driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}}),
@@ -175,12 +266,15 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
-		agentStream:              agentstream.NewMemory(),
+		agentStream:              stream,
 		agentSecretsURL:          newTourSecretsBroker(t).server.URL,
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
 		documentLogger:           callerQuiet,
 	})
+	if server.hooks {
+		callerHookedDocuments(t, drive.rig.served, &drive.rig.deps, raw)
+	}
 	drive.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
 	drive.mintTokens(t)
@@ -197,24 +291,33 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		t.Fatalf("seed alice's definition: %v", err)
 	}
 	drive.values["definition"] = definition
+	if server.hooks {
+		// The read of a live write's pause waits for a write to park at a pause armed on the spec,
+		// which only the world's hooks read, and answers that none did once its wait is out.
+		pause := "/api/v1/artifacts/" + drive.values["spec"] + "/_test/live-write-pauses/after-commit"
+		if armed := dispatchRequest(t, drive.rig.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
+			t.Fatalf("arm the pause %s: status=%d body=%s", pause, armed.Code, cutBody(armed.Body.String()))
+		}
+	}
 	world := &callerWorld{
 		handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
 		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive,
 	}
-	world.equip(t, service)
+	world.equip(t, service, iap)
 	return world
 }
 
 // newCallerWrites is the writes' world of server: the route tour's server (newRouteTour) on a
-// server of the setting, signing in by cookie too, and verifying service-account tokens of
-// service's, which its project repositories reader's token is minted by.
-func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer) *callerWorld {
+// server of the setting, signing in by cookie and behind iap too, verifying service-account
+// tokens of service's, which its project repositories reader's token is minted by, and reading
+// GitHub through callerWritesGitHub.
+func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
+	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	stand := modeltest.New(t,
@@ -226,6 +329,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	statements := &statementCounter{}
 	signIn := &callerIdentity{
 		cookie: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
+		iap:    iap.identity(database),
 		header: &onePrincipalIdentity{header: headerIdentity(database), login: tourPrincipalLogin, principal: tourPrincipal},
 	}
 	handler, traced, deps, served := newRegisteredTestServer(t, testServerOptions{
@@ -248,6 +352,9 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 	})
+	if server.hooks {
+		callerHookedDocuments(t, served, &deps, database)
+	}
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {
@@ -268,8 +375,122 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
 	}
-	world.equip(t, service)
+	world.equip(t, service, iap)
 	return world
+}
+
+// callerHookedDocuments puts a document service with its own test hooks on (docs.Deps.TestHooks)
+// in the place of the one served's server was built with, before any request reaches either,
+// and runs its task progress worker, which the task progress hooks steer: the server's test hooks
+// answer 404 TEST_HOOKS_OFF on a document service that carries none. The service is otherwise
+// the one the server was built with: the test server's settle delay, origins and quiet logger.
+func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *store.Store) {
+	t.Helper()
+	service := docs.New(docs.Deps{
+		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
+		Logger: callerQuiet, TestHooks: true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		service.RunTaskProgressReconciliation(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-stopped
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			t.Errorf("shut the hooked document service down: %v", err)
+		}
+	})
+	served.deps.Docs = service
+	deps.Docs = service
+}
+
+// callerGitHubJSON answers body as GitHub's JSON.
+func callerGitHubJSON(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// callerReadsGitHub is the reads' world's GitHub: the read drive's at drive (driveGitHub), and
+// beside it the merge window's repository (driveWindowRepo), which the App is installed on and
+// whose workflows list no run, so the merge bot's shadow read of a day reads GitHub whole.
+func callerReadsGitHub(t *testing.T, drive string) string {
+	t.Helper()
+	base, err := url.Parse(drive)
+	if err != nil {
+		t.Fatalf("read the drive's GitHub address %q: %v", drive, err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/installation",
+		callerGitHubJSON(`{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read","contents":"read"}}`))
+	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/actions/", callerGitHubJSON(`{"total_count":0,"workflow_runs":[]}`))
+	mux.Handle("/", httputil.NewSingleHostReverseProxy(base))
+	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+}
+
+// callerWritesGitHub is the writes' world's GitHub: the tour's (tourGitHub), and beside it two
+// repositories a write the tour's GitHub cannot answer reads whole. callerArchRepo is an
+// architecture source holding archFiles at shaArch, which a save proves and a sync of that one
+// source reads (fakeGitHubApp's shapes); specResultsRepository is the repository of a CI job's
+// run, whose check run, spec files and workflow file specGitHub answers, as the results route
+// reads them. Every installation token is minted as the tour's App mints one, unless a step
+// tells the tour's GitHub otherwise.
+func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
+	t.Helper()
+	tour.answer(http.MethodPost, "/app/installations/77/access_tokens",
+		callerGitHubJSON(fmt.Sprintf(`{"token":"ghs_callers","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))))
+	results := &specGitHub{
+		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
+		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
+		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
+	}
+	resultsBase, err := url.Parse(results.serve(t))
+	if err != nil {
+		t.Fatalf("read the results repository's GitHub address: %v", err)
+	}
+	files := archFiles()
+	repo := "/repos/" + callerArchRepo
+	mux := http.NewServeMux()
+	mux.Handle("/repos/"+specResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
+	mux.HandleFunc("GET "+repo+"/installation", callerGitHubJSON(`{"id":77,"app_slug":"dispatch-callers","permissions":{"contents":"read"}}`))
+	mux.HandleFunc("GET "+repo, callerGitHubJSON(fmt.Sprintf(`{"full_name":%q,"default_branch":"main"}`, callerArchRepo)))
+	mux.HandleFunc("GET "+repo+"/git/ref/heads/main",
+		callerGitHubJSON(fmt.Sprintf(`{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, shaArch)))
+	mux.HandleFunc("GET "+repo+"/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") == "application/vnd.github.sha" {
+			w.Header().Set("Content-Type", "application/vnd.github.sha")
+			_, _ = io.WriteString(w, shaArch)
+			return
+		}
+		callerGitHubJSON(fmt.Sprintf(`{"sha":%q}`, shaArch))(w, r)
+	})
+	mux.HandleFunc("GET "+repo+"/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		if _, dir, _ := strings.Cut(r.PathValue("ref"), ":"); dir != architecture.SourceDir {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		digest := sha256.New()
+		var entries []map[string]any
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
+			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(files[name])})
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries})
+	})
+	mux.HandleFunc("GET "+repo+"/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		content, ok := files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
+	})
+	mux.HandleFunc("/", tour.serve)
+	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
 // callerAppKey is a GitHub App's private key, as PEM, for a world's server to read GitHub as.
@@ -284,9 +505,10 @@ func callerAppKey(t *testing.T) string {
 
 // equip makes the credentials of the world's callers once its rows are seeded: the other
 // project, the restricted member on its list and the outsider on none, each person's cookie,
-// the two service-account tokens, every project private and alice's, and then the cut; and the
-// listener a socket's upgrade is dialed on, which lives as long as the world.
-func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer) {
+// alice's assertion behind iap, the two service-account tokens, every project private and
+// alice's, and then the cut; and the listener a socket's upgrade is dialed on, which lives as
+// long as the world.
+func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
 	w.listener = httptest.NewServer(w.handler)
@@ -311,6 +533,7 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer) {
 		}
 		w.cookies[login] = cookie
 	}
+	w.iapAssertion = iap.assertion(t)
 	w.serviceListed = service.Mint(t, service.signing, service.Claims(projectRepositoryReader, serviceTokenAudience))
 	w.serviceUnlisted = service.mint(t, serviceTokenAudience)
 	w.privatize(t)
@@ -352,11 +575,13 @@ func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []str
 
 // callerTarget is what the callers that name projects or a session name for one request: the
 // project it is made in, the projects a caller that lists projects lists, which hold every row
-// it names, and the session its path names.
+// it names, the session its path names, and whether its route needs the person scope of every
+// caller (callerMount.needsPerson).
 type callerTarget struct {
 	project  string
 	projects []string
 	session  string
+	person   bool
 }
 
 // sessionToken is a broker token of session acting for alice under scope, with the named project
@@ -365,6 +590,20 @@ func (w *callerWorld) sessionToken(session, scope string, projects []string) str
 	return w.says(ciphertoken.Introspection{
 		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
 		Scope: scope, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
+	})
+}
+
+// sessionCaller is the broker token of session for target in a shape the broker mints: acting for
+// alice under the project scope person, listing target's projects, on a route that needs the
+// person scope, which only such a token of a session holds; and elsewhere named for target's one
+// project, since the broker names one project at most in a named token, which holds no scope.
+func (w *callerWorld) sessionCaller(session string, target callerTarget) string {
+	if !target.person {
+		return w.sessionToken(session, "dispatch.write", []string{target.project})
+	}
+	return w.says(ciphertoken.Introspection{
+		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
 	})
 }
 
@@ -387,20 +626,14 @@ func (w *callerWorld) says(answer ciphertoken.Introspection) string {
 	return token
 }
 
-// personalToken is alice's personal token holding scopes and listing projects, minted once for
-// each set and list.
-func (w *callerWorld) personalToken(t *testing.T, projects []string, scopes ...string) string {
+// personalToken is alice's personal token holding scopes, minted once for each set.
+func (w *callerWorld) personalToken(t *testing.T, scopes ...string) string {
 	t.Helper()
-	name := strings.Join(scopes, " ") + "|" + strings.Join(projects, " ")
+	name := strings.Join(scopes, " ")
 	if token, minted := w.personalTokens[name]; minted {
 		return token
 	}
 	token := personalTokenOwnedBy(t, w.database, "alice", scopes...)
-	hash := sha256.Sum256([]byte(token))
-	if _, err := w.database.Pool.Exec(context.Background(), `update agent_tokens set projects = $2 where token_hash = $1`,
-		hash[:], projects); err != nil {
-		t.Fatalf("list %v on alice's personal token: %v", projects, err)
-	}
 	w.personalTokens[name] = token
 	return token
 }

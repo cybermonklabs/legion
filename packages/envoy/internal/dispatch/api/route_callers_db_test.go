@@ -2,18 +2,32 @@ package api
 
 // route_callers_db_test.go is the part of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit that
 // reads each route's caller rule (route_callers.go), which the base's routes do not declare: the
-// rows of the base's table a decision changed, and passes (b) and (c), which hold the router to
-// keeping each caller its rule does not admit away from the handler, and to refusing a caller the
-// rule's early part refuses before any layer reads the request's query.
+// rows of the base's table a decision changes (callerDecided), and passes (b) and (c). Pass (b)
+// holds every 401 and 403 the base gives a caller, and its 409 LOGIN_CHANGED: each is either a
+// refusal the router makes before the handler (a credential that does not resolve, the
+// limited-token gate, the login and sign-in checks of a write, the route's caller rule, the
+// project check and E1's sight gate), which keeps the caller from the handler and answers as the
+// base did, or a check of one value of the request that callerValueChecks names, which answers the
+// same caller otherwise once that value changes, or the test fails. Pass (c) holds each refusal the
+// router makes before any layer reads the request to that refusal whatever the request's query,
+// body and path ids.
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,36 +36,60 @@ func init() {
 }
 
 const (
-	passGate      = "pass (b): no caller its rule refuses reaches the handler"
-	passMalformed = "pass (c): a caller the early part of its rule refuses is answered its refusal whatever its query"
+	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
+	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 )
 
-// callerDecided states why the base's answer want changed to got for kind on mount, by the
-// decided difference it falls under and the mount, so the pass counts the rows each one matched
-// by route; and is false where no decided difference holds it. The rows are the request of the restricted member
-// or of the full member who does not see the row, where the base answered the sight gate's 404 or
-// 403 RESTRICTED_MEMBER and the head answers the route's caller-rule refusal (refusedByRule),
-// which the caller gate gives before the sight gate; and the request of alice's personal token
-// that holds person on a Legion daemon's route, where the base answered 404 and the head answers
-// the rule's own code, which the rule's early part gives a credential that holds person before
-// the project check.
-func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply) (string, bool) {
+// The decided differences that change a row of the base's table, each by the decision that took
+// it: the architect's comments 1ab99368, its point 4 on the order of E1's sight gate, and a3958e8a
+// on the Legion daemon's rules. The base's handlers already refuse a request with no credential on
+// every test hook, so the decision of 1ab99368's point 3 changes no row of it.
+const (
+	decisionBeforeSight  = "decided difference 1ab99368 point 4: the caller gate answers a member before E1's sight gate"
+	decisionDaemonPerson = "decided difference a3958e8a: a Legion daemon's rule refuses a credential that holds person before the project check"
+)
+
+// callerDecided is the decided difference that changes the base's answer want for kind on mount,
+// and the answer the head gives under it, read off the base's answers alone:
+//
+//   - The restricted member and the full member who does not see the row, where the base answered
+//     the sight gate's 404 or 403 RESTRICTED_MEMBER, on a mount whose rule refuses a person at a
+//     browser with its own code before the sight gate: the base's answer there to alice's own
+//     browser, which sees every row, and which the base refused with the rule's own code.
+//   - A personal token that holds person, where the base answered 404, on a Legion daemon's mount,
+//     whose rule refuses a credential that holds person with its own code before the project
+//     check: again the base's answer to alice's browser.
+//
+// The decided answer is always the rule's own refusal as the base gave it, never the head's answer.
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	rule := mount.rule()
 	switch kind.id {
 	case "restricted", "outsider":
 		sight := want.Status == http.StatusNotFound ||
 			want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.RestrictedMember)
-		atABrowser := func() callerCredential { return callerCredential{human: true, person: true} }
-		if sight && mount.refusedByRule(got, atABrowser) != "" {
-			return "a member the sight gate refused is refused by the route's caller rule, which the caller gate answers first, on " + mount.name(), true
+		if browser, refused := mount.refusesAlicesBrowser(base); sight && refused {
+			return decisionBeforeSight, browser, true
 		}
 	case "personal-person", "personal-person-approve":
 		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
-		if daemon && want.Status == http.StatusNotFound && got.status == http.StatusForbidden && got.code == mount.codeName(rule.Refusal) {
-			return "a personal token holding person is refused by a Legion daemon's rule, which the caller gate answers before the project check, on " + mount.name(), true
+		if browser, refused := mount.refusesAlicesBrowser(base); daemon && want.Status == http.StatusNotFound && refused {
+			return decisionDaemonPerson, browser, true
 		}
 	}
-	return "", false
+	return "", callerReply{}, false
+}
+
+// refusesAlicesBrowser is the base's answer to alice's sign-in cookie on the mount, where it is the
+// rule's own refusal, given to a credential that holds person before any layer reads the request
+// (callerRule.refusalIsLate), and false otherwise.
+func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, bool)) (callerReply, bool) {
+	rule := mount.rule()
+	code := rule.refusalCode()
+	browser, ok := base("cookie")
+	if !ok || code.IsZero() || rule.refusalIsLate(true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
+		return callerReply{}, false
+	}
+	return browser.reply(), true
 }
 
 // rule is the mount's caller rule: its row's, or its socket's declaration's (socketMounts).
@@ -68,129 +106,525 @@ func (mount callerMount) codeName(code apicode.Code) string {
 	return name
 }
 
-// callerCredential is what the caller gate reads of a caller's credential: whether it is a person
-// at a browser, and whether it holds the person scope.
-type callerCredential struct{ human, person bool }
+// callerCredential is what the router reads of a caller's credential: whether it resolves, whether
+// it is a person at a browser, and whether it holds the person scope.
+type callerCredential struct{ resolves, human, person bool }
 
-// credentialOf is kind's credential as the caller gate resolves it on w (optionalActor), and the
-// zero credential for one that resolves to nobody.
+// credentialOf is kind's credential as the caller gate resolves it on w (optionalActor).
 func (w *callerWorld) credentialOf(t *testing.T, kind capturedCaller, built callerBuilt) callerCredential {
 	t.Helper()
 	actor, human, err := w.served.optionalActor(kind.present(t, w, built.send.rekeyed(), built.target))
 	if err != nil {
 		return callerCredential{}
 	}
-	return callerCredential{human: human, person: actor.Credential.Holds(model.ScopePerson)}
+	return callerCredential{resolves: true, human: human, person: actor.Credential.Holds(model.ScopePerson)}
 }
 
-// refusedByRule is how the mount's rule refused an answer of reply to a caller of credential, and
-// "" for an answer no rule refused: 401, the refusal of a caller that resolves to nobody; 403
-// OAUTH_SCOPE_REQUIRED of a scope the rule implies; 403 SESSION_SCOPE on a route of the caller's
-// own session; and 403 with the rule's own code, given to a caller of a kind the rule refuses. A
-// callerBearer rule refuses a person at a browser and a callerBrowser rule every other caller, so
-// where the route's handler gives the same code to a caller the rule admits, for a value it reads
-// (a browser that holds no verified principal), no rule refused it.
-func (mount callerMount) refusedByRule(reply callerReply, credential func() callerCredential) string {
+// limitedTokenRefusals is each code the limited-token gate refuses a credential with before the
+// caller gate (refuseLimitedToken).
+var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken}
+
+// routerRefusal is which refusal of the router's reply is, given to a caller of credential before
+// the handler runs, and whether the router gives it before any layer reads the request's query,
+// body or path ids; "" for a reply that is no refusal of the router's. A 401 to a credential that
+// does not resolve is the router's refusal of a caller it cannot name, never the rule's. Of a
+// credential that resolves: the limited-token gate's 403s; on a write, the login check's 409
+// LOGIN_CHANGED and the sign-in check's 403 SIGN_IN_REQUIRED, which the caller gate runs ahead of
+// every layer that reads the request; the route's caller rule's refusal
+// (callerMount.refusedByRule), which its late part gives once the body is read or the project
+// check has answered where the rule says so (callerRule.refusalIsLate); and the project check's
+// 403 PROJECT_SCOPE and PROJECT_SCOPE_DEPLOYMENT, which R1 keeps after the layers that read the
+// request (withinProjectScope), so the probe alone tells it from a handler's copy of it.
+func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
+	switch {
+	case !credential.resolves && reply.status == http.StatusUnauthorized:
+		return "a credential that does not resolve, 401", true
+	case !credential.resolves:
+		return "", false
+	case reply.status == http.StatusConflict && reply.code == mount.codeName(apicode.LoginChanged):
+		return "the login check of a write, 409 " + reply.code, true
+	case reply.status == http.StatusForbidden && reply.code == mount.codeName(apicode.SignInRequired):
+		return "the sign-in check of a write, 403 " + reply.code, true
+	case reply.status == http.StatusForbidden && slices.ContainsFunc(limitedTokenRefusals, func(code apicode.Code) bool { return reply.code == mount.codeName(code) }):
+		return "the limited-token gate, 403 " + reply.code, true
+	}
+	if refusal, own := mount.refusedByRule(reply, credential); refusal != "" {
+		return refusal, !own || !mount.rule().refusalIsLate(credential.person)
+	}
+	switch {
+	case reply.status != http.StatusForbidden:
+	case reply.code == mount.codeName(apicode.ProjectScope) || reply.code == mount.codeName(apicode.ProjectScopeDeployment):
+		return "the project check, 403 " + reply.code, false
+	case reply.code == mount.codeName(apicode.RestrictedMember):
+		return "E1's sight gate, 403 " + reply.code, false
+	}
+	return "", false
+}
+
+// refusedByRule is how the mount's caller rule refused reply to a caller of credential, which
+// resolves, and whether the code is the rule's own (callerRule.refusalCode); "" for a reply no rule
+// refused. A rule refuses a credential that resolves with a 401 only where it answers as a service
+// beside the router answers, as the document socket answers a bearer (gateBrowserCaller); with 403
+// OAUTH_SCOPE_REQUIRED under the challenge of a scope the rule needs; on a route of the caller's own
+// session, with 403 SESSION_SCOPE; and with its own code to a caller of a kind it refuses. A
+// callerBearer rule refuses a person at a browser, a callerBrowser rule every other caller and a
+// callerProjectController rule a credential that holds no person, so where the handler gives the
+// same code to a caller the rule admits, for a value it reads (a browser that holds no verified
+// principal, a person's publication of a controller), no rule refused it.
+func (mount callerMount) refusedByRule(reply callerReply, credential callerCredential) (string, bool) {
 	rule := mount.rule()
 	switch {
 	case reply.status == http.StatusUnauthorized:
-		return "401"
+		return "the caller rule, 401", false
 	case reply.status != http.StatusForbidden:
-		return ""
+		return "", false
+	}
+	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
+		if rule.Kind == callerBearer && !credential.human || rule.Kind == callerBrowser && credential.human ||
+			rule.Kind == callerProjectController && credential.person {
+			return "", false
+		}
+		return "the caller rule, its own 403 " + reply.code, true
+	}
+	switch {
 	case reply.code == mount.codeName(apicode.OAuthScopeRequired):
 		for _, scope := range rule.scopes() {
 			if reply.challenge == insufficientScopeChallenge(scope) {
-				return "403 OAUTH_SCOPE_REQUIRED"
+				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
 			}
 		}
 	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
-		return "403 SESSION_SCOPE"
-	case !rule.Refusal.IsZero() && reply.code == mount.codeName(rule.Refusal):
-		if rule.Kind == callerBearer && !credential().human || rule.Kind == callerBrowser && credential().human {
-			return ""
+		return "the caller rule, 403 " + reply.code, false
+	}
+	return "", false
+}
+
+// callerValueCheck is a check a layer or a handler makes of one value of a request, which refuses a
+// caller its route's rule admits with a 401 or a 403: its code, the check by name, the value it
+// reads and why that refusal is no caller rule's. mounts, where it is not nil, is the mounts it
+// gives the code on, for a code a caller rule also refuses with. vary sends the same caller the
+// request with that value changed and answers what the world's server answered it, which must be
+// no longer the refusal: a check that refuses whatever the value is a check of the caller alone.
+type callerValueCheck struct {
+	code              apicode.Code
+	check, value, why string
+	mounts            []string
+	vary              func(t *testing.T, v callerVary) callerReply
+}
+
+// callerValueChecks is each check of a request value that the base refuses a caller with whose
+// credential resolves, past the router's refusals, and how to change that value.
+var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
+		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { delete(body, "actor") }), built.target)
+		}},
+	{code: apicode.NotAuthor, check: "the author check of an ask's, a comment's or a message's edit",
+		value: "the object the path names", why: "only its author edits it, which the stored row says",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[v.mount.segmentBefore("{id}")]
+			v.exec(t, `update `+table+` set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.recorded(t, built))
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RetractionForbidden, check: "the retraction of a check result (results_retract.go)",
+		value: "the result the path names", why: "only the session that recorded it, the claimant of its issue or a person retracts it, which the stored row says",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			var recorder model.Actor
+			if err := json.Unmarshal(v.recorded(t, built), &recorder); err != nil {
+				t.Fatalf("read the caller's recorded actor: %v", err)
+			}
+			v.exec(t, `update check_results set session = $2 where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), recorder.ID)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
+		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			search, hit := v.ownSearch(t)
+			send := v.built.send.rekeyed()
+			send.target = strings.Replace(v.mount.pattern, "{id}", search, 1)
+			send.body, send.raw = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1}, nil
+			return v.send(t, send, v.built.target)
+		}},
+	{code: apicode.SettleNotPermitted, check: "settleNode (maySettle)",
+		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			kind, id, _ := strings.Cut(v.mount.pathValue(built.send.target, "{id}"), "/")
+			v.exec(t, `update graph_nodes set made_by = $3::jsonb where kind = $1 and id = $2`, kind, id, v.recorded(t, built))
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.ReaderWordsForbidden, check: "the read of a reader's recorded words (reader_words.go)",
+		value: "the reader the query names", why: "a person reads their own words alone, and the query names another person",
+		vary: func(t *testing.T, v callerVary) callerReply {
+			var reader model.Actor
+			if err := json.Unmarshal(v.recorded(t, v.built), &reader); err != nil {
+				t.Fatalf("read the caller's recorded actor: %v", err)
+			}
+			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Set("reader", reader.ID) }), v.built.target)
+		}},
+	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
+		value: "the verified principal the browser's sign-in names", why: "the architect's decision 1ab99368 point 2 keeps that check in the handler beside the browser rule",
+		mounts: []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			var person model.Actor
+			if err := json.Unmarshal(v.recorded(t, v.built), &person); err != nil {
+				t.Fatalf("read the caller's recorded actor: %v", err)
+			}
+			signIn := v.w.served.deps.Identity
+			v.w.served.deps.Identity = callerVerified{PrincipalIdentity: signIn.(identity.PrincipalIdentity), login: person.ID}
+			defer func() { v.w.served.deps.Identity = signIn }()
+			return v.send(t, v.built.send.rekeyed(), v.built.target)
+		}},
+	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (sessionAddressing)",
+		value: "the session of each `agent` item of the body", why: "a broker token of one session writes the agent mark of that session alone, whatever scopes it holds",
+		mounts: []string{"PATCH /api/v2/me/marks"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			var session model.Actor
+			if err := json.Unmarshal(v.recorded(t, built), &session); err != nil {
+				t.Fatalf("read the caller's recorded actor: %v", err)
+			}
+			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
+				items, _ := body["items"].([]any)
+				for _, item := range items {
+					if mark, _ := item.(map[string]any); mark["kind"] == "agent" {
+						mark["id"] = session.ID
+					}
+				}
+			}), built.target)
+		}},
+	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
+		func(t *testing.T, v callerVary) callerReply {
+			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)
+		}),
+	callerAuthority("GET /api/v2/agents/{session_id}/artifacts", "the query's slug left out: the list of a conversation's files, where naming one file reads it without person",
+		func(t *testing.T, v callerVary) callerReply {
+			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Set("slug", v.w.drive.values["fileSlug"]) }), v.built.target)
+		}),
+	callerAuthority("PATCH /api/v2/asks/{id}", "the body's asked_of, which hands the ask to a person (askAskedOfAuthority)",
+		func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
+				delete(body, "asked_of")
+				body["question"] = "Which way does the tour go now?"
+			}), built.target)
+		}),
+	callerAuthority("PATCH /api/v2/projects/{key}", "the body's default_assignee, or its proven_sessions set to false, which a person decides",
+		func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
+				delete(body, "default_assignee")
+				delete(body, "proven_sessions")
+			}), built.target)
+		}),
+	callerAuthority("PUT /api/v2/asks/{id}/state", "the body's state answered or declined, a person's answer (askAnsweredAuthority, askDeclinedAuthority)",
+		func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
+				clear(body)
+				body["state"], body["reason"] = "resolved", "Settled on the issue."
+			}), built.target)
+		}),
+	callerAuthority("PUT /api/v2/credential-requests/{id}/state", "the body's state: approved or denied, which needs person and approve, or dismissed, which needs person",
+		// On the request's own record: a fresh build would answer the broker's one machine-login
+		// lookup with a record of its own, which every caller after this one would then be sent.
+		func(t *testing.T, v callerVary) callerReply {
+			record := v.mount.pathValue(v.built.send.target, "{id}")
+			v.w.tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
+				"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z",
+			})
+			return v.send(t, callerBodyEdited(t, v.built.send, func(body map[string]any) {
+				clear(body)
+				body["state"] = "dismissed"
+			}), v.built.target)
+		}),
+}
+
+// callerAuthority is the check of an authority rule of mount's route (gateV2Authorities), which
+// refuses 403 OAUTH_SCOPE_REQUIRED a credential that lacks the scope value needs: a scope that one
+// value of a request needs is a rule of the route's Authorities, not of its caller rule, which
+// implies no scope on these routes.
+func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) callerReply) callerValueCheck {
+	return callerValueCheck{code: apicode.OAuthScopeRequired, check: "gateV2Authorities, an authority rule of the route", value: value,
+		why: "the route's caller rule implies no scope; the scope is one this value of the request needs", mounts: []string{mount}, vary: vary}
+}
+
+// valueCheck is the check of callerValueChecks that gave reply on the mount.
+func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) {
+	for _, check := range callerValueChecks {
+		if reply.code == mount.codeName(check.code) && (check.mounts == nil || slices.Contains(check.mounts, mount.name())) {
+			return check, true
 		}
-		return "403 " + reply.code + ", the rule's own"
+	}
+	return callerValueCheck{}, false
+}
+
+// callerVary is one refused send whose value a check's vary changes: the world, the mount, the
+// kind of caller and the request it was refused.
+type callerVary struct {
+	w     *callerWorld
+	mount callerMount
+	kind  capturedCaller
+	built callerBuilt
+}
+
+// callerVaryBuilds is the valid request of every mount (callerRequests), which a vary builds again
+// on a target of its own.
+var callerVaryBuilds struct {
+	once     sync.Once
+	requests map[string]callerRequest
+}
+
+// fresh is the mount's request built again on its world: on a target of its own for a write, so
+// what the changed request does is seen by no caller after it.
+func (v callerVary) fresh(t *testing.T) callerBuilt {
+	t.Helper()
+	callerVaryBuilds.once.Do(func() { callerVaryBuilds.requests = callerRequests(t, callerMounts(t)) })
+	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
+}
+
+// send sends send to the world's server as the kind of caller, and answers what it answered.
+func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {
+	t.Helper()
+	return v.w.send(t, v.mount, v.kind.present(t, v.w, send.rekeyed(), target))
+}
+
+// recorded is the actor a write of the caller records, as JSON: the actor its credential resolves
+// to on built's request, with no credential (model.Actor.Recorded).
+func (v callerVary) recorded(t *testing.T, built callerBuilt) []byte {
+	t.Helper()
+	actor, _, err := v.w.served.optionalActor(v.kind.present(t, v.w, built.send.rekeyed(), built.target))
+	if err != nil {
+		t.Fatalf("resolve %s: %v", v.kind.id, err)
+	}
+	encoded, err := json.Marshal(actor.Recorded())
+	if err != nil {
+		t.Fatalf("encode %s's actor: %v", v.kind.id, err)
+	}
+	return encoded
+}
+
+// exec runs statement on the world's database, which must change exactly one row.
+func (v callerVary) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	changed, err := v.w.database.Pool.Exec(context.Background(), statement, args...)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("change the value (%s %v): %d rows, %v", statement, args, changed.RowsAffected(), err)
+	}
+}
+
+// ownSearch is a search of the caller's own, made through the world's server, its record's id and
+// its first hit; a search that hit nothing answers a hit no rank holds.
+func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) {
+	t.Helper()
+	v.w.tour.issue(t)
+	response := httptest.NewRecorder()
+	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
+	if response.Code != http.StatusOK {
+		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, cutBody(response.Body.String()))
+	}
+	answer := decodeBody[searchResultsV2](t, response)
+	awaitBackgroundWrites(t, v.w.served)
+	if len(answer.Items) == 0 {
+		return answer.SearchID, displaymodel.SearchResult{Kind: "issue", ID: "NONE-1"}
+	}
+	return answer.SearchID, answer.Items[0]
+}
+
+// segmentBefore is the literal segment of the mount's pattern just before wildcard.
+func (mount callerMount) segmentBefore(wildcard string) string {
+	segments := strings.Split(mount.pattern, "/")
+	if at := slices.Index(segments, wildcard); at > 0 {
+		return segments[at-1]
 	}
 	return ""
 }
 
-// refusedEarly is whether the early part of the mount's rule refused a caller of credential with
-// reply, before any layer reads the request's query (gateCallerRule, socketGate): every refusal
-// refusedByRule names but the rule's own code where a late part gives it: a Legion daemon's rule
-// to a credential that holds no person, whose body the late part reads, and a results token's and
-// a follower's rule, which wait for the project check.
-func (mount callerMount) refusedEarly(reply callerReply, credential func() callerCredential) bool {
-	if mount.refusedByRule(reply, credential) == "" {
-		return false
-	}
-	rule := mount.rule()
-	if !rule.Refusal.IsZero() && reply.code == mount.codeName(rule.Refusal) {
-		switch rule.Kind {
-		case callerResultsToken, callerFollower:
-			return false
-		case callerLegionDaemon, callerRoleHolderDaemon:
-			return credential().person
+// pathValue is the value target holds at wildcard of the mount's pattern, unescaped.
+func (mount callerMount) pathValue(target, wildcard string) string {
+	path, _, _ := strings.Cut(target, "?")
+	values := strings.Split(path, "/")
+	if at := slices.Index(strings.Split(mount.pattern, "/"), wildcard); at >= 0 && at < len(values) {
+		if value, err := url.PathUnescape(values[at]); err == nil {
+			return value
 		}
 	}
-	return true
+	return ""
 }
 
-// callerJudge sends built as kind through the mount's own chain, its handler replaced by a counter
-// (callerProbe), where the rule refused kind, want being the answer the base gave or the one a
-// decision gave: no handler may run, and the chain answers want (pass (b)). Where the early part
-// of the rule refused kind, it sends the request again with its query made malformed
-// (callerMalformedQuery), which is answered want and runs no handler (pass (c)).
+// callerBodyEdited is send with its JSON body decoded, edited and sent as JSON.
+func callerBodyEdited(t *testing.T, send callerSend, edit func(body map[string]any)) callerSend {
+	t.Helper()
+	encoded := send.raw
+	if encoded == nil {
+		var err error
+		if encoded, err = json.Marshal(send.body); err != nil {
+			t.Fatalf("encode the body of %s %s: %v", send.method, send.target, err)
+		}
+	}
+	body := map[string]any{}
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatalf("the body of %s %s is no JSON object: %v", send.method, send.target, err)
+	}
+	edit(body)
+	send.body, send.raw, send.contentType = body, nil, ""
+	return send
+}
+
+// callerQueryEdited is send with its query edited.
+func callerQueryEdited(send callerSend, edit func(query url.Values)) callerSend {
+	path, raw, _ := strings.Cut(send.target, "?")
+	query, _ := url.ParseQuery(raw)
+	edit(query)
+	send.target = path
+	if encoded := query.Encode(); encoded != "" {
+		send.target += "?" + encoded
+	}
+	return send
+}
+
+// callerVerified is a world's sign-in with a verified principal for login's browser too, as an
+// issuer's sign-in would give that person.
+type callerVerified struct {
+	identity.PrincipalIdentity
+	login string
+}
+
+func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
+	if email == i.login {
+		return auth.Principal{Issuer: callerPrincipal.Issuer, Subject: "callers-subject-" + email}, true, nil
+	}
+	return i.PrincipalIdentity.Principal(r, email)
+}
+
+// callerJudge holds the base's answer want, or the one a decision gave in its place, to kind on
+// the mount. A 401, a 403 or a 409 LOGIN_CHANGED that is a refusal of the router's
+// (callerMount.routerRefusal) is sent again through the mount's own chain, its handler replaced by
+// a counter (probe): no handler may run, and the chain answers want (pass (b)); where the router
+// gives that refusal before any layer reads the request, the request is sent again with each of its
+// query, its body and its path ids spoiled (callerSpoils), and each is answered want's status and
+// code and runs no handler (pass (c)). Any other 401 or 403 must be a check of a request value that
+// callerValueChecks names, and the same caller sent the request with that value changed
+// (callerValueCheck.vary) must be answered something else.
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
-	var resolved *callerCredential
-	credential := func() callerCredential {
-		if resolved == nil {
-			resolved = new(w.credentialOf(t, kind, built))
-		}
-		return *resolved
+	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
+		want.status == http.StatusConflict && want.code == mount.codeName(apicode.LoginChanged)
+	if !refused {
+		run.count(passGate, "no refusal of a caller, not judged")
+		return
 	}
-	refusal := mount.refusedByRule(want, credential)
+	rule := mount.rule()
 	where := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id, Hooks: callerSetting(mount.hook)}.where()
+	credential := w.credentialOf(t, kind, built)
+	refusal, early := mount.routerRefusal(want, credential)
 	if refusal == "" {
-		run.count(passGate, "not refused by the rule, not judged")
+		if check, listed := mount.valueCheck(want); listed {
+			moved := check.vary(t, callerVary{w: w, mount: mount, kind: kind, built: built})
+			if moved.status == want.status && moved.code == want.code {
+				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and sent with that value changed it is answered %s still: "+
+					"the check refuses the caller whatever the value", where, want, check.check, check.value, moved)
+				return
+			}
+			run.count(passGate, "a check of a request value, which its value moved, "+check.check)
+			return
+		}
+		run.fail(passGate, "%s: the base answered %s to a caller whose credential resolves, which is neither a refusal of the router's "+
+			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, E1's sight gate) nor a check of a request value "+
+			"that callerValueChecks names, nor a decided difference", where, want, rule.Kind)
 		return
 	}
 	reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target))
 	switch {
 	case ran > 0:
-		run.fail(passGate, "%s: the base answered %s, which the route's rule (%s) refuses, and its handler ran %d times through the route's own chain",
-			where, want, mount.rule().Kind, ran)
+		run.fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
 	case reply != want:
-		run.fail(passGate, "%s: the base answered %s, which the route's rule (%s) refuses, and the route's own chain answered %s",
-			where, want, mount.rule().Kind, reply)
+		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
 	}
-	run.count(passGate, "refused by the rule, "+refusal)
-	if !mount.refusedEarly(want, credential) {
+	run.count(passGate, "refused by "+refusal)
+	if !early {
 		return
 	}
-	spoiled := built.send.rekeyed()
-	path, query, _ := strings.Cut(spoiled.target, "?")
-	spoiled.target = path + "?" + callerMalformedQuery
-	if query != "" {
-		spoiled.target += "&" + query
+	for _, spoil := range callerSpoils {
+		spoiled := spoil.spoil(mount, built.send.rekeyed())
+		answer, ran := w.probe(t, mount, kind.present(t, w, spoiled, built.target))
+		if ran > 0 || answer.status != want.status || answer.code != want.code {
+			run.fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
+				where, spoil.name, spoiled.method, spoiled.target, answer, ran, want, refusal)
+		}
+		run.count(passMalformed, spoil.name+", "+rule.Kind.String())
 	}
-	malformed, ran := w.probe(t, mount, kind.present(t, w, spoiled, built.target))
-	if ran > 0 || malformed.status != want.status || malformed.code != want.code {
-		run.fail(passMalformed, "%s with the query %s: answered %s and ran its handler %d times, want the caller's refusal, %s",
-			where, callerMalformedQuery, malformed, ran, want)
-	}
-	run.count(passMalformed, "refused early, "+refusal)
+}
+
+// callerSpoils are the three ways pass (c) spoils a request: a query that no route reads, a body
+// that is no JSON, and path ids that name nothing. Each is refused 400 or 404 by the first layer
+// that reads it, so a caller the router refused is answered that refusal only where no such layer
+// ran first.
+var callerSpoils = []struct {
+	name  string
+	spoil func(mount callerMount, send callerSend) callerSend
+}{
+	{name: "a query that does not decode", spoil: func(_ callerMount, send callerSend) callerSend {
+		path, query, _ := strings.Cut(send.target, "?")
+		send.target = path + "?" + callerMalformedQuery
+		if query != "" {
+			send.target += "&" + query
+		}
+		return send
+	}},
+	{name: "a body that is no JSON", spoil: func(_ callerMount, send callerSend) callerSend {
+		send.body, send.raw, send.contentType = nil, []byte(callerMalformedBody), "application/json"
+		return send
+	}},
+	{name: "path ids that name nothing", spoil: func(mount callerMount, send callerSend) callerSend {
+		send.target = mount.spoiledPath(send.target)
+		return send
+	}},
 }
 
 // callerMalformedQuery spoils a request's query twice: an as_of that does not decode, which the
 // as_of gate refuses, and a key no route declares, which the decoder refuses.
 const callerMalformedQuery = asOfParameter + "=%zz&zz_undeclared=1"
 
+// callerMalformedBody is a JSON body cut short, which every decoder refuses.
+const callerMalformedBody = `{"zz`
+
+// callerSpoiledID is the value spoiledPath writes in place of each path id, which names nothing.
+const callerSpoiledID = "zz-spoiled-0"
+
+// spoiledPath is target with the value of each wildcard of the mount's pattern replaced by
+// callerSpoiledID, but {session_id}: the rule of the caller's own session and the follower rule
+// read that one as it was sent, before anything looks it up, so it decides their refusal.
+func (mount callerMount) spoiledPath(target string) string {
+	path, query, queried := strings.Cut(target, "?")
+	values := strings.Split(path, "/")
+	for at, segment := range strings.Split(mount.pattern, "/") {
+		if at >= len(values) || !strings.HasPrefix(segment, "{") || segment == "{session_id}" {
+			continue
+		}
+		if strings.HasSuffix(segment, "...}") {
+			values = append(values[:at], callerSpoiledID)
+			break
+		}
+		values[at] = callerSpoiledID
+	}
+	spoiled := strings.Join(values, "/")
+	if queried {
+		spoiled += "?" + query
+	}
+	return spoiled
+}
+
 // probe sends request through the mount's own chain on the world's server, as register builds it,
 // with the handler, or the socket's upgrade, replaced by a counter that answers 204 and writes
 // nothing, as read_only_token_test.go replaces a row's handler, on a mux of its own so the path's
-// values reach every layer; it answers what the chain answered and how often the counter ran. A
-// socket's chain is answered without an upgrade: no caller its rule refuses reaches the upgrade.
+// values reach every layer; it answers what the chain answered and how often the counter ran. Each
+// socket's chain is the one register mounts it through (liveSocketHandler, documentSocketHandler),
+// answered without an upgrade: no caller its rule refuses reaches the upgrade.
 func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Request) (callerReply, int) {
 	t.Helper()
 	ran := 0
@@ -207,18 +641,11 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 	case mount.pattern == liveSocketPattern:
 		mux.Handle(mount.name(), w.served.liveSocketHandler(counter))
 	default:
-		mux.Handle(mount.name(), w.served.documentSocketChain(callerProbedDocuments{documentSocket: w.deps.Docs.(documentSocket), serve: counter}))
+		mux.Handle(mount.name(), w.served.documentSocketHandler(callerProbedDocuments{documentSocket: w.deps.Docs.(documentSocket), serve: counter}))
 	}
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	return callerReplyOf(response.Code, response.Header(), response.Body), ran
-}
-
-// documentSocketChain is the chain register mounts the document socket behind, around service.
-func (s *server) documentSocketChain(service documentSocket) http.HandlerFunc {
-	pattern := documentSocketPath.Pattern()
-	return s.whileCallerResolves(s.signInStillReadsRoom, s.socketGate(pattern, trackTransactions(s.holdUntilPrivate("GET "+pattern,
-		s.browserViewer, s.writeHandlerError, s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(service))))))
 }
 
 // callerProbedDocuments is the world's document service with its upgrade replaced by serve, and

@@ -3,7 +3,10 @@ package api
 // route_callers_writes_test.go is the valid request of every write the route tour does not walk
 // (callerWrites): the /api/v1 route files, which answer under a body of their own, and the test
 // hooks that write, at their /api/v1 path and their /api/v2/_test path, each made on the writes'
-// world's tour as the route's own tests make it.
+// world's tour as the route's own tests make it, with the state the write needs to succeed: a
+// pre-mortem the document reads as one, an architecture source GitHub answers whole, a project
+// whose default repository is a CI job's run's, an armed pause for each pause a hook releases, and
+// a repository's visibility for the hook that ages it.
 
 import (
 	"net/http"
@@ -86,7 +89,7 @@ func callerWrites() map[string]callerRequest {
 		if followed.Code != http.StatusNoContent {
 			t.Fatalf("follow comment %s as %s: status=%d body=%s", thread, tourSession, followed.Code, cutBody(followed.Body.String()))
 		}
-		return callerSend{target: "/api/v1/comments/" + thread + "/followers/" + tourSession}
+		return callerSend{target: "/api/v1/comments/" + thread + "/followers/" + tourSession, body: none}
 	})
 	add("POST /api/v1/comments/{id}/reply", func(t *testing.T, tour *routeTour) callerSend {
 		return callerSend{target: "/api/v1/comments/" + tour.mentionedComment(t, tour.issue(t)) + "/reply",
@@ -109,6 +112,15 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/asks/{id}/decline", byID("/api/v1/asks/", "/decline", aliceAsk, map[string]any{"note": "Decide it yourself."}))
 	add("POST /api/v1/asks/{id}/resolve", byID("/api/v1/asks/", "/resolve", ask, map[string]any{"kind": "resolved", "reason": "Settled on the issue."}))
 	add("PUT /api/v1/asks/{id}/asked-of", byID("/api/v1/asks/", "/asked-of", ask, map[string]any{"asked_of": "alice"}))
+	// An ask's followers at /api/v1 read the session a body names, so each request sends a JSON
+	// body: a session that is not yet a follower is added, and the asking session, which follows its
+	// own ask, is removed.
+	add("PUT /api/v1/asks/{id}/followers/{session_id}", func(t *testing.T, tour *routeTour) callerSend {
+		return callerSend{target: "/api/v1/asks/" + ask(t, tour) + "/followers/session-tour-follower-" + uuid.NewString()[:8], body: none}
+	})
+	add("DELETE /api/v1/asks/{id}/followers/{session_id}", func(t *testing.T, tour *routeTour) callerSend {
+		return callerSend{target: "/api/v1/asks/" + ask(t, tour) + "/followers/" + tourSession, body: none}
+	})
 	add("PUT /api/v1/asks/{id}/agreement", func(t *testing.T, tour *routeTour) callerSend {
 		asked := aliceAsk(t, tour)
 		answered := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/asks/"+asked+"/answer",
@@ -162,8 +174,10 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectSlugged("/versions", named))
 	add("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", func(t *testing.T, tour *routeTour) callerSend {
 		made := tour.issue(t)
-		premortem := tour.issueDocument(t, made.Key, "premortem.md", "# Pre-mortem\n\n## Writes queue\n\nThe writes queue behind the read.\n")
-		return callerSend{target: "/api/v1/issues/" + made.Key + "/artifacts/" + premortem.Slug + "/premortem-convert", body: none}
+		premortem := tour.issueDocument(t, made.Key, "premortem.md", callerPremortem)
+		return callerSend{target: "/api/v1/issues/" + made.Key + "/artifacts/" + premortem.Slug + "/premortem-convert", body: map[string]any{
+			"prevented_by": []map[string]any{{"risk": 1, "checks": []string{}, "reason": "No check prevents it yet."}},
+		}}
 	})
 
 	// The issues: a handoff by its phase, the design gates and a status change, and the tree's
@@ -317,8 +331,12 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/sync"}
 	})
 	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *routeTour) callerSend {
-		key, repo := tour.architectureSource(t)
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + repo + "/sync"}
+		key := tour.project(t)
+		if saved := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
+			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
+			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, cutBody(saved.Body.String()))
+		}
+		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *routeTour) callerSend {
 		key := tour.projectOf(t, tour.issue(t))
@@ -331,7 +349,14 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	add("POST /api/v1/projects/{key}/results", project("/results", func(*testing.T, *routeTour, string) any { return passOf(probeCheck) }))
+	// A CI job's result is of its project's default repository, which the job's run is of.
+	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *routeTour, key string) any {
+		if set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
+			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
+			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, cutBody(set.Body.String()))
+		}
+		return passOf(probeCheck)
+	}))
 
 	// The credentials the secrets broker holds: an approval, a denial and a dismissal of a
 	// request, and the revocation of a grant, a machine login and a sign-in.
@@ -363,7 +388,7 @@ func callerWrites() map[string]callerRequest {
 	// daemon and its removal, and the delivery settings.
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{
-		"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
+		"deploy_repo": callerArchRepo, "deploy_workflow_path": ".github/workflows/deploy.yml",
 		"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 		"population_authors": []string{"octocat"},
 	}
@@ -420,7 +445,13 @@ func callerWrites() map[string]callerRequest {
 	})
 	onDocument("POST /api/v1/artifacts/{id}/_test/hold-persistence", map[string]any{"duration": "10ms"})
 	onDocument("PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", nil)
-	onDocument("DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", nil)
+	hook("DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", func(t *testing.T, tour *routeTour, pattern string) callerSend {
+		armed := document(t, tour, pattern, nil)
+		if put := dispatchRequest(t, tour.handler, http.MethodPut, armed.target, nil, "alice"); put.Code != http.StatusNoContent {
+			t.Fatalf("arm the pause %s: status=%d body=%s", armed.target, put.Code, cutBody(put.Body.String()))
+		}
+		return armed
+	})
 	onDocument("POST /api/v1/artifacts/{id}/_test/newer-content", nil)
 	onDocument("POST /api/v1/artifacts/{id}/_test/outside-schema", nil)
 	hook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *routeTour, pattern string) callerSend {
@@ -433,15 +464,57 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	plain("POST /api/v1/artifacts/_test/schema-recheck", nil)
-	plain("POST /api/v1/github/_test/age", map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000})
+	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *routeTour, pattern string) callerSend {
+		if _, err := tour.database.Pool.Exec(t.Context(), `
+			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+			values ('acme/widgets', 3130, 'PUBLIC', 1, now()) on conflict (repository) do nothing`); err != nil {
+			t.Fatalf("record acme/widgets's visibility: %v", err)
+		}
+		return callerSend{target: pattern, body: map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000}}
+	})
 	plain("POST /api/v1/live/_test/disconnect", nil)
 	plain("POST /api/v1/live/_test/rotate", nil)
 	plain("POST /api/v1/settings/new-issue/_test", map[string]any{"label": "", "session": ""})
 	plain("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0})
-	plain("PUT /api/v1/issues/_test/task-progress-worker/pause", nil)
-	plain("DELETE /api/v1/issues/_test/task-progress-worker/pause", nil)
+	// The task progress worker's pause, released before the request that arms it and armed before
+	// the request that releases it, so each request is the one that changes it; first's own answer
+	// is 200, or settled, the status that says the pause already stood as first leaves it.
+	pause := func(mount, first string, settled int) {
+		hook(mount, func(t *testing.T, tour *routeTour, pattern string) callerSend {
+			if answer := dispatchRequest(t, tour.handler, first, pattern, nil, "alice"); answer.Code != http.StatusOK && answer.Code != settled {
+				t.Fatalf("%s %s first: status=%d body=%s", first, pattern, answer.Code, cutBody(answer.Body.String()))
+			}
+			return callerSend{target: pattern}
+		})
+	}
+	pause("PUT /api/v1/issues/_test/task-progress-worker/pause", http.MethodDelete, http.StatusNotFound)
+	pause("DELETE /api/v1/issues/_test/task-progress-worker/pause", http.MethodPut, http.StatusConflict)
 	hook("POST /api/v1/issues/{key}/_test/ask-repair", func(t *testing.T, tour *routeTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.issue(t).Key), body: map[string]any{"ask_id": ask(t, tour)}}
 	})
 	return requests
 }
+
+// callerPremortem is a pre-mortem as the conversion reads one (parsePremortem): its verdict, one
+// numbered risk with its early warning and its prevention, and the two closing sections.
+const callerPremortem = `# Pre-mortem
+
+## Verdict (confidence: high)
+
+The writes queue behind the read.
+
+## The ten ways it goes wrong
+
+### 1. The writes queue
+
+- **Early warning:** The queue grows.
+- **Prevention:** Bound it.
+
+## What a world-class implementation looks like
+
+Every write is bounded.
+
+## The smallest first slice that proves the model
+
+One bounded queue.
+`

@@ -4,10 +4,11 @@ package api
 // caller: TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends every mount's valid request
 // (callerRequests, route_callers_requests_test.go) as each kind of caller (capturedCallers), in
 // the worlds of route_callers_world_test.go, and holds each answer to its row of
-// testdata/caller_answers_base.json, the table captured on the base's own code (pass (a)). Run
-// with -capture-caller-answers, it writes that table in place of reading it. It reads no caller
-// rule, so it runs on a tree whose routes declare none; where they declare one,
-// route_callers_db_test.go adds the passes that read it (callerRuleChecks).
+// testdata/caller_answers_base.json, the table captured on the base's own code (pass (a)), and
+// the mounts no caller is answered below 400 on to the ones callerUnadmitted names. Run with
+// -capture-caller-answers, it writes that table in place of reading it. It reads no caller rule,
+// so it runs on a tree whose routes declare none; where they declare one, route_callers_db_test.go
+// adds the passes that read it (callerRuleChecks).
 
 import (
 	"bytes"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -61,6 +63,9 @@ const (
 	callerReaderSession   = "ses_caller_reader01"
 	callerCutSession      = "ses_caller_cut0001"
 	callerApproverSession = "ses_caller_approve1"
+	callerMachineSession  = "ses_caller_machine1"
+	callerJobSession      = "ses_caller_job00001"
+	callerAccountSession  = "ses_caller_account1"
 )
 
 // callerResultsRepo is the repository a CI job's results token names its run in: a spec check
@@ -123,11 +128,13 @@ func (s callerSend) rekeyed() callerSend {
 }
 
 // capturedCaller is one kind of caller every mount's valid request is sent as. Each kind that acts
-// for a person acts for alice, who owns every project, and each that lists projects lists the
-// projects of the request's rows (callerTarget), so a caller the route admits reaches the handler
-// with sight of the request's target. The shared token, the service-account tokens and an
-// approve-only token, which list nothing, and the other project's daemon, which names its own,
-// see none of them.
+// for a person acts for alice, who owns every project, and each broker token that lists projects
+// lists the projects of the request's rows (callerTarget), or names the one project its shape
+// names, so a caller the route admits reaches the handler with sight of the request's target. A
+// personal token lists no project, so it sees no private project, every project of a world being
+// private; the shared token, the service-account tokens, an approve-only token, a machine nobody
+// signed in on and an account entry naming no project, which list nothing, and the other project's
+// daemon, which names its own, see none of the request's rows either.
 type capturedCaller struct {
 	// id names the kind in a row of the table, and what says what its credential is.
 	id, what string
@@ -142,30 +149,65 @@ var capturedCallers = []capturedCaller{
 			return send.request(t, "", "")
 		}},
 	{id: "cookie", what: "alice's sign-in cookie", present: callerCookie("alice")},
+	{id: "cookie-changed-login", what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
+		"retried after alice signed in in that tab",
+		present: callerPressed(callerCookie("alice"), callerOutsider)},
+	{id: "iap", what: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
+		present: func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
+			request := send.request(t, "", "")
+			request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
+			return request
+		}},
 	{id: "shared", what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
-	{id: "personal-person", what: "alice's personal token that holds person and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects, model.ScopePerson)
+	{id: "personal-person", what: "alice's personal token that holds person; a personal token lists no project",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson)
 		})},
-	{id: "personal-noscope", what: "alice's personal token that holds no scope and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects)
+	{id: "personal-person-login", what: "the same personal token, sending the Dispatch-Login alice: a write that names who pressed it runs only for that person at a browser",
+		present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson)
+		}), "alice")},
+	{id: "personal-noscope", what: "alice's personal token that holds no scope",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t)
 		})},
-	{id: "personal-person-approve", what: "alice's personal token that holds person and approve and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects, model.ScopePerson, model.ScopeApprove)
+	{id: "personal-person-approve", what: "alice's personal token that holds person and approve",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson, model.ScopeApprove)
 		})},
 	{id: "session-own", what: "the broker token of the session the request names: the {session_id} of its path, else the session its body names " +
-		"as its writer, else the one session every request of its world is made for; acting for alice, named scope the request's projects",
+		"as its writer, else the one session every request of its world is made for; acting for alice, under the project scope person listing " +
+		"the request's projects on a route that needs the person scope, and named for the request's one project elsewhere",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionToken(cmp.Or(target.session, w.session), "dispatch.write", target.projects)
+			return w.sessionCaller(cmp.Or(target.session, w.session), target)
 		})},
-	{id: "session-other", what: "the broker token of " + callerOtherSession + ", a session no request names; acting for alice, named scope the request's projects",
+	{id: "session-other", what: "the broker token of " + callerOtherSession + ", a session no request names, in session-own's shape",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionToken(callerOtherSession, "dispatch.write", target.projects)
+			return w.sessionCaller(callerOtherSession, target)
 		})},
 	{id: "session-none", what: "a live broker token that names no session: a machine login's own access token",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.says(machineLoginToken(w.key.jkt)) })},
+	{id: "service-only", what: "the broker token of " + callerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
+		brokerTestService + ", no person and no project, under the project scope person (serviceOnlyToken)",
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			answer := serviceOnlyToken(w.key.jkt)
+			answer.Session, answer.ExpiresAt = callerMachineSession, time.Now().Add(pastTheRun).Unix()
+			return w.says(answer)
+		})},
+	{id: "job", what: "a job's broker token of " + callerJobSession + ": it names the job's identity " + brokerTestJob + " as its service, " +
+		"no person and no OAuth scope, under the project scope named for the request's one project (liveJobNamedToken)",
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+			answer := liveJobNamedToken(w.key.jkt)
+			answer.Session, answer.Projects, answer.ExpiresAt = callerJobSession, []string{target.project}, time.Now().Add(pastTheRun).Unix()
+			return w.says(answer)
+		})},
+	{id: "account-entry", what: "the broker token of " + callerAccountSession + " minted from an account entry that names no person and no project: " +
+		"it names the account " + brokerTestAccount + " as its service, under the project scope named (personlessAccountToken)",
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			answer := personlessAccountToken(w.key.jkt)
+			answer.Session, answer.ExpiresAt = callerAccountSession, time.Now().Add(pastTheRun).Unix()
+			return w.says(answer)
+		})},
 	{id: "read-only", what: "a read-only broker token with no cut: a machine login's token narrowed to reading, acting for alice and listing the request's projects",
 		present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
 			answer := callerNarrowed(t, w, "machine-login")
@@ -228,6 +270,16 @@ func callerCookie(login string) func(*testing.T, *callerWorld, callerSend, calle
 	}
 }
 
+// callerPressed is present's request naming pressed as the person who pressed the write
+// (contracts.DispatchLoginHeader), as the page sends with every write.
+func callerPressed(present func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request, pressed string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
+	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
+		request := present(t, w, send, target)
+		request.Header.Set(contracts.DispatchLoginHeader, pressed)
+		return request
+	}
+}
+
 // callerPresentsBearer presents a bearer token: a personal token, the shared token or a
 // service-account token.
 func callerPresentsBearer(token func(*testing.T, *callerWorld, callerTarget) string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
@@ -271,6 +323,13 @@ func (mount callerMount) name() string { return mount.method + " " + mount.patte
 // the read class says writes nothing, and no socket, whose upgrade writes nothing.
 func (mount callerMount) writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != readWritesNothing)
+}
+
+// needsPerson is whether every caller of the mount needs the person scope, as the route index
+// lists the route's scopes (routeIndexEntries), which name the same scopes on the base and on a
+// tree whose routes declare who may call them; no socket needs one.
+func (mount callerMount) needsPerson() bool {
+	return !mount.socket && slices.Contains(routeIndexEntries([]apiRoute{mount.route})[0].Scopes, model.ScopePerson)
 }
 
 // sessionOf is the session target names in the mount's {session_id}, and "" where the pattern
@@ -590,12 +649,14 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 // (route_callers_db_test.go), which reads the rule: the rows a decision changed, and passes (b)
 // and (c).
 type callerRuleCheck struct {
-	// decided names the decision that changed the base's answer want to got for kind on mount,
-	// and is false where no decision did.
-	decided func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply) (string, bool)
+	// decided names the decision that changes the base's answer want for kind on mount, and the
+	// answer the decision gives in its place, which it reads off the base's answers alone (want,
+	// and base, the base's answer to another kind of caller on the same mount); ok is false where
+	// no decision changes it.
+	decided func(mount callerMount, kind capturedCaller, want callerAnswer, base func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	// judge sends built as kind through the mount's own chain once its answer is held, and
 	// records what passes (b) and (c) find of it; want is the base's answer, or the one a
-	// decision gave it.
+	// decision gave in its place.
 	judge func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
 	// passes is the name of each pass it records failures and counts under.
 	passes []string
@@ -679,8 +740,9 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, server callerServer,
 
 // take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
 // status, the code, the WWW-Authenticate header and the Connection header, each or its absence
-// (pass (a)), where no decision changed the row (callerRuleCheck.decided). It answers the answer
-// the row holds got to, and false where the table holds no row for it or in capture.
+// (pass (a)), or, where a decision changes the row (callerRuleCheck.decided), to the answer the
+// decision gives in its place, whatever got is. It answers the answer it held got to, and false
+// where the table holds no row for it or in capture.
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
@@ -694,22 +756,34 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	}
 	run.mu.Unlock()
 	where := got.where()
-	switch {
-	case !ok:
+	if !ok {
 		run.fail(passBase, "%s answered %s, and %s holds no row for it: a mount or a caller the table was not captured with", where, got.reply(), callerAnswersPath)
 		return callerReply{}, false
-	case got.reply() == want.reply():
-		run.count(passBase, "the base's answer")
-		return want.reply(), true
 	}
 	if callerRuleChecks != nil {
-		if decision, decided := callerRuleChecks.decided(mount, kind, want, got.reply()); decided {
-			run.count(passBase, "changed by "+decision)
-			return got.reply(), true
+		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, run.baseOf(want)); decided {
+			if got.reply() != expected {
+				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
+			} else {
+				run.count(passBase, "changed by "+decision)
+			}
+			return expected, true
 		}
 	}
-	run.fail(passBase, "%s answered %s, and the base answered %s", where, got.reply(), want.reply())
+	if got.reply() != want.reply() {
+		run.fail(passBase, "%s answered %s, and the base answered %s", where, got.reply(), want.reply())
+	} else {
+		run.count(passBase, "the base's answer")
+	}
 	return want.reply(), true
+}
+
+// baseOf is the base's answer to each kind of caller on row's mount and server, by its id.
+func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
+	return func(caller string) (callerAnswer, bool) {
+		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, caller}]
+		return answer, ok
+	}
 }
 
 // send carries request to the world's server and answers what it answered: a row through the
@@ -740,15 +814,17 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 // mount has been sent, each pass is a subtest of its own:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate and Connection must be its row's of
-//     testdata/caller_answers_base.json, but where a decision changed the row
-//     (callerRuleCheck.decided); a mount or a caller with no row fails, and so does a row no
-//     answer was held to.
+//     testdata/caller_answers_base.json, or, where a decision changes the row, the answer the
+//     decision gives in its place (callerRuleCheck.decided); a mount or a caller with no row
+//     fails, and so does a row no answer was held to. The mounts no caller is answered below 400
+//     on must be the ones callerUnadmitted names.
 //   - (b) and (c), on a tree whose routes declare who may call them, are route_callers_db_test.go's
 //     (callerRuleChecks).
 //
 // With -capture-caller-answers the test writes that table from the answers it gets, and judges no
-// pass. The table is the base's only where the tree's product code is: it names the base's commit
-// and the command.
+// pass but the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it
+// to write the table. The table is the base's only where the tree's product code is: it names the
+// base's commit and the command.
 //
 // Each server setting has a world of the reads and one of the writes, and the deployment's writes,
 // the most, are dealt by their order to callerWriteLanes worlds of their own; each world runs as a
@@ -778,7 +854,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			run.want[row.row()] = row
 		}
 	}
-	service := newServiceTokenIssuer(t)
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
 	// The worlds run inside one subtest, which ends only once every world has, so the test's
 	// passes read every answer.
 	t.Run("worlds", func(t *testing.T) {
@@ -803,9 +879,9 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Parallel()
 						var world *callerWorld
 						if reads {
-							world = newCallerReads(t, server, service)
+							world = newCallerReads(t, server, service, iap)
 						} else {
-							world = newCallerWrites(t, server, service)
+							world = newCallerWrites(t, server, service, iap)
 						}
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]
@@ -823,10 +899,15 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	// failure, and no row a failed world did not reach is called unheld.
 	worldFailed := t.Failed()
 	if run.capture {
-		if !worldFailed {
-			callerTableOf(run.got).write(t)
-			t.Logf("%s", callerTally(run.got, mounts, time.Since(began)))
+		if worldFailed {
+			return
 		}
+		t.Logf("%s", callerTally(run.got, mounts, time.Since(began)))
+		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+			return
+		}
+		callerTableOf(run.got).write(t)
 		return
 	}
 	var rows []callerAnswer
@@ -849,6 +930,11 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				t.Errorf("%d rows of %s name a mount or a caller that no answer was held to: nothing serves the mount, or no caller is of the kind:\n\t%s",
 					len(unheld), callerAnswersPath, strings.Join(unheld, "\n\t"))
 			}
+			if pass == passBase {
+				for _, problem := range callerUnadmittedProblems(rows, mounts) {
+					t.Error(problem)
+				}
+			}
 			failures := slices.Sorted(slices.Values(run.failures[pass]))
 			for _, failure := range failures {
 				t.Error(failure)
@@ -868,26 +954,81 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 }
 
-// callerTally is the run in a few lines: how many rows, mounts and callers, how many rows of each
-// caller answered below 400, the mounts no caller was answered below 400 on, and how long the run
-// took.
-func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) string {
-	byCaller, admitted := map[string]int{}, map[string]bool{}
+// callerUnadmitted is each mount no kind of caller is answered below 400 on, on these worlds, and
+// why no request to it is valid there. Every other mount answers some caller below 400, so its
+// request is valid and a caller its rule admits reaches its handler and succeeds.
+var callerUnadmitted = map[string]string{
+	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
+	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
+}
+
+const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
+
+// callerUnadmittedOf is each of mounts no row of rows answered below 400, in the order of mounts.
+func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
+	admitted := map[string]bool{}
 	for _, row := range rows {
 		if row.Status < http.StatusBadRequest {
-			byCaller[row.Caller]++
 			admitted[row.Method+" "+row.Pattern] = true
 		}
 	}
-	var callers, refused []string
+	var unadmitted []string
+	for _, mount := range mounts {
+		if !admitted[mount.name()] {
+			unadmitted = append(unadmitted, mount.name())
+		}
+	}
+	return unadmitted
+}
+
+// callerUnadmittedProblems is each difference between the mounts rows answered no caller below 400
+// on and the ones callerUnadmitted names: a mount it does not name, and a mount it names that some
+// caller was answered below 400 on or that is no mount of mounts.
+func callerUnadmittedProblems(rows []callerAnswer, mounts []callerMount) []string {
+	var problems []string
+	unadmitted := callerUnadmittedOf(rows, mounts)
+	for _, name := range unadmitted {
+		if _, listed := callerUnadmitted[name]; !listed {
+			problems = append(problems, fmt.Sprintf("no caller was answered below 400 on %s, which callerUnadmitted does not name: "+
+				"give its request the state a caller its rule admits succeeds on, or name the mount with the reason no request to it is valid", name))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(callerUnadmitted)) {
+		if !slices.Contains(unadmitted, name) {
+			problems = append(problems, fmt.Sprintf("callerUnadmitted names %s, on which a caller was answered below 400 or which no server mounts: "+
+				"take it off the list", name))
+		}
+	}
+	return problems
+}
+
+// callerTally is the run in a few lines: how many rows, mounts and callers, how many rows of each
+// caller answered below 400, how many GET mounts a session's broker token resolves on (session-own
+// answered other than 401), the mounts no caller was answered below 400 on, and how long the run
+// took.
+func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) string {
+	byCaller := map[string]int{}
+	gets, resolved, live := 0, 0, false
+	for _, row := range rows {
+		if row.Status < http.StatusBadRequest {
+			byCaller[row.Caller]++
+		}
+		if row.Method != http.MethodGet || row.Caller != "session-own" {
+			continue
+		}
+		gets++
+		if row.Status != http.StatusUnauthorized {
+			resolved++
+			live = live || row.Pattern == liveSocketPattern
+		}
+	}
+	var callers []string
 	for _, kind := range capturedCallers {
 		callers = append(callers, fmt.Sprintf("%s %d", kind.id, byCaller[kind.id]))
 	}
-	for _, mount := range mounts {
-		if !admitted[mount.name()] {
-			refused = append(refused, mount.name())
-		}
-	}
-	return fmt.Sprintf("%d rows of %d mounts and %d callers in %s; answered below 400, by caller: %s; %d mounts no caller was answered below 400 on:\n\t%s",
-		len(rows), len(mounts), len(capturedCallers), took.Round(time.Second), strings.Join(callers, ", "), len(refused), strings.Join(refused, "\n\t"))
+	refused := callerUnadmittedOf(rows, mounts)
+	return fmt.Sprintf("%d rows of %d mounts and %d callers in %s; answered below 400, by caller: %s; "+
+		"a session's broker token resolves on %d of %d GET mounts (GET %s among them: %t); %d mounts no caller was answered below 400 on:\n\t%s",
+		len(rows), len(mounts), len(capturedCallers), took.Round(time.Second), strings.Join(callers, ", "),
+		resolved, gets, liveSocketPattern, live, len(refused), strings.Join(refused, "\n\t"))
 }
