@@ -179,17 +179,13 @@ def mergeTakes (s : State) (pr : PullRequest) : List (String × Int64) :=
 task's last passed head is an ancestor of the head of the issue's base branch (LEGION 2026-12-18 00:51Z; the loader's
 line in `local/on-main-for-go.md` §3, `corerun/workflowcore/load.go:217-223` at daemon-cutover 8ddf85a2). A person's
 merge outside Legion's merge sets it; the base branch only moves forward, so a head on main stays on main. Nothing else
-of a task changes. A task with no passed head keeps the flag it had (loader contract: the flag is computed from the
-passed head, `local/on-main-for-go.md` §3, and a task with no passed head loads it unchanged; Go test
-`TestATaskWithNoPassedHeadLoadsNotOnMain`, named in `local/progress-for-go.md`). -/
+of a task changes. -/
 def AncestryWrite (s : State) (tasks : List Task) : Prop :=
   tasks.length = s.tasks.length ∧
     ∀ k, k < tasks.length →
       let t := s.tasks.getD k default
       let t' := tasks.getD k default
-      t' = { t with passedHeadOnMain := t'.passedHeadOnMain } ∧
-        (t.passedHeadOnMain = true → t'.passedHeadOnMain = true) ∧
-        (t.passedHead = "" → t'.passedHeadOnMain = t.passedHeadOnMain)
+      t' = { t with passedHeadOnMain := t'.passedHeadOnMain } ∧ (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
 
 /-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
 (`settleRound`, `workflow/review.go:1733-1734`, its body `settleReview` at `:1737-1809`, at daemon-cutover 1f57adef),
@@ -624,11 +620,16 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the task at its merge in the same fact (`pullrequest.go:986-1131`), so that task is left owed (`mergeTakes`). Go leaves
   a task idle at its merge with no owe and no run where its own pull request merged into another issue's branch
   (`engine_phase_start.go:151-170`, `steps.go:563-575, 683-749`; `doc.go:670-673`), and a new pull request can then
-  take the own-pull-request place (`record/store_pull_request_readers.go:131-184`, `pullrequest.go:1044-1053, 473-479`),
-  with no merger started. **Named gap** (`KeepsBranchMerge`): this write keeps such a merge where a task stands idle at
-  its merge. LEGION 2026-12-18 23:31Z rules that the merger starts on the new pull request after the cutover
-  (`infra-6532/merger-no-pull-refused`); the gap goes when that lands. Witness:
-  `Writes.ReviewRoutes.gitHub_route_breaks`. -/
+  take the own-pull-request place (`record/store_pull_request_readers.go:131-184`, `pullrequest.go:1044-1053`).
+  LEGION's rule 2 (2026-12-18 23:44Z, `infra-6532/merger-no-pull-refused` 1921529e, `MergePullRules`) answers that
+  new pull request in the core's `PullRequest` event at the merge (`atMergePull`: it tells the open merger run, or
+  starts the merger: `told_not_started`, `starts_merger`). The handler writes the row and raises the event in the same
+  fact, before any other core event (`pullrequest.go:437` then the event, as in implementing, `:522`), so the change of an
+  idle merge task's own pull request is that event's act, not this write's (`KeepsBranchMerge`). **Contract on rule 2's
+  Go port (after the cutover, p-after-cutover, LEGION 23:31Z/00:08Z):** Go raises the `PullRequest` event at the merge,
+  for a new pull request and for a merge into another issue's branch (`merger-no-pull-refused-for-go.md` lines
+  290-294, with ClassifyB's dd9e8bd9 tests as its red cases); at 1f57adef the opened handler returns before it for a
+  task not implementing (`:473-479`). Witness that the contract matters: `Writes.ReviewRoutes.gitHub_route_breaks`. -/
   | gitHub (s s' : State) : KeepsBranchMerge s s' → GitHubWrite s s' →
       EngineWrite s s' (mergeTakes s s'.pullRequest) []
   /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:101-109`,
