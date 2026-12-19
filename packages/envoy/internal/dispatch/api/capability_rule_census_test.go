@@ -495,8 +495,8 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 	"PATCH /api/v2/asks/{id}":              censusRunOnlyWrites,
 	"PATCH /api/v2/comments/{id}":          censusRunOnlyWrites,
 	"DELETE /api/v2/comments/{id}":         censusRunOnlyWrites,
-	"PATCH /api/v2/messages/{id}":          censusRunOnlyWrites,
-	"DELETE /api/v2/messages/{id}":         censusRunOnlyWrites,
+	"PATCH /api/v2/messages/{id}":          withStops(censusRunOnlyWrites, censusMessageCorrectionStops),
+	"DELETE /api/v2/messages/{id}":         withStops(censusRunOnlyWrites, censusMessageCorrectionStops, censusMessageDeleteStops),
 	"POST /api/v2/issues/{key}/comments":   withStops(censusCommentNodeWrites, censusAnchorWrites),
 	"POST /api/v2/issues":                  censusIssueCreateStops,
 	"POST /api/v2/artifacts/{id}/comments": withStops(censusCommentNodeWrites, censusAnchorWrites),
@@ -539,6 +539,9 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 		"docs.Service.NamedVersion":   {reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", atCall: "docs.Service.AcceptSuggestion"},
 		"docs.Service.SuggestionKind": {reason: "stored state: both branches ignore its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, which no write of this server produces"},
 	},
+	"POST /api/v2/issues/{key}/messages":        censusMessageCreateStops,
+	"POST /api/v2/agents/{session_id}/messages": censusMessageCreateStops,
+	"POST /api/v2/messages/{id}/replies":        censusMessageReplyStops,
 }
 
 // censusApprovalRequestStops are the entries POST /api/v2/artifacts/{id}/approval-requests
@@ -655,6 +658,50 @@ var censusCommentNodeWrites = map[string]routeStop{
 	"graphstore.QueueCaused":             {reason: "the comment's own node, whose visibility the going tool sets no input for"},
 	"graphstore.CheckVisibilityAdmitted": {reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"},
 }
+
+// censusMessageCreateStops are the entries and rules of a message's create that no input of a
+// step and no row a write of this server stores can make refuse: the message's own node, and the
+// send of a targeted message's first attempt once the message's transaction has committed.
+var censusMessageCreateStops = map[string]routeStop{
+	"graphstore.QueueNodes":  {reason: censusMessageNodeReason},
+	"graphstore.QueueCaused": {reason: censusMessageNodeReason},
+	"graphstore.QueueReached": {reason: "the node of the session the send of a targeted message's first attempt reached, " +
+		"which the send's settle writes once the message's transaction has committed"},
+	"api.server.recordPendingMessageDelivery": {reason: "the claim of the send of a targeted message's first attempt once the " +
+		"message's transaction has committed, bound to attempt 1 (deliverMessageResuming): only an unbound Retry meets its 409 POST_DELETED"},
+}
+
+// censusMessageReplyStops are the entries and rules of a delivery reply that no input of a step
+// and no row a write of this server stores can make refuse: the reply's own node, the node of the
+// session the answered attempt reached, and the answer to a definition's side question.
+var censusMessageReplyStops = map[string]routeStop{
+	"graphstore.QueueNodes":           {reason: censusMessageNodeReason},
+	"graphstore.QueueCaused":          {reason: censusMessageNodeReason},
+	"graphstore.QueueSessionRecorded": {reason: censusAnsweredDeliveryReason},
+	"graphstore.QueueWrite":           {reason: censusAnsweredDeliveryReason},
+	"api.server.answerDefinitionFrame": {reason: "the answer to a definition's side question, which names the definition's id: " +
+		"this route's path names a message (requireMessageV2), and no definition's id names one"},
+}
+
+// censusMessageCorrectionStops are the rules of an edit and a delete of a message that only stored
+// state no write of this server produces can make refuse: the read of the thread its event names.
+var censusMessageCorrectionStops = map[string]routeStop{
+	"api.loadMessageReplyParent": {reason: "the thread of a stored issue message, read for its correction's event: its in_reply_to " +
+		"names a message of its own issue, which its create held it to, and no write of this server moves or removes a message"},
+}
+
+// censusMessageDeleteStops are the entries of a message's delete that no input of a step can make
+// refuse: the index of the body the delete clears.
+var censusMessageDeleteStops = map[string]routeStop{
+	"refs.PlanItemIndex": {reason: "the delete indexes the body it clears, an empty text, which no plan of an index refuses"},
+}
+
+const (
+	censusMessageNodeReason = "the message's own node, which the server builds from the id it takes, the issue or the " +
+		"thread's parties it reads and the writer it resolves: no message body declares a visibility"
+	censusAnsweredDeliveryReason = "the node of the session an answered attempt reached and its delivered_to tuple, which the " +
+		"server builds from the attempt's own row (queueAnsweredDelivery)"
+)
 
 const (
 	censusAskTransitionReason  = "a graph write of the ask transition (QueueCaused over the held facts, the asks' node writes), over a node and words the server builds"

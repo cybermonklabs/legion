@@ -361,15 +361,25 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
-// not writes refusal, the 403 a route only an agent's session may call answers a person's cookie.
-// The caller has already been held to a credential that resolves (requireAuthenticated), so a
-// request with none at all is answered 401 NO_IDENTITY before this.
-func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, refusal, message)
+// not writes bearerCallerRefusal's refusal. The caller has already been held to a credential that
+// resolves (requireAuthenticated), so a request with none at all is answered 401 NO_IDENTITY before
+// this.
+func (s *server) requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
+	if err := bearerCallerRefusal(strings.TrimSpace(r.Header.Get("Authorization")) != "", refusal, message); err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+// bearerCallerRefusal is refusal with message, the 403 a route only an agent's session may call
+// answers a person's cookie, for a request that carries no bearer credential (bearer), and nil for
+// one that does.
+func bearerCallerRefusal(bearer bool, refusal apicode.Code, message string) error {
+	if bearer {
+		return nil
+	}
+	return errorf(refusal, "%s", message)
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
@@ -527,7 +537,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 // whatever comment the path names.
 func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -835,7 +845,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // the same session answers the attempt and writes nothing (putChangesNothing).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
+		!s.requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
 		return
 	}
 	id := r.PathValue("id")
@@ -899,7 +909,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 // The caller is held to a bearer credential before the message is read, as /api/v1 holds it.
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}

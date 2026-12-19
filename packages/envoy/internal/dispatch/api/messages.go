@@ -139,6 +139,16 @@ type createAgentMessageInput struct {
 	ConnectedOnly bool `json:"connected_only"`
 }
 
+// messageTo is input as the message a send of it to the session sessionID stores
+// (createStoredMessage), before validateCreateMessage holds it to what a message may carry.
+func (input createAgentMessageInput) messageTo(sessionID string) createMessageInput {
+	target := "session:" + sessionID
+	return createMessageInput{
+		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+	}
+}
+
 // createAgentMessage is POST /api/v1/agents/{session_id}/messages: a person's send to one session.
 // A send under an Idempotency-Key commits its message as the key's recovery point, and a repeat is
 // answered from it (replayAgentMessage).
@@ -164,12 +174,8 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
 // 201 the message once its first attempt has settled, or the refusal.
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
-	target := "session:" + r.PathValue("session_id")
-	messageInput := createMessageInput{
-		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
-		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		liveView: hasLiveViewMessageSource(r),
-	}
+	messageInput := input.messageTo(r.PathValue("session_id"))
+	messageInput.liveView = hasLiveViewMessageSource(r)
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -469,12 +475,10 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	// A reply adds text under the message it answers, and a deleted post takes none: the
-	// thread reply is refused as the delivery callback's reply is (message_delivery.go's
-	// answerMessageDelivery), on the parent row this read already holds. Only the message in_reply_to
-	// named is judged, and a reply written before the delete keeps its text and its place.
-	if parent.Deleted {
-		return model.Message{}, nil, deletedPostError(refs.ItemMessage)
+	// Only the message in_reply_to named is judged, and a reply written before the delete keeps its
+	// text and its place.
+	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
+		return model.Message{}, nil, err
 	}
 	// A block the reply names is read here, with the index its parent owes planned beside it: the
 	// parent's lock and that index are queued with this message's own writes, in that order
@@ -733,18 +737,36 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 }
 
 // validateCreateMessage holds a send to what a message may carry and leaves input ready to store:
-// the body with line feeds alone, and the target as validateMessageDelivery resolved it. A body is
-// markdown a reader is shown, so it reaches the store the way text written into a document reaches
-// it (pmdoc.LineFeeds), and every surface that reads it back - the message row, its event, its
-// delivery and the tree the display read makes of it - sees one line ending.
+// the body as messageBody leaves it, and the target as validateMessageRouting resolved it.
 func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		return "", errorf(apicode.InvalidMessage, "message body is required")
-	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
 		return "", err
 	}
+	input.Body = body
+	return validateMessageRouting(input)
+}
+
+// messageBody is body as a message stores it, or its refusal: blank, which blank names the code
+// of, or past a block's bounds (itemblocks.Check). A body is markdown a reader is shown, so it
+// reaches the store the way text written into a document reaches it (pmdoc.LineFeeds), and every
+// surface that reads it back - the message row, its event, its delivery and the tree the display
+// read makes of it - sees one line ending.
+func messageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", errorf(blank, "message body is required")
+	}
+	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+// validateMessageRouting holds a send to the target and delivery, the reply block and the
+// urgency a message may carry, leaving input's target as validateMessageDelivery resolved it, and
+// answers the delivery.
+func validateMessageRouting(input *createMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
 		return "", errorf(apicode.MessageInput, "%s", err)
@@ -874,12 +896,24 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 	}
 }
 
+// withdrawnMessageRefusal is the refusal of a write to a message whose author deleted it, where
+// deleted says so: 409 POST_DELETED, since a withdrawn post takes no new text and a delete is
+// final. A thread reply to it (createStoredMessage), the delivery callback's reply and a follow-up
+// under a deleted answer (answerMessageDelivery, replyAfterAnswer) and a correction of it
+// (messageCorrectionRefusal) each take it.
+func withdrawnMessageRefusal(deleted bool) error {
+	if deleted {
+		return deletedPostError(refs.ItemMessage)
+	}
+	return nil
+}
+
 // loadMessageReplyParent validates a reply's parent and returns it. A reply stays in its
 // parent's conversation: on an issue, the parent is a message of that issue; in an issue-less
 // agent conversation, the parent is issue-less and its thread root is targeted at the same
 // session the reply is being sent to.
 func loadMessageReplyParent(
-	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
+	ctx context.Context, q queryer, issueKey, target, inReplyTo *string,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -898,14 +932,14 @@ func loadMessageReplyParent(
 	var parentBody string
 	var err error
 	if issueKey != nil {
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
 		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
 	} else {
 		if target == nil {
 			return messageReplyParent{}, invalid
 		}
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
