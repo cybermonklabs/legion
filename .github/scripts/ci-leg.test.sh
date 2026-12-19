@@ -3,8 +3,8 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise, an empty part whose entry says
 #     docker among them (it sets up for the test Docker's canary, then its own steps pass it as a
-#     validated empty part); uv and docker-plugin true only where the entry's env_inherit holds
-#     that tool's variable whole, and no output for Claude Code or Codex, which no leg installs;
+#     validated empty part); uv true only where the entry's env_inherit holds its variable whole,
+#     and no output for the docker plugin, Claude Code or Codex, which no leg installs;
 #     the leg numbers the manifest gives accepted and one it does not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
@@ -61,12 +61,8 @@
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
 #     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
-#     the listener image, built in the leg (uncached) only for its inheritors and the held-port
-#     image's, before the held-port image built on it, each built once (the ordinary run builds
-#     neither again) and read back by its ID and its linux/amd64 platform; a part with no
-#     inheritor, in an x86_64 leg or a browser leg, builds neither; a failed build of either, a
-#     build that leaves no image of its tag, an image of another platform, and a part that holds
-#     an image target itself fail by name; each variable reaches the ordinary run; omp's Oh My Pi,
+#     no image, no Bazel test and no Docker command, in an x86_64 leg or a browser leg, whatever
+#     variables the part's tests inherit; omp's Oh My Pi,
 #     laid out from Bazel's declared repository at a path naming its sha256 in a test-x86_64 leg
 #     whose entry's env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels,
 #     exported to the ordinary run, its files read with one cquery expression (the stand-in refuses
@@ -152,14 +148,14 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_TEST_OMP on a third, the registry
-# variables on a fourth, DISPATCH_MODULES_MODE on a fifth and the host and Docker server identities
-# (LEGION_ID_KERNEL, LEGION_ID_USER, LEGION_ID_NAMESPACES, LEGION_TEST_DOCKER_SERVER) on a sixth,
+# on one line, LEGION_TEST_OMP on the next, the registry
+# variables on a third, DISPATCH_MODULES_MODE on a fourth and the host and Docker server identities
+# (LEGION_ID_KERNEL, LEGION_ID_USER, LEGION_ID_NAMESPACES, LEGION_TEST_DOCKER_SERVER) on a fifth,
 # writes a compact execution log where --execution_log_compact_file names one, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
-#         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
-#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise; with $STUB_ORDINARY_STALL set,
+#         $STUB_FRESH_EXIT (0 by default), and refuses a test with no leg's BEP file; with
+#         $STUB_ORDINARY_STALL set,
 #         the ordinary run stalls as an interrupted client does (its comment below says how);
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
@@ -256,8 +252,6 @@ case "$command" in
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
-    printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
-      "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
@@ -271,13 +265,6 @@ case "$command" in
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
-      '')
-        if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
-          echo "stand-in bazel: the build of ${!#} failed" >&2
-          exit 1
-        fi
-        exit 0
-        ;;
       *) echo "stand-in bazel: a test whose BEP file is no leg's" >&2; exit 2 ;;
     esac
     if [ -n "${STUB_ORDINARY_STALL:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
@@ -399,23 +386,13 @@ for repo in +_repo_rules2+omp_linux_amd64 omp_bad_row; do
 done
 printf 'github:can1357/oh-my-pi@18.18.6 18.18.6 %s\n' "$omp_digest" > "$work/output_base/external/+_repo_rules2+omp_linux_amd64/ci_tools_row.txt"
 printf 'github:can1357/oh-my-pi@18.18.6 18.18.6\n' > "$work/output_base/external/omp_bad_row/ci_tools_row.txt"
-# The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers an `image inspect` of a
-# built image: its ID and platform, linux/amd64 unless $STUB_IMAGE_PLATFORM names another, and no
-# such image (exit 1) where $STUB_IMAGE_MISSING is set.
+# The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers none, since no step of the
+# leg runs Docker, so a step that did would fail the case rather than pass it.
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_DOCKER_LOG"
-case "$*" in
-  "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} "*)
-    if [ -n "${STUB_IMAGE_MISSING:-}" ]; then
-      echo "Error response from daemon: No such image: ${!#}" >&2
-      exit 1
-    fi
-    printf 'sha256:%064d %s\n' 7 "${STUB_IMAGE_PLATFORM:-linux/amd64}"
-    ;;
-  *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
-esac
+echo "stand-in docker: no answer for $*" >&2
+exit 2
 STUB
 # The stand-in Git: logs each call to $STUB_GIT_LOG and answers what validate asks of the leg's
 # checkout: whether it is shallow ($STUB_SHALLOW, false unless a case says otherwise), whether it
@@ -500,7 +477,7 @@ new_case() {
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_SHALLOW STUB_BASE_MISSING STUB_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
-    CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
+    CI_LEG_MACHINE_SNAPSHOT STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DISPATCH_MODE STUB_DMESG STUB_DMESG_EXIT \
     STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
     LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES LEGION_TEST_DOCKER_SERVER LEGION_PLATFORM ImageOS ImageVersion
@@ -530,12 +507,12 @@ select_leg() {
 }
 
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
-# image, stack or Oh My Pi variable but what the script exports; stdout in $out, stderr in $err, exit status
+# Oh My Pi or boundary check variable but what the script exports; stdout in $out, stderr in $err, exit status
 # in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
 # $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_TEST_OMP -u DISPATCH_MODULES_MODE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(env -u LEGION_TEST_OMP -u DISPATCH_MODULES_MODE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" CI_DAILY_PAIR="$daily_pair" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
@@ -1357,7 +1334,7 @@ run_step() {
   [ "$how" = plain ] || stall=$temp/stall
   # A background command of this harness would start with SIGINT and SIGQUIT ignored; the runner
   # starts a step with both at their defaults, so env restores them.
-  (cd "$at" && exec env --default-signal=INT,QUIT -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE \
+  (cd "$at" && exec env --default-signal=INT,QUIT \
     -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GITHUB_ACTIONS="$actions" GITHUB_JOB=test-arm64 PATH="$work/bin:$PATH" \
     STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
@@ -1772,8 +1749,6 @@ check "the fresh run and the comparator ran" \
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
 held_port_test=//packages/envoy/infra/host:host_pulumilive_test
-smoke_tag=legion-envoy-smoke:$head_sha
-held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
 omp_test=//packages/daemon/internal/podsafety:podsafety_test
@@ -1782,11 +1757,9 @@ omp_dir=omp-$omp_digest
 # writes it where a test of the part, or a rule its data reaches, declares the variable.
 with_omp() { echo ".legs[\"$1\"][\"1\"].bun_checkout = true | .legs[\"$1\"][\"1\"].env_inherit = [\"HOME\", \"LEGION_TEST_OMP\"]"; }
 boundary_test=//.github/scripts:dispatch_boundary
-# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, and the
-# contract order, which the merge-order wrapper's inner links.
-inherits_all="ENVOY_SMOKE_IMAGE $smoke_test
-ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
-DISPATCH_MODULES_MODE $boundary_test
+# inherits_all: STUB_INHERITS's lines for the variable prepare asks about, and the contract
+# order, which the merge-order wrapper's inner links.
+inherits_all="DISPATCH_MODULES_MODE $boundary_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
 new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
@@ -1794,12 +1767,8 @@ select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit the boundary check's mode, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
-query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
-query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_MODULES_MODE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
@@ -1808,7 +1777,6 @@ query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
-check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "runs no go" "$(is "$go_calls" "")"
 check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(test -e "$temp/$omp_dir" && echo directory)" " ")"
@@ -1926,121 +1894,19 @@ leg evidence test-arm64 1 daily
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$err" "evidence keeps an ordinary or a fresh run, not daily")"
 
-# The image cases run in test-x86_64's image leg, its last (15 here, the job's most), where
-# targets.py puts every reader; prepare follows the part's inheritors whatever its job and leg.
-listener_build="test --config=ci --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image"
-held_port_build="test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image"
-
-new_case "prepare builds the listener image in the leg for a reader and exports it to ordinary"
-select_leg test-x86_64 15 "[\"//:pass_test\", \"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-x86_64 15
-check "exits 0" "$(is "$status" 0)"
-check "builds the listener image once, with no cached result, and no held-port image" \
-  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build")"
-check "the build receives the head's tag" \
-  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
-check "loads no archive: Docker only reads the built image's ID and platform" \
-  "$(is "$docker_calls" "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $smoke_tag")"
-check "names the image's ID and platform" "$(contains "$out" "ENVOY_SMOKE_IMAGE=$smoke_tag is sha256:0*7, linux/amd64")"
-check "records the tag and reader" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $smoke_test")"
-leg service test-x86_64 15
-rm -f "$temp/bazel.log"
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-x86_64 15
-check "ordinary receives the tag" \
-  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
-check "ordinary builds no image again" "$(is "$(count "$calls" "//packages/envoy:smoke_image")" 0)"
-
-new_case "prepare builds the listener image, then the held-port image on it"
-select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-x86_64 15
-check "exits 0" "$(is "$status" 0)"
-check "builds the listener image, then the held-port image" \
-  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build
-$held_port_build")"
-check "the held-port build receives both tags" \
-  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset
-images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
-check "records both images" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test
-ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag $held_port_test")"
-check "reads each built image's ID and platform" \
-  "$(is "$docker_calls" "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $smoke_tag
-image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $held_port_tag")"
-leg service test-x86_64 15
-rm -f "$temp/bazel.log"
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-x86_64 15
-check "ordinary receives both tags" \
-  "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
-check "ordinary builds neither image again" "$(is "$(count "$calls" "_image")" 0)"
-
-new_case "a failed listener image build fails the leg before a held-port build"
-select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:smoke_image
-leg prepare test-x86_64 15
-check "exits 1" "$(is "$status" 1)"
-check "names the listener build" \
-  "$(contains "$err" "building the image ENVOY_SMOKE_IMAGE=$smoke_tag (//packages/envoy:smoke_image) failed")"
-check "builds no held-port image" "$(is "$(count "$calls" "heldport_image")" 0)"
-check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-
-new_case "a failed held-port image build fails the leg"
-select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy/infra/host/heldportwrapper:heldport_image
-leg prepare test-x86_64 15
-check "exits 1" "$(is "$status" 1)"
-check "names the held-port build" "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
-check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
-
-new_case "a built image on another platform than linux/amd64 fails the leg by name"
-select_leg test-x86_64 15 "[\"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_IMAGE_PLATFORM=linux/arm64
-leg prepare test-x86_64 15
-check "exits 1" "$(is "$status" 1)"
-check "names the image, its platform and the platform its readers run" \
-  "$(contains "$err" "the image $smoke_tag that //packages/envoy:smoke_image built is \"sha256:0*7 linux/arm64\", not one image ID on linux/amd64")"
-check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-
-new_case "a build after which Docker holds no image of the tag fails the leg by name"
-select_leg test-x86_64 15 "[\"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_IMAGE_MISSING=1
-leg prepare test-x86_64 15
-check "exits 1" "$(is "$status" 1)"
-check "names the image target and the missing tag" \
-  "$(contains "$err" "//packages/envoy:smoke_image built, but Docker holds no image $smoke_tag")"
-check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-
-# The held-port image target inherits both image variables, so a part that held it would have
-# prepare build it for itself, and the ordinary run build it again: the image targets carry
-# ci-shared-image, which no route selects, and a part that holds one fails before any build.
-held_port_image=//packages/envoy/infra/host/heldportwrapper:heldport_image
-new_case "a part that holds an image target prepare builds fails by name, before any build"
-for image in "$held_port_image" //packages/envoy:smoke_image; do
-  new_case "  $image"
-  select_leg test-x86_64 15 "[\"$held_port_test\", \"$image\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
-  export STUB_INHERITS="$inherits_all
-ENVOY_SMOKE_IMAGE $image
-ENVOY_SMOKE_HELD_PORT_IMAGE $image"
-  leg prepare test-x86_64 15
-  check "exits 1" "$(is "$status" 1)"
-  check "names the image target" \
-    "$(contains "$err" "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again")"
-  check "builds no image" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
-  check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-done
-
-new_case "a part with no image reader builds no image, in an x86_64 leg or a browser leg"
+new_case "prepare builds no image and runs no Docker, in an x86_64 leg or a browser leg, whatever the part's tests inherit"
 for job in test-x86_64 test-browser; do
   new_case "  $job"
-  select_leg "$job" 1 '["//:pass_test"]' '[]' ".legs[\"$job\"][\"1\"].bun_checkout = true"
-  export STUB_INHERITS=$inherits_all
+  select_leg "$job" 1 "[\"//:pass_test\", \"$held_port_test\", \"$smoke_test\"]" '[]' ".legs[\"$job\"][\"1\"].bun_checkout = true"
+  export STUB_INHERITS="$inherits_all
+ENVOY_SMOKE_IMAGE $smoke_test
+ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test"
   leg prepare "$job" 1
   check "exits 0" "$(is "$status" 0)"
   check "runs no Bazel test, so builds no image" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+  check "asks which tests inherit the boundary check's mode, and no other variable" \
+    "$(is "$(grep -o 'attr(env_inherit, "\\b[A-Z_]*\\b"' <<<"$calls")" 'attr(env_inherit, "\bDISPATCH_MODULES_MODE\b"')"
   check "runs no Docker command" "$(is "$docker_calls" "")"
-  check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
   check "runs the class's Playwright preparation over the leg's manifest entry" \
     "$(is "$script_calls" "dispatch-e2e-prepare.sh $temp/ci-targets/selection.json $job 1")"
 done
@@ -2316,31 +2182,27 @@ select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_t
   '.legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMP", "LEGION_TEST_UV"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes uv=true for the declared LEGION_TEST_UV, and docker-plugin=false for the variable no test declares" \
-  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output")" "uv=true
-docker-plugin=false")"
-check "says so" "$(contains "$out" "uv=true docker-plugin=false")"
+check "writes uv=true for the declared LEGION_TEST_UV" "$(is "$(grep -E '^uv=' "$temp/output")" "uv=true")"
+check "says so" "$(contains "$out" "uv=true")"
 check "runs no Bazel command" "$(is "$calls" "")"
 select_leg test-x86_64 1 '["//packages/envoy/infra/host:host_pulumilive_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["ENVOY_INFRA_DOCKER_PLUGIN"]'
 GITHUB_OUTPUT="$temp/output-plugin" leg restores test-x86_64 1
-check "writes docker-plugin=true where ENVOY_INFRA_DOCKER_PLUGIN is declared, and uv=false" \
-  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-plugin")" "uv=false
-docker-plugin=true")"
+check "writes uv=false, and no output for the docker plugin, which no leg installs, whatever the part declares" \
+  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-plugin")" "uv=false")"
 select_leg test-arm64 1 '["//packages/claude-envoy:bun_test_alone"]' '[]' \
   '.legs["test-arm64"]["1"].env_inherit = ["LEGION_TEST_CLAUDE", "LEGION_TEST_CODEX"]'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
 check "writes no output for Claude Code or Codex, which no leg installs, whatever the part declares" \
   "$(is "$(grep -c -E '^(claude|codex)=' "$temp/output-arm" || true)" 0)"
 select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
-  '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX", "XENVOY_INFRA_DOCKER_PLUGIN"]'
+  '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX"]'
 GITHUB_OUTPUT="$temp/output-near" leg restores test-x86_64 1
 check "a variable whose name only holds a tool's variable installs nothing" \
-  "$(is "$(grep -c -E '^(uv|docker-plugin)=true$' "$temp/output-near" || true)" 0)"
+  "$(is "$(grep -c -E '^uv=true$' "$temp/output-near" || true)" 0)"
 select_leg test-x86_64 1 '[]'
 GITHUB_OUTPUT="$temp/output-empty" leg restores test-x86_64 1
-check "an empty part installs none of them" \
-  "$(is "$(grep -E '^(uv|docker-plugin)=' "$temp/output-empty" | tr '\n' ' ')" "uv=false docker-plugin=false ")"
+check "an empty part installs none of them" "$(is "$(grep -E '^uv=' "$temp/output-empty")" "uv=false")"
 
 new_case "a malformed env_inherit fact is refused"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].env_inherit = "LEGION_TEST_UV"'

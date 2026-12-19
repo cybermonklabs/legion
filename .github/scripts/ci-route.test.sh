@@ -1035,9 +1035,9 @@ class Shape(unittest.TestCase):
                                      (limits[f"{job}-{leg}"], steps[f"{job}-{leg}"], dailies[f"{job}-{leg}"]))
 
     def image_faults(self, document):
-        """What builds, ships or waits for the listener image outside the image leg's prepare step
-        (ci-leg.sh, in the one test-x86_64 leg whose part holds the image's readers): a job of its
-        own, a need on one, or a step that names its producer, its artifact or its image target."""
+        """What builds, ships or waits for the listener image outside the Bazel tests that load it
+        (bazel/sh/defs.bzl's images): a job of its own, a need on one, or a step that names its
+        producer, its artifact or its image package."""
         faults = set()
         for name, job in document["jobs"].items():
             if name == "smoke-image":
@@ -1046,7 +1046,7 @@ class Shape(unittest.TestCase):
                 faults.add(f"{name} needs smoke-image")
             for step in job.get("steps") or []:
                 text = json.dumps(step)
-                if "ci-smoke-image" in text or "//packages/envoy:smoke_image" in text:
+                if "ci-smoke-image" in text or "//packages/envoy/image:" in text:
                     faults.add(f"a step of {name} builds or ships the listener image")
         return faults
 
@@ -1055,7 +1055,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.image_faults(document), set())
         for name in ("test-arm64", "test-x86_64", "test-browser"):
             self.assertEqual(needs_of(document["jobs"][name]), ["gate", "targets"], name)
-        # The controls: the layout this replaced, its job, a need on it and its download, each named.
+        # The controls: an image job, a need on it and its download, each named.
         document["jobs"]["smoke-image"] = {"needs": "targets", "runs-on": "ubuntu-24.04",
                                            "steps": [{"run": "bash .github/scripts/ci-smoke-image.sh produce"}]}
         document["jobs"]["test-browser"]["needs"] = ["targets", "smoke-image"]
@@ -1065,10 +1065,10 @@ class Shape(unittest.TestCase):
             "a smoke-image job", "test-browser needs smoke-image",
             "a step of smoke-image builds or ships the listener image",
             "a step of test-x86_64 builds or ships the listener image"})
-        # A step of a test job that runs the image target, outside ci-leg.sh's prepare, is named too.
+        # A step of a test job that builds the image outside the tests that load it is named too.
         document = load(CI_TEXT)
         document["jobs"]["test-arm64"]["steps"].append(
-            {"run": "bazel test --config=ci --nocache_test_results //packages/envoy:smoke_image"})
+            {"run": "bazel build --config=ci //packages/envoy/image:listener"})
         self.assertEqual(self.image_faults(document), {"a step of test-arm64 builds or ships the listener image"})
 
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
@@ -1239,7 +1239,7 @@ class EmptyLegs(unittest.TestCase):
 
     def ran(self, document, job, leg, empty, docker="false", **tools):
         """The steps of a leg of job that run on a pull request, where restores wrote empty, docker
-        and, for each variable tool named (uv, docker_plugin), its output."""
+        and, for each variable tool named (uv), its output."""
         case = next(case for case in CASES if case.name == "pull request")
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
@@ -1402,12 +1402,8 @@ class EmptyLegs(unittest.TestCase):
         # ci-leg.sh restores writes <tool>=true where a test of the part declares the tool's
         # variable in env_inherit; each install of such a tool runs on that output alone.
         document = load(CI_TEXT)
-        installs = {
-            "test-x86_64": {"uv": ["./.github/actions/install-uv"],
-                            "docker_plugin": ["./.github/actions/install-docker-plugin",
-                                              "Hand the live tests the docker provider plugin"]},
-        }
-        tools = ("uv", "docker_plugin")
+        installs = {"test-x86_64": {"uv": ["./.github/actions/install-uv"]}}
+        tools = ("uv",)
         for job, gated in installs.items():
             for tool, names in gated.items():
                 with self.subTest(job=job, tool=tool):
@@ -1418,10 +1414,10 @@ class EmptyLegs(unittest.TestCase):
                     self.assertEqual([name for name in names if name not in named(wanted)], [])
                     self.assertEqual([name for name in names if name in named(unwanted)], [])
         # No test leg installs Oh My Pi (ci-leg.sh omp lays it out from Bazel's repository, in a
-        # step of its own), Claude Code or Codex (declared tools of the tests that run them,
-        # bazel/tools/defs.bzl).
+        # step of its own), Claude Code, Codex or the docker provider plugin (declared tools or
+        # downloads of the tests that run them, bazel/tools/defs.bzl).
         for job in TEST_JOBS:
-            for action in ("install-omp", "install-claude-code", "install-codex"):
+            for action in ("install-omp", "install-claude-code", "install-codex", "install-docker-plugin"):
                 with self.subTest(job=job, action=action):
                     self.assertNotIn(f"./.github/actions/{action}",
                                      [str(step.get("uses", "")) for step in document["jobs"][job]["steps"]])

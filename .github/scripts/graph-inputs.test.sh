@@ -37,8 +37,6 @@
 #   placed                each test the full route leaves out, beside what runs it, passes;
 #   unplaced              each planted test no CI unit runs fails, named with why, and only that
 #                         case fails;
-#   held image            an image that a built image holds in its data passes, and fails once that
-#                         image holds it no more;
 #   loaders               a loader of //bazel/images and one built_image_loader made pass; a
 #                         hand-written oci_load outside //bazel/images fails, naming it, and so does
 #                         one another macro made, though its name has the built form;
@@ -79,19 +77,6 @@ make_tree() {
   chmod +x "$tree/bazel/tree-aggregates.sh"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
-  cat > "$tree/.github/scripts/ci-leg.sh" <<'SH'
-#!/usr/bin/env bash
-SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
-HELD_PORT_IMAGE_TARGET=//packages/envoy:heldport_image
-OTHER_IMAGE_TARGET=//packages/envoy:other_image
-LOST_IMAGE_TARGET=//packages/envoy:lost_image
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
-      --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
-    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
-      --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
-      "$HELD_PORT_IMAGE_TARGET"
-    build_image ENVOY_OTHER_IMAGE "other:$GITHUB_SHA" "$readers" "$OTHER_IMAGE_TARGET"
-SH
   # shellcheck disable=SC2016 # the stand-in's $rules is graph-checks.sh's
   printf '#!/usr/bin/env bash\ncheck "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"\n' \
     > "$tree/.github/scripts/graph-checks.sh"
@@ -186,8 +171,6 @@ placement_rules() {
     '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:rig_binary","value":"rig.test"}]}'
   pinned_test //pkg:rig_binary go_test ''
   pinned_test //pkg:rig_user_test sh_test '"//pkg:rig"'
-  pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
-  pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
   pinned_test //bazel:inventory_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"')"
   pinned_test //bazel:checkout_audit sh_test '' \
@@ -387,8 +370,6 @@ echo "unplaced"
 dir=$(case_dir unplaced)
 {
   placement_rules
-  pinned_test //packages/envoy:other_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
-  pinned_test //packages/envoy:lost_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
   pinned_test //bazel:other_audit sh_test '"//pkg:audit_inner"' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:other.sh"'),$(list_attr data '"//pkg:audit_inner"')"
   pinned_test //pkg:audit_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
@@ -403,9 +384,6 @@ dir=$(case_dir unplaced)
   pinned_test //pkg:lost_binary go_test ''
   pinned_test //bazel:checkout_wrong_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","bazel/test-inventory.sh"')"
-  pinned_test //packages/envoy:smoke_image sh_test '"//pkg:image_inner"' \
-    "$(list_attr tags '"ci-shared-image","x86_64"'),$(list_attr data '"//pkg:image_inner"')"
-  pinned_test //pkg:image_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
 } > "$dir/rules"
 run unplaced
 out=$(cat "$work/unplaced.out")
@@ -413,12 +391,6 @@ check "it fails" "$(is "$(cat "$work/unplaced.status")" 1)"
 check "only the placement case fails" "$(is "$(grep '^FAIL: ' "$work/unplaced.out")" "FAIL: every-test-target-placed")"
 check "a checkout audit whose script is read from its --in directory fails, naming that path" \
   "$(contains "$out" "^::error:://bazel:checkout_wrong_audit: .* and its program bazel/bazel/test-inventory.sh is none that a check line there runs, so no CI unit runs it$")"
-check "an inner held only by an image target fails, naming the image" \
-  "$(contains "$out" "^::error:://pkg:image_inner: tagged ci-inner, .* (only //packages/envoy:smoke_image holds it), so no CI unit runs it$")"
-check "an image built only for a variable no placed test inherits fails, naming the variable" \
-  "$(contains "$out" "^::error:://packages/envoy:other_image: tagged ci-shared-image, which every route leaves to the image leg's prepare, and .github/scripts/ci-leg.sh builds it only for a test that inherits ENVOY_OTHER_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
-check "an image no build_image call builds fails, saying so" \
-  "$(contains "$out" "^::error:://packages/envoy:lost_image: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
 check "an audit whose program no check runs fails, naming the program" \
   "$(contains "$out" "^::error:://bazel:other_audit: tagged graph-audit, which every route leaves to .github/scripts/graph-checks.sh, and its program bazel/other.sh is none that a check line there runs, so no CI unit runs it$")"
 check "an audit that only names a checked program in an argument fails, naming its own program" \
@@ -431,40 +403,7 @@ check "an inner held only by an audit graph-checks.sh runs fails, naming the aud
   "$(contains "$out" "^::error:://pkg:script_inner: tagged ci-inner, .* (only //bazel:inventory_audit2 holds it), so no CI unit runs it$")"
 check "a rig executable whose collector no test holds fails, naming the collector" \
   "$(contains "$out" "^::error:://pkg:lost_binary: an executable of //pkg:lost_rig, which no route selects since the skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector, so no CI unit runs it$")"
-check "it names nothing else" "$(is "$(errors unplaced)" 10)"
-
-echo "held image"
-held_image_rules() {
-  pinned_test //packages/envoy:smoke_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
-  pinned_test //pkg:heldport_reader_test sh_test '' \
-    "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_HELD_PORT_IMAGE"')"
-}
-{
-  held_image_rules
-  pinned_test //packages/envoy:heldport_image sh_test '"//packages/envoy:smoke_image"' \
-    "$(list_attr tags '"ci-shared-image","x86_64"'),$(list_attr data '"//packages/envoy:smoke_image"')"
-} > "$(case_dir held_image)/rules"
-run held_image
-check "an image that a built image holds in its data passes" "$(is "$(cat "$work/held_image.status")" 0)"
-{
-  held_image_rules
-  pinned_test //packages/envoy:heldport_image sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
-} > "$(case_dir held_image_cut)/rules"
-run held_image_cut
-check "once the built image holds it no more, it fails, naming its variable" \
-  "$(contains "$(cat "$work/held_image_cut.out")" "^::error:://packages/envoy:smoke_image: .* builds it only for a test that inherits ENVOY_SMOKE_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
-check "it names nothing else" "$(is "$(errors held_image_cut)" 1)"
-
-echo "image renamed"
-{
-  pinned_test //packages/envoy:smoke_image_renamed sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
-  pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
-} > "$(case_dir image_renamed)/rules"
-run image_renamed
-check "a ci-leg.sh image label the graph lacks fails, naming the image no build_image call builds" \
-  "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
-check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
-check "the case after it still runs" "$(is "$(grep -c '^PASS: tree-aggregates-complete$' "$work/image_renamed.out")" 1)"
+check "it names nothing else" "$(is "$(errors unplaced)" 7)"
 
 echo "loaders"
 # The loaders of //bazel/images, which ci_image_loaders makes, and one built_image_loader made in

@@ -32,6 +32,14 @@ esac
 printf '%s\n' "$*" >>"$UP_DISPATCH_TEST_LOG"
 EOF
 chmod +x "$root/bin/docker"
+# The stand-in bazel records its call as the stand-in docker does, and fails where
+# UP_DISPATCH_TEST_BAZEL_FAILS is set.
+cat >"$root/bin/bazel" <<'EOF'
+#!/usr/bin/env bash
+printf 'bazel %s\n' "$*" >>"$UP_DISPATCH_TEST_LOG"
+[[ -z "${UP_DISPATCH_TEST_BAZEL_FAILS:-}" ]]
+EOF
+chmod +x "$root/bin/bazel"
 log="$root/docker.log"
 output=
 
@@ -60,7 +68,11 @@ EOF
     PATH="${test_path:-$root/bin:$PATH}" UP_DISPATCH_TEST_LOG="$log" UP_DISPATCH_TEST_REAL_DOCKER="${test_real_docker:-$docker_direct}" \
     bash "$root/deploy/scripts/up-dispatch.sh" 2>&1
 }
-started='compose -f compose/dispatch.compose.yml up -d --build'
+# The start: the checkout's listener image, loaded by Bazel and tagged as the compose file names
+# it, then Compose, which builds nothing.
+started='bazel run //packages/envoy/image:listener_built_load
+tag legion-built/packages/envoy/image:listener ghcr.io/cybermonklabs/legion/envoy:local
+compose -f compose/dispatch.compose.yml up -d'
 
 for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
   # Compose resolves these empty: the start is refused naming both settings, and nothing is started.
@@ -89,6 +101,13 @@ fi
 output=$(up_with "# no identity here" ENVOY_ACCOUNT_TOKEN_FILE=/srv/token) ||
   fail "refused ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
 [[ $(<"$log") == "$started" ]] || fail "did not start Dispatch with ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
+
+# A Bazel build that fails leaves the image untagged and starts nothing.
+if output=$(up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener" UP_DISPATCH_TEST_BAZEL_FAILS=1); then
+  fail "reported a start after the build of the listener image failed"
+fi
+[[ $(<"$log") == "bazel run //packages/envoy/image:listener_built_load" ]] ||
+  fail "tagged or started an image after the build of the listener image failed"
 
 # A refusal prints no text of Compose's. A required variable missing a value behind a `${...}`
 # warning is named alone; an unterminated quote around a password (one with an @, one with a space)

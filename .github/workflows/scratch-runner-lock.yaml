@@ -1,0 +1,31 @@
+# Never merged: INFRA-8857's runner lock. Started by a push to its branch alone.
+name: Scratch runner lock
+on:
+  push:
+    branches: [scratch/smoke-lock]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      - run: echo "startup --host_jvm_args=-Xmx6g" >> "$HOME/.bazelrc"
+      - name: Evaluate the module extensions and write the lock
+        run: |
+          start=$SECONDS
+          bazel mod deps --lockfile_mode=update
+          echo "mod deps seconds=$((SECONDS - start))"
+          bazel info used-heap-size committed-heap-size max-heap-size
+          mkdir -p "$RUNNER_TEMP/out"
+          cp MODULE.bazel.lock "$RUNNER_TEMP/out/"
+          bazel mod deps --lockfile_mode=error > /dev/null
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runner-lock
+          path: ${{ runner.temp }}/out/
+          retention-days: 3
