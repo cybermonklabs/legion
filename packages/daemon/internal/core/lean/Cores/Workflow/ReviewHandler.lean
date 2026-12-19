@@ -425,7 +425,7 @@ def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
     st := { st with s.rows := putRow st.s.rows row }
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
-  if step.phase == Merging && takesMergeAtMove st.s then
+  if step.phase == Merging && takesMergeAtMove st.s t then
     let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     st := { st with s.mergerOwed := ran && entry.given,
                     s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }

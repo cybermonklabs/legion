@@ -203,6 +203,12 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.ReviewOnMainWaits
+import Cores.Workflow.MergerNoPullRules
+import Cores.Workflow.Faults.MergeAtClosedPull
+import Cores.Workflow.MergeOnMainRules
+import Cores.Workflow.Faults.MergeOnMainOwesMerger
+import Cores.Workflow.MergePullRules
+import Cores.Workflow.Faults.MergePullIgnored
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

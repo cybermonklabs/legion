@@ -461,6 +461,26 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
+/-- What rule 2's start of a merger reads (LEGION 2026-12-18 23:44Z, `atMergePull`): the task the event names, found,
+running: the reference holds it as it is (`TaskOK`), and not passed, so not on main and passed (`Low`). -/
+theorem merge_start_ok {s : State} (hc : Rows.Contract s) {id : String} {t : Core.Time}
+    (h1 : ((taskIndex s.tasks id).2 && standing (s.tasks.getD (taskIndex s.tasks id).1 default) == Merging) = true)
+    (hr : (s.tasks.getD (taskIndex s.tasks id).1 default).state = TaskRunning) :
+    StartOK { s, effects := [], «at» := t } (s.tasks.getD (taskIndex s.tasks id).1 default) := by
+  have hf : (taskIndex s.tasks id).2 = true := by
+    simp only [Bool.and_eq_true] at h1
+    exact h1.1
+  obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
+  have hix : (taskIndex s.tasks (s.tasks.getD (taskIndex s.tasks id).1 default).id).1 = (taskIndex s.tasks id).1 := by
+    rw [hid]
+  refine ⟨?_, ?_⟩
+  · rw [hix]; exact (KeepsMerged.refl { s, effects := [], «at» := t } hc.1).task _
+  · rw [hix]
+    intro _
+    unfold stepsPassed
+    rw [hr]
+    decide
+
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
 stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
 00:51Z). -/
@@ -472,6 +492,8 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
   repeat' split
   all_goals first
     | exact mout_same hN []
+    | (refine mout_keeps (t := t) (KeepsMerged.atMergePull ?_ fun hr => merge_start_ok hc ‹_› hr)
+       repeat' km_step)
     | exact mout_state hN _ _ rfl
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
@@ -480,6 +502,7 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
+    | exact merge_start_ok hc ‹_› ‹_›
 
 /-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on
 main, is refused (the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION

@@ -134,11 +134,13 @@ theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r)
   · exact h (attestCode_plain hI hp ha hf)
   · exact hB h
   · -- rule 16b (LEGION 2026-12-18 08:34Z, item (8)) records no head on a plan that does not attest
-    rcases h with h | h
+    rcases h with h | h | h
     · exact hRt h
     · obtain ⟨-, h⟩ := h
       unfold passesHeadless passRecordsHead at h
       simp [ha] at h
+    · -- rule 16a (LEGION 2026-12-18 23:26Z) reads a merger's report at the merge
+      exact absurd (h.2.1.symm.trans hI) (by decide)
 
 /-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z over a step function: a valid completion at implementing that no
 pull request applies (`appliesImplementation`), its pull request not open (none known yet), is held as on main. On a
@@ -224,6 +226,9 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
   have hm : s.lingers = false ∧ PullRequestRules.Applies p.pullRequest := ⟨hl, hL⟩
   rw [RoundRules.ite_f hown]
   simp only [hn]
+  -- rule 2 (LEGION 2026-12-18 23:44Z) reads a task at its merge; this task stands at implementing
+  have hMg : ¬ CaseRules.phaseOf (s.tasks.getD ti default) = Merging := by rw [hJ.1]; decide
+  rw [RoundRules.ite_f hMg]
   rw [RoundRules.ite_f hM, RoundRules.ite_t hJ, RoundRules.ite_t hh, RoundRules.ite_t hm]
 
 /-! ## The refusal on a settled pull request -/

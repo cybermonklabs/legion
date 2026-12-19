@@ -847,6 +847,29 @@ theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
     | (guard_target =ₛ StartOK a t; exact ht)
     | exact ht.2
 
+/-- The end of a merge run (rule 2's merge into another issue's branch) moots its owed task, emits its end and drops the
+run: it writes no task. -/
+theorem KeepsMerged.endMergeRun {a x : Stepping} {r : OpenRun} (h : KeepsMerged a x) :
+    KeepsMerged a (endMergeRun x r) := by
+  ok_unfold [Workflow.endMergeRun]
+  repeat' km_step
+
+/-- Rule 2 at a task's merge (LEGION 2026-12-18 23:44Z): the open merge run ended, its merger told, or the merger's
+start entered on a task that runs; the start needs what any start does (`StartOK`). -/
+theorem KeepsMerged.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KeepsMerged a x)
+    (ht : t.state = TaskRunning → StartOK a t) : KeepsMerged a (atMergePull x t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · repeat' split
+    · exact KeepsMerged.endMergeRun h
+    · exact KeepsMerged.emit h
+    · exact h
+  · split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      exact KeepsMerged.enter h (ht hc.1.2)
+    · exact h
+
 theorem km_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsMerged a init) (hf : ∀ y t, KeepsMerged a y → KeepsMerged a (f y t)) :
     KeepsMerged a (l.foldl f init) := by

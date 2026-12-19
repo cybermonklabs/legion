@@ -421,7 +421,10 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent;
 - rule 16b (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8), #10082; `local/review-handler-for-go.md`): 400
   HANDOFF_HEAD_REQUIRED where r is current, its taking passes T's step where that pass records a head, and that head
-  is empty (`passesHeadless`), unspent. -/
+  is empty (`passesHeadless`), unspent;
+- rule 16a (LEGION 2026-12-18 23:26Z; not yet in doc.go): the merger's current report at T's merge while the record
+  holds no pull request of T (`NoPullMerge`): 409 MERGE_NO_PULL_REQUEST, unspent, so the merger's report stays owed.
+  Rules 16a and 16b never meet: 16b reads a planning, implementing, testing or reviewing step, 16a the merge. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (r.write = WriteFailed → Refused s 502 "DISPATCH_WRITE_FAILED" out) ∧
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
@@ -446,7 +449,10 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
-    Refused s 400 "HANDOFF_HEAD_REQUIRED" out)
+    Refused s 400 "HANDOFF_HEAD_REQUIRED" out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
+    Refused s 409 "MERGE_NO_PULL_REQUEST" out)
 
 /-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
@@ -668,7 +674,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let readyFrom := B.s.lastEffect + Int64.ofNat readyStarts.length
   let readyMoots := emitted (mootOf B.s.issue Core.EntrySuperseded) readyFrom (B.s.owed.filter matchesOwed)
   let readyLast := lastAfter readyFrom (B.s.owed.filter matchesOwed)
-  let take := step.phase == Merging && takesMergeAtMove working
+  let take := step.phase == Merging && takesMergeAtMove working waiting
   let mergedBase := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
     working.pullRequest.mergedIntoIssueBase
   let closeHolds := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
@@ -891,7 +897,7 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
   let moots := emitted (mootOf B.s.issue Core.EntrySuperseded) (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
   let owed := B.s.owed.filter (fun o => !matchesOwed o)
   let last := lastAfter (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
-  let take := step.phase == Merging && takesMergeAtMove B.s
+  let take := step.phase == Merging && takesMergeAtMove B.s waiting
   let mergedBase := step.phase == Merging && B.s.pullRequest.state == PullRequestMerged &&
     B.s.pullRequest.mergedIntoIssueBase
   let closeHolds := step.phase == Merging && B.s.pullRequest.state == PullRequestMerged &&
@@ -1316,7 +1322,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
   refine ⟨fun hw => ?_, fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
     fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_,
-    fun hJ hcl hl hRet hF hAt hB hRat hHd => ?_⟩
+    fun hJ hcl hl hRet hF hAt hB hRat hHd => ?_, fun hJ _ hl hRet hF hAt hB hRat hN => ?_⟩
   -- rule 2: the write failed
   · rcases h with h | ⟨hS, -⟩ | ⟨hJ, -⟩
     · rw [report_writeFailed h]
@@ -1525,6 +1531,9 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
         Decidable.not_not] using hAt
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
       hF', hAt', hb1, hb2, hr1, hr2, hh]
+    exact refused_refuse s t _ _ _
+  -- rule 16a: the merger's report of a merge the record holds no pull request of
+  · rw [report_noPull hJ hl hRet hF hAt hB hRat hN]
     exact refused_refuse s t _ _ _
 
 
@@ -1951,13 +1960,13 @@ theorem mootOwed_pr (st : Stepping) (m : Owed → Bool) (w : Core.Withdrawal) :
     (mootOwed st m w).s.pullRequest = st.s.pullRequest := by
   rw [mootOwed_eq]
 
-theorem takesMergeAtMove_mootOwed (st : Stepping) (m : Owed → Bool) (w : Core.Withdrawal) :
-    takesMergeAtMove (mootOwed st m w).s = takesMergeAtMove st.s := by
+theorem takesMergeAtMove_mootOwed (st : Stepping) (m : Owed → Bool) (w : Core.Withdrawal) (t : Task) :
+    takesMergeAtMove (mootOwed st m w).s t = takesMergeAtMove st.s t := by
   rw [mootOwed_eq]
   rfl
 
-theorem takesMergeAtMove_rows (s : State) (rows : List Row) :
-    takesMergeAtMove { s with rows } = takesMergeAtMove s := rfl
+theorem takesMergeAtMove_rows (s : State) (rows : List Row) (t : Task) :
+    takesMergeAtMove { s with rows } t = takesMergeAtMove s t := rfl
 
 theorem tellEnded_pr (st : Stepping) (n : Notice) : (tellEnded st n).s.pullRequest = st.s.pullRequest := by
   unfold tellEnded
@@ -1987,8 +1996,8 @@ theorem enteredRow_mootAgentTask (st : Stepping) (t : Task) (step : LineStep) (b
   simp only [mootAgentTask_spec]
   rfl
 
-theorem takesMergeAtMove_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    takesMergeAtMove (mootAgentTask st task by_).s = takesMergeAtMove st.s := by
+theorem takesMergeAtMove_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) (t : Task) :
+    takesMergeAtMove (mootAgentTask st task by_).s t = takesMergeAtMove st.s t := by
   simp only [mootAgentTask_spec, takesMergeAtMove]
 
 theorem mootAgentTask_pr (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
@@ -1998,7 +2007,7 @@ theorem mootAgentTask_pr (st : Stepping) (task : String) (by_ : Core.Withdrawal)
 /-- A ready entry at a merge the issue may take: the task's held starts and old entry withdrawn, then the merge
 taken. -/
 theorem enterReady_take (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s) = true) :
+    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
@@ -2026,7 +2035,7 @@ theorem enterReady_take (st : Stepping) (t : Task) (step : LineStep) (claim : St
 /-- A ready entry at a merge already in the issue's base: the task's held starts and old entry withdrawn, the phase
 told. -/
 theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = true) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
@@ -2057,7 +2066,7 @@ theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (clai
 /-- A ready entry at any other step: the task's held starts and old entry withdrawn and the new one owed, and where
 the issue's pull request merged outside its base, the close's hold told. -/
 theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = false) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
@@ -2105,7 +2114,7 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
 /-- A held start's ready entry at a merge the issue may take: the reviewer's decision no person made cleared, the old
 entry withdrawn, then the merge taken. -/
 theorem enterReady_agent_take (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (failed : FailedInput) (ht : (step.phase == Merging && takesMergeAtMove st.s) = true) :
+    (reason : String) (n : Notice) (failed : FailedInput) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     enterReady st t step claim mb c reason n true failed =
       takeMerge
@@ -2130,7 +2139,7 @@ theorem enterReady_agent_take (st : Stepping) (t : Task) (step : LineStep) (clai
 cleared, the old entry withdrawn, the phase told. -/
 theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = true) :
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
@@ -2160,7 +2169,7 @@ withdrawn and the task owed from the wait, and where the issue's pull request me
 hold told. -/
 theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s) = false)
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
       st.s.pullRequest.mergedIntoIssueBase) = false) :
     let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
@@ -2298,7 +2307,7 @@ theorem holdsStart_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
 
 theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : (enterReady st t step claim mb c reason n false default).«at» = st.«at» := by
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s)
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n ht hmb]
@@ -6531,7 +6540,7 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let working := { B.s with tasks := B.s.tasks.set (Case.index s r) waiting }
   let step := (stepAt T' T'.«at»).1
   let busy := AgentBusy working T' step (claimOf working T' T'.«at»)
-  let take := step.phase == Merging && takesMergeAtMove working
+  let take := step.phase == Merging && takesMergeAtMove working waiting
   let merged := step.phase == Merging && working.pullRequest.state == PullRequestMerged &&
     working.pullRequest.mergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T').2 with _ | _
@@ -8847,7 +8856,13 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
       default with wait := "" }).2 with _ | _
   · rcases ht : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
         (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-        Merging && takesMergeAtMove B.s) with _ | _
+        Merging && takesMergeAtMove B.s
+          (if HoldPoint { B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default with
+              wait := "" }
+            then { B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default with
+              wait := "", retroHeldTold := [] }
+            else { B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default with
+              wait := "" })) with _ | _
     · rcases hm : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
           Merging && B.s.pullRequest.state == PullRequestMerged && B.s.pullRequest.mergedIntoIssueBase) with _ | _
@@ -9712,10 +9727,15 @@ into). -/
 def HeadMissing : Prop :=
   Current s r ∧ passesHeadless s (task s r) (stands s r) { row s r with commit := r.commit } r = true
 
+/-- Rule 16a (LEGION 2026-12-18 23:26Z; not yet in doc.go): r is current, T stands at its merge, r.Role is the merger,
+and the record holds no pull request of T (PullRequest has no State). -/
+def NoPullMerge : Prop :=
+  Current s r ∧ stands s r = Merging ∧ r.role = Merger ∧ s.pullRequest.state = ""
+
 /-- Rules 10 to 16b refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ HeadMissing s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ HeadMissing s r ∨ NoPullMerge s r
 
 /-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 10 to 16b. -/
 def Invalid : Prop :=
@@ -9784,9 +9804,11 @@ theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r 
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
 theorem headMissing_iff : HeadMissing s r ↔ Workflow.HeadMissing s r := by
   simp only [HeadMissing, Workflow.HeadMissing, current_iff, task_eq, stands_eq, row_eq]
+theorem noPullMerge_iff : NoPullMerge s r ↔ Workflow.NoPullMerge s r := by
+  simp only [NoPullMerge, Workflow.NoPullMerge, current_iff, stands_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, headMissing_iff]
+    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, headMissing_iff, noPullMerge_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -9885,7 +9907,10 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
-    Refused s 400 "HANDOFF_HEAD_REQUIRED" out)
+    Refused s 400 "HANDOFF_HEAD_REQUIRED" out) ∧
+  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
+    ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
+    Refused s 409 "MERGE_NO_PULL_REQUEST" out)
 
 end Steps
 
@@ -9925,7 +9950,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, headMissing_iff, Bool.not_eq_true]
+    takes_iff, ratingMismatch_iff, endsRetro_iff, headMissing_iff, noPullMerge_iff, Bool.not_eq_true]
 
 end StepsEqual
 

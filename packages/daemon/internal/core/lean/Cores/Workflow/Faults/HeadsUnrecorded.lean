@@ -208,8 +208,9 @@ def HeadRule (rep : State → Core.Time → Report → State × List Effect) : P
 /-- The copy keeps rule 16b: clause 6 of the statement (`clause6`) for the report rule 16b refuses. -/
 theorem rule : HeadRule Workflow.report := by
   intro s t r hJ hcl hl hRet hF hAt hB hRat hH
-  have hI : Invalid s r := Or.inr (Or.inr ⟨hJ, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hH))))))⟩)
-  exact (clause6 (t := t) hI).2.2.2.2.2.2.2.2.2.2.2 hJ hcl hl hRet hF hAt hB hRat hH
+  have hI : Invalid s r :=
+    Or.inr (Or.inr ⟨hJ, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hH)))))))⟩)
+  exact (clause6 (t := t) hI).2.2.2.2.2.2.2.2.2.2.2.1 hJ hcl hl hRet hF hAt hB hRat hH
 
 /-! ## The planner's completion of a task that implements nothing -/
 

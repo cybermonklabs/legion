@@ -127,10 +127,19 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     decisionHeld (Case.row s r).decision = true ∧
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
+/-- A pull request event of the task it names, its own: its move on to the place after its own (doc.go:667-674), or
+LEGION's rule 2 (2026-12-18 23:44Z, INFRA-6532): the merger's start at the task's own merge place, where the task runs
+there with no wait, its step there is a merge, the pull request is open, and no merger run of the task is open at that
+place in the generation. One live start per agent holds: no second merger start is made beside an open run. -/
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
-  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧
+    (place = source.«at» + 1 ∨
+      place = source.«at» ∧ source.state = TaskRunning ∧ source.wait = "" ∧
+        (stepAt source source.«at»).1.phase = Merging ∧ p.pullRequest.state = PullRequestOpen ∧
+        ∀ r ∈ s.openRuns, ¬ (r.task = source.id ∧ r.place = source.«at» ∧ r.role = Merger ∧
+          r.generation = s.generation))
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧

@@ -527,7 +527,10 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MainGateStalls",
+        "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
+        "Cores.Workflow.Faults.MergeOnMainOwesMerger",
+        "Cores.Workflow.Faults.MergePullIgnored",
         "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
@@ -607,12 +610,15 @@ MODULES = {
         "Cores.Workflow.Link",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MainGateRules",
+        "Cores.Workflow.MergeOnMainRules",
+        "Cores.Workflow.MergePullRules",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackReport",
         "Cores.Workflow.MergedNeverBackStep",
         "Cores.Workflow.MergedNeverBackWalk",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.MergerNoPullRules",
         "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
@@ -908,10 +914,20 @@ MODULES = {
     "Cores.Workflow.Faults.MainGateStalls": [
         "Cores.Workflow.Witnesses.MainGateRoute",
     ],
+    "Cores.Workflow.Faults.MergeAtClosedPull": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.MergerNoPullRules",
+    ],
     "Cores.Workflow.Faults.MergeMissingWaits": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",
         "Cores.Workflow.GateLackRules",
         "Cores.Workflow.PullHeadRules",
+    ],
+    "Cores.Workflow.Faults.MergeOnMainOwesMerger": [
+        "Cores.Workflow.MergeOnMainRules",
+    ],
+    "Cores.Workflow.Faults.MergePullIgnored": [
+        "Cores.Workflow.MergePullRules",
     ],
     "Cores.Workflow.Faults.MergedGateReads": [
         "Cores.Workflow.Main9982Rules",
@@ -1001,6 +1017,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ProgressReadmitOwes": [
         "Cores.Workflow.ProgressClose",
+    ],
+    "Cores.Workflow.Faults.ProgressTreeClearStall": [
+        "Cores.Workflow.Faults.ProgressReadmitOwes",
     ],
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
@@ -1211,6 +1230,14 @@ MODULES = {
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.StaleEvidenceRules",
     ],
+    "Cores.Workflow.MergeOnMainRules": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.MergePullRules": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -1241,6 +1268,9 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.MergerNoPullRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.StaleEvidenceRules",
@@ -1358,6 +1388,15 @@ MODULES = {
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
     ],
+    "Cores.Workflow.ProgressHeads": [
+        "Cores.Workflow.C5Queue",
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.Faults.HeadsUnrecorded",
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.Rows.LastImpl",
+    ],
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressWrites",
     ],
@@ -1372,6 +1411,8 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",
+        "Cores.Workflow.LackingOnce",
+        "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.ProgressRelease2",
         "Cores.Workflow.ReportRuleSettle",
     ],
@@ -1592,6 +1633,7 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentRelease": [
         "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentSettle",
     ],
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",
