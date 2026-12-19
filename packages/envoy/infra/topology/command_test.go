@@ -479,6 +479,10 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 							require.Empty(t, watch.take(t))
 						}
 					}
+					if word == "apply" && row == "A2" { // planted shared-hub mutation
+						_, err := h.admin.AddStream(&nats.StreamConfig{Name: "PLANTED", Subjects: []string{"planted.>"}})
+						require.NoError(t, err)
+					}
 				})
 			}
 		})
