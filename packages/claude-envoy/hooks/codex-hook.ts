@@ -2,7 +2,9 @@
 // `codex/hooks/hooks.json` runs `dist/codex-hook.js session-start` at a session's first prompt and
 // again after `/new`, and `dist/codex-hook.js session-end` when Codex unloads a thread.
 //
-// At SessionStart it records the thread, where the plugin's MCP
+// At SessionStart it first holds the plugin version Codex runs the session's hooks from, so an
+// install of a newer version leaves it in place until the codex process ends
+// (`../src/codex/codex-version-hold`). Then it records the thread, where the plugin's MCP
 // servers read it (`../src/codex/codex-session-record`): they are that process's children too, but
 // Codex hands them no session id. For a session in a process of its own it also writes
 // (`sessions/<pid>/session-id`), so the server that owns the process's session
@@ -22,7 +24,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { pluginDataDirectory } from "../src/claude-session"
+import { configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory } from "../src/codex/codex-owner"
 import {
   codexEndedFile,
@@ -41,6 +43,7 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
+import { holdCodexPluginVersion } from "../src/codex/codex-version-hold"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
@@ -107,13 +110,35 @@ async function sessionStart(raw: unknown): Promise<void> {
     process.stderr.write("envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n")
   } else {
     const pid = codexProcessId()
+    const started = processStarted(pid)
     try {
       await pruneCodexSessionRecords(pluginData)
     } catch (error) {
       process.stderr.write(`envoy: could not prune old session records — ${messageFor(error)}\n`)
     }
+    // Codex runs this session's hooks from PLUGIN_ROOT until it ends, and an install of a newer
+    // version removes that directory unless a codex process holds it (`codex-version-hold`). The
+    // hook only holds; the MCP server and the standby sweep, so no sweep delays the session record.
+    const root = configuredValue(process.env["PLUGIN_ROOT"])
+    if (root !== undefined && started !== undefined) {
+      try {
+        await holdCodexPluginVersion(
+          root,
+          pluginData,
+          { pid, started },
+          (text) => {
+            process.stderr.write(`envoy: ${text}\n`)
+          },
+          AbortSignal.timeout(3_000),
+          { sweepAfter: false },
+        )
+      } catch (error) {
+        process.stderr.write(
+          `envoy: could not hold the plugin version this session runs, which an install of a newer one may remove — ${messageFor(error)}\n`,
+        )
+      }
+    }
     try {
-      const started = processStarted(pid)
       if (input.transcript_path === null || input.transcript_path === undefined) {
         // A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`): it keeps no
         // transcript, recording a fork would move its session's registration to it, and Codex

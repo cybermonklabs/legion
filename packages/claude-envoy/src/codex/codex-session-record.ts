@@ -493,7 +493,9 @@ function procComm(pid: number): string | undefined {
   try {
     return readFileSync(`/proc/${pid}/comm`, "utf8").trim()
   } catch {
-    return undefined
+    const ps = spawnSync("ps", ["-o", "comm=", "-p", String(pid)], PS_OPTIONS)
+    const command = ps.status === 0 ? ps.stdout.trim() : ""
+    return command === "" ? undefined : basename(command)
   }
 }
 
@@ -503,7 +505,9 @@ function procParent(pid: number): number | undefined {
     const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
     return Number.isInteger(parent) ? parent : undefined
   } catch {
-    return undefined
+    const ps = spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], PS_OPTIONS)
+    const text = ps.status === 0 ? ps.stdout.trim() : ""
+    return /^\d+$/.test(text) ? Number(text) : undefined
   }
 }
 

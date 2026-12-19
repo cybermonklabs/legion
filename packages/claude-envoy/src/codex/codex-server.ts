@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { unwatchFile, watchFile } from "node:fs"
+import { existsSync, unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, SessionIdentity } from "../session-identity"
+import { processExists, processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -110,6 +110,11 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
+import {
+  AFTER_EXIT_WAIT_MS,
+  holdCodexPluginVersion,
+  sweepCodexPluginVersions,
+} from "./codex-version-hold"
 
 /**
  * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
@@ -176,6 +181,10 @@ const STANDBY_NOTE =
 
 /** How often the owning server checks it still owns the session. */
 const OWNER_RECHECK_MS = 5_000
+
+/** How often each server sweeps the plugin version holds (`./codex-version-hold`): a held version
+ *  that Codex moved aside with the plugin's directory goes back within one period. */
+const VERSION_SWEEP_MS = 15_000
 
 /** What a Dispatch request of this server names it as: the program and its own package's
  *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
@@ -817,6 +826,18 @@ export async function runCodexEnvoyServer(): Promise<void> {
   process.stdin.once("end", stop)
   for (const signal of signals) process.once(signal, stop)
 
+  // This server and its codex process's hooks run from `pluginRoot` until that process ends.
+  const codexStarted = processStarted(codexPid)
+  const versions = maintainPluginVersions(
+    pluginRoot,
+    stateDirectory,
+    codexStarted === undefined ? undefined : { pid: codexPid, started: codexStarted },
+    warn,
+    stopping.signal,
+    // A shared app server can stop its MCP child while its threads run on, under the standby.
+    !shared,
+  )
+
   try {
     await server.connect(new StdioServerTransport())
     // One server per codex process owns its Envoy session (`./codex-owner`): Codex starts one per
@@ -868,6 +889,8 @@ export async function runCodexEnvoyServer(): Promise<void> {
     }
   } finally {
     clearInterval(recheck)
+    stopping.abort()
+    await versions.stopped()
     process.stdin.off("end", stop)
     for (const signal of signals) process.off(signal, stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
@@ -913,6 +936,17 @@ export async function runCodexEnvoyStandby(
   const stop = (): void => stopping.abort()
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
   for (const signal of signals) process.once(signal, stop)
+  // The app server's loaded threads still run their hooks from `pluginRoot` after its MCP child
+  // stopped, so the standby keeps their version held and moved back as the server did.
+  const versions = maintainPluginVersions(
+    pluginRoot,
+    stateDirectory,
+    { pid: codexPid, started: appServerStart },
+    options.warn,
+    stopping.signal,
+    // The standby stops once the app server has exited, or leaves the version held.
+    false,
+  )
   let entry: CodexServerEntry | undefined
   let waiting = true
   let checking = false
@@ -969,9 +1003,110 @@ export async function runCodexEnvoyStandby(
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
     clearInterval(lifetime)
+    stopping.abort()
+    await versions.stopped()
     for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
     await deregisterAfterAppServerExit(options, appServerStart)
+  }
+}
+
+/**
+ * Holds the plugin version at `pluginRoot` for codex process `holder` (`./codex-version-hold`), so
+ * an install of a newer version leaves it in place, and sweeps the holds every
+ * `VERSION_SWEEP_MS` until `signal` aborts, one hold or sweep at a time. `stopped` settles once the
+ * work in flight has ended, so a shutdown never leaves a version half moved back. Then it sweeps
+ * once more, and while `holder` still runs leaves a detached process behind that sweeps once
+ * `holder` ends: within 60 s for a codex process of its own (`sweepAfterExit`), which waits for
+ * this server to exit before it exits, and with no limit for a shared app server, which may run on
+ * after its last thread. So the version a session ran does not stay sealed, blocking an uninstall,
+ * a rollback or a removal by hand, until another session starts. Exported for its tests.
+ */
+export function maintainPluginVersions(
+  pluginRoot: string,
+  stateDirectory: string,
+  holder: { readonly pid: number; readonly started: string } | undefined,
+  warn: (text: string) => void,
+  signal: AbortSignal,
+  sweepAfterExit: boolean,
+): { readonly stopped: () => Promise<void> } {
+  let work: Promise<void> | undefined
+  const run = (step: () => Promise<void>, failure: string): void => {
+    if (work !== undefined || signal.aborted) return
+    work = Promise.resolve()
+      .then(step)
+      .catch((error: unknown) => {
+        if (!signal.aborted) warn(`${failure}: ${messageFor(error)}`)
+      })
+      .finally(() => {
+        work = undefined
+      })
+  }
+  if (holder === undefined) {
+    warn(
+      "the start of the codex process cannot be read, so the plugin version this session runs is not held; an install of a newer one may remove it",
+    )
+  } else {
+    run(
+      () => holdCodexPluginVersion(pluginRoot, stateDirectory, holder, warn, signal),
+      "could not hold the plugin version this session runs, which an install of a newer one may remove",
+    )
+  }
+  const timer = setInterval(() => {
+    run(
+      () => sweepCodexPluginVersions(stateDirectory, undefined, signal),
+      "could not sweep the plugin version holds",
+    )
+  }, VERSION_SWEEP_MS)
+  timer.unref?.()
+  return {
+    stopped: async () => {
+      clearInterval(timer)
+      await work
+      if (holder === undefined || codexPluginDataDirectory(pluginRoot) === undefined) return
+      const runs = processExists(holder.pid) && processStarted(holder.pid) === holder.started
+      // One sweep now: it releases what no live process holds, and, where this is the last sweep
+      // of a codex process of its own that is closing this server, removes a copy an uninstall
+      // left of a version only that process holds, which no session of it can get back.
+      await sweepCodexPluginVersions(stateDirectory, undefined, AbortSignal.timeout(3_000), {
+        ...(runs && sweepAfterExit ? { ending: holder } : {}),
+      }).catch((error: unknown) =>
+        warn(`could not sweep the plugin version holds: ${messageFor(error)}`),
+      )
+      const bundle = join(pluginRoot, "dist", "envoy-channel.js")
+      if (!runs || !existsSync(bundle)) return
+      // A codex process of its own exits right after it closes this server; a shared app server
+      // may run on for days after its last thread unloads, so its waiter has no time limit (one per
+      // app server, `sweepAfterCodexExits`).
+      const limit = sweepAfterExit ? String(AFTER_EXIT_WAIT_MS) : "none"
+      try {
+        const child = spawn(
+          process.execPath,
+          [
+            bundle,
+            "--codex-version-sweep",
+            String(holder.pid),
+            holder.started,
+            stateDirectory,
+            limit,
+          ],
+          {
+            // Not the plugin's directory: an uninstall may have moved it, and a working directory
+            // that is gone fails the start. The sweep needs none of the server's credentials.
+            cwd: stateDirectory,
+            detached: true,
+            env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" },
+            stdio: "ignore",
+          },
+        )
+        child.once("error", (error) => {
+          warn(`could not leave a sweep of the plugin version holds behind: ${error.message}`)
+        })
+        child.unref()
+      } catch (error) {
+        warn(`could not leave a sweep of the plugin version holds behind: ${messageFor(error)}`)
+      }
+    },
   }
 }
 

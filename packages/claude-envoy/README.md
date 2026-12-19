@@ -398,7 +398,8 @@ that changes them; an untrusted hook does not run). The session reads the same e
 other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`. Under the Codex home (`CODEX_HOME`, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
-gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
+gives each plugin (`plugins/data/`), changes only its own installed versions under
+`plugins/cache/` (the version hold below), and adds to Codex's message queue through `codex queue`;
 it never touches Codex's configuration.
 
 Envoy supports Codex sessions in the shared app server, including plain `codex` and
@@ -482,6 +483,58 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+- A session runs its hooks, and its MCP server the `dispatch` command, from the plugin version it
+  started on, which an install of a newer version removes with every other version (Codex's
+  `remove_old_plugin_versions`). So the `SessionStart` hook and the MCP server hold that version
+  while their codex process lives (`src/codex/codex-version-hold.ts`): they record a hold under
+  `plugins/data/<plugin>-<marketplace>/version-holds/` and take the write bits off each directory
+  of the version. Codex then cannot remove it, and installs the newer version beside it. Once no
+  live codex process holds a version, a sweep gives back the write bits the version had, and
+  removes the version where Codex runs a newer one. When an MCP server or the standby of a shared
+  app server stops while its codex process still runs, it leaves one detached sweep behind for
+  that process (`--codex-version-sweep`, one per process, with no environment but `PATH` and
+  `HOME`), which sweeps once the process exits: it looks every 100 ms, for at most 60 s, for a
+  codex process of its own, and every second, with no time limit, for an app server, which may run
+  for days. Every server also sweeps every 15 s.
+  Because the held version stays byte for byte the same, the hook-approval hash Codex checks before
+  each hook still matches it. One refusal remains that is Codex's own: in a shared app server
+  (`codex app-server`, which a plain `codex` uses from 0.170.0), a thread that is still loaded runs
+  the newer version's hooks from its next turn after the install, and Codex checks them against
+  the approval the thread took when it loaded. Unless the person approved the newer hooks in that
+  same app server, Codex refuses them with `plugin contents changed; hook approval required`, and
+  messages wait until the turn ends; `tests/codex-real.test.ts` records it.
+  A second install of the version already installed (`codex plugin add` again) is different:
+  Codex moves the whole plugin directory aside before it installs, and write bits inside a version
+  cannot stop that move of its parent. The session's own version is replaced by that release's
+  own copy, which it then runs. Another held version is missing from its path until a sweep moves
+  it back: each MCP server, and the standby that keeps a shared app server's threads after its MCP
+  child stopped, sweeps every 15 s, so a hook can fail for up to about 15 s after such an install.
+  Only a change in Codex, keeping a version in use in place, could close that gap.
+  A sweep that runs inside Codex's install, after Codex moved the plugin's directory aside and
+  before it put the new one in place (a few milliseconds), leaves the rest of that backup alone,
+  but still removes a version in it that no session holds any more. Should that install then fail,
+  Codex's rollback brings the plugin back without that version.
+  Holds and sweeps share a cross-process lock; cleanup checks each directory's device, inode and
+  birth time, and skips linked cache entries and mounted filesystems.
+  A hook waits at most 3 s to acquire the hold lock, and shutdown waits for work that has already
+  acquired it to finish resealing. Where `/proc` is unavailable, hooks find Codex through `ps`, so
+  an intervening shell does not own a session's hold or registration.
+  A shared app server holds the version its threads loaded for as long as it runs, also after its
+  last thread unloads; the sweep left behind for it releases the version once it stops.
+  While a session holds a version, Codex 0.153.1 and 0.171.0 refuse `codex plugin remove` with
+  `Permission denied`; 0.178.0 removes the plugin, and the last sweep of the last session that
+  holds the version then removes the held copy, which no session can run any more. Every release
+  refuses an install of an older version (a rollback) with `failed to activate updated plugin cache
+  version ... while <held version> remains active`. When a session ends, the detached sweep lets
+  the version go within about half a second of a codex process of its own exiting, and about a
+  second after a shared app server stops; until then, or for a
+  session whose server was killed, `chmod -R u+w` on the version's directory lets Codex or a person
+  go on at once, and so do scripts that remove a Codex home (`chmod -R u+w` before `rm -rf`). A
+  second install of the older version goes through, and the sweep moves the held newer version
+  back beside it for its sessions; while they run, Codex starts new sessions on that newer version
+  too, and once they end, the newer version goes, so Codex runs the version installed. File modes
+  do not stop root: a codex process run as root still removes a held version, and the hook and
+  the server say so.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
