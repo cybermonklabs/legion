@@ -1,0 +1,83 @@
+package api
+
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/other"
+)
+
+// A call of a function of another package.
+func sprinted(k string) model.Event {
+	return model.Event{Type: fmt.Sprintf("planted.%s", k)}
+}
+
+// A parameter of a function literal, whose store the rule must not follow.
+func literalParam() model.Event {
+	build := func(t string) model.Event {
+		t = "planted.literal.store"
+		return model.Event{Type: t}
+	}
+	return build("x")
+}
+
+// A parameter of a function the package also uses as a value.
+func valued(t string) model.Event {
+	return model.Event{Type: t}
+}
+
+var handler = valued
+
+// A parameter of a method whose name is exported: the call of the package is followed too.
+type Service struct{}
+
+func (Service) Append(t string) model.Event {
+	return model.Event{Type: t}
+}
+
+func appended() model.Event {
+	return Service{}.Append("planted.method")
+}
+
+// A field of another package.
+func noted(note model.Note) model.Event {
+	return model.Event{Type: note.Type}
+}
+
+// A parameter of an unexported function no call of the package reaches.
+func orphan(t string) model.Event {
+	return model.Event{Type: t}
+}
+
+// One of several values, and a compound assignment.
+func split() (string, string) {
+	return "planted.one", "planted.two"
+}
+
+func several() []model.Event {
+	first, _ := split()
+	compound := "planted."
+	compound += "compound"
+	return []model.Event{{Type: first}, {Type: compound}}
+}
+
+// A variable of another package, an interface method's result, and a read of a map.
+type namer interface {
+	Kind() string
+}
+
+func elsewhere(n namer, kinds map[string]string) []model.Event {
+	return []model.Event{{Type: other.Default}, {Type: n.Kind()}, {Type: kinds["x"]}}
+}
+
+// A sink function of another package used as a value.
+var emit = other.Emit
+
+// A call that passes another call's several results.
+func (owner) pairEvent(a, b string) model.Event {
+	return model.Event{Type: b}
+}
+
+func paired(o owner) model.Event {
+	return o.pairEvent(split())
+}

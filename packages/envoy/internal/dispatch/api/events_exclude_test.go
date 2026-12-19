@@ -259,7 +259,7 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 
 // Both feeds read an exclude_types naming access_group.changed, the event each write of an access
 // group appends (access.PutGroup, access.DeleteGroup): contracts.DispatchEventTypes lists it, as it
-// lists every type Dispatch writes (TestEveryEventTypeDispatchWritesIsAContractType). A group's
+// lists every type Dispatch writes (the code rule eventtypes, internal/lint/eventtypes). A group's
 // event names no owner, so no feed holds one, and the page is the whole feed.
 func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	t.Parallel()
