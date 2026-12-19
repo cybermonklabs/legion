@@ -31,7 +31,8 @@ An absent database must not turn this proof into skipped tests.
 
 Each of the four targets sets a 10-minute `GO_TEST_TIMEOUT`.
 Most rows of `internal/bus` and `consumernames` run on one copy, an R1 cluster and R3; a few run on one topology each.
-`internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
+`internal/bus`, the longest package, took 234 to 297 s in the linked target's own run of all seven packages, in four four-CPU build Jobs with an empty Go cache, where compilation and listing took 172 to 232 s and the whole run 456 to 475 s (logs under `infra3149-busreading3-20261219T021727Z/` in the build bucket).
+Earlier readings, before `internal/forcedorder` joined the run: 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
 
 - Each row's control read the re-created consumer for a whole 8-second window.
