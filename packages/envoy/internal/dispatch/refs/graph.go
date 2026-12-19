@@ -1535,12 +1535,14 @@ func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any
 	return held, args
 }
 
-// blockNodesPerDocument is the fewest blocks of each document they name that blockNodesAddressed
-// holds a read of two or more blocks to those documents for, so that Postgres may read each
-// document's own rows by the primary key. It is a choice between the two shapes the reads take: a
-// list of links names a block or two of each of many documents, which the node_id index reads
-// without the documents' other blocks, and a document's own read names most of its blocks, which
-// the primary key reads in order.
+// blockNodesPerDocument is the blocks a document must average over the ids of a read of two or
+// more blocks for blockNodesAddressed to hold that read to those documents, so that Postgres may
+// read each document's own rows by the primary key. The test is the average, `len(ids) >=
+// blockNodesPerDocument*len(documents)`, so a list of 15 blocks of one document and 1 of another
+// is held to both. It is a choice between the two shapes the reads take: a list of links names a
+// block or two of each of many documents, which the node_id index reads without the documents'
+// other blocks, and a document's own read names most of its blocks, which the primary key reads
+// in order.
 const blockNodesPerDocument = 8
 
 // blockNodesKeptPlan is the most blocks loadBlockNodes reads under one plan Postgres keeps rather

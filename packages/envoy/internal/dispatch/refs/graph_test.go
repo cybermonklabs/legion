@@ -398,27 +398,45 @@ const mainLoadBlockNodes = `
 		) stored_visible on true
 		where d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3))) and coalesce(stored_visible.seen, true)`
 
-// mainBlockNodesAddressed is main 18d523222b3c's blockNodesAddressed for two or more blocks,
-// copied from that build letter for letter: the ids as $1, the acting credential as $2 and the
-// ref_key of each document they name as $3, under QueryExecModeDescribeExec for more than
-// blockNodesKeptPlan of them. The head holds a read to those documents only where the ids are
-// blockNodesPerDocument or more blocks of each (blockNodesAddressed), so the two builds bind
-// their own arguments and the pair measures what each build does.
-func mainBlockNodesAddressed(ids []string, who model.Actor) []any {
-	if len(ids) <= blockNodesKeptPlan {
-		return []any{ids, VisibilityArg(who), blockDocuments(ids)}
-	}
-	return []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
-}
+// mainBlockNodesOne, mainBlockNodesKept and mainBlockNodesDescribed are main 18d523222b3c's three
+// predicates of loadBlockNodes, copied from that build letter for letter (its blockNodesAddressed
+// and blockNodesByIDs): one block by its node id, binding that id and the acting credential; two
+// to blockNodesKeptPlan with each array read once before the read, binding the ids, the credential
+// and the ref_key of each document they name; and more than that many with the arrays as they are,
+// bound under QueryExecModeDescribeExec. main's blockNodesKeptPlan is 100, this build's value.
+const (
+	mainBlockNodesOne       = `d.node_id = $1`
+	mainBlockNodesKept      = `d.node_id = any((select $1::text[])::text[]) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any((select $3::text[])::text[])))`
+	mainBlockNodesDescribed = `d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3)))`
+)
 
-// mainLoaderArgs is what main 18d523222b3c binds for loader kind over ids, as somebody who proves
-// no author reads them: the ids and the acting credential, and for the block loader what
-// mainBlockNodesAddressed names.
-func mainLoaderArgs(kind string, ids []string) []any {
-	if kind == BlockNodeKind {
-		return mainBlockNodesAddressed(ids, model.Actor{})
+// mainLoaderStatement is the statement main 18d523222b3c sends for the nodes ids of kind, and what
+// it binds for them, as somebody who proves no author reads them. Four of the loaders send one
+// text whatever the list holds, which text is; the block loader chooses among three by the number
+// of ids (blockNodesAddressed), so this chooses the same way and rewrites the frozen statement's
+// predicate, which mainLoadBlockNodes holds in its described form. The head holds a read to the
+// ids' documents only where they are blockNodesPerDocument or more blocks of each, so the two
+// builds bind their own arguments and the pair measures what each build does.
+func mainLoaderStatement(t *testing.T, kind, text string, ids []string) (string, []any) {
+	t.Helper()
+	who := model.Actor{}
+	if kind != BlockNodeKind {
+		return text, []any{ids, VisibilityArg(who)}
 	}
-	return []any{ids, VisibilityArg(model.Actor{})}
+	blockText := func(predicate string) string {
+		rewritten := strings.Replace(mainLoadBlockNodes, mainBlockNodesDescribed, predicate, 1)
+		if rewritten == mainLoadBlockNodes && predicate != mainBlockNodesDescribed {
+			t.Fatalf("mainLoadBlockNodes no longer holds main's described predicate, so main's statement for %d ids cannot be written", len(ids))
+		}
+		return rewritten
+	}
+	switch {
+	case len(ids) == 1:
+		return blockText(mainBlockNodesOne), []any{ids[0], VisibilityArg(who)}
+	case len(ids) <= blockNodesKeptPlan:
+		return blockText(mainBlockNodesKept), []any{ids, VisibilityArg(who), blockDocuments(ids)}
+	}
+	return blockText(mainBlockNodesDescribed), []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
 }
 
 // TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a

@@ -667,8 +667,9 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
 	head := list.loader.statement(t, runner, ids)
+	mainSQL, mainArgs := mainLoaderStatement(t, list.loader.kind, list.loader.main, ids)
 	runner.PairWithin(t, name,
-		[]benchtime.Statement{{SQL: list.loader.main, Args: mainLoaderArgs(list.loader.kind, ids)}},
+		[]benchtime.Statement{{SQL: mainSQL, Args: mainArgs}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
