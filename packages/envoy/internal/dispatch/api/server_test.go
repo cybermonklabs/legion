@@ -94,10 +94,11 @@ const apiTestParallelism = 8
 // route the table does not declare WritesContent wrote caller content in it
 // (undeclaredContentWrites): every request of the run is a valid request to its route, and the
 // recorder counts them all. That judgement is only as good as the recorder's count, so where
-// requests reached routes declared WritesContent the run fails as UNKNOWN when the recorder saw no
-// call of the document service's writes, or named the route of none (takeContentWriteCensus); a
-// run that reached no such route says it judged no declaration. A run whose requests made
-// documents and wrote none says so. It then prints, without failing, each undeclared mutating
+// routes declared WritesContent answered requests with a 2xx the run fails as UNKNOWN when the
+// recorder saw no call of the document service's writes, or named the route of none
+// (takeContentWriteCensus); a run that reached no such route, or whose requests to them were all
+// refused, as a run of one test by name can be, says it judged no declaration. A run whose
+// requests made documents and wrote none says so. It then prints, without failing, each undeclared mutating
 // route no request of the run reached (unreachedUndeclaredWrites), so a route the run never held
 // to its declaration shows.
 func TestMain(m *testing.M) {
@@ -116,17 +117,20 @@ func TestMain(m *testing.M) {
 	switch {
 	case census.requested == 0:
 		fmt.Println("UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though %d requests reached routes declared WritesContent, so no route's declaration was judged\n",
+	case census.answered == 0:
+		fmt.Printf("UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
 			census.requested)
+	case census.seen == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.answered, census.requested)
 		code = max(code, 1)
 	case census.routed == 0:
 		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
 			census.seen)
 		code = max(code, 1)
 	default:
-		fmt.Printf("the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached; it saw %d calls of the document service's writes, %d under a route\n",
-			census.recorded, census.writing, census.declared, census.requested, census.seen, census.routed)
+		fmt.Printf("the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
 	}
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {

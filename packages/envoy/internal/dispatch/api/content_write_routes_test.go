@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -130,11 +132,12 @@ func undeclaredContentWrites() []string {
 }
 
 // contentWriteCensus is what the package's run gave the recorder: how many requests reached
-// routes declared WritesContent, how many content writes the recorder counted under them and from
-// how many of those routes, how many routes the table declares, and how many calls the recorder
-// saw in all and named a route for, a document's making among them.
+// routes declared WritesContent and how many of them those routes answered with a 2xx, how many
+// content writes the recorder counted under them and from how many of those routes, how many
+// routes the table declares, and how many calls the recorder saw in all and named a route for, a
+// document's making among them.
 type contentWriteCensus struct {
-	requested, recorded, writing, declared, seen, routed int
+	requested, answered, recorded, writing, declared, seen, routed int
 }
 
 func takeContentWriteCensus() contentWriteCensus {
@@ -142,6 +145,7 @@ func takeContentWriteCensus() contentWriteCensus {
 	census := contentWriteCensus{declared: len(routes)}
 	for route := range routes {
 		census.requested += requestsTo(route)
+		census.answered += answeredTo(route)
 	}
 	recordedContentWrites.Lock()
 	defer recordedContentWrites.Unlock()
@@ -655,11 +659,13 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 }
 
 // reachedRoutes counts, by route ("<method> <pattern>"), the requests of the package's run that
-// reached a route of a test server (buildTestServer), as routeCounting counts them.
+// reached a route of a test server (buildTestServer), as routeCounting counts them, and of those
+// the ones answered with a 2xx status.
 var reachedRoutes = struct {
 	sync.Mutex
 	requests map[string]int
-}{requests: map[string]int{}}
+	answered map[string]int
+}{requests: map[string]int{}, answered: map[string]int{}}
 
 // requestsTo is how many requests of the package's run reached route.
 func requestsTo(route string) int {
@@ -668,11 +674,21 @@ func requestsTo(route string) int {
 	return reachedRoutes.requests[route]
 }
 
+// answeredTo is how many requests of the package's run route answered with a 2xx status: a
+// request a route declared WritesContent answered so wrote through the document service, where a
+// refused one may have written nothing.
+func answeredTo(route string) int {
+	reachedRoutes.Lock()
+	defer reachedRoutes.Unlock()
+	return reachedRoutes.answered[route]
+}
+
 // routeCounting is what a test server mounts its routes on (buildTestServer): the *http.ServeMux
 // the server answers through, each route's handler first counting the request in reachedRoutes
-// under the pattern the route is mounted at, which register writes as the route's name. The
-// server's handler stays that *http.ServeMux, which a test reads a request's route from
-// (as_of_equality_test.go, mux.Handler).
+// under the pattern the route is mounted at, which register writes as the route's name, and once
+// the handler returns counting it again where its status was a 2xx. The server's handler stays
+// that *http.ServeMux, which a test reads a request's route from (as_of_equality_test.go,
+// mux.Handler).
 type routeCounting struct{ *http.ServeMux }
 
 func (mux routeCounting) Handle(pattern string, handler http.Handler) {
@@ -680,12 +696,49 @@ func (mux routeCounting) Handle(pattern string, handler http.Handler) {
 		reachedRoutes.Lock()
 		reachedRoutes.requests[pattern]++
 		reachedRoutes.Unlock()
-		handler.ServeHTTP(w, r)
+		status := &statusSeen{ResponseWriter: w}
+		handler.ServeHTTP(status, r)
+		if status.code >= 200 && status.code < 300 {
+			reachedRoutes.Lock()
+			reachedRoutes.answered[pattern]++
+			reachedRoutes.Unlock()
+		}
 	}))
 }
 
 func (mux routeCounting) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	mux.Handle(pattern, http.HandlerFunc(handler))
+}
+
+// statusSeen keeps the status a handler wrote, 200 for a body written with none, and passes every
+// call on: Unwrap lets http.ResponseController reach the writer's Flush and Hijack, and Hijack
+// itself serves an upgrade that asks the writer for http.Hijacker. A hijacked connection keeps
+// code 0, so it counts as no 2xx answer.
+type statusSeen struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusSeen) WriteHeader(code int) {
+	if s.code == 0 {
+		s.code = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusSeen) Write(body []byte) (int, error) {
+	if s.code == 0 {
+		s.code = http.StatusOK
+	}
+	return s.ResponseWriter.Write(body)
+}
+
+func (s *statusSeen) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (s *statusSeen) Flush() { _ = http.NewResponseController(s.ResponseWriter).Flush() }
+
+func (s *statusSeen) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(s.ResponseWriter).Hijack()
 }
 
 // unreachedUndeclaredWrites names, sorted, each mutating route a deployment serves (a server

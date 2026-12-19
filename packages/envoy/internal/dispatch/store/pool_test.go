@@ -741,11 +741,6 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := WithBeforeCommit(context.Background(), row.step)
-			if row.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, row.timeout)
-				defer cancel()
-			}
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin: %v", err)
@@ -754,7 +749,15 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			if _, err := tx.Exec(ctx, `insert into commit_step_probe values (1)`); err != nil {
 				t.Fatalf("write the probe row: %v", err)
 			}
-			err = tx.Commit(ctx)
+			// The deadline bounds the commit alone, whose step it is to end: a begin and an
+			// insert slowed by a busy database must not spend it.
+			commit := ctx
+			if row.timeout > 0 {
+				var cancel context.CancelFunc
+				commit, cancel = context.WithTimeout(ctx, row.timeout)
+				defer cancel()
+			}
+			err = tx.Commit(commit)
 			var stepFailed *BeforeCommitError
 			if errors.As(err, &stepFailed) != row.stepFailed || !row.want(err) {
 				t.Fatalf("Commit = %v (%T), want a BeforeCommitError: %t, and the error the row names", err, err, row.stepFailed)
