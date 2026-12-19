@@ -174,7 +174,7 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
       (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] [] before [] acts := by
   refine ⟨trivial, [], [], .readmit before readmitted (by inv_decide),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, h2, rfl, trivial⟩ <;> inv_decide
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: it waits for attestation, so it is
 neither idle nor waiting for its agent or a join; no run of it stands in the generation, so no read is due; `a` is done

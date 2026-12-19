@@ -47,7 +47,7 @@ open Stalls
 theorem closeOK_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
     CloseOK step tm [] [] s :=
-  ⟨h1, h2, rfl, trivial⟩
+  ⟨h1, rfl, h2, rfl, trivial⟩
 
 /-- **A counterexample to the close**: `s` and its close at `tm` with no engine acts keep the invariant, the close meets
 its contract, its result keeps `Kept` and holds `P`, and the issue does not progress there, whatever notices reach. -/

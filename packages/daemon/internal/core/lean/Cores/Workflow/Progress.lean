@@ -25,7 +25,9 @@ lemmas, `ProgressRelease.lean`):
 
 - M1 `owed`: Legion owes the start of its step (R7; INFRA-6532 R7's `step` row): the delivery.
 - M2 `held`: the start is held because its agent does another step (R6; the held start row of R7,
-  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2), and each task that holds that agent can move itself.
+  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
+  or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
+  no move (Main, 2026-12-19): the close's last `AgentAvailable` leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -229,7 +231,11 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
   it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
-  starts it before the next one), and each task that holds it can move. -/
+  starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
+  start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
+  (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
+  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
+  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
@@ -489,35 +495,11 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- `ActsOK` whose end reads the starts the acts still owe (`final s P`) in place of asking that none is: the contract on
-the acts of the close before its `AgentAvailable`, whose hand-offs the engine gives after it (`CloseOK`). -/
-def ActsThen (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop)
-    (final : State → List (String × Int64) → Prop) : State → List (String × Int64) → List Act → Prop
-  | s, P, [] => final s P
-  | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
-      ActsThen stepFn guard final (stepFn s e).1 (pendAfter P e) acts
-  | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
-      ActsThen stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
-
-/-- `ActsOK` is `ActsThen` whose end asks that no start is owed. -/
-theorem actsOK_iff_actsThen {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
-    {final : State → Prop} : ∀ (acts : List Act) (s : State) (P : List (String × Int64)),
-      ActsOK stepFn guard final s P acts ↔ ActsThen stepFn guard (fun x P => P = [] ∧ final x) s P acts
-  | [], _, _ => Iff.rfl
-  | .event e :: acts, s, P => by
-    simp only [ActsOK, ActsThen]
-    rw [actsOK_iff_actsThen acts]
-  | .write s' :: acts, s, P => by
-    simp only [ActsOK, ActsThen]
-    simp only [actsOK_iff_actsThen acts]
-
-/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`): the `Settle` mints
-ids above 0; the engine's acts `mid` (the end of its apply and, with LEGION's fix of the held start, the hand-offs it
-queued) are `CloseAct`s meeting the contract on acts, which may leave starts owed (`ActsThen`); the `AgentAvailable`
-mints ids above 0; and the engine's acts `post` after it (that apply's end and the hand-offs it queues) are `CloseAct`s
-meeting the contract on acts from the starts `mid` left owed, and give each of them. With the fix Go leaves no start
-owed at the `AgentAvailable`; the contract also admits the order before the fix, whose hand-offs came after it.
+/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
+LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts `mid`
+(the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, which gives every start
+they owe before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids above 0; and the
+engine's acts `post` after it (that apply's own end) are `AvailAct`s meeting the contract on acts.
 
 Between two acts of the close a part of `Inv` may be false, and `InvAt P` (`Ledger P`) holds in its place: a task whose
 start the fact owes (`P`) carries nothing yet. These states are the close's own, as Go's: after the engine moves a ready
@@ -526,14 +508,14 @@ hand-off (a `SettleStart`, then `AwaitAgent`), and after a snapshot that lists i
 a `SettleStart`, the start it precedes is owed to the fact until its run's start (`CloseAct.startRun`); and after the
 stop of a lost role or the hold of a start on the issue's children (`CloseAct.stop`, `CloseAct.childrenHold`) a hold
 stands (no `NoHolds`), which the contract on acts refuses and the statement splits on (`ProgressFinal.lean`). At the
-close's end no start is owed, and `Inv` holds (`ProgressWhole.close_inv`). -/
+`AgentAvailable` and at the close's end no start is owed, and `Inv` holds (`ProgressWhole.close_inv`). -/
 def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
     Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
-    ActsThen stepFn CloseAct
-      (fun x P => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
-        ActsOK stepFn CloseAct (fun _ => True)
-          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 P post)
+    ActsOK stepFn CloseAct
+      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
+        ActsOK stepFn AvailAct (fun _ => True)
+          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 [] post)
       (stepFn s (NewSettle «at»)).1 [] mid
 
 /-- The contract on a fact: its acts meet the contract on acts, with no start owed at its close, and its close meets

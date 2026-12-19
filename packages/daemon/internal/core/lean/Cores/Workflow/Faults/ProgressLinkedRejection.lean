@@ -519,7 +519,7 @@ head), which leaves the loader's contract, no hold and the running steps as they
 theorem acts2_plant : FactActs stepWith 300 [] [] planted1 [] (acts2 planted1) := by
   refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl, trivial⟩
+  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- With the plant, after the read's answer `c` is open and has no next move, whatever notices reach: it waits for
 attestation, so it is neither idle nor waiting for its agent or a join; the read of its head stands, so none is due;

@@ -41,8 +41,9 @@ theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effec
   intro reaches s acts «at» mid post h hk hF hR
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid post h' hc
+  have hX := close_inv_mid hE hW (runActs stepFn s acts) «at» mid post h' hc
   have hK' := hK s acts «at» mid post hk hF
-  exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid post h' hI hc hK' hR⟩
+  exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid post h' hX hI hc hK' hR⟩
 
 /-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `InvL` and `Kept`, so every state the run
 reaches is one the guarantee over a fact reads. -/
