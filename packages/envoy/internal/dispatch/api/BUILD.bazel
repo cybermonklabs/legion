@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
+# gazelle:build_tags basebuild
+
 go_library(
     name = "api",
     srcs = [
@@ -1072,6 +1074,7 @@ go_test(
         "ask_anchor_artifact_test.go",
         "ask_anchor_fixtures_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
         "ask_answer_change_test.go",
         "ask_answer_parties_test.go",
         "ask_asked_of_test.go",
@@ -2012,6 +2015,7 @@ go_test(
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
+        "upload_too_large_test.go",
         "upload_version_bench_test.go",
         "user_agent_pin_test.go",
         "v1_ask_bytes_test.go",
@@ -2109,6 +2113,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/legiontest:go_files",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:go_files",  # keep
         "//packages/envoy/internal/dispatch/legionfacts:go_files",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
@@ -2147,10 +2152,6 @@ go_test(
         "resources:memory:7500",
         "slow",
     ],  # keep
-    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH, since its restore
-    # tests restore a dump (storetest.Restore) and the runner's own clients are older than the
-    # server.
-    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
@@ -2244,6 +2245,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/openapifiles",
