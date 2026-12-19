@@ -470,6 +470,9 @@ describe("the standby a shared app server's owner or hook starts", () => {
 describe("a shared owner's standby startup failures", () => {
   const stops: (() => Promise<void>)[] = []
   afterEach(async () => {
+    // The preload's mark at the row body's end forgets the row's guard, so a stop that waits
+    // through the shared wait (`waitFor`) ends by this hook's own 30 s, naming what it waited for.
+    useRowGuard(30_000)
     for (const stop of stops.splice(0).reverse()) await stop()
   }, 30_000)
 
@@ -1025,11 +1028,15 @@ describe("a shared owner's standby startup failures", () => {
       return result
     })
     try {
+      // The DELETE comes within 2 s, well before the sibling's successor reaches its 5 s startup
+      // deadline (`src/codex/codex-server.ts`).
+      const shuttingDown = performance.now()
       await waitFor(
         async () => run.deregistrations.some(({ deleted }) => deleted),
         "the ended thread to leave while its sibling's successor is still starting",
         () => JSON.stringify(run.registryHistory),
       )
+      expect(performance.now() - shuttingDown).toBeLessThan(2_000)
       expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
         {

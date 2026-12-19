@@ -73,6 +73,9 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 // into it (`state/codex-servers/<pid>`), which outlives the row.
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
+  // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
+  // the shared wait (`waitFor`) ends by this hook's own 60 s, naming what it waited for.
+  useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
 }, 60_000)
 
