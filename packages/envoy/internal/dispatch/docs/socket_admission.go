@@ -275,7 +275,20 @@ func socketRoom(r *http.Request) string {
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	actor, err := s.requestActor(r)
-	s.serveSocket(w, r, actor, err)
+	s.serveSocket(w, r, actor, err, false)
+}
+
+// ServeFollowHTTP serves a follower's document socket: the document socket's route with
+// contracts.DocumentFollowSocketSuffix, the same query and the same token, which api/server.go
+// mounts as GET /ws/doc/{room}/follow. A follower reads the room's live edits and writes nothing:
+// its admission is read-only whatever its issue and the fleet allow (authorize), so its token is
+// answered read-only whatever token it sends, which the provider answers as the Hocuspocus scope
+// contracts.DocumentFollowSocketScope names, and the provider drops every update it sends. It is
+// credited with no edit and holds no composer open (roomConnection), and it is no editor
+// (EditorCount). Everything else is a document socket's, ServeHTTP's.
+func (s *Service) ServeFollowHTTP(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.requestActor(r)
+	s.serveSocket(w, r, actor, err, true)
 }
 
 // ServeSignedIn serves a document socket request whose sign-in the caller has read already as
@@ -284,14 +297,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the request's access-log line (api.seenDocumentSocket), then hands it here. It is ServeHTTP in
 // every other step.
 func (s *Service) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
-	s.serveSocket(w, r, model.Actor{Kind: "user", ID: login, Proven: true}, nil)
+	s.serveSocket(w, r, model.Actor{Kind: "user", ID: login, Proven: true}, nil, false)
 }
 
-// serveSocket is ServeHTTP for a request whose sign-in admitted actor, or failed with signIn.
-func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor model.Actor, signIn error) {
+// ServeFollowSignedIn is ServeSignedIn for a follower's socket: ServeFollowHTTP for a sign-in the
+// API's check of the room's project read already.
+func (s *Service) ServeFollowSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	s.serveSocket(w, r, model.Actor{Kind: "user", ID: login, Proven: true}, nil, true)
+}
+
+// serveSocket is ServeHTTP for a request whose sign-in admitted actor, or failed with signIn, and
+// ServeFollowHTTP where follows is set.
+func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor model.Actor, signIn error, follows bool) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
+	}
+	if s.failHijackedWrites.Load() {
+		w = &failingHijackWriter{ResponseWriter: w}
 	}
 	room := socketRoom(r)
 	if signIn != nil {
@@ -357,7 +380,7 @@ func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor mode
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
+	connection := &connectionState{actor: actor, issue: issue, follows: follows, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -638,12 +661,15 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
 // its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
 // opened after the close is. A closed issue, or a page the live fleet does not admit, admits the
-// socket read-only; a request no admission read the issue for is refused, as is a socket to a
-// failed room.
+// socket read-only, and so does a follower's socket (ServeFollowHTTP) whatever its issue and the
+// fleet allow; a request no admission read the issue for is refused, as is a socket to a failed
+// room.
 //
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion).
+// is that same admission (authorizeSchemaVersion). The connection it registers on the room's
+// record is a follower's or not, writable as the admission is, and joins the room once the
+// provider adds its peer (onPeerJoin).
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -662,16 +688,18 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	}
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
-	connection.room = room
-	connection.id = s.nextConnection.Add(1)
-	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.actor)
-	s.unlockState(room, state)
 	query := r.URL.Query()
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = !connection.follows && open && fleet.admits(admission.page, admission.documentSince)
+	connection.room = room
+	connection.id = s.nextConnection.Add(1)
+	connection.added = true
+	s.registerConnectionLocked(state, connection.id, roomConnection{
+		actor: connection.actor, follows: connection.follows, writable: admission.writable,
+	})
+	s.unlockState(room, state)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
@@ -692,8 +720,11 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // token, and neither the key nor the order they arrive in tells them apart. The socket joined its
 // room read-only (authorize), and this answer is what makes it writable: only when this socket was
 // admitted writable, no re-check has revoked it, and the room and token are the ones it was
-// admitted with (schemaAdmissions.writable); read-only in every other case. It never refuses: a
-// refusal closes the socket with 4401, after which the provider never reconnects.
+// admitted with (schemaAdmissions.writable); read-only in every other case, a follower's included,
+// since no follower is admitted writable. The answer is recorded on the socket's connection, since a
+// socket answered read-only is no editing socket until a later token is answered read-write
+// (roomConnection.editing). It never refuses: a refusal closes the socket with 4401, after which
+// the provider never reconnects.
 //
 // The answer is the admission alone, for a page that carried a count of the document's deletes
 // and for one that carried none, as the release before that count answers it: it reads no row and
@@ -709,7 +740,9 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
 		admission = connection.admission
 	}
-	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
+	readOnly := !s.schemaAdmissions.writable(admission, room, token)
+	s.updateConnection(ctx, func(connection *roomConnection) { connection.answeredReadOnly = readOnly })
+	return websocket.ConnectionConfig{ReadOnly: readOnly}, nil
 }
 
 // requestActor is the person a document connection is: the identity service's answer, and nothing

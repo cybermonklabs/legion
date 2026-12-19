@@ -28,9 +28,10 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers
 // sign people in through the dev OIDC issuer alone (e2e/playwright.config.ts's project lists,
 // e2e/harness-signin.ts:20-40).
-// The fourth names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
-// in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
-// holds none of their rows. This listing adds all three groups to the union below.
+// The fourth names the clock, on-demand view timing, bus and large-document cost projects
+// (`outOfDefaultProjectNames` in e2e/configurations.ts). They carry `default: false`, so a listing
+// that names no project holds none of their rows. This listing adds all four groups to the union
+// below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN, DISPATCH_E2E_WEB_DIST_B
 // and DISPATCH_E2E_TWO_PROCESS_WITNESS and never the ambient ones, so this file reads the same
@@ -58,7 +59,7 @@ const signInListing = retained(
     DISPATCH_E2E_SIGNIN: "oidc",
   })
 );
-const clockListing = retained(
+const outOfDefaultListing = retained(
   listing(
     import.meta.url,
     "e2e/playwright.config.ts",
@@ -137,28 +138,32 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
 test(
   "the scanned files are exactly the files the four Playwright listings run",
   async () => {
-    const [plain, multiprocess, signIn, clock] = await Promise.all([
+    const [plain, multiprocess, signIn, outOfDefault] = await Promise.all([
       defaultListing,
       multiprocessListing,
       signInListing,
-      clockListing,
+      outOfDefaultListing,
     ]);
     const filesOf = (report: Listing): string[] =>
       [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
     const plainFiles = filesOf(plain);
     const multiprocessFiles = filesOf(multiprocess);
     const signInFiles = filesOf(signIn);
-    const clockFiles = filesOf(clock);
+    const outOfDefaultFiles = filesOf(outOfDefault);
 
     // A listing that collected nothing would leave the union to the other three and hide that
     // this run reads a different suite from the one Playwright runs.
     expect(plainFiles.length).toBeGreaterThan(0);
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
-    expect(clockFiles.length).toBeGreaterThan(0);
+    expect(outOfDefaultFiles.length).toBeGreaterThan(0);
+    for (const file of ["large-document-cost.e2e.ts", "issue-page-view-ack.e2e.ts"]) {
+      expect(outOfDefaultFiles).toContain(file);
+      expect(plainFiles).not.toContain(file);
+    }
 
     const listed = [
-      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...clockFiles]),
+      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...outOfDefaultFiles]),
     ].sort();
     expect(listed).toEqual(scannedFiles);
 
@@ -168,9 +173,9 @@ test(
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B " +
           "DISPATCH_E2E_TWO_PROCESS_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 " +
-          "and wall-clock- and bus-project " +
+          "and out-of-default project " +
           `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
-          `${clockFiles.length} files, ${listed.length} together); scanned ` +
+          `${outOfDefaultFiles.length} files, ${listed.length} together); scanned ` +
           `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
           "no-browser row and no stale exemption."
       );

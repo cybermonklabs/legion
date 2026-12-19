@@ -1,8 +1,6 @@
-/** @stack real the pane draws each document from its live room with the comment's mark lit in it,
- *  and the anchor the server orphans when another session deletes the quoted words is what the pane
- *  falls back to */
+/** @stack real the pane draws the server's comment marks, and falls back to the quote when the
+ *  server orphans its anchor after another session deletes those words */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
-import { DOCUMENT_SETTLE_MS } from "../web/src/features/inbox/column-limit";
 import {
   createArtifactComment,
   createComment,
@@ -187,7 +185,7 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const specMarked = pane.locator(`[data-id="${specMark}"]`);
     await expect(specMarked).toHaveText(SPEC_QUOTE);
-    await expect(specMarked.locator(".dispatch-mark-active")).toHaveCount(1);
+    await expect(specMarked).toHaveClass(/\bdispatch-mark-active\b/);
     await expect.poll(() => markInPaneBox(page, specMark)).toMatchObject({ inside: true });
     await expect(specAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(specAnchored, specBlock)).toBe(true);
@@ -204,8 +202,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const documentMarked = pane.locator(`[data-id="${documentMark}"]`);
     await expect(documentMarked).toHaveText(DOCUMENT_QUOTE);
-    await expect(documentMarked.locator(".dispatch-mark-active")).toHaveCount(1);
-    await expect(pane.locator(`[data-id="${specMark}"] .dispatch-mark-active`)).toHaveCount(0);
+    await expect(documentMarked).toHaveClass(/\bdispatch-mark-active\b/);
+    await expect(pane.locator(`[data-id="${specMark}"].dispatch-mark-active`)).toHaveCount(0);
     await expect.poll(() => markInPaneBox(page, documentMark)).toMatchObject({ inside: true });
     await expect(documentAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(documentAnchored, documentBlock)).toBe(true);
@@ -220,13 +218,13 @@ test("the reading pane marks the quoted range of a comment on document text", as
       "Text changed. The selected range no longer exists in this document."
     );
     await expect(fallback.getByText("The last one before the lease ends.")).toBeVisible();
-    // The page's clock runs past the time the pane waits for the selection to stand still before
-    // it reads a document (`DOCUMENT_SETTLE_MS`), and the round trip after it has every read the
-    // page sent by then counted: one for each selected row whose thread opens in its document,
-    // and nothing else.
+    // The page's clock runs on past the selections, and the round trip after it has every read
+    // the page sent by then counted: one for each selected row whose thread opens in its
+    // document, and nothing else. The pane draws its document with no wait after a selection, so
+    // the span is only long enough for a read a selection started to be sent.
     await spendPageClock(
       page,
-      2 * DOCUMENT_SETTLE_MS,
+      400,
       () => JSON.stringify([...reads].sort()),
       JSON.stringify([document.artifact.id, issue.primary_artifact_id].sort()),
       "the pane read a document of a row whose thread does not open in it"

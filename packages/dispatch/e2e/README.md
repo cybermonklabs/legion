@@ -1159,7 +1159,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the one `chromium-large-document-cost` takes ("Large-document cost" below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
@@ -1187,10 +1187,11 @@ Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
 A deployed run (`bun run e2e:deployed`) uses the
-same projects but the three stubbed ones, the three `-alone` ones, `chromium-view-ack-timing` and
-`chromium-bus`, so its `iphone` project also runs only the `@phone` tests, and it holds no
-wall-clock or view-switch timing row: that command names no project, and the three wall-clock
-projects and `chromium-view-ack-timing` are out of the default selection. A deployed
+same projects but the three stubbed ones, the three `-alone` ones, `chromium-view-ack-timing`,
+`chromium-bus` and `chromium-large-document-cost`, so its `iphone` project also runs only the
+`@phone` tests, and it holds no wall-clock, view-switch timing or large-document cost row: that
+command names no project, and the three wall-clock projects, `chromium-view-ack-timing` and
+`chromium-large-document-cost` are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
@@ -1231,7 +1232,7 @@ upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-ou
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+Three `-alone` projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
@@ -1246,8 +1247,11 @@ The timing rows of `e2e/selection-in-view-cost.e2e.ts` print the busy time per r
 The audit row of that spec holds a Mod+A selection there and asserts that no box y-prosemirror's in-view test reads while the other reader types reaches beyond the focus's own node.
 `e2e/block-places.e2e.ts` uses that same document and two-reader surface.
 Its caret and Mod+A rows save a CDP CPU profile for each of twenty remote characters and print placement costs without reading an oracle.
-Its comparison row seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
+Its comparison row seeds a comment, suggestion and ask below the edit and compares the maps of every placement read against a fresh full read of the same layout (`readPlacementsAfresh`), made synchronously in that layout.
 It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
+Its seeded rows compare block and mark positions within half a pixel after edits, folds, picture loads, decision selection, a font swap and a diagram redraw, at desktop and phone widths.
+Short fixtures keep the editor at its minimum height, and consecutive caret moves between equal-size decisions keep its height unchanged, so a root resize alone cannot pass those cases.
+The pictures and the font load only when their step releases them.
 The placement report hook exists only when an init script opts in; the `selection-in-view-cost.e2e.ts` timing rows install no placement hook.
 Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
 
@@ -1276,6 +1280,9 @@ As the row's negative control, the same comparison runs against the read-back wi
 text block removed, and must find differences, one of which names that block by its path.
 It stores the document, then has a reader who may not write open a numbered version of it and a
 priority whose description is it.
+The numbered version draws with no editor, so the row parses that display's HTML with the
+headless engine's schema and checks each block against the parent the browser drew it in.
+Removing the deepest displayed text block must fail that comparison.
 It cold-loads the issue's spec page, types at the end of the deepest text block, and writes and
 reads the edited document back.
 The runner gives every step a deadline, so a page that hangs fails that step softly and the row
@@ -1284,9 +1291,9 @@ Each fresh page, stored page and cold load opens a context of its own, but the w
 edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
 step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
-In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
-the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
+In CI, Playwright goes on to a row's next step after a missed deadline, but the browser-step bound
+of the `chromium-alone` shard leg that runs this file bounds the whole leg, so a row that spends
+more on missed deadlines than that bound's margin ends the leg at that step, which fails by name
 ([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
@@ -1350,6 +1357,89 @@ server for every row of its stack, so the project sets `default: false`, `worker
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
+### Large-document cost
+
+`e2e/large-document-cost.e2e.ts` runs only in `chromium-large-document-cost`, with one worker and no retry.
+Its `Large-document cost` job in `dispatch-browser-nightly.yaml` runs daily at 13:41 UTC, outside the full lane.
+To measure a pull request's head, dispatch the job on the pushed branch:
+
+```sh
+gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=5
+```
+
+`cost-runs` takes 1 to 5; a run of fewer than five measures and prints its figures but reads red, because a width needs five runs before its fourth smallest is read.
+The scheduled job uses the row's default of five runs each at 2× CPU slowdown and 1440×900, and at 4× and 390×844.
+For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DOCUMENT_RUNS` to change that count.
+
+The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
+It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
+Each scroll press follows a wheel step and a click into the ordinary paragraph nearest the middle of the screen, or of the last block for the last press, at the vertical middle of its part on screen.
+The clicks alternate between a column near the editor's left edge and the paragraph's horizontal middle, so that no click lands within 10 px of the one before.
+ProseMirror reads a press within 10 px and 500 ms of the one before as a double click, and the next as a triple click, which selects the whole paragraph; in a document of paragraphs of one height, or of one paragraph taller than the screen, clicks in one column can each land a few pixels from the last.
+It also measures two floors, each 50 presses typed into the same block sequence with no editor, Y.Doc or room: a bare `contenteditable` that holds every block, and a static page whose middle block alone is `contenteditable`.
+Each run measures both floors at its own setting, and in each 4× run the bare `contenteditable` also at 2× and 390×844.
+For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
+Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
+The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
+The row does not fail on those figures: failing at the 200 ms bound belongs to the change that cuts the presses to it.
+For each app phase, the row also records placement intervals in the measured reader's page.
+The intervals are the placement observer callbacks (`observer`), the placement read (`read`), the publication to the margin including synchronous card-stack listeners (`publication`), the margin card layer's render and commit (`cards`), and the card stacks' size observer callbacks (`sizes`).
+Production React does not report `Profiler` durations, so the card layer interval runs from the start of `ThreadList`'s or `DecisionList`'s render to that list's last layout effect.
+That interval is an elapsed upper bound, not exact main-thread time: it can include the rest of that React render pass, other commit effects, and any yield or wait inside that span.
+An interval belongs to the last measured keydown at or before its start, until the next measured keydown; work after the final keydown belongs to the final press until the page goes idle.
+Nested intervals count once: each instant goes to the innermost open interval, the last started or, at an equal start, the one that ends first, so each press's total is the time covered by placement intervals and each part's time is exclusive.
+Each run prints each phase's largest per-press placement time, its total placement time, its time outside every press window, and each part's largest exclusive per-press time, count, total and outside time.
+After a setting's runs, the row prints each phase's runs' largest per-press placement times with their fourth smallest, and the same figures for each part.
+It attaches each phase's raw intervals, presses and attribution summary to the Playwright result as JSON, and writes the same JSON beside a profiled run's other files.
+A render that starts but never commits its layout effect stays visible as an unfinished token, with its part and start time but no invented end time.
+A phase with unfinished tokens prints `incomplete/unknown`; its finite times describe completed work only, and its counts include unfinished work.
+The runs' fourth smallest also prints `incomplete/unknown` if any of its runs is incomplete.
+The row does not fail on those placement figures.
+Each app phase also prints each part's callback count since the page loaded.
+A `ResizeObserver` reports each box once when it starts to watch it, so the card stacks' size count is above 0 once cards mount, and a size count of 0 inside the phase windows then means that observer did not run during the presses.
+A page with no placement collector fails the row, unless `LARGE_DOCUMENT_PLACEMENT=absent` names that build as one without the collector, as `main` is when a head's cost is compared against it.
+With that setting the row prints the presses and no placement figure, and fails if the page does have a collector.
+The app puts its collector on `window` only on a page that set `window.__dispatchPlacementTimingEnabled` before the app loaded, as the row's init script does.
+Set `LARGE_DOCUMENT_PLACEMENT_TRACE=<directory>` to save a Chromium performance trace of each app phase, compressed as `.trace.json.gz`.
+The companion `.presses.json` file locates the worst press among completed work for the total and for each part, marks whether the phase is complete, and includes a user-timing mark that aligns the placement intervals with the trace's clock.
+Tracing adds overhead to the figures; the placement trace is diagnostic evidence, not an untraced timing run.
+In each run it also reads start-to-edit, on a page of its own that the measured reader opens first, at the setting's viewport.
+That page runs at the setting's CPU slowdown from before its navigation; the measured reader's own open, and the peer's, run at none, and the phases at the setting's slowdown as before.
+The page presses a key the moment the editor carries `contenteditable="true"`, and the figure is the time from the start of the navigation to the paint of the first frame whose caret stands just after that key.
+The page never waits for the drawn document: Backspace takes the key out again, and the page closes once the server's canonical markdown of the document is, by sha256, the text it held before the key.
+The figure has 180 s from the navigation, and the Backspace as long again to reach the server.
+The row prints each run's figure and, after a setting's runs, the runs' figures with their fourth smallest, in the form of the press figures; no check reads that figure.
+For each run it also prints the page's own line: the figure, the Backspace's time to reach the server's text, and the page's whole time from its opening to its close, which is what the figure adds to a run.
+The row still fails on its non-timing checks:
+
+- The seed must match the census's block count, mix, bytes and hash, stay under the byte and element caps, and reach at least 99% of the element cap while under the byte cap.
+- Each stretch must have its own anchored block and comment mark, with the expected quote; every seeded mark must be drawn.
+- Both readers must open the complete, connected, editable document. The start-to-edit page's key must show, be gone again after Backspace, and be gone from the server's text. Each restore must replace that same document.
+- Every phase must measure presses matching the keys sent. The caret and text must be right after every press, and every edited block must keep its final text.
+- Bob's distinct characters must all arrive in order, between the first measured keydown and the last measured paint.
+- Each scroll press must follow a rise in the scroll position, with the caret still in the editor; the last block must be on screen before the last press.
+- A run must name one worker and a valid run count, and each width must complete five runs. The server must finish indexing after the tabs close.
+
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting, in one directory per setting such as `4x-at-390x844`,
+with press timestamps, requests by method and URL path, and app React root commits.
+A dispatch with `-f cost-profile=true` sets it on the CI runner and uploads the directory as the artifact `large-document-profile-<attempt>`; a profiled run also times the profiler, so its figures are slower than an unprofiled run's and are not the measure.
+
+Set `LARGE_DOCUMENT_MARKDOWN=<file>` to measure a markdown file's text in place of the census seed.
+The row seeds the file's text as the issue's spec, prints its byte count, and makes none of the seed's checks: no census match, caps or 1% rule, no quote comments and no comment marks.
+It takes its targets from the drawn editor after the measured reader's open, by where they stand in its text rather than by block count, since one paragraph can hold nearly all of a document.
+The local target is the top-level paragraph that holds the character at half the editor's text, and the remote one the paragraph that holds the character at 90 per cent.
+Where that block is no paragraph with text, or the remote one would be the local one, the nearest other paragraph with text after it stands in, else the nearest before it; a document with no second such paragraph fails with counts only.
+The row reads those texts without a collaborator's drawn caret, and prints the two targets' block numbers and lengths.
+Each phase types on its block's text as it finds it where it places the caret; where that text is not the one expected, the row prints the two lengths and where the first and last differences stand, and goes on.
+A text that moves while a phase types still fails that phase's checks.
+The open's shape check is then only that the editor holds a block.
+It measures no floors, since they draw the seed's blocks, and prints a line that says so.
+Each run has 600 s from its start, and each open, the start-to-edit page's included, waits up to the time left in the run.
+A run that is not done by then prints `above 600 s` and closes its browser contexts, and the row stops there, with no later run or setting and no failure of its own.
+It prints the start-to-edit and phase figures of each run, and their fourth smallest where five runs ran, as the census mode does.
+No line, message or diff of the row carries the file's text, which can name private repositories.
+A check of a block's text compares its length and sha256, an error names a block by its number, a failed API write leaves out the server's answer, and a profiled run prints its request count, leaving the request URLs to the profile directory's file.
+The trace stays as it is, on the machine that ran the row.
 ## Module-loading timing evidence
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:
@@ -1542,13 +1632,16 @@ workers in an environment variable.
 
 `timingFile`:
 A command that names a timing spec file as a filter without the project that runs it
-(`timingFileWithoutProject`, e2e/configurations.ts), of either of two kinds, which the answer
+(`timingFileWithoutProject`, e2e/configurations.ts), of one of three kinds, which the answer
 names (`TimingFile`'s `kind`).
 A wall-clock spec file in a command that names no project: the three wall-clock projects
 (`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
 names no project holds a row of the file such a command named, whatever Playwright then does
 with the rest of the line - for example, answer "No tests found", or run the whole default
 selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts).
+The large-document cost file (`largeDocumentCostName`, e2e/configurations.ts) in a command that
+names no project: `chromium-large-document-cost` (`largeDocumentCostProject`, the same module) is
+out of the default selection too.
 The view-switch timing file (`viewAckTimingSpecNames`, e2e/configurations.ts), written as its
 stem, its file name or that name with a line number, in a command whose projects leave out
 `chromium-view-ack-timing`: one that names no project, or one that names others,
@@ -1557,8 +1650,9 @@ stem, its file name or that name with a line number, in a command whose projects
 only begins with the stem is left alone.
 No such answer names a cure; this says the command that does run the file, in the message the
 answer's kind picks. For a wall-clock file the first line is
-`bun run e2e -- --project=chromium-alone <filter> --workers=1`, and for the view-switch timing
-file it is
+`bun run e2e -- --project=chromium-alone <filter> --workers=1`, for the large-document cost file
+it is `bun run e2e -- --project=chromium-large-document-cost <filter> --workers=1`, and for the
+view-switch timing file it is
 `bun run e2e -- --project=chromium-view-ack-timing <filter> --workers=1`, followed by a line that
 says the project is out of the default selection, CI and `bun run e2e:clock`. Throwing as this
 module evaluates is what puts the message on standard error and the run's status above zero,
@@ -1950,9 +2044,10 @@ pressed button; and Outline pressed while its menu is open, the press taking no 
 Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
 Without a `testMatch` the project would see every spec in this directory, so it names the
 same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
-clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-keeps the clock-read files in `aloneProjects` in `e2e/playwright.config.ts`. The other
-parallel projects that name the ignore also leave these files out.
+clock-read, large-document cost or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone`
+alone. That ignore keeps the clock-read files in `aloneProjects` and the large-document cost file
+in `largeDocumentCost` in `e2e/playwright.config.ts`. The other parallel projects that name the
+ignore also leave these files out.
 
 `webkit-iphone`:
 The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
@@ -2229,6 +2324,15 @@ No `dependencies`: a filter narrows a project it selects and never a project sel
 before it, so a dependency would pull the rest of the suite in behind any command that names
 this file, as the paragraph of `aloneProjects` says of the projects that once had them.
 
+`largeDocumentCost`:
+The project of `e2e/large-document-cost.e2e.ts` alone (`largeDocumentCostProject` and
+`largeDocumentCostSpec`, e2e/configurations.ts). Only the `Large-document cost` job of
+`.github/workflows/dispatch-browser-nightly.yaml` or a command that names the project runs this
+measurement ("Large-document cost" under "Projects"): `default: false` keeps it out of a run
+that names no project, and the four parallel projects that name a `testIgnore` name
+`largeDocumentCostSpec` in it. `workers: 1` and `retries: 0`, for the reasons the paragraph of
+`aloneProjects` gives for a row whose claim is a time.
+
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
 claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
@@ -2381,9 +2485,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`, the
-two `visual` ones, the three stubbed ones and the multiprocess one each set `retries: 0`, each
-for a reason its own paragraph gives.
+none of its own: the three `-alone` projects, `chromium-view-ack-timing`,
+`chromium-large-document-cost`, `chromium-bus`, the two `visual` ones, the three stubbed ones and
+the multiprocess one each set `retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
@@ -2394,8 +2498,11 @@ which is why a run given one keeps its logs whatever it did, and why
 .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
 this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
-count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
-that number holds; the shard job names it in its own list for the same reason as above. With
+count (e2e/shard-split.ts says why), so a local `--shard` run over the shard job's projects holds
+the rows the CI shard leg of that number holds; the shard job names it in its own list for the
+same reason as above. The alone job's `chromium-alone` legs name no `shard-reporter.ts` and take
+Playwright's own split by row count, so a local command reproduces one of those legs only with
+that suite's reporter list (.github/scripts/dispatch-browser-alone-suite.sh). With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
 Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`

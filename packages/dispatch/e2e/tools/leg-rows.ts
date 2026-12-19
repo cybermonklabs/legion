@@ -1,11 +1,13 @@
-/** `bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...`: whether the shard legs ran
- *  each row of their selection exactly once, read from the two lists each leg writes into its
- *  report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`, e2e/shard-reporter.ts).
+/** `bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...`: whether the legs of one
+ *  sharded selection ran each row of it exactly once, read from the two lists each leg writes into
+ *  its report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`,
+ *  e2e/shard-reporter.ts for a shard leg and e2e/leg-rows-reporter.ts for a sharded alone leg).
  *
  * Who runs it: .github/scripts/dispatch-browser-reading-rows.sh, in the merge job's step "Reading
  * one, the rows" of .github/workflows/dispatch-browser.yaml, with that job's selected rows
- * directory and every group the run's shard legs owed (`full-shard-11` and on, read from each leg's manifest). The
- * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
+ * directory and every group the run's shard legs owed (`full-shard-11` and on, read from each
+ * leg's manifest), with each sharded alone project's legs (`alone-chromium-alone-shard-1` and on).
+ * The check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
  * cannot see a row no leg ran.
  *
  * It prints one `::error::` line per fault, each naming the rows and the legs, and exits 1; a leg
@@ -21,7 +23,7 @@ import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 const usage =
   "usage: bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...\n" +
   "  <rows-dir>  the directory holding each leg's <leg>.selection.jsonl and <leg>.ran.jsonl\n" +
-  "  <leg>       a group the run's shard legs owed, such as full-shard-11";
+  "  <leg>       a group the run's shard legs owed, such as full-shard-11, or a sharded alone leg";
 
 if (import.meta.main) {
   const [dir, ...names] = process.argv.slice(2);
@@ -61,7 +63,7 @@ if (import.meta.main) {
   }
   const rows = new Set(legs.flatMap((leg) => leg.selection)).size;
   say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs selected ${rows} rows ` +
+    `::notice title=dispatch-browser leg rows::the ${legs.length} legs selected ${rows} rows ` +
       "between them and ran each on exactly one leg of those that selected it"
   );
 }

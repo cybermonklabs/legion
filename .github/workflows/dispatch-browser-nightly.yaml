@@ -3,13 +3,13 @@ name: Dispatch browser nightly
 # (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
-# ones and the two-process job - runs on main's tip through .github/workflows/dispatch-browser.yaml,
-# which holds every step, and this workflow is that file's one caller. ci.yaml runs the browser
-# suite's tests as Bazel targets in its test-browser legs, wherever a change reaches them
-# (.github/ci-notes/dispatch-browser.md). The re-record job's own head, below, says what it guards
-# and why it is here rather than in a file of its own.
+# Three jobs on a schedule: the full browser lane, the re-record of the stubbed layer's
+# recordings, and the large-document cost row. The full lane - all eight parallel projects, the
+# three `-alone` ones, the three stub ones and the two-process job - runs on main's tip through
+# .github/workflows/dispatch-browser.yaml, which holds every step, and this workflow is that
+# file's one caller. ci.yaml runs the browser suite's tests as Bazel targets in its test-browser
+# legs, wherever a change reaches them (.github/ci-notes/dispatch-browser.md). The re-record job's
+# own head, below, says what it guards and why it is here rather than in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
@@ -22,7 +22,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
 # the same of its own nightly). A change to either runs here only once it is on main; before that,
 # ci.yaml's test-browser legs run the suite's Bazel targets on the pull request and in the merge
-# group.
+# group. Dispatch this workflow with `cost-only=true` to measure the cost row on a branch before
+# the change reaches main.
 
 on:
   schedule:
@@ -37,6 +38,8 @@ on:
     # alone and the re-record job on this one alone; a dispatch runs both. The two runs share
     # the scheduled runs' concurrency group, so one waits for the other. A cron must be a
     # literal, so each `if:` repeats its cron string: change the two together.
+    # The cost job uses 13:41 too, so the long measurement does not extend the 02:17
+    # workflow into e2e.yaml's 04:41 nightly or risk delaying that workflow's runner jobs.
     - cron: "41 13 * * *"
   workflow_dispatch:
     inputs:
@@ -45,14 +48,29 @@ on:
         type: string
         required: false
         default: ""
+      cost-only:
+        description: Run only the large-document cost row
+        type: boolean
+        default: false
+      cost-runs:
+        description: Runs per setting when cost-only is selected
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '5'
+      cost-profile:
+        description: Save the first run's Chromium CPU profiles at each setting as an artifact
+        type: boolean
+        default: false
 
 # One scheduled run at a time. A run that overran into the next night would otherwise run beside
 # the new one on the same runners; `cancel-in-progress: false` queues the new run instead of
 # killing the old one, so neither night's report is lost. Dispatches take a group of their own:
 # GitHub cancels a waiting run when a newer run joins its group, so a dispatch of any branch
 # would otherwise cancel a waiting scheduled run, which is the only run of its job that day.
+# A cost-only dispatch has a group per ref, so it can measure a branch without waiting for a
+# running nightly.
 concurrency:
-  group: dispatch-browser-nightly${{ github.event_name == 'schedule' && '-schedule' || '' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-only && format('dispatch-browser-cost-{0}', github.ref) || format('dispatch-browser-nightly{0}', github.event_name == 'schedule' && '-schedule' || '') }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
@@ -76,8 +94,9 @@ jobs:
   # packages/dispatch/e2e/tools/shard-weights.ts reads its merged report by the artifact name
   # `dispatch-browser-report-1`.
   dispatch-browser:
-    # The 02:17 cron alone, and every dispatch: the 13:41 cron is the re-record job's.
-    if: github.event_name != 'schedule' || github.event.schedule == '17 2 * * *'
+    # The 02:17 cron alone, and every dispatch but a cost-only one: the 13:41 cron is the
+    # re-record and cost jobs'.
+    if: (github.event_name != 'schedule' || github.event.schedule == '17 2 * * *') && !inputs.cost-only
     permissions:
       contents: read
       actions: read
@@ -130,8 +149,9 @@ jobs:
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
   re-record:
-    # The 13:41 cron alone, and every dispatch: the 02:17 cron is the full lane's.
-    if: github.event_name != 'schedule' || github.event.schedule == '41 13 * * *'
+    # The 13:41 cron alone, and every dispatch but a cost-only one: the 02:17 cron is the full
+    # lane's.
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 13 * * *') && !inputs.cost-only
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
@@ -214,3 +234,83 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun e2e/tools/compare-recordings.ts "$RUNNER_TEMP/fresh"
         working-directory: packages/dispatch
+
+  large-document-cost:
+    name: Large-document cost
+    if: (github.event_name == 'schedule' && github.event.schedule == '41 13 * * *') || (github.event_name == 'workflow_dispatch' && inputs.cost-only)
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
+    timeout-minutes: 63
+    container:
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
+      options: --user 1001 --ipc=host --init
+    env:
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A cost-only dispatch has no full-lane build artifacts. Build the same binaries and
+      # dashboard here so every measurement serves the checkout it tests.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # Into packages/envoy/out/dispatch-e2e-broker, the one directory run-broker.sh serves
+      # (e2e/real-broker.ts runs requestseed out of that path alone), as the alone job places
+      # the binaries job's build there. The binaries job's natsd aside: only a bus run starts one
+      # (e2e/harness-bus.ts), and `chromium-large-document-cost` is no bus project.
+      - name: Build the binaries the browser suite runs
+        run: |
+          mkdir -p out/dispatch-e2e-broker
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/ ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o out/dispatch-e2e-broker/broker ./cmd/cipherd
+        working-directory: packages/envoy
+      - id: connections
+        name: Read the connections each stack's Postgres must allow
+        shell: bash
+        run: |
+          connections=$(CGO_ENABLED=0 go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Build dispatch dashboard
+        run: bun run build:web
+        working-directory: packages/dispatch
+      - name: Measure the large document
+        # (95 + 5 x (121.78 + 378.83)) s x 1.15 = 2,987.76 s -> 50 min (above the row's 2,959.01 s timeout).
+        timeout-minutes: 50
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+          LARGE_DOCUMENT_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-runs || '' }}
+          # The row's profile mode (e2e/README.md, "Large-document cost"): the cuts are
+          # attributed on this runner, not only measured on it. A profiled run also times the
+          # profiler, so its figures are not the measure.
+          LARGE_DOCUMENT_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-profile && format('{0}/large-document-profile', runner.temp) || '' }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+          export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+          export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+          bunx playwright test --config e2e/playwright.config.ts --project=chromium-large-document-cost --workers=1
+        working-directory: packages/dispatch
+      - name: Upload the large document's profiles
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.cost-profile }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: large-document-profile-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/large-document-profile
+          if-no-files-found: error
+      # why: .github/ci-notes/dispatch-browser.md#why-the-large-document-cost-job-uploads-its-trace-on-failure-alone
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: large-document-test-results-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results

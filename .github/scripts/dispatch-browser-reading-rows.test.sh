@@ -14,7 +14,8 @@
 # the shard legs' manifests: a leg of several groups, a group its manifest names that left
 # nothing, a pull-request group with no @pr row, a blob report no manifest names, one group in
 # two manifests, a shard leg with no manifest, and a manifest that names no group or holds a line
-# that is no group's identity.
+# that is no group's identity. Two cases hold the row lists of chromium-alone's two legs to the
+# groups' one call, with no unsharded alone leg in it, and the step to that call's failure.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -76,7 +77,8 @@ caller=dispatch-browser
 # fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
 # test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
 # leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
+# bin/leg-rows.<first leg>.status, else in bin/leg-rows.status (0 when there is neither), printing
+# an error line naming the legs it was given when that is not 0. The
 # stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
 # arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
 # the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
@@ -108,8 +110,8 @@ set -euo pipefail
 here=$(dirname "$0")
 [ "$1" = packages/dispatch/e2e/tools/leg-rows.ts ] || { echo "stand-in bun: $1" >&2; exit 2; }
 printf '%s\n' "$*" >> "$here/bun.calls"
-status=$(cat "$here/leg-rows.status" 2>/dev/null || echo 0)
-[ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no shard leg"
+status=$(cat "$here/leg-rows.$3.status" 2>/dev/null || cat "$here/leg-rows.status" 2>/dev/null || echo 0)
+[ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no leg of ${*:3}"
 exit "$status"
 STANDIN
   chmod +x "$root/bin/bun"
@@ -150,7 +152,8 @@ manifest() {
 # leg <root> <leg> <rows>: what one leg leaves in selected-blobs. A shard leg shard-<k> ran one
 # group here, full-shard-<k>0, which its manifest names: a group's number is not its leg's, so a
 # reading that took a file named for the leg as its group's would read nothing. An alone leg
-# leaves its blob report and row count, named for the leg.
+# leaves its blob report and row count, named for the leg, and a sharded alone leg,
+# alone-<project>-shard-<k>, its two row lists too.
 leg() {
   case "$2" in
     shard-*)
@@ -161,6 +164,12 @@ leg() {
       mkdir -p "$1/temp/selected-blobs/blob-report" "$1/temp/selected-blobs/rows"
       printf '%s\n' "$2" > "$1/temp/selected-blobs/blob-report/report-$2.zip"
       printf '%s\n' "$3" > "$1/temp/selected-blobs/rows/$2.txt"
+      case "$2" in
+        alone-*-shard-*)
+          printf '%s\n' "[\"$2\"]" > "$1/temp/selected-blobs/rows/$2.selection.jsonl"
+          printf '%s\n' "[\"$2\"]" > "$1/temp/selected-blobs/rows/$2.ran.jsonl"
+          ;;
+      esac
       ;;
   esac
 }
@@ -193,6 +202,19 @@ two_callers() {
   jq 'map(if .leg == "alone-webkit-alone" then .conclusion = "success" else . end)' \
     "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.full-lane.json"
   mv "$scripts/jobs.full-lane.json" "$scripts/jobs.dispatch-browser.json"
+}
+
+# alone_ran <root>: the full lane's alone job ran, its five legs succeeded, and so each owes a blob
+# report: chromium-alone's two shard legs, and firefox-alone, webkit-alone and chromium-bus, one
+# leg each.
+alone_ran() {
+  local jobs="$1/.github/scripts/jobs.dispatch-browser.json"
+  jq 'map(select(.leg != "alone-webkit-alone")) + ([
+      "chromium-alone-shard-1", "chromium-alone-shard-2", "chromium-bus", "firefox-alone",
+      "webkit-alone"
+    ] | to_entries | map({id: (20 + .key), name: "dispatch-browser / alone (\(.value))",
+      conclusion: "success", leg: "alone-\(.value)"}))' "$jobs" > "$jobs.ran"
+  mv "$jobs.ran" "$jobs"
 }
 
 # run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
@@ -527,7 +549,7 @@ merged "$root" 170 3 4 3
 echo 1 > "$root/bin/leg-rows.status"
 run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"
-check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
+check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no leg of shard-1 shard-2 shard-3 shard-4$')"
 check "and the counts' notice all the same" \
   "$(contains "$(notice_line)" 'holds 180 rows, against 180 printed by the legs')"
 
@@ -548,6 +570,48 @@ for list in selection ran; do
     done
   done
 done
+
+echo "case: the alone job ran, so chromium-alone's two legs' row lists are read in the groups' call"
+# chromium-alone's two legs split a selection of their own, which no shard group reads, so
+# leg-rows.ts clusters them apart from the groups. firefox-alone, webkit-alone and chromium-bus run
+# unsharded and write no list, so the call names none of them.
+root=$(fixture alone-lists)
+alone_ran "$root"
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+leg "$root" alone-chromium-alone-shard-1 38
+leg "$root" alone-chromium-alone-shard-2 37
+leg "$root" alone-chromium-bus 5
+leg "$root" alone-firefox-alone 3
+leg "$root" alone-webkit-alone 4
+merged "$root" 206 0 0 1
+run_rows "$root" success success
+check "exits 0" "$(is "$status" 0)"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "the notice holds every leg's count" \
+  "$(contains "$(notice_line)" 'holds 207 rows, against 207 printed by the legs')"
+check "reads the shard groups' lists and chromium-alone's two legs' in one call" \
+  "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows full-shard-10 full-shard-20 full-shard-30 full-shard-40 alone-chromium-alone-shard-1 alone-chromium-alone-shard-2")"
+
+echo "case: the alone job ran, the shard groups' row lists agree, and chromium-alone's two legs' do not"
+# A row neither chromium-alone leg ran is in neither leg's count nor in the merged report, so the
+# counts agree; the call over the lists is what fails the step.
+root=$(fixture alone-lists-disagree)
+alone_ran "$root"
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+leg "$root" alone-chromium-alone-shard-1 38
+leg "$root" alone-chromium-alone-shard-2 36
+leg "$root" alone-chromium-bus 5
+leg "$root" alone-firefox-alone 3
+leg "$root" alone-webkit-alone 4
+merged "$root" 205 0 0 1
+echo 1 > "$root/bin/leg-rows.full-shard-10.status"
+run_rows "$root" success success
+check "fails the step" "$(is "$status" 1)"
+check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
+check "the line of the call over the groups and chromium-alone's two legs" \
+  "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no leg of full-shard-10 full-shard-20 full-shard-30 full-shard-40 alone-chromium-alone-shard-1 alone-chromium-alone-shard-2$')"
+check "and the counts' notice all the same" \
+  "$(contains "$(notice_line)" 'holds 206 rows, against 206 printed by the legs')"
 
 echo "case: the download step never ran, so the row lists are not read"
 root=$(fixture lists-skipped)
@@ -648,7 +712,7 @@ leg "$root" shard-4 60
 echo 1 > "$root/bin/leg-rows.status"
 run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"
-check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
+check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no leg of shard-1 shard-2 shard-3 shard-4$')"
 
 echo "case: every owed blob arrived, one group's count file holds no number, and there is no merged report"
 # A required count stays required when no merged report exists.

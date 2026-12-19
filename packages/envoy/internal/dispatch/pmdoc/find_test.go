@@ -804,7 +804,7 @@ func spliceRange(t *testing.T, doc *Node, fx spliceFixture) Range {
 func textblockContaining(doc *Node, position int) Range {
 	var block Range
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) && pos+1 <= position && position <= end-1 {
+		if IsTextblock(node.Type) && pos+1 <= position && position <= end-1 {
 			block = Range{From: pos, To: end}
 			return false
 		}

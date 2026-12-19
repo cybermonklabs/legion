@@ -55,6 +55,7 @@ import {
   remarkLineBreak,
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
+  syncHeadingIdPlugin,
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
@@ -79,7 +80,6 @@ import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-po
 import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
-  marksPlugins,
   type StoredMark,
   setDefaultMarkdownParser,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -109,6 +109,7 @@ import {
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
+import { caretThroughRedrawsPlugin } from "./caret-through-redraws";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
@@ -146,6 +147,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
+import { createPlacementReader, type EditorPlacements } from "./editor-placements";
 import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
@@ -159,6 +161,8 @@ import {
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
+import { indexedHeadingIds } from "./heading-ids";
+import { indexedMarkDecorations } from "./indexed-mark-decorations";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
@@ -168,12 +172,12 @@ import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
 import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
+import { readThePage } from "./page-read";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
   endOfTask,
   type ProsemirrorMapping,
-  readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -294,9 +298,6 @@ export type {
 } from "./typed-block-commands";
 export { createTypedBlockCommands } from "./typed-block-commands";
 export {
-  type AnchoredBlock,
-  type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -450,8 +451,23 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  (./document-json.ts); throws for a node or mark type this editor has no schema for, which
    *  the host draws in place of the document. */
   setDocumentJSON(tree: DocumentJSON): void;
-  /** Top offset of each mark's first span relative to the library root. */
-  markOffsets(): Map<string, number>;
+  /** First positions and top offsets of the document's record marks and identified blocks. */
+  readPlacements(): EditorPlacements;
+  /** The same placements measured afresh from the current layout, every block read as a reader
+   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
+  readPlacementsAfresh(): EditorPlacements;
+  /** Calls `onMoved` each time the box of a top-level block resizes, a block drawn later
+   *  included, and tells the placement reader which blocks moved, so the host reads the
+   *  placements again. Answers the function that stops this watch. `onMeasured`, when supplied,
+   *  receives the synchronous callback's start and end in performance.now() milliseconds. */
+  watchPlacements(
+    onMoved: () => void,
+    onMeasured?: (start: number, end: number) => void
+  ): () => void;
+  /** Has the next `readPlacements` read every block, and calls the `onMoved` of each
+   *  `watchPlacements`: for a move that no block's resize shows, such as a font face that
+   *  arrives moving a mark to another line. */
+  forgetPlacements(): void;
   /** Changes what the reader may do with the document (`access`) post-construction. */
   setAccess(access: ProofEditorAccess): void;
   /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
@@ -804,8 +820,12 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
 );
 
 /** The commonmark preset: every schema, input and paste rule, command, keymap and ProseMirror
- *  plugin of it, and none of its remark plugins. */
-const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+ *  plugin of it, and none of its remark plugins. Its heading-id plugin gives way to
+ *  `indexedHeadingIds` (./heading-ids.ts), which reads only the headings of the blocks an edit
+ *  changed. */
+const commonmarkPreset = commonmark
+  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
+  .map((plugin) => (plugin === syncHeadingIdPlugin ? indexedHeadingIds : plugin));
 
 /** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
  *  (./table-editing.ts). */
@@ -824,6 +844,7 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
+  const placements = createPlacementReader();
   const sharedUndo = opts.undo === "shared";
 
   const builder = Editor.make()
@@ -933,8 +954,7 @@ async function theConstruction(
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
-    // Register unified marks plugin
-    .use(marksPlugins)
+    .use(indexedMarkDecorations)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
     // Keep line breaks of text inserted whole, put one-line input over selections across blocks
@@ -951,6 +971,8 @@ async function theConstruction(
     .use(caretBeforeEnterPlugin)
     // A click that focuses the editor keeps its caret through ProseMirror's focus timer
     .use(caretOnFocusPlugin)
+    // A redraw that writes the editor's selection over a caret the browser has not reported puts it back
+    .use(caretThroughRedrawsPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -962,6 +984,7 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
+    .use(placements.plugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
@@ -1120,15 +1143,20 @@ async function theConstruction(
       );
       loadDocument(editor.ctx, view, document.content);
     },
-    markOffsets(): Map<string, number> {
-      const offsets = new Map<string, number>();
-      const rootTop = root.getBoundingClientRect().top;
-      for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
-        const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
-      }
-      return offsets;
+    readPlacements(): EditorPlacements {
+      return placements.read(view, root);
+    },
+    readPlacementsAfresh(): EditorPlacements {
+      return createPlacementReader().read(view, root);
+    },
+    watchPlacements(
+      onMoved: () => void,
+      onMeasured?: (start: number, end: number) => void
+    ): () => void {
+      return placements.watch(view.dom, onMoved, onMeasured);
+    },
+    forgetPlacements(): void {
+      placements.forget();
     },
     setAccess(access: ProofEditorAccess): void {
       if (view.isDestroyed) return;

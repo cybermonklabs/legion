@@ -125,6 +125,8 @@ export interface DocumentConnectionOptions {
    *  0, the first after a connection was lost, each time a socket opens. */
   reconnectDelayMs: (attempt: number) => number;
   callbacks: ConnectionCallbacks;
+  /** Reports each Y.Doc and WebSocket constructed, including restores and reconnects. */
+  countConstruction?: (kind: "socket" | "ydoc") => void;
 }
 
 /**
@@ -176,6 +178,7 @@ export function createDocumentConnection({
   url,
   reconnectDelayMs,
   callbacks,
+  countConstruction,
 }: DocumentConnectionOptions): DocumentConnection {
   // `connect: false` below means this class cannot instantiate a socket until `sync` is assigned
   // after the provider exists; the explicit `websocket.connect()` is deliberately last.
@@ -183,6 +186,7 @@ export function createDocumentConnection({
   // Yjs keeps the content an edit of this page deleted until the server answers that edit, so a
   // refusal can take the deletion back (`PendingSync.mayCollect`).
   const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  countConstruction?.("ydoc");
   let destroyed = false;
   // Whether any admission has been handed to the pending sync: the first one's restore ends in
   // the host's `onSynced`.
@@ -197,6 +201,7 @@ export function createDocumentConnection({
   let readmitOnAnswer: WebSocket | undefined;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
+      countConstruction?.("socket");
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
         // The provider waits `initialDelay` before the first try of every `connect()`, and
@@ -370,6 +375,7 @@ export function createDocumentConnection({
     throw new Error("Dispatch document provider did not create awareness.");
   }
   sync = startPendingSync({
+    countConstruction,
     artifactId,
     doc,
     onChange: callbacks.onPending,

@@ -44,10 +44,9 @@ function openingWith(opening: string): string {
 }
 
 /** A document of `count` sections, each a heading of its own and a paragraph under it, which is
- *  `count * 2` top-level blocks. A heading in every batch is what brings Milkdown's
- *  `syncHeadingIdPlugin` into the build: it is a plugin view, so ProseMirror runs its `update`
- *  inside the `view.dispatch` each batch is placed with, and it dispatches an `id` for every
- *  heading the batch brought (`@milkdown/preset-commonmark`). */
+ *  `count * 2` top-level blocks. A heading in every batch is what brings the heading-id plugin
+ *  into the build: it is a plugin view, so ProseMirror runs its `update` inside the
+ *  `view.dispatch` each batch is placed with, and it dispatches an `id` for each new heading. */
 function sections(count: number): string {
   return `${Array.from(
     { length: count },
@@ -127,8 +126,8 @@ function paragraphBlock(id: string, text: string): Y.XmlElement {
   return block;
 }
 
-/** A heading block, as a collaborator's client builds one: with no `id`, which Milkdown's
- *  `syncHeadingIdPlugin` gives it once it is in the editor. */
+/** A heading block, as a collaborator's client builds one: with no `id`, which the heading-id
+ *  plugin gives it once it is in the editor. */
 function headingBlock(id: string, text: string): Y.XmlElement {
   const block = new Y.XmlElement("heading");
   block.setAttribute("blockId", id);
@@ -412,7 +411,7 @@ describe("a document built in batches", () => {
   });
 
   // Nobody edited this document, so the build has to leave it block for block as it found it.
-  // Milkdown's `syncHeadingIdPlugin` dispatches an `id` for each heading a batch brought, inside
+  // The heading-id plugin dispatches an `id` for each new heading a batch brought, inside
   // the very `view.dispatch` that batch is placed with, and the write path reads that as a
   // reader's edit and writes the editor's blocks through a window as many blocks wide as the
   // frontier says. The frontier moves before that dispatch, so the window is the editor's own
@@ -979,7 +978,7 @@ describe("another person's change while the batches run", () => {
     expect(built.text).toContain(paragraph(BLOCKS - 1));
   });
 
-  // Milkdown's `syncHeadingIdPlugin` gives a heading its `id` in a dispatch of its own, inside
+  // The heading-id plugin gives a heading its `id` in a dispatch of its own, inside
   // the dispatch that puts their change in the editor and before the frontier has moved to match
   // it. That dispatch is the editor's own, not the reader's edit, and the next diff of the
   // editor's blocks against the fragment carries it. Read as the reader's edit, it would write

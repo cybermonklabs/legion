@@ -433,6 +433,7 @@ test("A17: after Escape the reference picker receives the @ trigger", async () =
   await inEmptyLine(({ handle, view }) => {
     const carets: string[] = [];
     handle.setReferencePicker({
+      needsPosition: () => true,
       onCaret: (caret) => {
         if (caret) carets.push(caret.text);
       },

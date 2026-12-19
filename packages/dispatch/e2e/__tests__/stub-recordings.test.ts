@@ -420,10 +420,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
- *  of the deciding input that the server answers no tree for and the event's line draws as
- *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  A `reason` can instead be literal audit text, a diagnostic, an enum or rewrite metadata.
+ *  Parsing an attribution move's quoted input would change what was recorded
+ *  (`dispatch-reading-surfaces.ts`, `attribution-move-reason`), so the event's type and the
+ *  field's full path distinguish these from the stored reasons of asks, artifacts and issues. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -434,6 +434,26 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
   return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+}
+
+function isLiteralEventReason(event: RecordedEvent, at: string): boolean {
+  switch (event.type) {
+    case "issue.claimed":
+    case "issue.released":
+      return isClaimReason(event, at);
+    case "issue.pull_request_attribution_changed":
+    case "result.retracted":
+    case "role.undelivered":
+    case "block.invalid":
+    case "document.retired":
+      return at === "payload.reason";
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+    case "ask.edited":
+      return at === "payload.rewrite.reason";
+    default:
+      return false;
+  }
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -475,11 +495,17 @@ interface RecordedEvent {
  *  own path rooted at the envelope, which is what the server keys the map by - `payload.body` for
  *  a comment's, `payload.options.0.label` for an ask option's. `holder` is the member `node`
  *  stands under, a list's own name for each of its items (`storedTextFields`). */
-function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
+function eventTextPaths(
+  event: RecordedEvent,
+  node: unknown,
+  at: string,
+  holder: string,
+  found: string[]
+): string[] {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
     for (const [index, held] of node.entries()) {
-      eventTextPaths(held, `${at}.${index}`, holder, found);
+      eventTextPaths(event, held, `${at}.${index}`, holder, found);
     }
     return found;
   }
@@ -487,10 +513,11 @@ function eventTextPaths(node: unknown, at: string, holder: string, found: string
     const stored =
       storedTextFields.has(key) &&
       (!Object.hasOwn(TREE_HOLDERS, key) || TREE_HOLDERS[key].includes(holder));
-    if (stored && typeof held === "string" && held !== "") {
-      found.push(`${at}.${key}`);
+    const path = `${at}.${key}`;
+    if (stored && typeof held === "string" && held !== "" && !isLiteralEventReason(event, path)) {
+      found.push(path);
     }
-    eventTextPaths(held, `${at}.${key}`, key, found);
+    eventTextPaths(event, held, path, key, found);
   }
   return found;
 }
@@ -501,6 +528,16 @@ function eventTextPaths(node: unknown, at: string, holder: string, found: string
 function holdsContent(tree: unknown): boolean {
   if (tree === null || typeof tree !== "object" || !("content" in tree)) return false;
   return Array.isArray(tree.content) && tree.content.length > 0;
+}
+
+function checkEventTrees(event: RecordedEvent, where: string): void {
+  for (const at of eventTextPaths(event, event.payload, "payload", "payload", [])) {
+    expect(
+      holdsContent(event.trees?.[at]),
+      `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
+        `to draw, so the row that reads it reads the browser's own parse`
+    ).toBe(true);
+  }
 }
 
 /** Holds every 200 answer of the recording `file` to the document that demands a tree beside
@@ -544,17 +581,7 @@ function checkTrees(file: string): number {
     // declares; what it answers beside them is whatever the recorded server sent.
     for (const event of answered as RecordedEvent[]) {
       events += 1;
-      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
-        if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
-          continue;
-        }
-        expect(
-          holdsContent(event.trees?.[at]),
-          `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
-            `to draw, so the row that reads it reads the browser's own parse`
-        ).toBe(true);
-      }
+      checkEventTrees(event, where);
     }
   }
   return events;
@@ -628,7 +655,7 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
   });
 
-  test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
+  test("event reasons distinguish literal metadata from stored text at its event type and path", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
     expect(isClaimReason(claimed, "payload.reason")).toBe(true);
     expect(
@@ -638,6 +665,51 @@ describe("every committed recording answers what the generated contract declares
       )
     ).toBe(false);
     expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+
+    const reason = "the external link https://github.com/acme/layout-stress/pull/1 on CORE-1";
+    const literal: [string, unknown][] = [
+      ["issue.claimed", { reason: "takeover" }],
+      ["issue.released", { reason: "released" }],
+      ["issue.pull_request_attribution_changed", { reason }],
+      ["result.retracted", { reason }],
+      ["role.undelivered", { reason: "expired" }],
+      ["block.invalid", { reason }],
+      ["document.retired", { reason }],
+      ["ask.rewriting", { rewrite: { reason } }],
+      ["ask.rewrite_failed", { rewrite: { reason } }],
+      ["ask.edited", { rewrite: { reason } }],
+    ];
+    for (const [type, payload] of literal) {
+      expect(() => checkEventTrees({ id: 1, type, payload }, type)).not.toThrow();
+    }
+
+    const tree = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: reason }] }],
+    };
+    const rich: [string, unknown, string][] = [
+      ["issue.claimed", { reason: "the lane stalled overnight" }, "payload.reason"],
+      ["comment.created", { reason }, "payload.reason"],
+      ["ask.resolved", { resolution: { reason } }, "payload.resolution.reason"],
+      ["artifact.approved", { reason }, "payload.reason"],
+      ["artifact.changes_requested", { reason }, "payload.reason"],
+      ["issue.updated", { components: { reason } }, "payload.components.reason"],
+      [
+        "artifact.updated",
+        { artifact: { approval: { reason } } },
+        "payload.artifact.approval.reason",
+      ],
+    ];
+    for (const [type, payload, at] of rich) {
+      const event = { id: 1, type, payload, trees: { [at]: tree } };
+      expect(() => checkEventTrees(event, type)).not.toThrow();
+      expect(() => checkEventTrees({ ...event, trees: {} }, type)).toThrow(
+        `${at} without a display tree`
+      );
+      expect(() =>
+        checkEventTrees({ ...event, trees: { [at]: { type: "doc", content: [] } } }, type)
+      ).toThrow(`${at} without a display tree`);
+    }
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
@@ -842,10 +914,11 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
     }
   });
 
+  // A retraction's reason is literal text with no tree (`isLiteralEventReason`,
+  // `check-retraction-reason` in dispatch-reading-surfaces.ts), so it is not among these.
   test("other event types still require a nonempty reason tree", () => {
     for (const type of [
       "comment.created",
-      "result.retracted",
       "issue.claimed",
       "issue.released",
       "future.event",

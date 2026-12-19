@@ -199,6 +199,9 @@ require (
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
 //   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+// - Server.OnPeerJoin runs after insertion, on its own goroutine, with a request-derived context
+//   cancelled at disconnect, and may close its own room; OnPeerLeave runs after removal and after
+//   the join hook returns, with the request context. Dispatch counts a room's editors with them.
 // - Doc.SetJudgedOrigins applies only the origins it selects through a rollback journal and the
 //   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
 //   parent, so a room judges a page's update by what it inserts

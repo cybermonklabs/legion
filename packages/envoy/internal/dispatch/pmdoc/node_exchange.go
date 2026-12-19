@@ -263,7 +263,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
 		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false, nil)
 		if r.err != nil {
 			return "", r.err
 		}

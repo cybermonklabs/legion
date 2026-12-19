@@ -372,9 +372,12 @@ export const DocumentReferences = memo(function DocumentReferences({
   );
   // Each new set of answers replaces the last in place. The editor is told to draw none only as
   // this host lets it go: told none between two sets, it would drop every title and read every
-  // block of the document again for the next.
+  // block of the document again for the next. A title drawn in place of a reference's words
+  // changes no document, and can move a mark to another line inside a block whose box keeps its
+  // size, so each new set forgets the placements read before it.
   useEffect(() => {
     editor?.setReferences(references);
+    editor?.forgetPlacements();
   }, [editor, references]);
   useEffect(() => {
     if (editor === undefined) return;

@@ -9,6 +9,8 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  largeDocumentCostProject,
+  largeDocumentCostSpec,
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -91,12 +93,18 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a timing file lacks its project, printing the explicit one-worker command
-// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// Fails at load when a timing or cost file lacks its project, printing the explicit one-worker
+// command for the non-default project its kind names (e2e/README.md, "The Playwright
 // configuration").
 const timingFile = timingFileWithoutProject(process.argv);
 if (timingFile !== undefined) {
   const { file, kind } = timingFile;
+  if (kind === "large-document-cost") {
+    throw new Error(
+      `bun run e2e -- --project=${largeDocumentCostProject} ${file} --workers=1\n` +
+        `\n${file} runs only in ${largeDocumentCostProject}; name that project explicitly.`
+    );
+  }
   if (kind === "view-switch") {
     throw new Error(
       `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
@@ -185,6 +193,7 @@ const parallelProjects = [
       verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -201,6 +210,7 @@ const parallelProjects = [
       verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -219,6 +229,7 @@ const parallelProjects = [
       verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -267,6 +278,7 @@ const parallelProjects = [
       verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -349,6 +361,18 @@ const viewAckTimingProjects = [
     retries: 0,
   },
 ] satisfies Project[];
+
+/** Non-default project of the large-document cost row alone, with `workers: 1` and `retries: 0`,
+ * run by the nightly's `Large-document cost` job or a command that names it (e2e/README.md, "The
+ * Playwright configuration"). */
+const largeDocumentCost = {
+  name: largeDocumentCostProject,
+  default: false,
+  testMatch: largeDocumentCostSpec,
+  use: { ...devices["Desktop Chrome"] },
+  workers: 1,
+  retries: 0,
+} satisfies Project;
 
 /** Non-default NATS outbox project with `workers: 1` and `retries: 0` so each row reads its own
  * bus frames and lost deliveries fail red (e2e/README.md, "The Playwright configuration"). */
@@ -564,6 +588,7 @@ export default defineConfig({
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,
+          largeDocumentCost,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,

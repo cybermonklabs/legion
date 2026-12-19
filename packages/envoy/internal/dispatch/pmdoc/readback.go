@@ -332,7 +332,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
 		})
 	}
-	if isTextblock(want.Type) {
+	if IsTextblock(want.Type) {
 		if own.text != "" {
 			add(want.ID(), want.Type+" text "+own.textDiffers, want.Type+" text", own.text)
 		}
@@ -381,7 +381,7 @@ func selfDifference(want, got *Node, ignore skip) ownDifference {
 	}
 	own := ownDifference{}
 	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
-	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
+	if IsTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
 		own.textDiffers = differingSpan(wanted, read)
@@ -492,7 +492,7 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
 func dropUnwrittenHalves(node *Node) {
-	if isTextblock(node.Type) {
+	if IsTextblock(node.Type) {
 		return
 	}
 	written := writtenChildren(node)
@@ -636,7 +636,7 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 		drift[key] = true
 	}
 	children := back.Children
-	if isTextblock(node.Type) {
+	if IsTextblock(node.Type) {
 		return
 	}
 	for index, child := range writtenChildren(node) {
@@ -657,7 +657,7 @@ func readDifference(want, got *Node, ignore skip) string {
 	if !list && own.attribute != "" {
 		return own.attribute
 	}
-	if isTextblock(want.Type) {
+	if IsTextblock(want.Type) {
 		return own.text
 	}
 	written := writtenChildren(want)

@@ -178,6 +178,27 @@ type documentSocket interface {
 	RefuseSignIn(http.ResponseWriter, error)
 }
 
+// documentFollowSocket is a document service that serves a follower's socket beside the document
+// socket (docs.Service.ServeFollowHTTP and ServeFollowSignedIn).
+type documentFollowSocket interface {
+	documentSocket
+	ServeFollowHTTP(http.ResponseWriter, *http.Request)
+	ServeFollowSignedIn(http.ResponseWriter, *http.Request, string)
+}
+
+// followSocket is the follower's socket as seenDocumentSocket holds a documentSocket: its sign-in
+// read, its refusals and the check of the room's project are the document socket's, and the room
+// it serves is the follower's.
+type followSocket struct{ documentFollowSocket }
+
+func (socket followSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	socket.ServeFollowHTTP(w, r)
+}
+
+func (socket followSocket) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	socket.ServeFollowSignedIn(w, r, login)
+}
+
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
 // routes to, for the person at the browser: the socket admits a browser's sign-in alone
 // (docs.Service.ServeHTTP), so this reads the sign-in alone (Identity.Login), names that person on
@@ -251,6 +272,27 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 		return err == nil, err
 	}
 	return s.callerReads(ctx, caller, project)
+}
+
+// documentReadBy holds a document a reader names by its id outside the route table to the rule
+// withinSeenDocument holds the document routes to: nil where caller reads the project of document
+// id now (callerReads), or the document belongs to no project, and otherwise the 404
+// ARTIFACT_NOT_FOUND an id no document has is answered with, so a hidden document reads as a
+// missing one. The /ws/live document view reads it (runDocumentView), whose subscribe frame names
+// the document and passes through no route of the table.
+func (s *server) documentReadBy(ctx context.Context, caller model.Actor, id string) error {
+	project, _, err := artifactProject(ctx, s.deps.Store.Pool, id)
+	if err != nil || project == "" {
+		return err
+	}
+	reads, err := s.callerReads(ctx, caller, project)
+	if err != nil {
+		return err
+	}
+	if !reads {
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	return nil
 }
 
 func documentAddressOf(ref text.Ref) (string, bool) {

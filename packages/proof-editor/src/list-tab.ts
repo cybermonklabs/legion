@@ -20,7 +20,7 @@ import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schem
 import { maxBlockNesting } from "./block-nesting";
 import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { taskFromBox } from "./outliner-actions";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 import { dispatchListKey, separateUndoStep } from "./shared-undo";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {

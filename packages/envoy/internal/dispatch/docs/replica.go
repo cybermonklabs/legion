@@ -81,9 +81,11 @@ type roomRendering struct {
 	// (layoutRendering), nil while its state does not render, after a panic of the note, and
 	// before the load gives it one. It is replaced whole, never written in place.
 	rendering *layoutRendering
-	// fragment is the live document root resolved during load (keepRendering), before any reader
-	// needs to take a view.
+	// fragment and margin are the live document's root and marks map, resolved during load
+	// (keepRendering), before any reader needs to take a view. The note tells a margin commit
+	// apart by margin, and the resident read takes anchor times from it.
 	fragment *crdt.YXmlFragment
+	margin   *crdt.YMap
 	// blocks are the fragment's top-level children as of rendering, in order, each with its block
 	// id and the ask ids its tree holds (roomBlock). While rendering is not nil, every block's ask
 	// ids are exact.
@@ -94,6 +96,9 @@ type roomRendering struct {
 	// seq is the room instance's commit position: how many commits the note has noted since the
 	// load armed it. ygo logs a replay with no note, so a replay takes none.
 	seq uint64
+	// mark is seq, which the note stores as it moves it, for a reader that takes no lock of the
+	// document (Service.ResidentRoomMark).
+	mark atomic.Uint64
 	// lastTaken is the write's fork read and the position of the last commit that took its write's
 	// rendering (publishedOn).
 	lastTaken takenRendering
@@ -171,20 +176,24 @@ func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdi
 
 // layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
 // room's document: the load's, a published live write's, a splice's or a whole render's. Its
-// offsets are never nil (layoutRenderingWith), so a resident read takes them as they are.
+// offsets are never nil (layoutRenderingWith), so a resident read takes them as they are. sources
+// are the text's source ranges from the same render (TextSources), nil for a rendering that
+// recorded none: a splice's, which a read that serves sources renders once in place of
+// (assembleRenderedBlocks), and every other read takes as it is.
 type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	sources  *TextSources
 }
 
 // layoutRenderingWith packages one rendering. A rendering that identified no blocks holds an
 // empty, not a nil, slice of offsets.
-func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
+func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout, sources *TextSources) *layoutRendering {
 	if offsets == nil {
 		offsets = []pmdoc.BlockOffset{}
 	}
-	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
+	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout, sources: sources}
 }
 
 // renderPathCounts counts how readers, the commit notes and writes obtained their renderings. All
@@ -434,7 +443,7 @@ type commitHooks struct {
 	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
 	// returned (with the snapshot taken) and before it installs its entry.
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
-	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
+	// beforeStoredTextCounts runs after allClassified and before the unstored counts.
 	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
@@ -452,6 +461,7 @@ type commitHooks struct {
 // renders.
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
+	r.mark.Store(r.seq)
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
@@ -470,13 +480,17 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.noted(note)
 		value = note
 	}()
-	root := crdt.SharedType(fragment)
+	root, margin := crdt.SharedType(fragment), crdt.SharedType(r.margin)
 	if r.scratch.changed == nil {
 		r.scratch.changed = make(map[crdt.SharedType]struct{})
 	}
 	changed := r.scratch.changed
-	fragmentChanged, inFragment := false, false
+	fragmentChanged, inFragment, inMargin := false, false, false
 	for _, kind := range view.ChangedTypes() {
+		if kind == margin {
+			inMargin = true
+			continue
+		}
 		block, under := r.scratch.topLevelBlock(root, kind)
 		switch {
 		case !under:
@@ -485,6 +499,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		default:
 			changed[block], inFragment = struct{}{}, true
 		}
+	}
+	if inMargin {
+		r.moveMarginGeneration()
 	}
 	if inFragment {
 		r.moveGeneration()
@@ -532,6 +549,18 @@ func (r *roomRendering) moveGeneration() {
 	cache.mu.Lock()
 	cache.generation++
 	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	cache.mu.Unlock()
+}
+
+// moveMarginGeneration counts a commit that changed the margin map, which leaves the rendering
+// alone: the entry's anchor times are stale from here on, and the flight, whose readers would take
+// the times its snapshot read, is dropped, so a reader after the commit takes the new times. The
+// caller is the note, under the document's write lock.
+func (r *roomRendering) moveMarginGeneration() {
+	cache := &r.resident
+	cache.mu.Lock()
+	cache.marginGeneration++
+	cache.flight = nil
 	cache.mu.Unlock()
 }
 
@@ -835,7 +864,7 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	if !ok {
 		return nil
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(markdown, offsets, layout, nil)
 }
 
 // renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
@@ -1073,7 +1102,7 @@ type pointRead struct {
 // live holds the note and the observers, so the state is collected with the room.
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, margin: live.GetMap(marksMapName), paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	verdict := verdictUnknown
 	switch {
@@ -1108,6 +1137,16 @@ func (s *Service) fragmentOf(live *crdt.Doc) *crdt.YXmlFragment {
 		return rendering.fragment
 	}
 	return live.GetXmlFragment(fragmentName)
+}
+
+// marginOf returns live's marks map, as fragmentOf returns its fragment: the one its rendering
+// state keeps, or live.GetMap for a document with no rendering state. The caller must not hold
+// live's document lock.
+func (s *Service) marginOf(live *crdt.Doc) *crdt.YMap {
+	if rendering := s.renderingOf(live); rendering != nil {
+		return rendering.margin
+	}
+	return live.GetMap(marksMapName)
 }
 
 // readLive runs read against live, a room's resident document, inside one read of live
@@ -1152,10 +1191,23 @@ func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, e
 // (validOwnedTree), so a room outside the schema answers OutsideSchemaError and one holding an
 // element this build cannot read answers ErrDocNewerContent.
 func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
+	return s.liveTreeWithTimes(live, nil)
+}
+
+// liveTreeWithTimes is liveTree that also reads, inside the same live-document read, the anchor
+// times of the tree's marks into times (anchorTimesInView), where times is not nil.
+func (s *Service) liveTreeWithTimes(live *crdt.Doc, times *anchorTimes) (*pmdoc.Node, error) {
+	var margin *crdt.YMap
+	if times != nil && live != nil {
+		margin = s.marginOf(live)
+	}
 	var snapshot *pmdoc.Node
 	var readErr error
 	if err := s.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		if readErr == nil && times != nil {
+			*times = anchorTimesInView(view, margin, snapshot)
+		}
 	}); err != nil {
 		return nil, err
 	}

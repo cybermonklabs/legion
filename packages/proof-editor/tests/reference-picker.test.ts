@@ -19,6 +19,7 @@ function hostPicker(takes: readonly string[] = []): TestHost {
     carets,
     keys,
     picker: {
+      needsPosition: () => true,
       onCaret: (caret) => void carets.push(caret),
       pressKey: (key) => {
         keys.push(key);
@@ -276,3 +277,33 @@ test("a key the host's list takes never reaches the document, and every other ke
     expect(host.keys).toEqual(["ArrowDown", "Enter", "ArrowLeft"]);
   });
 });
+
+test("a plain keystroke in 10,000 blocks does not read a caret rectangle for a closed picker", async () => {
+  const host = hostPicker();
+  const markdown = Array.from({ length: 10_000 }, (_, index) => `Paragraph ${index}`).join("\n\n");
+  await withMarksEditor(markdown, ({ handle, view }) => {
+    let reads = 0;
+    view.coordsAtPos = () => {
+      reads++;
+      return { bottom: 20, left: 10, right: 10, top: 0 };
+    };
+    handle.setReferencePicker({ ...host.picker, needsPosition: (text) => text.endsWith("[[") });
+    setFocus(view, true);
+    expect(view.state.doc.childCount).toBe(10_000);
+    const caret =
+      view.state.doc.resolve(0).posAtIndex(4_999) + view.state.doc.child(4_999).nodeSize - 1;
+    select(view, caret);
+    view.dispatch(view.state.tr.insertText("x", caret));
+    expect(view.state.doc.child(4_999).textContent).toBe("Paragraph 4999x");
+    expect(reads).toBe(0);
+    expect(host.carets).toEqual([undefined]);
+    view.dispatch(view.state.tr.insertText(" [[", caret + 1));
+    expect(reads).toBe(1);
+    expect(host.carets.at(-1)).toEqual({
+      bottom: 20,
+      left: 10,
+      top: 0,
+      text: "Paragraph 4999x [[",
+    });
+  });
+}, 90_000);

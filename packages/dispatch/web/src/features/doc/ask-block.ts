@@ -1,7 +1,4 @@
 import {
-  type AnchoredBlock,
-  type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
@@ -21,8 +18,10 @@ import {
   type AskBlockHost,
   applyAskBlockShell,
   askShellSlots,
+  nameTypedBlock,
   renderAskBlockShell,
   renderTypedBlock,
+  type TypedBlockNames,
 } from "./typed-block-drawing";
 
 /** Draws a host-owned typed block other than `ask` through `renderTypedBlock`, stamped with the
@@ -40,11 +39,15 @@ function typedBlockView(
   return { contentDOM, dom: dom as HTMLElement };
 }
 
+/** The slots of every `TypedBlockView`: none, in one array they all share, so a document of many
+ *  typed blocks makes no array per block. */
+const noSlots: readonly HTMLElement[] = [];
+
 /** The typed block's drawing without portal slots, using `SlottedBlockView`'s mutation rule. */
 class TypedBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[] = [];
+  protected readonly slots: readonly HTMLElement[] = noSlots;
 
   constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
     super(node);
@@ -214,12 +217,6 @@ class AskBlockView implements NodeView {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all.
- *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
  * in, and `requirementSlots` is told of every live slot. Without it a requirement draws as every
@@ -229,7 +226,6 @@ export function installTypedBlocks(
   blockSchema: BlockSchema,
   onHostsChange: (hosts: readonly AskBlockHost[]) => void,
   watchPicture: WatchPicture,
-  anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf,
   requirementSlots?: RequirementSlots
 ): void {
@@ -280,29 +276,6 @@ export function installTypedBlocks(
         publishRequirements
       );
   }
-  if (anchoredBlock !== undefined) {
-    const anchored = new Map<number, AnchoredBlockHost>();
-    // One block of the document carries the slot, so the newest published host is the only live
-    // one; a redraw that mounts the next view before destroying the last leaves it last either
-    // way.
-    const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
-    for (const type of Object.values(view.state.schema.nodes)) {
-      if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
-        continue;
-      }
-      if (type.name in nodeViews) {
-        continue;
-      }
-      nodeViews[type.name] = (node: ProseMirrorNode) =>
-        new AnchoredBlockView(
-          node,
-          view.dom.ownerDocument,
-          anchoredBlock.blockId,
-          anchored,
-          publishAnchored
-        );
-    }
-  }
   view.setProps({
     nodeViews,
     plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
@@ -315,4 +288,32 @@ export function installTypedBlocks(
       })
     );
   }
+}
+
+/**
+ * Draws every typed block but `ask` in the words `names` gives, in place of the schema's tokens,
+ * the eyebrow's type and each attribute's label: the node view of each such block names its
+ * drawing as it makes it (`nameTypedBlock`). A host calls it once per editor, from `beforeBuild`
+ * and after `installTypedBlocks`, so each block is drawn once in those words. It wraps the node
+ * views installed there, so a requirement keeps its slots, and gives a type with none the typed
+ * block's own view (`TypedBlockView`); the ask's card, every `data-` name, block id, value and
+ * link stay as the schema and the document wrote them.
+ */
+export function nameTypedBlocks(
+  view: EditorView,
+  blockSchema: BlockSchema,
+  names: TypedBlockNames
+): void {
+  const nodeViews = { ...view.props.nodeViews };
+  for (const type of blockSchema.types) {
+    if (type.name === "ask") continue;
+    const construct = nodeViews[type.name];
+    nodeViews[type.name] = (...args) => {
+      const drawn =
+        construct?.(...args) ?? new TypedBlockView(args[0], view.dom.ownerDocument, type);
+      nameTypedBlock(drawn.dom as HTMLElement, type.name, names);
+      return drawn;
+    };
+  }
+  view.setProps({ nodeViews });
 }

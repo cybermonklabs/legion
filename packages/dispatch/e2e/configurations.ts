@@ -261,8 +261,8 @@ export const verifiedGithubSpecs = new RegExp(
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
+ *  lane is these five and the `@pr` tag; every other default project, and every row without the
+ *  tag, runs on the full lane at the merge queue and on the nightly. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",
@@ -292,7 +292,7 @@ export function tagged(tag: string): RegExp {
  *  project, so it is given the server and its stacks alike.
  *
  *  An empty list is a run that names no project, which is every DEFAULT project of its mode:
- *  the three wall-clock projects below carry `default: false` and are outside it. Every
+ *  projects in `outOfDefaultProjectNames` carry `default: false` and are outside it. Every
  *  `--project` of the whole line is read, and the values of every OTHER option are skipped over
  *  (`e2e/playwright-argv.ts`), because a token that reads like a flag of this run may be some
  *  option's value: `--output --project=stub` hands Playwright `--project=stub` as the output
@@ -368,6 +368,16 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
+/** The nightly cost project runs this one file outside the full lane. Its name is spelled once
+ *  here and read twice, as a wall-clock file's is: by the pattern below, which the projects use
+ *  to select files, and by `timingFileWithoutProject`, which refuses a command that names the
+ *  file without a project. */
+export const largeDocumentCostProject = "chromium-large-document-cost";
+export const largeDocumentCostName = "large-document-cost";
+export const largeDocumentCostSpec = new RegExp(
+  `(?:^|[/\\\\])${largeDocumentCostName}\\.e2e\\.ts$`
+);
+
 /** View-switch measurements run on demand, never in the CI wall-clock lane. */
 export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
 export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
@@ -392,16 +402,19 @@ const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name these three lists (`clockProjectNames`,
- *  `viewAckTimingProjectNames`, `busProjectNames`) in one listing (`outOfDefaultProjectNames`). */
+ *  (`e2e/tools/row-map.ts`) - name these four lists (`clockProjectNames`,
+ *  `viewAckTimingProjectNames`, `busProjectNames`, `largeDocumentCostProject`) in one listing
+ *  (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
 /** Every project out of the default selection that the suite's accountings list beside the
- *  default ones: the wall-clock, view-switch timing and bus projects, in that order. */
+ *  default ones: the wall-clock, view-switch timing, bus and large-document cost projects, in
+ *  that order. */
 export const outOfDefaultProjectNames: readonly string[] = [
   ...clockProjectNames,
   ...viewAckTimingProjectNames,
   ...busProjectNames,
+  largeDocumentCostProject,
 ];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
@@ -445,22 +458,23 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  (`timingFileWithoutProject`): `file` is the filter as the command wrote it, and `kind` says
  *  which file it names, and so which project runs it. `"wall-clock"` is a wall-clock file
  *  (`clockSpecNames`) in a command that names no project, run by `chromium-alone` among the
- *  wall-clock projects. `"view-switch"` is the view-switch timing file (`viewAckTimingSpecNames`)
- *  in a command that names no project or wildcard pattern matching `chromium-view-ack-timing`,
- *  the one project that runs it. */
+ *  wall-clock projects. `"large-document-cost"` is the cost file (`largeDocumentCostName`) in a
+ *  command that names no project, run by `largeDocumentCostProject`. `"view-switch"` is the
+ *  view-switch timing file (`viewAckTimingSpecNames`) in a command that names no project or
+ *  wildcard pattern matching `chromium-view-ack-timing`, the one project that runs it. */
 export interface TimingFile {
   readonly file: string;
-  readonly kind: "view-switch" | "wall-clock";
+  readonly kind: "large-document-cost" | "view-switch" | "wall-clock";
 }
 
 /** The timing spec file a Playwright command names without its required project, with its kind
- *  (`TimingFile`): a wall-clock file where the command names no project, or the view-switch
- *  timing file where it names no project or wildcard pattern matching `chromium-view-ack-timing`.
- *  It answers `undefined` otherwise. The configuration
- *  throws on an answer, with the message its kind picks: both kinds of project are out of the
- *  default selection, so such a command cannot run the file it names. Playwright may answer "No
- *  tests found", or run the default selection after dropping a filter behind `--` (the post-dash
- *  drop below). Neither answer names the command that runs the requested file.
+ *  (`TimingFile`): a wall-clock or large-document cost file where the command names no project,
+ *  or the view-switch timing file where it names no project or wildcard pattern matching
+ *  `chromium-view-ack-timing`. It answers `undefined` otherwise. The configuration throws on an
+ *  answer, with the message its kind picks: these projects are out of the default selection,
+ *  so such a command cannot run the file it names. Playwright may answer "No tests found", or
+ *  run the default selection after dropping a filter behind `--` (the post-dash drop below).
+ *  Neither answer names the command that runs the requested file.
  *
  *  Reading begins after the `test` command word, and a command line with no such word answers
  *  `undefined`. A worker re-evaluates this configuration with Playwright's own argv rather than
@@ -481,15 +495,15 @@ export interface TimingFile {
  *  flag or a spelling that carries its own value, and is passed over.
  *  What is left is a positional filter, which Playwright matches as a regular expression against
  *  absolute file paths; this reader answers such a filter only where its text holds a wall-clock
- *  file's whole name, which is the rule the refusal is written for, or the view-switch timing
- *  file's stem followed by `.`, `:` or the word's end (`viewAckTimingStemPattern`), so
- *  `issue-page-view-ack`, its file and that file with a line are answered and a longer name that
- *  begins with the stem is not. A PARTIAL name is left alone:
- *  measured at this head, `bunx playwright test --config e2e/playwright.config.ts --list nested`
- *  is not refused here and exits 1 with Playwright's own "No tests found. Make sure that
- *  arguments are regular expressions matching test files." above "Total: 0 tests in 0 files".
- *  That filter does select a wall-clock file - `nested-directive.e2e.ts` - and this reader says
- *  nothing about it.
+ *  file's whole name or the cost file's name (`largeDocumentCostName`), which is the rule the
+ *  refusal is written for, or the view-switch timing file's stem followed by `.`, `:` or the
+ *  word's end (`viewAckTimingStemPattern`), so `issue-page-view-ack`, its file and that file with
+ *  a line are answered and a longer name that begins with the stem is not. A PARTIAL name is
+ *  left alone: measured at this head, `bunx playwright test --config e2e/playwright.config.ts
+ *  --list nested` is not refused here and exits 1 with Playwright's own "No tests found. Make
+ *  sure that arguments are regular expressions matching test files." above "Total: 0 tests in
+ *  0 files". That filter does select a wall-clock file - `nested-directive.e2e.ts` - and this
+ *  reader says nothing about it.
  *
  *  A user-interface command line answers `undefined`: any `--ui` token and any spelling
  *  beginning `--ui-`, read INSIDE the scan below (`commandLineTokens`) and before the
@@ -591,6 +605,9 @@ export function timingFileWithoutProject(argv: readonly string[]): TimingFile | 
     for (const word of words) {
       if (!namesProject && clockSpecNames.some((name) => word.includes(name))) {
         return { file: word, kind: "wall-clock" };
+      }
+      if (!namesProject && word.includes(largeDocumentCostName)) {
+        return { file: word, kind: "large-document-cost" };
       }
       if (!namesViewAckProject && viewAckTimingStemPattern.test(word)) {
         return { file: word, kind: "view-switch" };

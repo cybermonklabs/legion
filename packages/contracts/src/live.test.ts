@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import after from "../fixtures/live/after.json";
 import agent from "../fixtures/live/agent.json";
 import delta from "../fixtures/live/delta.json";
+import documentFrame from "../fixtures/live/document.json";
+import documentError from "../fixtures/live/document_error.json";
+import documentStart from "../fixtures/live/document_start.json";
 import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
 import event from "../fixtures/live/event.json";
@@ -12,6 +15,7 @@ import legionDelta from "../fixtures/live/legion_delta.json";
 import legionSnapshot from "../fixtures/live/legion_snapshot.json";
 import snapshot from "../fixtures/live/snapshot.json";
 import subscribeAgent from "../fixtures/live/subscribe_agent.json";
+import subscribeDocument from "../fixtures/live/subscribe_document.json";
 import subscribeEvents from "../fixtures/live/subscribe_events.json";
 import subscribeTimeline from "../fixtures/live/subscribe_timeline.json";
 import unsubscribe from "../fixtures/live/unsubscribe.json";
@@ -33,10 +37,12 @@ import {
   type DeliveryTimelineWithMeasures,
   DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
+  type DocumentLiveView,
   type EventsLiveResume,
   type EventsLiveView,
   type LegionBoardFacts,
   type LegionBoardResponse,
+  LIVE_DOCUMENT_REFUSAL_CODES,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
@@ -45,6 +51,8 @@ import {
   LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
+  type LiveDocumentFrame,
+  type LiveDocumentStart,
   type LiveEnded,
   type LiveError,
   type LiveEventFrame,
@@ -88,6 +96,14 @@ const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "counts",
   "revs",
 ]);
+const DOCUMENT_FRAME_KEYS = allOf<keyof LiveDocumentStart>()([
+  "type",
+  "sub",
+  "token",
+  "unsettled",
+  "version",
+  "editors",
+]);
 const SERVER_FRAME_KEYS = {
   snapshot: SNAPSHOT_KEYS,
   delta: DELTA_KEYS,
@@ -95,6 +111,8 @@ const SERVER_FRAME_KEYS = {
   events_start: allOf<keyof LiveEventsStart>()(["type", "sub", "since", "replay_complete"]),
   event: allOf<keyof LiveEventFrame>()(["type", "sub", "id", "event"]),
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
+  document_start: DOCUMENT_FRAME_KEYS,
+  document: allOf<keyof LiveDocumentFrame>()(DOCUMENT_FRAME_KEYS),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type", "round_trip_ms"]),
@@ -111,6 +129,7 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "legion_issue",
   "events",
   "agent",
+  "document",
 ]);
 const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
@@ -212,6 +231,9 @@ const LEGION_FACTS_KEYS = allOf<keyof LegionBoardFacts>()([
 ]);
 
 const REVISION = /^[0-9a-f]{16}$/;
+/** A document's text token, as the text read answers it. */
+const DOCUMENT_TOKEN = /^sha256:[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const sorted = (keys: readonly string[]) => [...keys].sort();
 const keysOf = (value: object) => sorted(Object.keys(value));
@@ -409,6 +431,51 @@ test("an agent frame names its event, and its responder verdict is the one Dispa
   expect(agent.event).toBe("responder");
   expect(keysOf(agent.data)).toEqual(sorted(RESPONDER_KEYS));
   expect(agent.data).toEqual({ v: AGENT_STREAM_PROTOCOL, responding: true });
+});
+
+test("a document view names its kind and its artifact_id", () => {
+  const documentViewKeys = allOf<keyof DocumentLiveView>()(["kind", "artifact_id"]);
+  // A document view takes no resume: a page that reconnects subscribes again and is sent a new
+  // document_start.
+  expect(keysOf(subscribeDocument)).toEqual(
+    sorted(CLIENT_FRAME_KEYS.subscribe).filter((key) => key !== "resume")
+  );
+  expect(keysOf(subscribeDocument.view)).toEqual(sorted(documentViewKeys));
+  expect(subscribeDocument.view.kind).toBe("document");
+  expect(subscribeDocument.view.artifact_id).toMatch(UUID);
+});
+
+test("a document_start frame and a document frame carry the token, unsettled, version and editors", () => {
+  for (const [frame, type] of [
+    [documentStart, "document_start"],
+    [documentFrame, "document"],
+  ] as const) {
+    expect(keysOf(frame)).toEqual(sorted(SERVER_FRAME_KEYS[type]));
+    expect(frame.type).toBe(type);
+    expect(frame.sub).toBe(subscribeDocument.sub);
+    expect(frame.token).toMatch(DOCUMENT_TOKEN);
+    expect(typeof frame.unsettled).toBe("boolean");
+    // A document with no version is null, as the text read answers it.
+    expect(frame.version === null || Number.isInteger(frame.version)).toBe(true);
+    // Null while the count is not known; otherwise a count of zero or more.
+    expect(frame.editors === null || (Number.isInteger(frame.editors) && frame.editors >= 0)).toBe(
+      true
+    );
+  }
+  // A document frame comes at a change of the token or of the editor count.
+  expect(
+    documentFrame.token !== documentStart.token || documentFrame.editors !== documentStart.editors
+  ).toBe(true);
+});
+
+test("a document view's refusal names one of LIVE_DOCUMENT_REFUSAL_CODES", () => {
+  expect(keysOf(documentError)).toEqual(sorted(SERVER_FRAME_KEYS.error));
+  expect(documentError.type).toBe("error");
+  expect(documentError.sub).toBe(subscribeDocument.sub);
+  expect(LIVE_DOCUMENT_REFUSAL_CODES).toContain(
+    documentError.code as (typeof LIVE_DOCUMENT_REFUSAL_CODES)[number]
+  );
+  expect(documentError.message).not.toBe("");
 });
 
 test("every frame names its type, and every frame of one subscription names the subscription", () => {

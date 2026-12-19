@@ -58,6 +58,16 @@ test(
   rowLimit("generation")
 );
 
+test(
+  "the row map includes the separately scheduled large-document cost file",
+  async () => {
+    const { code, named, stderr, stdout } = await generation;
+    expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
+    expect(stdout).toContain("| `e2e/large-document-cost.e2e.ts` |");
+  },
+  rowLimit("generation")
+);
+
 /** A row the map says is unchanged is a row no reviewer looks at, so a row whose assertions
  *  did move must carry its own note and not that sentence. The generation writes one or the
  *  other. This row holds the map that the generation prints to that rule, which is the half a

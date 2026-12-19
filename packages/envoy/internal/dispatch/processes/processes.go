@@ -33,7 +33,10 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder).
+// before it takes any lock (EarlierRankLockOrder). That the process reports its document editors
+// is a row of its own in server_process_room_editors, not a column (migration 20261204154738,
+// admit), which the live document view's editor count reads before it answers one
+// (docs.Service.EditorCount).
 package processes
 
 import (
@@ -87,7 +90,8 @@ const heartbeatTimeout = 2 * time.Second
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
-// meanwhile are serialised the same way (Registration.renew).
+// meanwhile are serialised the same way (Registration.renew), and so does each prune pass, so a
+// pass reads no registry an admission has written but not yet committed (prune).
 // It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
 // The server's other single-key advisory locks are each a fixed key of its own or a hash
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
@@ -550,10 +554,12 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
 // feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// server_process_excerpts_owed_by_document, server_process_room_editors and, for a print-enabled
+// Instance, server_process_mergeable_barriers. A process with no rank row records no rank lock
+// order; one with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no
+// room-editors row reports no document editors, so the editor count is not known while it is live
+// (docs.Service.EditorCount); one with no barrier row requires no mergeability cutoff. Feature
+// tables avoid locking the registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -587,6 +593,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
+			on conflict (instance) do nothing
+		), editors as (
+			insert into server_process_room_editors (instance)
+			select instance from registered
 			on conflict (instance) do nothing
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
@@ -784,7 +794,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and all its feature registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -818,14 +828,17 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), editors as (
+		delete from server_process_room_editors e using removed where e.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, with their feature registration rows (pruneStatement): what
-// processes that died without deregistering left behind.
+// PruneAge by the database's clock, with their feature registration rows, and every feature
+// registration row whose process has no server_processes row (pruneStatement): what processes that
+// died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
@@ -842,18 +855,38 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and its feature registrations in one statement.
-// It also removes barrier rows an older prune orphaned. It answers the number of registry rows.
+// older than $1 seconds of the database's now(), then each pruned process's rows in every feature
+// registration table and every feature registration row whose process has no server_processes row,
+// in one statement and so one transaction (deregisterStatement's order), and answers how many
+// processes it pruned.
+//
+// A row of the second kind is one no other statement deletes. A process of an earlier build holds
+// the same pruneLease during a mixed fleet or after a rollback, and its prune deletes
+// server_processes rows only, so a process of this build that died without deregistering leaves
+// its registration rows behind with no server_processes row. The not exists arm
+// alone would miss the rows of the processes this statement prunes: its subquery reads the
+// statement's snapshot, which still holds the server_processes rows pruned deletes, so the rows of
+// pruned processes are named by their own arm.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
 	), ranks as (
-		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+		delete from server_process_rank_lock_order r
+		where r.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = r.instance)
 	), keywords as (
-		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+		delete from server_process_keyword_spec_vectors k
+		where k.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = k.instance)
 	), excerpts as (
-		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+		delete from server_process_excerpts_owed_by_document e
+		where e.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = e.instance)
+	), registrations as (
+		delete from server_process_room_editors e
+		where e.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = e.instance)
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)
@@ -861,11 +894,37 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-// prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
-// holds.
-func prune(ctx context.Context, db store.Queryer) (int64, error) {
+// beginner is what prune opens its transaction through: the shared pool, or a transaction whose
+// Begin opens a savepoint so the caller can still roll the whole pass back.
+type beginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// prune is one pass of RunPrune: pruneStatement, in a transaction that takes registryLock first,
+// as tryRegister and renew do, and then commits. Without the lock, a pass whose snapshot was taken
+// before a rejoining process's admit committed would find that process with no server_processes
+// row and delete registration rows it left behind, which admit's on conflict (instance) do nothing
+// keeps rather than writes again: the process would count as an earlier build's until it
+// deregistered. Under the lock, the statement's snapshot is taken once every admission before it
+// has committed.
+func prune(ctx context.Context, db beginner) (int64, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// A no-op once the transaction has committed or the savepoint has been released. It runs on
+	// the pass's context, which the process's shutdown ends (RunPrune), so a stop never waits on a
+	// rollback the database does not answer: once that context has ended, pgx closes the
+	// connection, and Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, err
+	}
 	var pruned int64
-	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
+	if err := tx.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return pruned, nil

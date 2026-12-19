@@ -4,7 +4,7 @@ import { history, redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Fragment } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { historyProviderConfig } from "@milkdown/plugin-history";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 import { clearSharedUndo } from "./shared-undo";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 

@@ -30,8 +30,8 @@ const LABELS_CONTROL_NAME = "Edit labels";
  * panel keeps one React parent while Details closes and opens, and nothing in it - an open
  * editor, a list the reader opened - is thrown away. The drawer's own cards, the threads of an
  * open document and its composer, stand above the sections only while a document's editor is
- * on the page (`useMargin().documentBridge`, which `ProofDocument.tsx` sets): the panel holds no
- * list of the conversation, which is the outline.
+ * on the page (`useMargin().documentBridge`, which `LiveDocumentBody.tsx` sets): the panel holds
+ * no list of the conversation, which is the outline.
  *
  * Slots share no state, so this slot keeps which of the two editors of its rows is open and
  * makes its own set of the issue's writes; the header's writes reach the same keyed line of the

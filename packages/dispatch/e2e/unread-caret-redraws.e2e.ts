@@ -19,6 +19,7 @@ import {
   holdSelectionReads,
   keepDocumentView,
   paragraph,
+  readCarets,
 } from "./unread-caret";
 
 const FIRST_LINE = "abcdef = 1";
@@ -184,7 +185,7 @@ for (const path of paths) {
         });
         expect(await latestVersion(artifactId), "the changed spec's version").toBe(2);
         // Hold only useSpecMarks' part_of read of this spec, not /artifacts/<id>/blocks, which
-        // ProofDocument also uses for its reference panel. The picker is closed, so no other
+        // LiveDocumentBody also uses for its reference panel. The picker is closed, so no other
         // surface here reads these parts; the text, block listing and document room still load.
         answer = await holdReads(
           page,
@@ -338,3 +339,208 @@ for (const path of paths) {
     });
   }
 }
+
+// A comment's mark glows for 2 seconds after it is made, and each repaint of the marks works the
+// glow out afresh (`indexed-mark-decorations.ts`), so the first repaint after those 2 seconds
+// redraws the mark, whatever the update was for. The row lets that redraw land after a click into
+// a decision and before the browser reports the click's caret. ProseMirror also reads an unread
+// caret when its DOM observer sees any change in the editor, so the repaint follows the click at
+// once, with the glow's 2 seconds already over. The editor holds the focus before the click, so
+// the click goes through none of the editor's focus handling.
+// SLOW(>=2s): waits out a mark's 2-second glow before the click.
+test("a click into a decision enters it when a mark's glow ends before the browser reports the click", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "Intro words",
+      ':::ask{#first urgency="med" multiple="false" state="open"}\nFirst question?\n\n- Yes\n- No\n:::',
+      "Below the decision",
+    ].join("\n\n"),
+    title: "A click before a mark's glow ends",
+  });
+  await openSpec(page, issue.key, "Below the decision");
+  const editor = documentEditor(page);
+  const decision = editor.locator('[data-dispatch-ask-block="first"]');
+  await expect(decision.locator("[data-ask-card]"), "the decision's answer card").toBeVisible();
+  await placeCaret(page, "after", "Below the decision");
+  await keepDocumentView(page);
+  await page.mouse.move(0, 0);
+
+  const comment = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "Intro words" },
+    body: "A fresh comment.",
+  });
+  if (comment.anchor === null) throw new Error("the comment has no document mark");
+  const glow = editor.locator(`[data-mark-id="${comment.anchor.mark_id}"]`);
+  await expect(glow, "the fresh comment's mark glows").toHaveClass(/proof-mark-new/);
+  const glowingSince = await page.evaluate(() => Date.now());
+
+  // The glow lasts 2 seconds from the mark's own time, which is no later than when the row first
+  // saw it glow, so past that the next repaint drops it.
+  await page.waitForFunction((since) => Date.now() >= since + 2_000, glowingSince);
+  await expect(glow, "nothing repainted the mark in its 2 seconds").toHaveClass(/proof-mark-new/);
+
+  await holdSelectionReads(page);
+  const question = decision.getByText("First question?");
+  await question.click();
+  // The click stands where this row is about: no repaint came after it, and ProseMirror has not
+  // read its caret.
+  const clicked = await readCarets(question);
+  await expect(glow, "a repaint came between the click and the hover").toHaveClass(
+    /proof-mark-new/
+  );
+  expect(clicked.browser, "the browser's caret is not in the question").not.toBeNull();
+  expect(
+    clicked.proseMirror < 0 || clicked.proseMirror > "First question?".length,
+    `ProseMirror read the click before the repaint: ${JSON.stringify(clicked)}`
+  ).toBe(true);
+  // The pointer moves on over another block, and the outline controls follow it in a transaction
+  // that sets no selection. Its repaint drops the glow before the browser reports the click.
+  await editor.getByText("Below the decision").hover();
+  await expect(glow, "the repaint dropped the glow before selectionchange").not.toHaveClass(
+    /proof-mark-new/
+  );
+  await endSelectionHold(page);
+  await expect(decision, "the click put the caret in the decision").toHaveAttribute(
+    "data-dispatch-ask-editing",
+    "true"
+  );
+});
+
+// A person holds a click far longer than the milliseconds between a click and a redraw, so a
+// redraw often lands while the button is still down. prosemirror-view writes the editor's older
+// caret over a plain click's at that redraw too: it holds back only for a press it leaves to the
+// browser (`delaySelUpdate`). The row presses the button on the decision's question, dispatches a
+// transaction that changes neither the document nor the selection, as a timer's update does, and
+// only then lets the button up. The mark's glow is past its 2 seconds, so that transaction's
+// repaint redraws the mark.
+// SLOW(>=2s): waits out a mark's 2-second glow before the press.
+test("a click into a decision enters it when a redraw comes while the button is still down", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "Intro words",
+      ':::ask{#first urgency="med" multiple="false" state="open"}\nFirst question?\n\n- Yes\n- No\n:::',
+      "Below the decision",
+    ].join("\n\n"),
+    title: "A redraw while the button is down",
+  });
+  await openSpec(page, issue.key, "Below the decision");
+  const editor = documentEditor(page);
+  const decision = editor.locator('[data-dispatch-ask-block="first"]');
+  await expect(decision.locator("[data-ask-card]"), "the decision's answer card").toBeVisible();
+  await placeCaret(page, "after", "Below the decision");
+  await keepDocumentView(page);
+  await page.mouse.move(0, 0);
+
+  const comment = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "Intro words" },
+    body: "A fresh comment.",
+  });
+  if (comment.anchor === null) throw new Error("the comment has no document mark");
+  const glow = editor.locator(`[data-mark-id="${comment.anchor.mark_id}"]`);
+  await expect(glow, "the fresh comment's mark glows").toHaveClass(/proof-mark-new/);
+  const glowingSince = await page.evaluate(() => Date.now());
+  await page.waitForFunction((since) => Date.now() >= since + 2_000, glowingSince);
+  await expect(glow, "nothing repainted the mark in its 2 seconds").toHaveClass(/proof-mark-new/);
+
+  await holdSelectionReads(page);
+  const question = decision.getByText("First question?");
+  await question.hover();
+  await page.mouse.down();
+  const pressed = await readCarets(question);
+  await expect(glow, "a repaint came with the press").toHaveClass(/proof-mark-new/);
+  expect(pressed.browser, "the browser's caret is not in the question").not.toBeNull();
+  expect(
+    pressed.proseMirror < 0 || pressed.proseMirror > "First question?".length,
+    `ProseMirror read the press before the redraw: ${JSON.stringify(pressed)}`
+  ).toBe(true);
+  await page.evaluate(() => {
+    const view = window.__unreadCaretView;
+    if (view === undefined) throw new Error("the document editor's view is not kept");
+    view.dispatch(view.state.tr);
+  });
+  await expect(glow, "the redraw repainted the mark while the button was down").not.toHaveClass(
+    /proof-mark-new/
+  );
+  await page.mouse.up();
+  await endSelectionHold(page);
+  await expect(decision, "the held click put the caret in the decision").toHaveAttribute(
+    "data-dispatch-ask-editing",
+    "true"
+  );
+});
+
+// A keyboard focus. The reference plugins answer each focus of the editor with a transaction that
+// redraws a reference the editor's caret touches, and that redraw writes the editor's caret to the
+// page. The row has the page hold a caret from before the focus that ProseMirror has not read: a
+// key's move, whose report the row holds across the blur and the Tab back. ProseMirror's own focus
+// handling keeps the editor's caret over it (`handlers.focus`), and the focus's redraw must too.
+test("a Tab into the editor keeps the editor's caret when the focus redraws the reference it touches", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const words = `Read ${REFERENCE_KEY} next.`;
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Opening words keep the caret away from the document's start.\n\n${words}\n`,
+    title: "A Tab into the editor",
+  });
+  const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
+  expect(reference.key, "the issue the reference names").toBe(REFERENCE_KEY);
+  await openSpec(page, issue.key, "next.");
+  const editor = documentEditor(page);
+  const caret = paragraph(page, 2);
+  const title = caret.locator(
+    `.dispatch-reference[data-dispatch-href="dispatch://${REFERENCE_KEY}"]`
+  );
+  await expect(title, "the reference's title").toHaveCount(1);
+  await placeCaret(page, "before", " next.", caret);
+  await keepDocumentView(page);
+  const atReference = `Read ${REFERENCE_KEY}`.length;
+  await expect
+    .poll(() => readCarets(caret), { message: "both carets stand at the reference's end" })
+    .toEqual({ browser: atReference, proseMirror: atReference });
+  await expect(title, "the caret reveals the reference").toHaveCount(0);
+
+  await holdSelectionReads(page);
+  await page.keyboard.press("End");
+  expect(await readCarets(caret), "End moved the page's caret alone").toEqual({
+    browser: words.length,
+    proseMirror: atReference,
+  });
+  // The editor gives up the focus to a button just before it, with the page's selection left in
+  // the editor, and the Tab comes back from that button.
+  await editor.evaluate((element) => {
+    const button = element.ownerDocument.createElement("button");
+    button.type = "button";
+    button.textContent = "Before the editor";
+    element.before(button);
+    button.focus();
+  });
+  await expect(editor, "the button took the focus").not.toBeFocused();
+  await expect(title, "the blur draws the reference's title again").toHaveCount(1);
+  await page.keyboard.press("Tab");
+  await expect(editor, "the Tab focused the editor").toBeFocused();
+  await expect(title, "the focus's redraw reveals the reference again").toHaveCount(0);
+  await expect
+    .poll(
+      async () => {
+        const read = await readCarets(caret);
+        return read.browser === read.proseMirror;
+      },
+      { message: "the page's caret and ProseMirror's agree after the focus" }
+    )
+    .toBe(true);
+  expect(
+    await readCarets(caret),
+    "the focus's redraw took the caret from before the focus"
+  ).toEqual({ browser: atReference, proseMirror: atReference });
+  await endSelectionHold(page);
+});

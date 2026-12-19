@@ -35,12 +35,6 @@ function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
     : { end, href: link.href, start, text: link.words, trigger };
 }
 
-/** Whether a door of the picker stands open at `caret`, as the picker reads the text before it
- *  (`useRefPicker`, a document's links being marks). */
-function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
-  return caret !== undefined && readTrigger(caret.text, caret.text.length, "marks") !== undefined;
-}
-
 /**
  * The reference picker in a document's body: the same picker every other box has
  * (`features/refs/useRefPicker.ts`), hosted by the editor rather than by the shared text field,
@@ -92,19 +86,10 @@ export function DocumentRefPicker({
   pickerNow.current = picker;
   const editorNow = useRef(editor);
   editorNow.current = editor;
-  // The caret the picker last drew. A report draws the picker again only where it may change
-  // what the picker shows: a door open at the caret drawn, or at the one reported
-  // (`readTrigger`). Between two carets with no door the picker draws nothing either way, so a
-  // keystroke of plain words, or the focus coming to the editor, draws nothing again.
-  const drawn = useRef<ReferencePickerCaret | undefined>(undefined);
-
   const bridge = useMemo<EditorReferencePicker>(
     () => ({
-      onCaret: (reported) => {
-        if (!opensDoor(drawn.current) && !opensDoor(reported)) return;
-        drawn.current = reported;
-        setCaret(reported);
-      },
+      needsPosition: (text) => readTrigger(text, text.length, "marks") !== undefined,
+      onCaret: setCaret,
       pressKey: (key) => {
         const result = pickerNow.current.pressKey(key);
         if (result.action === "ignored") return false;
@@ -122,7 +107,6 @@ export function DocumentRefPicker({
     editor?.setReferencePicker(bridge);
     return () => {
       editor?.setReferencePicker(null);
-      drawn.current = undefined;
       setCaret(undefined);
     };
   }, [bridge, editor, enabled]);

@@ -110,7 +110,6 @@ async function requirementHost(): Promise<{ host: RequirementBlockHost; view: No
     () => {},
     () => () => {},
     undefined,
-    undefined,
     { onHostsChange: (hosts) => published.push(hosts) }
   );
   const construct = props.nodeViews?.requirement;

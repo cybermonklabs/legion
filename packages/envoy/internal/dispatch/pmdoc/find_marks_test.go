@@ -531,7 +531,7 @@ func anchorTextblocks(doc *Node) []anchorTextblock {
 	var blocks []anchorTextblock
 	var visit func(node *Node, inTable bool)
 	visit = func(node *Node, inTable bool) {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			length := 0
 			for _, child := range node.Children {
 				if child.Type == "text" {
@@ -766,7 +766,7 @@ func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 	run := 0
 	var visit func(node, textblock *Node)
 	visit = func(node, textblock *Node) {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			textblock = node
 		}
 		if node.Type != "text" {

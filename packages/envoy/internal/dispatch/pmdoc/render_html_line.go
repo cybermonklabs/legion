@@ -213,6 +213,9 @@ func (r *renderer) indentHTMLLine() {
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
+	// The HTML starts at at and writes no source character. Move the character edges
+	// after it, but keep the preceding hard break's end at at before the indentation.
+	r.sources.replace(at+1, len(pastAnyBlock))
 	// The offsets on the line are the last ones recorded.
 	r.shiftOffsets(at-1, len(pastAnyBlock))
 	r.htmlLine = markdownLineStart(written, at)

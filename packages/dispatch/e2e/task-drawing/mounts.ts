@@ -53,7 +53,7 @@ export async function openLiveDocument(
 }
 
 /** The current document of a closed issue, which its page draws in an editor that takes no edit
- *  (`editorAccess`, `ProofDocument.tsx`), with its editor's state. */
+ *  (`editorAccess`, `LiveDocumentBody.tsx`), with its editor's state. */
 export async function openReadOnlyDocument(
   page: Page,
   issueKey: string

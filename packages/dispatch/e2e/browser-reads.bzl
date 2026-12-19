@@ -10,6 +10,7 @@
 E2E_READS = {
     "e2e/agent-codex-kinds.e2e.ts": ["//packages/claude-envoy:reads_dispatch"],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
+    "e2e/block-places-steps.ts": ["web/src/fonts/inter/InterVariable-subset.woff2"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",
         "e2e/run-broker.sh",

@@ -38,6 +38,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { createPendingReports } from "../doc/connection";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -630,18 +631,18 @@ const MOUNTS: readonly Mount[] = [
   },
   {
     name: "ConnectionDot, each state and a pending notice",
-    node: () => (
-      <>
-        <ConnectionDot artifactId="artifact-1" connection="connected" pending={undefined} />
-        <ConnectionDot artifactId="artifact-1" connection="connecting" pending={undefined} />
-        <ConnectionDot artifactId="artifact-1" connection="failed" pending={undefined} />
-        <ConnectionDot
-          artifactId="artifact-1"
-          connection="offline"
-          pending={{ count: 2, kept: 0, readOnly: false, stored: true }}
-        />
-      </>
-    ),
+    node: () => {
+      const pending = createPendingReports();
+      pending.report({ count: 2, kept: 0, readOnly: false, stored: true });
+      return (
+        <>
+          <ConnectionDot artifactId="artifact-1" connection="connected" pending={undefined} />
+          <ConnectionDot artifactId="artifact-1" connection="connecting" pending={undefined} />
+          <ConnectionDot artifactId="artifact-1" connection="failed" pending={undefined} />
+          <ConnectionDot artifactId="artifact-1" connection="offline" pending={pending} />
+        </>
+      );
+    },
   },
   {
     name: "ProofDocument, two open decisions and a block's references",
@@ -2215,6 +2216,8 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
  *  controls use for it inside `NoTooltips`. Unlike `break-words` (`overflow-wrap: break-word`),
  *  it also lets the value's min-content width shrink below its longest word. */
 const BREAKS_ANYWHERE = "[overflow-wrap:anywhere]";
+/** The open question wraps at word boundaries rather than cutting words or issue keys. */
+const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
 
 /** What keeps a value within its line's width: `max-w-full`, or `min-w-0`, which a flex item
  *  needs to shrink below its text. */
@@ -2296,7 +2299,11 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
   const own = classOf(value);
-  if (!(value instanceof HTMLInputElement) && !own.includes(BREAKS_ANYWHERE)) {
+  if (value.matches(WORD_BOUNDS_BY_FIX_28)) {
+    if (!own.includes("break-words") || own.includes(BREAKS_ANYWHERE)) {
+      offences.push(`${named} does not keep word boundaries (break-words)`);
+    }
+  } else if (!(value instanceof HTMLInputElement) && !own.includes(BREAKS_ANYWHERE)) {
     offences.push(`${named} does not break anywhere (${BREAKS_ANYWHERE})`);
   }
   if (!own.some((token) => STAYS_IN_ITS_LINE.includes(token))) {

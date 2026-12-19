@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
-			"404 ARTIFACT_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			"404 ARTIFACT_NOT_FOUND. A new anchor in a retired document, which takes no new text, on a quote or a mark_id " +
+			"the document holds, is 409 DOCUMENT_RETIRED and writes nothing. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createArtifactCommentV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
@@ -22,6 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
+		Refusals: commentWriteRefusals(projectDocumentRefusals(retiredDocumentWriteRefusal)...),
 	}
 })

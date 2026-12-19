@@ -1,12 +1,12 @@
 /** @stack real two readers share one document's live room: one edits while the other's page
  *  reports where each block and mark of it stands to its margin, and each row reads that report */
 // Where the blocks and marks of a document stand, as a reader's page reports them to its margin
-// on each change, here another reader's. The page reads every block's place only where a change
-// could have moved one, and keeps the places it read otherwise (`web/src/features/doc/
-// block-places.ts`). Each row opens the 1804-block document of `selection-in-view-cost.e2e.ts`
-// (`big-document.ts`) in two readers' pages, and the page under test reports each placement to an
-// init script through `window.__dispatchPlacementReport`, which a page without one never builds a
-// report for.
+// on each change, here another reader's. The editor measures only the top-level blocks a change
+// touched and shifts the places below them, and measures every block only where it cannot follow
+// the change (`createPlacementReader` in `packages/proof-editor/src/editor-placements.ts`). Each
+// row opens the 1804-block document of `selection-in-view-cost.e2e.ts` (`big-document.ts`) in two
+// readers' pages, and the page under test reports each placement to an init script through
+// `window.__dispatchPlacementReport`, which a page without one never builds a report for.
 //
 // - `placement cost <mode>`, for a caret at the end of the first paragraph and for Mod+A: the
 //   other reader types 20 characters at the end of the document, waiting for each change's
@@ -17,14 +17,29 @@
 //   character was reported, and that no report of it read every block.
 // - `placements equal a full read`: with a comment, a suggestion and an ask anchored below the
 //   edit, the other reader types a character, then text that wraps its paragraph onto more
-//   lines, then a new block above the marks. The init script reads every block and mark afresh
-//   inside each report, in the page and the layout the report was read in (`fullRead`, which is
-//   `blockOffsets` and the editor's `markOffsets`, with no place kept), and each report must
-//   equal it: every block and mark id in order, each with its position and top. After each
-//   change the margin's last report must equal a full read made then, and hold the change: the
-//   character moves each mark by one position, and the wrapped text and the new block move each
-//   mark down. The character's report must have kept the places, and each of the other two must
+//   lines, and an agent's edit then inserts a new block above the marks. The init script reads
+//   every block and mark afresh inside each report, in the page and the layout the report was
+//   read in (`fullRead`, the editor's `readPlacementsAfresh`, with no place kept), and each
+//   report must equal it: every block and mark id in order, each with its position and top.
+//   After each change the margin's last report must equal a full read made then, and hold the
+//   change: the character moves each mark by one position, and the wrapped text and the new
+//   block move each mark down. The first report of each change that moves the marks must not
 //   have read every block.
+// - `placements equal a full read after each seeded step`: at 1440×900 and at 390×844, one
+//   reader's page meets a seeded order of events that move places: an edit of its own, a fold
+//   closed and opened, a picture that loads, a block with a picture that an agent's edit inserts
+//   and whose picture then loads, a paragraph turned into a heading, the caret moving into one
+//   open decision and then into another, a font face the row adds at runtime arriving, and in the
+//   long document a diagram the worker redraws. After each event the page's reports settle, the
+//   editor's box settles, and the reports settle again; then a full read must differ from the
+//   one before the event (the event moved a place), and the last report must equal a full read
+//   made in the same task. The short documents stay at the editor's minimum
+//   height through every event, which the row asserts, so their events reach the reader with no
+//   root resize; the caret's second move keeps the root's height too, which the row also asserts.
+//   The pictures' answers and the face's file are held until their steps, so each load is an
+//   event of its own. So are the decisions' asks, whose answer cards arrive a few frames after
+//   the page's reports went quiet, while the row is settling the editor's box: the last report
+//   and the full read are read in one task so that nothing lands between them.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -32,14 +47,33 @@
 //
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
 //     e2e/block-places.e2e.ts
-import { writeFile } from "node:fs/promises";
-import type { PlacementReport } from "../web/src/features/doc/block-places";
-import { createAsk, createComment, createIssue, createProject } from "./api";
+import { readFile, writeFile } from "node:fs/promises";
+import type { PlacementReport } from "../web/src/features/doc/LiveDocumentBody";
+import { createAsk, createComment, createIssue, createProject, editArtifact } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
-import { documentEditor, expectMark, openSpec, placeCaret } from "./editor";
+import {
+  AGENT,
+  addRowFace,
+  DOCUMENTS,
+  differences,
+  heldAsks,
+  heldPicture,
+  INTER,
+  movedPlaces,
+  type Places,
+  QUIET_FRAMES,
+  ROW_FACE,
+  ROW_FACE_FILE,
+  SEEDS,
+  seededOrder,
+  WIDTHS,
+} from "./block-places-steps";
+import { blockControl, documentEditor, expectMark, openSpec, placeCaret } from "./editor";
 import { frameAndTask } from "./focus";
+import { settledValue } from "./settled";
 import { median } from "./shard-split";
 import { expect, type Page, test } from "./test";
+import { keepDocumentView, readCarets } from "./unread-caret";
 import { asUser } from "./users";
 
 /** The paragraph the other reader edits in the comparison row, above every mark. */
@@ -55,9 +89,6 @@ const ASKED = "Child 302";
 
 /** How many reports the page has made, which each row's init script counts. */
 type CountWindow = { placementReportCount: number };
-
-/** How many frames pass with no report before the reports are taken as done. */
-const QUIET_FRAMES = 10;
 
 /** Waits until the page has reported and then drawn `QUIET_FRAMES` frames, each with the task
  *  after it, with no report: what the editor's build and the layout around it moved has been
@@ -101,9 +132,6 @@ function recordCosts(): void {
   };
 }
 
-/** Each place of a report, by id: its position in the document and its top below the editor. */
-type Places = Record<string, { pos: number; top: number }>;
-
 /** One report as the comparison row keeps it: whether it read every block, how many blocks it
  *  placed, where it placed each mark, and how it differs from the full read made inside it, or
  *  null where it does not. */
@@ -123,14 +151,19 @@ type CheckWindow = CountWindow & {
     checked: CheckedReport[];
     /** Every block id of the last report, in its order. */
     ids(): string[];
+    /** Every block and mark place of the last report, or null before any. */
+    places(): { blocks: Places; marks: Places } | null;
     /** The last report, read against a full read made at the call, or null before any. */
     last(): LastReport | null;
+    /** Every block and mark place of a full read made at the call, or null before any report. */
+    fresh(): { blocks: Places; marks: Places } | null;
   };
 };
 
 /** The comparison row's init script: it reads every block and mark afresh inside each report and
  *  keeps how the report differs from that read. Playwright runs it before the page's own
- *  scripts. */
+ *  scripts. Two tops are one place where they differ by at most half a pixel, as the reader's own
+ *  comparisons allow. */
 function checkReports(): void {
   const differs = (
     kind: string,
@@ -144,7 +177,8 @@ function checkReports(): void {
     }
     for (const [index, [id, place]] of given.entries()) {
       const [freshId, freshPlace] = fresh[index];
-      if (id !== freshId || place.pos !== freshPlace.pos || !Object.is(place.top, freshPlace.top)) {
+      const sameTop = Math.abs(place.top - freshPlace.top) <= 0.5;
+      if (id !== freshId || place.pos !== freshPlace.pos || !sameTop) {
         return `${kind} placement ${index}: ${id} at ${place.pos}, top ${place.top}, where a full read has ${freshId} at ${freshPlace.pos}, top ${freshPlace.top}`;
       }
     }
@@ -163,6 +197,10 @@ function checkReports(): void {
   recorded.placementChecks = {
     checked,
     ids: () => (latest === undefined ? [] : [...latest.blocks.keys()]),
+    places: () =>
+      latest === undefined
+        ? null
+        : { blocks: Object.fromEntries(latest.blocks), marks: Object.fromEntries(latest.marks) },
     last: () =>
       latest === undefined
         ? null
@@ -171,6 +209,11 @@ function checkReports(): void {
             marks: Object.fromEntries(latest.marks),
             mismatch: mismatch(latest),
           },
+    fresh: () => {
+      if (latest === undefined) return null;
+      const read = latest.fullRead();
+      return { blocks: Object.fromEntries(read.blocks), marks: Object.fromEntries(read.marks) };
+    },
   };
   window.__dispatchPlacementReport = (report) => {
     checked.push({
@@ -284,8 +327,8 @@ for (const mode of ["caret", "select-all"] as const) {
         await expect
           .poll(() => page.evaluate(() => (window as unknown as CostWindow).placementCosts.length))
           .toBeGreaterThan(from);
-        // A report the character asked for waits for the next frame's layout, or, where none is
-        // reported, for the task after it (`block-places.ts`), so by then it has run.
+        // A report the character asked for is read in the next animation frame
+        // (`LiveDocumentBody`), so by then it has run.
         await frameAndTask(page);
         const { profile } = await cdp.send("Profiler.stop");
         const reports = await page.evaluate(
@@ -408,7 +451,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         ids.every((id) => (report.marks[id]?.top ?? 0) > typed.marks[id].top);
       const last = await freshReport(page, "the report of the wrapped paragraph", moved);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.readBlocks, "the wrapped paragraph's report read every block").toBe(true);
+      expect(first?.readBlocks, "the wrapped paragraph's report read every block").toBe(false);
       return last;
     });
 
@@ -418,8 +461,15 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
       const before = await page.evaluate(() =>
         (window as unknown as CheckWindow).placementChecks.ids()
       );
-      await other.keyboard.press("Enter");
-      await other.keyboard.insertText(INSERTED);
+      // Another party inserts the block by an edit of the document, which moves no reader's
+      // caret. The other reader's Enter would also take their caret out of the paragraph above:
+      // that caret, held to the paragraph's last word, reflows its last lines when it goes, and a
+      // read that takes the reflow with the insertion rightly reads every block.
+      await editArtifact(
+        issue.primary_artifact_id,
+        { ops: [{ before: "heading:Section 11", markdown: INSERTED, op: "insert" }] },
+        AGENT
+      );
       await expect(editor).toContainText(INSERTED);
       const moved = (report: { blocks: number; marks: Places }) =>
         report.blocks > grown.blocks &&
@@ -433,7 +483,7 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
         "the inserted block's id"
       ).toHaveLength(1);
       const first = (await checkedReports(page)).slice(from).find(moved);
-      expect(first?.readBlocks, "the inserted block's report read every block").toBe(true);
+      expect(first?.readBlocks, "the inserted block's report read every block").toBe(false);
     });
 
     const checked = await checkedReports(page);
@@ -445,3 +495,320 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
     await bob.close();
   }
 });
+
+for (const { label, viewport } of WIDTHS) {
+  test.describe(`at ${label}`, () => {
+    test.use({ viewport });
+    for (const [shape, document] of Object.entries(DOCUMENTS)) {
+      for (const seed of SEEDS) {
+        // SLOW(>=2s): up to eleven events, each waiting for the reports and the box to settle.
+        test(`placements equal a full read after each seeded step, ${shape} at ${label} (seed ${seed})`, async ({
+          page,
+        }) => {
+          test.setTimeout(240_000);
+          await page.addInitScript(checkReports);
+          // The editor's handle, for the caret steps' report of a click that entered no decision.
+          await page.addInitScript(() => {
+            window.__dispatchEditorHandles = new WeakMap();
+          });
+          await createProject({ key: "CORE", name: "CORE" });
+          const has = (text: string) => (document.blocks as readonly string[]).includes(text);
+          const issue = await createIssue({
+            project: "CORE",
+            spec: document.blocks.join("\n\n"),
+            title: "Placements",
+          });
+          const loads = await heldPicture(page, issue.key, "p1-png");
+          const inserted = await heldPicture(page, issue.key, "p2-png");
+          const decides = has("Between the decisions");
+          const asks = decides ? await heldAsks(page, issue.key) : undefined;
+          const font = Promise.withResolvers<void>();
+          const fontRequested = Promise.withResolvers<void>();
+          if (shape === "font") {
+            await page.route(`**/${ROW_FACE_FILE}`, async (route) => {
+              fontRequested.resolve();
+              await font.promise;
+              await route.fulfill({ body: await readFile(INTER), contentType: "font/woff2" });
+            });
+          }
+          const pictured = shape === "picture" || shape === "long";
+          if (pictured) {
+            await editArtifact(
+              issue.primary_artifact_id,
+              {
+                ops: [
+                  {
+                    after: "Target words",
+                    markdown: `![p1](dispatch://${issue.key}/artifact/p1-png@v1)`,
+                    op: "insert",
+                  },
+                ],
+              },
+              AGENT
+            );
+          }
+          const marks: { id: string; quote: string }[] = [];
+          for (const quote of document.quotes) {
+            const comment = await createComment(issue.key, {
+              anchor: { artifact: "spec", quote },
+              body: "Does it follow its words?",
+            });
+            const id = comment.anchor?.mark_id;
+            if (id === undefined) throw new Error(`the comment on "${quote}" holds no mark`);
+            marks.push({ id, quote });
+          }
+          const editor = documentEditor(page);
+          await openSpec(page, issue.key, document.last);
+          for (const { id, quote } of marks) await expectMark(page, id, quote);
+          if (pictured) await expect(editor.getByRole("img", { name: "p1" })).toHaveCount(1);
+          await reportsSettled(page);
+          if (shape === "font") {
+            await addRowFace(page);
+            await fontRequested.promise;
+            await reportsSettled(page);
+          }
+          const minimum = await page.evaluate(
+            () => 24 * Number.parseFloat(getComputedStyle(window.document.documentElement).fontSize)
+          );
+          const height = async () =>
+            (await settledValue("editor box", () => editor.boundingBox()))?.height ?? Number.NaN;
+          // One task reads the last report, a full read and the editor's height, so no change can
+          // land between them. Retrying after the explicit settle could hide a missing publication.
+          const readNow = async () => {
+            const now = await editor.evaluate((element) => {
+              const checks = (window as unknown as CheckWindow).placementChecks;
+              return {
+                fresh: checks.fresh(),
+                places: checks.places(),
+                root: element.getBoundingClientRect().height,
+              };
+            });
+            const { fresh, places, root } = now;
+            if (fresh === null || places === null) throw new Error("no report yet");
+            return { fresh, places, root };
+          };
+          const loaded = (name: string) =>
+            expect
+              .poll(() =>
+                editor
+                  .getByRole("img", { name })
+                  .evaluate((image: HTMLImageElement) => image.complete && image.naturalHeight)
+              )
+              .toBeGreaterThan(0);
+          const folded = editor.locator("h2", { hasText: "Folded" });
+          const hidden = editor.locator("p", { hasText: "Hidden one" });
+          const decision = (id: string) => editor.locator(`[data-dispatch-ask-block="${id}"]`);
+          const decisions = [decision("first"), decision("second")];
+          // A click whose caret entered no decision fails with what the page and ProseMirror
+          // hold, which tells a click ProseMirror never read from one it read and lost.
+          const enterDecision = async (id: string, question: string) => {
+            await decision(id).getByText(question).click();
+            try {
+              await expect(decision(id)).toHaveAttribute("data-dispatch-ask-editing", "true");
+            } catch (error) {
+              const held = await editor.evaluate((element) => {
+                const describe = (node: Node | null | undefined) =>
+                  node === null || node === undefined
+                    ? null
+                    : `${node.nodeName} ${node.textContent?.slice(0, 40) ?? ""}`;
+                const selection = element.ownerDocument.getSelection();
+                return {
+                  active: describe(element.ownerDocument.activeElement),
+                  page:
+                    selection === null
+                      ? null
+                      : { node: describe(selection.focusNode), offset: selection.focusOffset },
+                  proseMirror:
+                    window.__dispatchEditorHandles?.get(element)?.view.state.selection.toJSON() ??
+                    null,
+                };
+              });
+              throw new Error(`the caret entered no ${id} decision: ${JSON.stringify(held)}`, {
+                cause: error,
+              });
+            }
+          };
+          const every = {
+            "an edit of its own joins two paragraphs": async () => {
+              await placeCaret(page, "before", "Join me");
+              await page.keyboard.press("Backspace");
+              await expect(editor).toContainText("Local wordsJoin me");
+            },
+            "a fold closes": async () => {
+              await (await blockControl(page, folded, "Fold block")).click();
+              await expect(hidden).not.toBeVisible();
+            },
+            "the fold opens": async () => {
+              await (await blockControl(page, folded, "Unfold block")).click();
+              await expect(hidden).toBeVisible();
+            },
+            "a paragraph turns into a heading": async () => {
+              // The paragraph's words begin with ##, and the space goes into the text that holds
+              // them, so the input rule runs inside ProseMirror's read of that change. The caret
+              // stays at the heading's start, on the page and in the editor.
+              await placeCaret(page, "before", "Heading-to-be words");
+              await page.keyboard.type(" ");
+              const heading = editor.locator("h2", { hasText: "Heading-to-be words" });
+              await expect(heading).toHaveCount(1);
+              await keepDocumentView(page, editor);
+              expect(await readCarets(heading), "the caret is not at the heading's start").toEqual({
+                browser: 0,
+                proseMirror: 0,
+              });
+            },
+            "a picture loads": async () => {
+              loads.release();
+              await loaded("p1");
+            },
+            "an agent's edit inserts a block with a picture": async () => {
+              await editArtifact(
+                issue.primary_artifact_id,
+                {
+                  ops: [
+                    {
+                      after: "Peer anchor words",
+                      markdown: `![p2](dispatch://${issue.key}/artifact/p2-png@v1)`,
+                      op: "insert",
+                    },
+                  ],
+                },
+                AGENT
+              );
+              await expect(editor.getByRole("img", { name: "p2" })).toHaveCount(1);
+            },
+            "the inserted block's picture loads": async () => {
+              inserted.release();
+              await loaded("p2");
+            },
+            "the caret moves into the first decision": async () => {
+              await enterDecision("first", "First question?");
+            },
+            "the caret moves into the second decision": async () => {
+              await enterDecision("second", "Second question?");
+              await expect(decision("first")).not.toHaveAttribute(
+                "data-dispatch-ask-editing",
+                "true"
+              );
+            },
+            "each decision's ask arrives after the page's reports went quiet": async () => {
+              if (asks === undefined) throw new Error("the document holds no decision");
+              await expect
+                .poll(asks.requested, { message: "the page asked for the issue's asks" })
+                .toBeGreaterThan(0);
+              asks.release();
+              // The cards it lets in draw while the box settles, and the loop waits for them
+              // before the last settle, so this step's checks judge the drawn cards.
+              return () => asks.drawn(decisions);
+            },
+            "the worker redraws a diagram": async () => {
+              const drawn = editor.getByRole("img", {
+                exact: true,
+                name: "Rendered Mermaid diagram",
+              });
+              const before = (await settledValue("diagram box", () => drawn.boundingBox()))?.height;
+              await placeCaret(page, "after", "graph LR");
+              await page.keyboard.press("Backspace");
+              await page.keyboard.press("Backspace");
+              await page.keyboard.type("TD");
+              await expect
+                .poll(
+                  async () =>
+                    Math.abs(
+                      ((await settledValue("diagram box", () => drawn.boundingBox()))?.height ??
+                        0) - (before ?? 0)
+                    ),
+                  { timeout: 15_000 }
+                )
+                .toBeGreaterThan(20);
+            },
+            "the page's font arrives": async () => {
+              font.resolve();
+              await page.waitForFunction(
+                (family) =>
+                  [...window.document.fonts].some(
+                    (face) => face.family.includes(family) && face.status === "loaded"
+                  ),
+                ROW_FACE
+              );
+            },
+          } satisfies Record<string, () => Promise<void | (() => Promise<void>)>>;
+          type Step = keyof typeof every;
+          // Each event runs where its document holds what it acts on.
+          const holds: Record<Step, boolean> = {
+            "an edit of its own joins two paragraphs": has("Join me"),
+            "a fold closes": has("## Folded"),
+            "the fold opens": has("## Folded"),
+            "a paragraph turns into a heading": has("##Heading-to-be words"),
+            "a picture loads": pictured,
+            "an agent's edit inserts a block with a picture": has("Peer anchor words"),
+            "the inserted block's picture loads": has("Peer anchor words"),
+            "the caret moves into the first decision": decides,
+            "the caret moves into the second decision": decides,
+            "each decision's ask arrives after the page's reports went quiet": decides,
+            "the worker redraws a diagram": shape === "long",
+            "the page's font arrives": shape === "font",
+          };
+          const steps = Object.keys(every) as Step[];
+          const order = seededOrder(
+            steps.filter((name) => holds[name]),
+            seed
+          );
+          // A step that needs another's result runs after it, wherever the seed put it.
+          const needs: readonly (readonly [Step, Step])[] = [
+            ["a fold closes", "the fold opens"],
+            [
+              "an agent's edit inserts a block with a picture",
+              "the inserted block's picture loads",
+            ],
+            // The caret moves into decisions whose answer cards are drawn.
+            [
+              "each decision's ask arrives after the page's reports went quiet",
+              "the caret moves into the first decision",
+            ],
+          ];
+          for (const [first, then] of needs) {
+            const a = order.indexOf(first);
+            const b = order.indexOf(then);
+            if (a >= 0 && b < a) [order[a], order[b]] = [order[b], order[a]];
+          }
+          // The caret's second move hides the first decision's options as it shows the second's
+          // only when no other step took the caret out of the first decision in between.
+          const second = order.indexOf("the caret moves into the second decision");
+          if (second >= 0) {
+            const [moved] = order.splice(second, 1);
+            order.splice(order.indexOf("the caret moves into the first decision") + 1, 0, moved);
+          }
+          console.log(`placements: ${shape} ${label} seed=${seed} order: ${order.join(" | ")}`);
+          for (const [index, name] of order.entries()) {
+            const before = (await readNow()).fresh;
+            const rootBefore = await height();
+            const drawn = await every[name]();
+            await reportsSettled(page);
+            await height();
+            // A step whose result draws while the box settles hands back its wait for it.
+            await drawn?.();
+            await reportsSettled(page);
+            const { fresh: after, places, root: rootAfter } = await readNow();
+            const differ = differences(places, after);
+            const moved = movedPlaces(before, after);
+            console.log(
+              `placements: ${shape} ${label} seed=${seed} step ${index + 1} ${name}: root ${rootBefore} -> ${rootAfter} (minimum ${minimum}), ${moved} places moved, ${differ.length} differ${differ.length > 0 ? `: ${differ.slice(0, 4).join("; ")}` : ""}`
+            );
+            if (document.short) {
+              expect(rootBefore, `the short document's root before ${name}`).toBeCloseTo(
+                minimum,
+                0
+              );
+              expect(rootAfter, `the short document's root after ${name}`).toBeCloseTo(minimum, 0);
+            }
+            if (name === "the caret moves into the second decision") {
+              expect(rootAfter, `the root's height across ${name}`).toBeCloseTo(rootBefore, 0);
+            }
+            expect.soft(moved, `${name} moved a place`).toBeGreaterThan(0);
+            expect.soft(differ, `${name}: the last report against a full read`).toEqual([]);
+          }
+        });
+      }
+    }
+  });
+}

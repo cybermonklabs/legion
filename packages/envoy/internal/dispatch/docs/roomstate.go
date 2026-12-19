@@ -31,8 +31,10 @@ import (
 // What a release drops - the unrecorded marks' first sightings and their authors' departures, and
 // the closed flag - is what a restart drops too.
 type roomState struct {
-	mu        sync.Mutex
-	connected map[uint64]model.Actor
+	mu sync.Mutex
+	// connected is every document socket registered on the room, from its admission (authorize)
+	// to its end (removeConnection), by connection id.
+	connected map[uint64]roomConnection
 	// inflight is F (pending_authors.go): each browser edit's credit from the moment the room's
 	// update observer records it (creditContentChange) until the edit's append lands, keyed by its
 	// creditSeq. creditSeq is atomic so forkLive, which every document write calls, reads it for
@@ -241,7 +243,7 @@ func (s *Service) lockExistingState(room string) *roomState {
 // newRoomState is a document's record with nothing of a room on it yet.
 func newRoomState() *roomState {
 	return &roomState{
-		connected:         make(map[uint64]model.Actor),
+		connected:         make(map[uint64]roomConnection),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),

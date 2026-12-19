@@ -641,9 +641,9 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly
  *  1280 px or below (`web/src/features/shell/useDialog.ts`, `issue-page/IssuePresets.tsx`,
  *  `issue-page/contents-frame.tsx`, `issue-page/identity-block.ts`,
  *  `web/src/components/SelectionBar.tsx`), and so does the one read of the document's width
- *  `doc/ProofDocument.tsx` makes as it opens an editor, so 1280 px and every width above it stand
- *  on one side of each of them. 360, 900 and 1280 px load fresh on every route: the two compact
- *  widths and the first wide one are each read on a cold load. */
+ *  `doc/LiveDocumentBody.tsx` makes as it opens an editor, so 1280 px and every width above it
+ *  stand on one side of each of them. 360, 900 and 1280 px load fresh on every route: the two
+ *  compact widths and the first wide one are each read on a cold load. */
 const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920, ...WIDE_WIDTHS]);
 
 /**
@@ -745,8 +745,8 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "fillsWidth" | "stat
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the
  *  document's width (`LayoutReading.viewport`, `document.documentElement.clientWidth`) is the
- *  width `ProofDocument.tsx` read as it opened its editor, so a page that read another width at
- *  1280 px may have decided on the compact side, and the next width loads fresh instead. A
+ *  width `LiveDocumentBody.tsx` read as it opened its editor, so a page that read another width
+ *  at 1280 px may have decided on the compact side, and the next width loads fresh instead. A
  *  route with states is refused the mark, since a state leaves a drawer or a selection open on
  *  the page the next width would resize. Every reading is taken and judged the same either way. */
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {

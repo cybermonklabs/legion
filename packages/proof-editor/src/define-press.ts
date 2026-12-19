@@ -1,6 +1,6 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 
 /**
  * The words a press of Define defines: `view`'s selection once ProseMirror has read the page's,
@@ -8,7 +8,7 @@ import { readThePage } from "./progressive-build";
  *
  * Why the page is read first. The browser moves the page's selection at once, and ProseMirror
  * reads the move only when the browser reports it, with a `selectionchange` a task later
- * (`readThePage` in `./progressive-build.ts` says when). In an editable view that has the focus,
+ * (`readThePage` in `./page-read.ts` says when). In an editable view that has the focus,
  * prosemirror-view's `editHandlers.keydown` reads such a move before a key's handlers run
  * (`patches/prosemirror-view@1.42.3.patch`). A view only read runs no edit handler, and the focus
  * stands on an ancestor of its editable, not on the editable itself, so no handler of

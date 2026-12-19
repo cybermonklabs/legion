@@ -23,8 +23,10 @@
  *     priority is written with it as its description. A reader who may not write
  *     (`readerWithoutWrite`) opens the version's page and the priority's page. Each page must
  *     draw, with no page error, no error boundary and no failure line of its own, every block of
- *     its editor's document inside its parent block's element, and the document must have the
- *     fixture's shape. Both editors must take no edit.
+ *     its document inside its parent block's element, and the document must have the fixture's
+ *     shape. The version's display and the description's editor must take no edit. Removing the
+ *     deepest displayed text block must fail the same structural or placement comparison, and in
+ *     a list document a list item drawn outside its parent list must fail the placement check.
  * (4) The issue's spec page opens `SAMPLES` times as a person opens it, each a cold load: a new
  *     context with the HTTP cache off. The first screen is the page's time from the start of its
  *     navigation to the moment its document carries the drawn mark, recorded in the page
@@ -82,7 +84,14 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
-import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
+import {
+  type DisplayedDocument,
+  type DocumentShape,
+  type DocumentDrawing as Drawing,
+  engineDrawings,
+  engineReadBack,
+  engineShapes,
+} from "./read-back";
 import { settledState } from "./settled";
 import {
   type Browser,
@@ -162,8 +171,8 @@ const ROW_BUDGET_MS =
   ENGINE_MS +
   // (3): the issue's write; its spec's read beside the corpus file's round trip; the version,
   // the spec's address and the priority together; then two pages: the context, the load, the
-  // handle, the reading of the blocks, the render-error and read-only checks and the close each;
-  // and one engine run, which shapes both drawn documents.
+  // DOM parse or handle, the reading of the blocks, the render-error and read-only checks and
+  // the close each; and one engine run, which shapes both drawn documents.
   3 * SERVER_MS +
   2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
   ENGINE_MS +
@@ -200,9 +209,10 @@ const VERSION_REFUSALS = [
 /** What the description draws in place of a description it cannot draw
  *  (`PriorityDescription.tsx`). */
 const DESCRIPTION_REFUSALS = ["This description could not be drawn"] as const;
-/** The lines a page draws beside a drawn editor where it fell back: the live document behind the
- *  version view that could not load (`ProofDocument.tsx`), and a description the server's parser
- *  does not take whole, drawn from its reading (`PriorityDescription.tsx`). */
+/** The lines a page draws beside a drawn editor where it fell back: the live document that could
+ *  not load (`ProofDocument.tsx`'s line for `useLiveDocument`'s `shownLoadError`), and a
+ *  description the server's parser does not take whole, drawn from its reading
+ *  (`PriorityDescription.tsx`). */
 const FALLBACK_LINES = [
   "This document could not load",
   "Dispatch cannot read this description as markdown",
@@ -223,16 +233,17 @@ type TypingRecord = { readonly pressed: number[]; readonly shown: number[] };
  *  its depth, the position at the end of its content and its text. */
 type Deepest = { readonly depth: number; readonly end: number; readonly text: string };
 
-/** Where each block of an editor's document is drawn (`drawnBlocks`). */
-type Drawing = {
-  readonly blocks: number;
-  readonly misplaced: string[];
-  readonly tree: DocumentJSON;
-};
-
 /** The pages of step (3) that draw a stored tree: the numbered version's, and the priority's,
  *  whose description it is. */
 type StoredPage = "version" | "description";
+
+type StoredDrawing = {
+  readonly drawing: Drawing;
+  readonly control?: { readonly drawing: Drawing; readonly removed: string };
+  /** The version page's reading with its deepest nested list item drawn in its grandparent item,
+   *  outside its own list; none for a document with no nested list item. */
+  readonly planted?: Drawing;
+};
 
 declare global {
   interface Window {
@@ -274,6 +285,10 @@ interface Evidence {
     pages: Partial<
       Record<StoredPage, { blocks: number; misplaced: string[]; differences: string[] | null }>
     >;
+    negativeControl: { removed: string; differences: string[]; misplaced: string[] } | null;
+    /** The planted list item's reading: the placement check's lines for the item moved out of
+     *  its list. */
+    plantedItem: { misplaced: string[] } | null;
   };
   readonly coldLoads: { firstScreenMs: Ms[]; p90Ms: Ms };
   readonly typing: {
@@ -396,6 +411,14 @@ function withoutDeepestTextBlock(
   return { at: deepest.at, removed: deepest.removed, shape: without(shape, deepest.indices) };
 }
 
+/** Whether `tree` holds a list item inside another list item, where the planted step has an item
+ *  to move out of its own list. */
+function nestsAList(tree: DocumentJSON, insideItem = false): boolean {
+  if (insideItem && tree.type === "list_item") return true;
+  const inside = insideItem || tree.type === "list_item";
+  return (tree.content ?? []).some((child) => nestsAList(child, inside));
+}
+
 /** Installs, before the page's own scripts, the map in which `createEditor` records each
  *  editor's handle (`__dispatchEditorHandles`, web/src/features/doc/editor.ts). It is serialised
  *  into the page, so it reads nothing from this module. */
@@ -404,7 +427,7 @@ function recordEditorHandles(): void {
 }
 
 /** Records, in the page, the page's time at which its document first carries the drawn mark
- *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx, which the article gets
+ *  (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/DocumentView.tsx, which the article gets
  *  once the editor's build has ended): the first screen, measured from the start of the
  *  navigation, which is the page clock's origin. It runs before the page's own scripts and is
  *  serialised into the page, so it reads nothing from this module. */
@@ -556,6 +579,110 @@ function drawnBlocks(editor: Locator): Promise<Drawing> {
   });
 }
 
+function displayedBlocks(body: Locator) {
+  return evaluateAsJsonText<{
+    drawn: DisplayedDocument;
+    control: DisplayedDocument;
+    planted: DisplayedDocument | null;
+    removed: number;
+  }>(body, (dom) => {
+    const snapshot = () => {
+      const elements = [...dom.querySelectorAll<HTMLElement>("*")];
+      const indices = new Map(elements.map((element, index) => [element, index]));
+      const copy = dom.cloneNode(true) as HTMLElement;
+      for (const [index, element] of [...copy.querySelectorAll("*")].entries()) {
+        element.setAttribute("data-deep-element", String(index));
+      }
+      // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
+      // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
+      const drawsItsParagraph = (element: HTMLElement) => {
+        if (element.tagName !== "LI") return false;
+        // This synchronous snapshot cannot interleave an update while its attributes are read.
+        const spread = element.getAttribute("data-spread");
+        return (
+          spread === "false" &&
+          ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
+        );
+      };
+      const topology = elements.map((element) => ({
+        parent:
+          element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
+        drawn: element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
+        drawsItsParagraph: drawsItsParagraph(element),
+      }));
+      return { copy, elements, topology };
+    };
+    const { copy: drawn, elements, topology } = snapshot();
+    let removed = -1;
+    let depth = -1;
+    for (const [index, element] of elements.entries()) {
+      const holdsWords = element.tagName === "P" || topology[index].drawsItsParagraph;
+      if (!holdsWords || !element.textContent) continue;
+      let current = 0;
+      for (
+        let parent = element.parentElement;
+        parent !== null && parent !== dom;
+        parent = parent.parentElement
+      ) {
+        current += 1;
+      }
+      if (current > depth) {
+        removed = index;
+        depth = current;
+      }
+    }
+    if (removed === -1) {
+      throw new Error(
+        "the displayed document holds no deepest text block for the negative control"
+      );
+    }
+    const control = drawn.cloneNode(true) as HTMLElement;
+    const target = control.querySelector(`[data-deep-element="${removed}"]`);
+    if (target === null) throw new Error("the negative control's text block was not copied");
+    // Removing the words, not a tight item itself, leaves the item for the parse to read and
+    // takes away the paragraph whose path the control must name.
+    if (target.tagName === "P") target.remove();
+    else target.replaceChildren();
+    // The placement check's own control in a list document: the deepest list item that sits in a
+    // list inside another item is drawn in that outer item, its own list taken away, for one
+    // snapshot, and then put back where it was.
+    let planted: DisplayedDocument | null = null;
+    const nested = elements.filter(
+      (element) =>
+        element.tagName === "LI" && element.parentElement?.parentElement?.tagName === "LI"
+    );
+    const item = nested.reduce<HTMLElement | undefined>((deepest, element) => {
+      const depth = (node: HTMLElement) => {
+        let count = 0;
+        for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+          count += 1;
+        }
+        return count;
+      };
+      // The snapshot's ancestor counts cannot change during this synchronous choice of item.
+      return deepest === undefined || depth(element) > depth(deepest) ? element : deepest;
+    }, undefined);
+    const list = item?.parentElement;
+    if (item !== undefined && list !== null && list !== undefined) {
+      const next = item.nextSibling;
+      list.replaceWith(item);
+      try {
+        const moved = snapshot();
+        planted = { elements: moved.topology, html: moved.copy.innerHTML };
+      } finally {
+        item.replaceWith(list);
+        list.insertBefore(item, next);
+      }
+    }
+    return JSON.stringify({
+      control: { elements: topology, html: control.innerHTML },
+      drawn: { elements: topology, html: drawn.innerHTML },
+      planted,
+      removed,
+    });
+  });
+}
+
 /** The deepest text block of the document the editor `editor` draws (`Deepest`). With
  *  `placeCaret`, the caret goes to the end of that block's content as a click there puts it: a
  *  DOM range at that place and the `selectionchange` ProseMirror's DOMObserver reads, as
@@ -674,7 +801,13 @@ class DeepRow {
       },
       percentilesAsserted: MEASURED,
       samples: SAMPLES,
-      stored: { pages: {}, priorityPath: null, versionPath: null },
+      stored: {
+        pages: {},
+        negativeControl: null,
+        plantedItem: null,
+        priorityPath: null,
+        versionPath: null,
+      },
       typing: {
         differences: null,
         getMarkdownMs: null,
@@ -992,21 +1125,29 @@ class DeepRow {
       this.evidence.stored.priorityPath = this.stored.priorityPath;
     });
     const stored = this.stored;
-    const drawn: { drawing: Drawing; kind: StoredPage; label: string }[] = [];
+    const drawn: (StoredDrawing & { kind: StoredPage; label: string })[] = [];
     for (const kind of ["version", "description"] as const) {
       const label = `step (3), the ${kind === "version" ? "numbered version's" : "priority's"} page`;
       await this.attempt(label, async () => {
         if (stored === undefined) throw new Error("step (3) stored no document to open");
         const path = kind === "version" ? stored.versionPath : stored.priorityPath;
-        drawn.push({ drawing: await this.storedPage(label, kind, path), kind, label });
+        drawn.push({ ...(await this.storedPage(label, kind, path)), kind, label });
       });
     }
     if (drawn.length === 0) return;
     await this.attempt("step (3), the drawn documents' shapes", async () => {
+      const control = drawn.find(({ kind }) => kind === "version")?.control;
       const [want, ...shapes] = this.engine(
         "the shapes of the fixture and the drawn documents",
         (timeout) =>
-          engineShapes([this.fixture.pm_json, ...drawn.map(({ drawing }) => drawing.tree)], timeout)
+          engineShapes(
+            [
+              this.fixture.pm_json,
+              ...drawn.map(({ drawing }) => drawing.tree),
+              ...(control === undefined ? [] : [control.drawing.tree]),
+            ],
+            timeout
+          )
       );
       for (const [index, { drawing, kind, label }] of drawn.entries()) {
         const shape = shapes[index];
@@ -1020,29 +1161,64 @@ class DeepRow {
           .soft(differences, `${this.name}, ${label}: the drawn document has the fixture's shape`)
           .toEqual([]);
       }
+      if (control !== undefined) {
+        const shape = shapes[drawn.length];
+        const differences = shape === undefined ? ["no shape"] : shapeDifferences(want, shape);
+        this.evidence.stored.negativeControl = {
+          removed: control.removed,
+          differences,
+          misplaced: control.drawing.misplaced,
+        };
+        expect
+          .soft(
+            differences.filter(
+              (line) =>
+                line.startsWith(`${control.removed}/`) || line.startsWith(`${control.removed}:`)
+            ),
+            `${this.name}, step (3): removing displayed block ${control.removed} leaves a difference that names it`
+          )
+          .not.toEqual([]);
+      }
+      const planted = drawn.find(({ kind }) => kind === "version")?.planted;
+      if (drawn.some(({ kind }) => kind === "version") && nestsAList(this.fixture.pm_json)) {
+        expect
+          .soft(planted, `${this.name}, step (3): the version page has a nested list item to plant`)
+          .toBeDefined();
+      }
+      if (planted !== undefined) {
+        this.evidence.stored.plantedItem = { misplaced: planted.misplaced };
+        expect
+          .soft(
+            planted.misplaced.filter((line) =>
+              /list_item: not drawn inside its parent block's element$/.test(line)
+            ),
+            `${this.name}, step (3): a list item drawn outside its parent list fails the placement check`
+          )
+          .not.toEqual([]);
+      }
     });
   }
 
-  /** One of step (3)'s pages, opened at `path` by a reader who may not write and checked: where
-   *  each block of its editor's document is drawn (`drawnBlocks`), with that document. */
-  private async storedPage(label: string, kind: StoredPage, path: string): Promise<Drawing> {
+  private async storedPage(label: string, kind: StoredPage, path: string): Promise<StoredDrawing> {
     const session = await this.bounded(
       LOAD_MS,
       "a reader's context",
       this.openSession("bob", { reader: true })
     );
     const { page } = session;
-    const editor =
+    const surface =
       kind === "version"
-        ? page.getByTestId("version-view").getByRole("textbox", { name: "Document editor" })
+        ? page.getByTestId("version-view").getByRole("article", { exact: true, name: "Document" })
         : page.getByRole("textbox", { exact: true, name: "Description" });
+    const ready =
+      kind === "version" ? surface.and(page.locator('[data-document-drawn="true"]')) : surface;
     const refusals = kind === "version" ? VERSION_REFUSALS : DESCRIPTION_REFUSALS;
-    // The refusals come first: a page that drew its editor and then gave up on it shows both.
+    // The refusals come first: a page that drew its document and then gave up on it shows both.
     const failures: (readonly [string, Locator])[] = [
       ["the error boundary", page.getByTestId("error-boundary")],
       ...refusals.map((line) => [line, page.getByText(line)] as const),
     ];
-    const states: (readonly [string, Locator])[] = [...failures, ["drawn", editor]];
+    const states: (readonly [string, Locator])[] = [...failures, ["drawn", ready]];
     try {
       const shown = await this.bounded(
         LOAD_MS,
@@ -1055,12 +1231,40 @@ class DeepRow {
         })()
       );
       if (shown !== "drawn") throw new Error(`${path} drew "${shown}" in place of the document`);
-      await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
-      const drawing = await this.bounded(
-        CALL_MS,
-        "the reading of each drawn block",
-        drawnBlocks(editor)
-      );
+      let drawing: Drawing;
+      let control: StoredDrawing["control"];
+      let planted: Drawing | undefined;
+      if (kind === "version") {
+        const shown = await this.bounded(
+          CALL_MS,
+          "the displayed blocks and their negative control",
+          displayedBlocks(surface.locator(":scope > .dispatch-markdown"))
+        );
+        const [read, removed, moved] = engineDrawings(
+          [shown.drawn, shown.control, ...(shown.planted === null ? [] : [shown.planted])],
+          CALL_MS
+        );
+        if (read === undefined || removed === undefined) {
+          throw new Error("the displayed blocks or their negative control have no reading");
+        }
+        if (shown.planted !== null && moved === undefined) {
+          throw new Error("the planted list item has no reading");
+        }
+        planted = moved;
+        const path = read.textBlocks[String(shown.removed)];
+        if (path === undefined) {
+          throw new Error(`displayed element ${shown.removed} draws no text block`);
+        }
+        drawing = read;
+        control = { drawing: removed, removed: path };
+      } else {
+        await this.bounded(CALL_MS, "the editor's handle", expectHandle(surface, CALL_MS));
+        drawing = await this.bounded(
+          CALL_MS,
+          "the reading of each drawn block",
+          drawnBlocks(surface)
+        );
+      }
       const at = `${this.name}, ${label}`;
       expect.soft(session.pageErrors, `${at}: the page throws no error`).toEqual([]);
       expect
@@ -1078,12 +1282,31 @@ class DeepRow {
               .soft(page.getByText(line), `${at}: no "${line}"`)
               .toHaveCount(0, { timeout: CALL_MS });
           }
-          await expect
-            .soft(editor, `${at}: the editor takes no edit`)
-            .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
-          if (kind === "description") {
+          if (kind === "version") {
             await expect
-              .soft(editor, `${at}: the description says it is read-only`)
+              .soft(surface, `${at}: the document says it is read-only`)
+              .toHaveAttribute("data-read-only", "true", { timeout: CALL_MS });
+            await expect
+              .soft(surface, `${at}: the display is not editable`)
+              .toHaveJSProperty("isContentEditable", false, { timeout: CALL_MS });
+            await expect
+              .soft(
+                surface.locator('[contenteditable]:not([contenteditable="false"])'),
+                `${at}: the display takes no edit`
+              )
+              .toHaveCount(0, { timeout: CALL_MS });
+            await expect
+              .soft(
+                page.getByTestId("version-view").getByRole("textbox"),
+                `${at}: no version editor`
+              )
+              .toHaveCount(0, { timeout: CALL_MS });
+          } else {
+            await expect
+              .soft(surface, `${at}: the editor takes no edit`)
+              .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
+            await expect
+              .soft(surface, `${at}: the description says it is read-only`)
               .toHaveAttribute("aria-readonly", "true", { timeout: CALL_MS });
           }
         })()
@@ -1091,7 +1314,7 @@ class DeepRow {
       expect
         .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
         .toEqual([]);
-      return drawing;
+      return { drawing, control, planted };
     } finally {
       await this.close(session, label);
     }

@@ -1,5 +1,7 @@
 import type { PendingState } from "@legion/proof-editor/transport";
 
+import type { PendingReports } from "./connection";
+
 interface Wait {
   readonly artifactId: string;
   answer(): void;
@@ -7,8 +9,8 @@ interface Wait {
 
 /**
  * Who waits for this browser's edits of a document to reach the server, beside the pending report
- * that answers them (`@legion/proof-editor`'s `pending-sync.ts`, through `ProofDocument`'s
- * `onPending`).
+ * that answers them (`@legion/proof-editor`'s `pending-sync.ts`, through the `PendingReports` of
+ * `useLiveDocument` that `follow` reads).
  *
  * The margin waits here after it has written the mark a refused send is to anchor to again
  * (`reanchor`), so the mark its retry names is one the server can already see. That mark is an
@@ -22,8 +24,11 @@ interface Wait {
  * that reaches here counts every row this tab has asked the store to hold.
  */
 export interface PendingWaiter {
-  /** Takes the pending report `state` of the document `artifactId`. */
-  report(artifactId: string, state: PendingState): void;
+  /**
+   * Takes each pending report `reports` publishes as a report of the document `artifactId`, until
+   * the function this answers is called. The store's clearing at each admission is no report.
+   */
+  follow(artifactId: string, reports: PendingReports): () => void;
   /**
    * Answers once a report of `artifactId` taken after this call says this browser holds no edit
    * of it the server has still to take, and at `timeoutMs` whatever the document has reported:
@@ -37,17 +42,22 @@ export interface PendingWaiter {
 
 export function createPendingWaiter(): PendingWaiter {
   const waiting = new Set<Wait>();
+  const report = (artifactId: string, state: PendingState) => {
+    // The count is every tab's, and a read-only admission cannot send the rows it holds:
+    // neither is this page's to make go, so a wait on one of them ends at its bound.
+    if (state.count !== 0 || state.readOnly) return;
+    // A wait only ever drops itself, which Set iteration already allows, and none adds one: no
+    // copy of the set is needed on a callback every edit fires.
+    for (const wait of waiting) {
+      if (wait.artifactId === artifactId) wait.answer();
+    }
+  };
   return {
-    report(artifactId, state) {
-      // The count is every tab's, and a read-only admission cannot send the rows it holds:
-      // neither is this page's to make go, so a wait on one of them ends at its bound.
-      if (state.count !== 0 || state.readOnly) return;
-      // A wait only ever drops itself, which Set iteration already allows, and none adds one: no
-      // copy of the set is needed on a callback every edit fires.
-      for (const wait of waiting) {
-        if (wait.artifactId === artifactId) wait.answer();
-      }
-    },
+    follow: (artifactId, reports) =>
+      reports.subscribe(() => {
+        const state = reports.read();
+        if (state !== undefined) report(artifactId, state);
+      }),
     whenSent: (artifactId, timeoutMs) =>
       new Promise<void>((resolve) => {
         const wait: Wait = {

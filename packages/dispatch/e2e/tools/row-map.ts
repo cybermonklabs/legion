@@ -22,8 +22,9 @@
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
  *  - **A row that left the pull-request lane** is a row with no `@pr` tag. Except for the
- *    manual-only view-switch timing rows, it runs on the full lane, which the merge queue and
- *    the nightly run, so it still gates `main`.
+ *    manual-only view-switch timing rows and the separately scheduled large-document cost rows,
+ *    it runs on the full lane, which the merge queue and the nightly run, so it still gates
+ *    `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -71,15 +72,9 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
-// in e2e/configurations.ts), in one listing. They carry `default: false`, so a listing that names
-// no project holds none of their rows: no clock row, no row of `issue-page-view-ack.e2e.ts` and
-// no row of `answer-parties.bus.e2e.ts`. With only the default
-// listing, this tool originally refused with "the listing names no real-stack row in them:
-// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
-// Neither listing names a process count, so both run
-// one Dispatch process, which is the only mode whose project list declares these projects at all.
-const [defaultListing, clockListing] = await Promise.all([
+// The second names `outOfDefaultProjectNames`, whose rows a listing that names no project omits.
+// Both listings run in one-process mode, where those projects are declared.
+const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
     import.meta.url,
@@ -88,7 +83,7 @@ const [defaultListing, clockListing] = await Promise.all([
     projectArguments(outOfDefaultProjectNames)
   ),
 ]);
-const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
+const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(outOfDefaultListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
@@ -243,6 +238,8 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 One line per file, with the text of its \`@stack real\` declaration.
 The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
+The rows of \`e2e/large-document-cost.e2e.ts\` run in their own scheduled or manually dispatched
+job, outside the full lane.
 Every other row of these files that the last table does not name runs on the full lane alone:
 at the merge queue, which gates \`main\`, and on the nightly.
 What such a row loses is feedback on the pull request itself.

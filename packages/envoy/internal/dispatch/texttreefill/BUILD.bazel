@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "pacing_test.go",
         "retention_builds_test.go",
+        "retention_test.go",
         "texttreefill_test.go",
     ],
     embed = [":texttreefill"],

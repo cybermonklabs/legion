@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
 # holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' groups' row lists held against each
-# other, so a row of a selection that no group ran, or that two ran, fails by name.
+# other once every owed blob arrived, and the shard legs' groups' row lists, with those of each
+# sharded alone project's legs, held against each other, so a row of a selection that no group or
+# leg ran, or that two ran, fails by name.
 #
 # Who runs it, and what it takes:
 #
@@ -24,7 +25,8 @@
 # gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
-# the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
+# the leg, and a sharded alone leg (alone-<project>-shard-<n>) its two row lists too. Each shard
+# leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
 # one identity (<lane>-shard-<n>) a line, and each group has a blob report, a row count and its
 # two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
 # report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
@@ -372,17 +374,20 @@ if [ -n "$missing" ]; then
   echo "::error::no blob report arrived from: $missing; $said"
   exit 1
 fi
-# The groups' row lists, held against each other: every row of a selection must have run in
-# exactly one of the groups whose selections hold it. The counts below cannot see a row no group
-# ran - it is missing from the groups' count and from the merged report alike - nor a file two
-# groups ran, which both count twice. One call takes every group:
-# packages/dispatch/e2e/tools/leg-rows.ts clusters the groups whose selections share a row, checks
-# each cluster alone, says why and prints one line per fault, naming the rows and groups. A
-# group's two lists may be empty only where its count is 0, a pull-request group with no @pr row;
-# the alone legs write no list. It runs before the counts so both readings print, and the step
-# fails on either: each way out below carries its status.
+# The groups' row lists, and those of each sharded alone project's legs, held against each other:
+# every row of a selection must have run in exactly one of the groups or legs whose selections hold
+# it. The counts below cannot see a row no group ran - it is missing from the groups' count and
+# from the merged report alike - nor a file two groups ran, which both count twice. One call takes
+# every group and every `alone-<project>-shard-<n>` leg: packages/dispatch/e2e/tools/leg-rows.ts
+# clusters those whose selections share a row, so an alone project's legs are a cluster of their
+# own, checks each cluster alone, says why and prints one line per fault, naming the rows and
+# groups. A group's two lists may be empty only where its count is 0, a pull-request group with no
+# @pr row; an unsharded alone leg writes no list. It runs before the counts so both readings
+# print, and the step fails on either: each way out below carries its status.
 lists=0
-for group in "${groups[@]}"; do
+mapfile -t alone_sharded < <(grep -E '^alone-.+-shard-[0-9]+$' <<< "$legs" || true)
+listed=("${groups[@]}" "${alone_sharded[@]}")
+for group in "${listed[@]}"; do
   for list in selection ran; do
     if [ ! -f "$counts/$group.$list.jsonl" ] ||
       { [ ! -s "$counts/$group.$list.jsonl" ] &&
@@ -392,8 +397,8 @@ for group in "${groups[@]}"; do
     fi
   done
 done
-if [ "${#groups[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${groups[@]}" || lists=$?
+if [ "${#listed[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${listed[@]}" || lists=$?
 fi
 # A required count is missing even when the merge produced no report. Refuse it here
 # rather than letting the no-merged-report branch return success first.

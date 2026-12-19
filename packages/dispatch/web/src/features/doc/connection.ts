@@ -3,11 +3,13 @@ import type {
   ConnectionStatus,
   DocumentConnection,
   PendingState,
+  RefusalOutcome,
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import { countDocumentWork } from "./document-counters";
 
 const PRESENCE_COLOR_TOKENS = [
   "--color-presence-1",
@@ -21,6 +23,49 @@ const PRESENCE_COLOR_TOKENS = [
 /** What the page shows of a document's connection: the transport's status, or that the document
  *  could not load. */
 export type ConnectionState = ConnectionStatus | "failed";
+
+/** Pending reports are read at the header, so typing need not redraw the document or toolbar. Each
+ *  report is the pending store's, with the counts of the server's last refusal of an update
+ *  (`ShownPending`), which outlive the connection that refusal closed. */
+export interface PendingReports {
+  read(): ShownPending | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createPendingReports(): PendingReports & {
+  report(pending: PendingState | undefined): void;
+  refused(edits: Pick<RefusalOutcome, "dropped" | "kept"> | undefined): void;
+} {
+  let pending: PendingState | undefined;
+  let refusal: Pick<RefusalOutcome, "dropped" | "kept"> | undefined;
+  let shown: ShownPending | undefined;
+  const listeners = new Set<() => void>();
+  const publish = () => {
+    shown =
+      pending === undefined || refusal === undefined
+        ? pending
+        : { ...pending, refused: refusal.dropped, refusedKept: refusal.kept };
+    for (const listener of listeners) listener();
+  };
+  return {
+    read: () => shown,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    report: (next: PendingState | undefined) => {
+      pending = next;
+      publish();
+    },
+    refused: (edits: Pick<RefusalOutcome, "dropped" | "kept"> | undefined) => {
+      refusal = edits;
+      publish();
+    },
+  };
+}
+
 function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
@@ -167,5 +212,11 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
     () => import("@legion/proof-editor/transport")
   );
   return (artifactId, callbacks) =>
-    createDocumentConnection({ artifactId, callbacks, reconnectDelayMs, url: wsUrl(artifactId) });
+    createDocumentConnection({
+      artifactId,
+      callbacks,
+      countConstruction: countDocumentWork,
+      reconnectDelayMs,
+      url: wsUrl(artifactId),
+    });
 }

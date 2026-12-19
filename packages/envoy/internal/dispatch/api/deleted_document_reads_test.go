@@ -378,6 +378,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/reviews":                     byID("v2", "/reviews", nil),
 	"POST /api/v2/artifacts/{id}/asks":                       byID("v2", "/asks", fixed(walkAsk)),
 	"POST /api/v2/artifacts/{id}/comments":                   byID("v2", "/comments", fixed(walkComment)),
+	"POST /api/v2/artifacts/{id}/quoted-comments": byID("v2", "/quoted-comments", func(_ *deletedFixture, s deletedSubject) any {
+		return quotedCommentBody(s.artifact.ID, s.name)
+	}),
 	"POST /api/v2/artifacts/{id}/reviews":                    byID("v2", "/reviews", fixed(walkReview)),
 	"POST /api/v2/artifacts/{id}/edits":                      byID("v2", "/edits", fixed(walkEdit)),
 	"POST /api/v2/artifacts/{id}/versions":                   byID("v2", "/versions", fixed(walkVersion)),
@@ -517,8 +520,11 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})),
 	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
-	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
+	"POST /api/v2/issues/{key}/quoted-comments": sentAt(issueDocument, issueTarget("v2", "/quoted-comments"), func(_ *deletedFixture, s deletedSubject) any {
+		return quotedCommentBody(s.artifact.Slug, s.name)
+	}),
+	"POST /api/v1/issues/{key}/asks": sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
+	"POST /api/v2/issues/{key}/asks": sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
 	// A lens invoked before the delete stays readable with all its data.
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)

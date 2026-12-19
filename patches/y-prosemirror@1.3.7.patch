@@ -81,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273c8df454b 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..ea712158602be6e7c1377ee1fec22608b3b55a68 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -100,7 +100,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
                  }, ySyncPluginKey);
                });
              }
-@@ -354,23 +358,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+@@ -354,23 +358,84 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
  };
  
  /**
@@ -138,6 +138,23 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
  });
  
 +/**
++ * Whether every difference between `state`'s document and `doc` lies in top-level blocks after
++ * the one that holds the end of `state`'s selection. Those blocks do not move the selection on
++ * the screen, so a change confined to them needs neither `_isLocalCursorInView`, which lays the
++ * page out to read where the selection stands, nor a scroll back to it.
++ *
++ * @param {import('prosemirror-state').EditorState} state
++ * @param {PModel.Node} doc
++ * @return {boolean}
++ */
++const changesFollowSelection = (state, doc) => {
++  const start = state.doc.content.findDiffStart(doc.content);
++  if (start === null) return true;
++  const end = state.selection.$to;
++  return end.depth > 0 && start >= end.after(1);
++}
++
++/**
 + * Sets `range` over the one character of `text` at `offset`, or over the one before it when
 + * `offset` is the end of `text`; `text` is not empty. Added by legion
 + * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
@@ -171,7 +188,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
  /**
   * Binding for prosemirror.
   *
-@@ -408,9 +456,14 @@ class ProsemirrorBinding {
+@@ -408,9 +473,14 @@ class ProsemirrorBinding {
      this.beforeTransactionSelection = null;
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
@@ -187,7 +204,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
          );
        }
      };
-@@ -418,6 +471,75 @@ class ProsemirrorBinding {
+@@ -418,6 +488,75 @@ class ProsemirrorBinding {
        this.beforeTransactionSelection = null;
      };
      this._domSelectionInView = null;
@@ -263,7 +280,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -441,33 +563,71 @@ class ProsemirrorBinding {
+@@ -441,33 +580,71 @@ class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -351,7 +368,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -484,6 +644,7 @@ class ProsemirrorBinding {
+@@ -484,6 +661,7 @@ class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -359,7 +376,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -505,6 +666,7 @@ class ProsemirrorBinding {
+@@ -505,6 +683,7 @@ class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -367,7 +384,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -591,6 +753,7 @@ class ProsemirrorBinding {
+@@ -591,6 +770,7 @@ class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -375,7 +392,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -675,6 +838,8 @@ class ProsemirrorBinding {
+@@ -675,6 +855,8 @@ class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -384,7 +401,15 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -712,19 +877,38 @@ class ProsemirrorBinding {
+@@ -708,23 +890,45 @@ class ProsemirrorBinding {
+       restoreRelativeSelection(tr, this.beforeTransactionSelection, this);
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y__namespace.UndoManager });
+       if (
+-        this.beforeTransactionSelection !== null && this._isLocalCursorInView()
++        this.beforeTransactionSelection !== null &&
++        this.prosemirrorView.hasFocus() &&
++        !changesFollowSelection(this.prosemirrorView.state, tr.doc) &&
++        this._isLocalCursorInView()
        ) {
          tr.scrollIntoView();
        }
@@ -425,7 +450,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        );
      }, ySyncPluginKey);
    }
-@@ -737,6 +921,7 @@ class ProsemirrorBinding {
+@@ -737,6 +941,7 @@ class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy();
      this.prosemirrorView = prosemirrorView;
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions);
@@ -433,7 +458,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.on('afterAllTransactions', this.afterAllTransactions);
      this.type.observeDeep(this._observeFunction);
    }
-@@ -744,8 +929,10 @@ class ProsemirrorBinding {
+@@ -744,8 +949,10 @@ class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null;
@@ -444,7 +469,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -1418,12 +1605,24 @@ const setMeta = (view, key, value) => {
+@@ -1418,12 +1625,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -470,7 +495,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1631,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1651,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -497,7 +522,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2225,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2245,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -519,7 +544,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2246,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2266,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -529,7 +554,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2372,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2392,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -642,7 +667,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d5e53a390 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..4bfad88708cfcc6480459f2db01bd662287301b7 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -661,7 +686,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
                  }, ySyncPluginKey)
                })
              }
-@@ -280,23 +284,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+@@ -280,23 +284,84 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
  }
  
  /**
@@ -699,6 +724,23 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
  })
  
 +/**
++ * Whether every difference between `state`'s document and `doc` lies in top-level blocks after
++ * the one that holds the end of `state`'s selection. Those blocks do not move the selection on
++ * the screen, so a change confined to them needs neither `_isLocalCursorInView`, which lays the
++ * page out to read where the selection stands, nor a scroll back to it.
++ *
++ * @param {import('prosemirror-state').EditorState} state
++ * @param {PModel.Node} doc
++ * @return {boolean}
++ */
++const changesFollowSelection = (state, doc) => {
++  const start = state.doc.content.findDiffStart(doc.content)
++  if (start === null) return true
++  const end = state.selection.$to
++  return end.depth > 0 && start >= end.after(1)
++}
++
++/**
 + * Sets `range` over the one character of `text` at `offset`, or over the one before it when
 + * `offset` is the end of `text`; `text` is not empty. Added by legion
 + * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
@@ -732,7 +774,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
  /**
   * Binding for prosemirror.
   *
-@@ -334,9 +382,14 @@ export class ProsemirrorBinding {
+@@ -334,9 +399,14 @@ export class ProsemirrorBinding {
      this.beforeTransactionSelection = null
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
@@ -748,7 +790,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
          )
        }
      }
-@@ -344,6 +397,75 @@ export class ProsemirrorBinding {
+@@ -344,6 +414,75 @@ export class ProsemirrorBinding {
        this.beforeTransactionSelection = null
      }
      this._domSelectionInView = null
@@ -824,7 +866,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -367,33 +489,71 @@ export class ProsemirrorBinding {
+@@ -367,33 +506,71 @@ export class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -912,7 +954,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -410,6 +570,7 @@ export class ProsemirrorBinding {
+@@ -410,6 +587,7 @@ export class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -920,7 +962,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -431,6 +592,7 @@ export class ProsemirrorBinding {
+@@ -431,6 +609,7 @@ export class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -928,7 +970,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -517,6 +679,7 @@ export class ProsemirrorBinding {
+@@ -517,6 +696,7 @@ export class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -936,7 +978,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -601,6 +764,8 @@ export class ProsemirrorBinding {
+@@ -601,6 +781,8 @@ export class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -945,7 +987,15 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -638,19 +803,38 @@ export class ProsemirrorBinding {
+@@ -634,23 +816,45 @@ export class ProsemirrorBinding {
+       restoreRelativeSelection(tr, this.beforeTransactionSelection, this)
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y.UndoManager })
+       if (
+-        this.beforeTransactionSelection !== null && this._isLocalCursorInView()
++        this.beforeTransactionSelection !== null &&
++        this.prosemirrorView.hasFocus() &&
++        !changesFollowSelection(this.prosemirrorView.state, tr.doc) &&
++        this._isLocalCursorInView()
        ) {
          tr.scrollIntoView()
        }
@@ -986,7 +1036,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        )
      }, ySyncPluginKey)
    }
-@@ -663,6 +847,7 @@ export class ProsemirrorBinding {
+@@ -663,6 +867,7 @@ export class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy()
      this.prosemirrorView = prosemirrorView
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions)
@@ -994,7 +1044,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.on('afterAllTransactions', this.afterAllTransactions)
      this.type.observeDeep(this._observeFunction)
    }
-@@ -670,8 +855,10 @@ export class ProsemirrorBinding {
+@@ -670,8 +875,10 @@ export class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null
@@ -1006,7 +1056,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  }
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
-index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
+index 7c9448ba4215a9904390468d8d22d5d7b6656435..d9ab1bae0cb0efe7e9427899baf4bb95c2c52e21 100644
 --- a/src/plugins/undo-plugin.js
 +++ b/src/plugins/undo-plugin.js
 @@ -83,9 +83,17 @@ export const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOri

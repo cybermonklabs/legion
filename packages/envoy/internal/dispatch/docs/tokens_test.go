@@ -178,7 +178,7 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, nil)
+	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, nil, true)
 	if !sameError(err, want) {
 		t.Fatalf("assembleRenderedBlocks error = %v, want %v", err, want)
 	}

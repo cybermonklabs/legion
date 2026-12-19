@@ -59,7 +59,9 @@ import {
   type ConnectionState,
   colorForLogin,
   connectionLabel,
+  createPendingReports,
   loadDocumentTransport,
+  type PendingReports,
   pendingNotice,
   type ShownPending,
   wsUrl,
@@ -190,6 +192,7 @@ interface ProviderHarness {
   admissions: boolean[];
   /** Each pending state the host was told of, in order. */
   pending: PendingState[];
+  pendingReports: PendingReports;
   /** What the host was handed each time the server refused an update, in order. */
   refused: Promise<RefusalOutcome>[];
   /** How many times the host was told the server refused the document's socket. */
@@ -236,6 +239,7 @@ async function withProvider(
     let deleted = 0;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
+    const pendingReports = createPendingReports();
     const refused: Promise<RefusalOutcome>[] = [];
     const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
@@ -248,7 +252,10 @@ async function withProvider(
         outsideSchema += 1;
         outsideSchemaAction?.();
       },
-      onPending: (state) => pending.push(state),
+      onPending: (state) => {
+        pending.push(state);
+        pendingReports.report(state);
+      },
       onStatus: (status) => statuses.push(status),
       onSynced: () => {
         synced = true;
@@ -265,6 +272,7 @@ async function withProvider(
       draw: (next) => random.mockReturnValue(next),
       outsideSchema: () => outsideSchema,
       pending,
+      pendingReports,
       refused,
       async socket(index) {
         await waitFor(() => expect(OpenSocket.opened[index]?.sent.length).toBeGreaterThan(0));
@@ -384,7 +392,7 @@ test("unknown outcome: an edit typed while the socket is down is named at once",
   try {
     await withProvider(
       artifact,
-      async ({ connection, pending, socket: opened, statuses, synced }) => {
+      async ({ connection, pending, pendingReports, socket: opened, statuses, synced }) => {
         const socket = await opened(0);
         serveInYgoOrder(socket, server, "read-write", artifact);
         await waitFor(() => expect(synced()).toBe(true));
@@ -400,7 +408,7 @@ test("unknown outcome: an edit typed while the socket is down is named at once",
             createElement(ConnectionDot, {
               artifactId: artifact,
               connection: "offline",
-              pending: pending.at(-1),
+              pending: pendingReports,
             })
           );
           try {
@@ -409,7 +417,7 @@ test("unknown outcome: an edit typed while the socket is down is named at once",
               createElement(ConnectionDot, {
                 artifactId: artifact,
                 connection: "connecting",
-                pending: pending.at(-1),
+                pending: pendingReports,
               })
             );
             expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
@@ -430,7 +438,7 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
   const server = new Y.Doc();
   try {
     await withProvider(artifact, async (harness) => {
-      const { connection, pending, statuses, synced } = harness;
+      const { connection, pending, pendingReports, statuses, synced } = harness;
       const socket = await harness.socket(0);
       serveInYgoOrder(socket, server, "read-write", artifact);
       await waitFor(() => expect(synced()).toBe(true));
@@ -441,14 +449,13 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
           createElement(ConnectionDot, {
             artifactId: artifact,
             connection: "connected",
-            pending: pending.at(-1),
+            pending: pendingReports,
           });
         const dot = render(indicator());
         try {
           typeInto(connection.doc, "sent without acknowledgement");
           expect(syncPayloads(socket, artifact, 2)).toHaveLength(1);
           await onRealTurns(() => pending.at(-1)?.count === 1, "the sent edit is kept");
-          dot.rerender(indicator());
           expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
 
           // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
@@ -459,7 +466,6 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
 
           answerUpdates(socket, server, artifact);
           await onRealTurns(() => pending.at(-1)?.count === 0, "the acknowledged edit clears");
-          dot.rerender(indicator());
           expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
         } finally {
           dot.unmount();
@@ -1066,7 +1072,8 @@ test("unknown outcome: a connected document says when IndexedDB refuses to keep 
   const logged = quietConsoleError();
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
   try {
-    await withProvider(artifact, async ({ pending, socket: opened, statuses, synced }) => {
+    await withProvider(artifact, async (harness) => {
+      const { pending, pendingReports, socket: opened, statuses, synced } = harness;
       const socket = await opened(0);
       serveInYgoOrder(socket, server, "read-write", artifact);
       await waitFor(() => expect(synced()).toBe(true));
@@ -1078,7 +1085,7 @@ test("unknown outcome: a connected document says when IndexedDB refuses to keep 
         createElement(ConnectionDot, {
           artifactId: artifact,
           connection: "connected",
-          pending: pending.at(-1),
+          pending: pendingReports,
         })
       );
       try {
@@ -2037,25 +2044,22 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
   const server = new Y.Doc();
   try {
     await withProvider(artifact, async (harness) => {
-      const { connection, pending, statuses, synced } = harness;
+      const { connection, pending, pendingReports, statuses, synced } = harness;
       const socket = await harness.socket(0);
       serveInYgoOrder(socket, server, "read-write", artifact);
       await waitFor(() => expect(synced()).toBe(true));
       expect(statuses.at(-1)).toBe("connected");
 
       await onFakeClock(async () => {
-        // The host draws the indicator again at each pending state it is told of, as the
-        // document page does.
         const seen: string[] = [];
         const indicator = () =>
           createElement(ConnectionDot, {
             artifactId: artifact,
             connection: "connected",
-            pending: pending.at(-1),
+            pending: pendingReports,
           });
         const dot = render(indicator());
         const drawn = (at: number) => {
-          dot.rerender(indicator());
           const text = dot.getByRole("status").textContent ?? "";
           if (text !== "connected") seen.push(`${at} ms: ${text}`);
         };

@@ -19,6 +19,7 @@ import type {
 
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
+import { countDocumentWork } from "../features/doc/document-counters";
 import type {
   CreateEditor,
   EditorConstruction,
@@ -29,6 +30,8 @@ import type {
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
+type Placements = ReturnType<EditorHandle["readPlacements"]>;
+
 export interface FakeEditor {
   /** What the editor lets the reader do (`access`), as created or as the host last set it. */
   access: NonNullable<EditorOptions["access"]>;
@@ -37,9 +40,6 @@ export interface FakeEditor {
   /** How many times the host asked to comment on the selection. */
   commented: number;
   destroyed: boolean;
-  /** The document the host drew with `setDocumentJSON`: the tree its server read, which the
-   *  fake holds as it came rather than parsing anything. */
-  documentJSON: DocumentJSON | undefined;
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
@@ -57,6 +57,17 @@ export interface FakeEditor {
   resolvedPictures: [string, string][];
   resolvePictureResult: boolean;
   options: EditorOptions;
+  /** What the editor's placement reader answers (`readPlacements`): its last read, which a test
+   *  sets, or while unset an empty read in a layout of its own each time. */
+  placements: Placements | undefined;
+  /** Where a test moved the marks with no edit and no block's resize: the reader answers
+   *  `placements` until the host has it forget its last read (`forgetPlacements`), and this
+   *  from then, as the real reader answers its last read where nothing reports a move. */
+  movedPlacements: Placements | undefined;
+  /** The callback of each watch the host keeps of the editor's blocks (`watchPlacements`), until
+   *  the host stops it. A test calls them where the real editor reports a block's resize, and
+   *  `forgetPlacements` calls them. */
+  placementWatches: Set<() => void>;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
   /** What the host last handed the editor to draw its references with (`setReferences`), or
@@ -121,16 +132,6 @@ function textOf(tree: DocumentJSON): string {
   return (tree.content ?? []).map(textOf).join(tree.type === "doc" ? "\n" : "");
 }
 
-/** The text of every run of `tree` carrying a mark of `type`, in document order: what a mark a
- *  host put into the document it drew reads over. */
-export function markedText(tree: DocumentJSON | undefined, type: string): string[] {
-  if (tree === undefined) return [];
-  if (tree.marks?.some((mark) => mark.type === type) === true && tree.text !== undefined) {
-    return [tree.text];
-  }
-  return (tree.content ?? []).flatMap((child) => markedText(child, type));
-}
-
 export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
@@ -138,7 +139,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   // What the builds `createEditor` starts wait for before they answer, while a test holds them.
   let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
+    countDocumentWork("socket");
     const doc = new Y.Doc();
+    countDocumentWork("ydoc");
     if (seed.text !== undefined) {
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText(seed.text)]);
@@ -176,7 +179,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       blockMarks: [],
       commented: 0,
       destroyed: false,
-      documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
       focuses: [],
@@ -185,7 +187,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertPictureResult: false,
       insertions: [],
       markdown: undefined,
+      movedPlacements: undefined,
       options,
+      placements: undefined,
+      placementWatches: new Set(),
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
@@ -229,9 +234,26 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
           (element) => element.dataset.id === markId
         );
       },
+      forgetPlacements() {
+        if (editor.movedPlacements !== undefined) {
+          editor.placements = editor.movedPlacements;
+          editor.movedPlacements = undefined;
+        }
+        for (const onMoved of editor.placementWatches) onMoved();
+      },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
-      markOffsets() {
-        return new Map<string, number>();
+      readPlacements() {
+        return (
+          editor.placements ?? {
+            blocks: new Map(),
+            marks: new Map(),
+            layout: {},
+            readEveryBlock: true,
+          }
+        );
+      },
+      readPlacementsAfresh(): Placements {
+        return editor.movedPlacements ?? handle.readPlacements();
       },
       removeMark() {},
       remarkMark() {
@@ -250,7 +272,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setActiveMarks() {},
       setDocumentJSON(tree: DocumentJSON) {
-        editor.documentJSON = tree;
         root.textContent = textOf(tree);
       },
       setMarkdown(markdown: string) {
@@ -287,6 +308,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
       },
+      watchPlacements(onMoved: () => void) {
+        editor.placementWatches.add(onMoved);
+        return () => {
+          editor.placementWatches.delete(onMoved);
+        };
+      },
       view: {
         dispatch() {},
         dom: root,
@@ -317,7 +344,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock,
       undefined,
       options.requirementSlots
     );
@@ -331,6 +357,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };
+    countDocumentWork("editor");
     options.onConstructed?.(construction);
     if (held !== undefined) await held;
     return handle;

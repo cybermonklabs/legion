@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test";
 import type { PendingState } from "@legion/proof-editor/transport";
 
+import { createPendingReports } from "./connection";
 import { createPendingWaiter, type PendingWaiter } from "./pending-waiter";
 
 const DOCUMENT = "artifact-1";
@@ -36,19 +37,28 @@ function waitFor(waiter: PendingWaiter, timeoutMs = 5_000) {
   return state;
 }
 
+/** The pending reports of `artifactId`, which `waiter` follows as the page follows its
+ *  document's. */
+function followed(waiter: PendingWaiter, artifactId = DOCUMENT) {
+  const reports = createPendingReports();
+  waiter.follow(artifactId, reports);
+  return reports;
+}
+
 // The mark the margin has just written is an update of its own, so a report follows it: the wait
 // is for one taken after it begins, never for the report the document happened to make before -
 // a document with nothing else pending reports nothing pending there the whole time.
 test("the report that answers a wait is one taken after it begins", async () => {
   await onFakeClock(async () => {
     const waiter = createPendingWaiter();
-    waiter.report(DOCUMENT, nothingPending);
+    const reports = followed(waiter);
+    reports.report(nothingPending);
 
     const waiting = waitFor(waiter);
     await settle();
     expect(waiting.answered).toBe(false);
 
-    waiter.report(DOCUMENT, nothingPending);
+    reports.report(nothingPending);
     await settle();
     expect(waiting.answered).toBe(true);
   });
@@ -59,14 +69,15 @@ test("the report that answers a wait is one taken after it begins", async () => 
 test("a report with rows pending, or one a read-only admission cannot send, answers nothing", async () => {
   await onFakeClock(async () => {
     const waiter = createPendingWaiter();
+    const reports = followed(waiter);
     const waiting = waitFor(waiter);
 
-    waiter.report(DOCUMENT, { ...nothingPending, count: 2 });
-    waiter.report(DOCUMENT, { ...nothingPending, count: 1, readOnly: true });
+    reports.report({ ...nothingPending, count: 2 });
+    reports.report({ ...nothingPending, count: 1, readOnly: true });
     await settle();
     expect(waiting.answered).toBe(false);
 
-    waiter.report(DOCUMENT, nothingPending);
+    reports.report(nothingPending);
     await settle();
     expect(waiting.answered).toBe(true);
   });
@@ -77,13 +88,15 @@ test("a report with rows pending, or one a read-only admission cannot send, answ
 test("a report of another document does not answer a wait on this one", async () => {
   await onFakeClock(async () => {
     const waiter = createPendingWaiter();
+    const reports = followed(waiter);
+    const other = followed(waiter, "artifact-2");
     const waiting = waitFor(waiter);
 
-    waiter.report("artifact-2", nothingPending);
+    other.report(nothingPending);
     await settle();
     expect(waiting.answered).toBe(false);
 
-    waiter.report(DOCUMENT, nothingPending);
+    reports.report(nothingPending);
     await settle();
     expect(waiting.answered).toBe(true);
   });
@@ -94,6 +107,7 @@ test("a report of another document does not answer a wait on this one", async ()
 test("the bound ends a wait nothing reports", async () => {
   await onFakeClock(async () => {
     const waiter = createPendingWaiter();
+    const reports = followed(waiter);
     const waiting = waitFor(waiter, 5_000);
 
     jest.advanceTimersByTime(4_999);
@@ -105,6 +119,6 @@ test("the bound ends a wait nothing reports", async () => {
     expect(waiting.answered).toBe(true);
 
     // The wait is gone with its bound: a report after it answers nobody and throws nothing.
-    waiter.report(DOCUMENT, nothingPending);
+    reports.report(nothingPending);
   });
 });

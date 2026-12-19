@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "sub": "doc-1",
+  "code": "ARTIFACT_TEXT_NOT_FOUND",
+  "message": "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
+}

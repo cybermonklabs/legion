@@ -5,6 +5,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -39,6 +40,7 @@ const ON_PAGE = {
  */
 export function AskAsker({
   ask,
+  freshness,
   label,
   onOpenChange,
   open,
@@ -46,6 +48,8 @@ export function AskAsker({
 }: {
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
+  /** The host's freshness for recipient identity reads, else the app's defaults. */
+  freshness?: EventFreshness;
   /** Pre-rendered asker name from `AskHeader` (`CardAskHeader`'s `control`), wrapped directly in
    *  the trigger button so the header keeps its own baseline, clamp and `data-ask-asker-name`. */
   label: ReactNode;
@@ -101,6 +105,7 @@ export function AskAsker({
         askId={ask.id}
         claimant={thread?.claimant ?? null}
         followers={thread?.followers ?? []}
+        freshness={freshness}
         owner={ask}
         route={thread?.route ?? null}
         routeHolder={thread?.route_holder ?? null}

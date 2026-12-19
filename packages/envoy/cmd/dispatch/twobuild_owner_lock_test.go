@@ -366,7 +366,7 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startNamed(t, true, previousApplication)
-	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()))
+	pairing, err := ownerLockPairingOf(registeredProcessColumn(t, builds.database, previous, builds.previousName(), "owner_lock_protocol", "owner lock protocols"))
 	if err != nil {
 		t.Fatal(err)
 	}

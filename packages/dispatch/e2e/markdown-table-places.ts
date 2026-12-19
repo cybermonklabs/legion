@@ -112,14 +112,20 @@ type NamedPlace = { name: string; open: OpenPlace };
  *  document, the version or the priority description the mount edits or shows. */
 export type StoredSource = () => Promise<string>;
 
-/** An editor mount opened: its containing scope and the read of its stored source. */
-type OpenEditor = () => Promise<{ readonly scope: Locator; readonly stored: StoredSource }>;
+/** An editor mount opened: its containing scope, the read of its stored source, and its mount. */
+type OpenEditor = () => Promise<{
+  readonly mount: "editor" | "document";
+  readonly scope: Locator;
+  readonly stored: StoredSource;
+}>;
 
 type PostPlaceGroup = "agents" | "asks" | "conversation" | "documents" | "inbox" | "issue-page";
 export type BlockPlaceGroup = "editors" | PostPlaceGroup;
 
-/** What holds a place's body: a painted post, or a Proof editor mount. */
-export type PlaceMount = "post" | "editor";
+/** What holds a place's body: a painted post, a Proof editor mount, or a document drawn from its
+ *  trees by `DocumentView` with no editor (an older version, the Inbox reading pane), which
+ *  draws a table as the editor draws it. */
+export type PlaceMount = "post" | "editor" | "document";
 
 /** The table a place's scope draws, as the table rows read it. */
 export function tableIn(scope: Locator, mount: PlaceMount): Locator {
@@ -333,6 +339,14 @@ const READING_MOUNTS: Partial<
     "features/refs/Unfurl.tsx DispatchUnfurl": preview(
       "DispatchUnfurl's description, inside the card's link"
     ),
+  },
+  "document-pane-body": {
+    "features/doc/DocumentView.tsx DocumentView under PaneDocument": body(
+      "Inbox reading-pane document"
+    ),
+  },
+  "document-version-body": {
+    "features/doc/DocumentView.tsx DocumentView under VersionView": body("older spec version"),
   },
   "earlier-chosen-option": {
     "features/activity/EventBody.tsx AskEventBody": inline(
@@ -655,12 +669,13 @@ export async function visitBlockPlaces(
         );
         await page.goto(`/issues/${key}/artifacts/${spec.slug}?v=1`);
         const version = page.getByTestId("version-view");
-        await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
-          "contenteditable",
-          "false"
-        );
+        const body = version.getByRole("article", { name: "Document" });
+        await expect(body).toHaveAttribute("data-document-drawn", "true");
+        await expect(body).toHaveAttribute("data-read-only", "true");
+        await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
         return {
-          scope: version.locator(".milkdown"),
+          mount: "document",
+          scope: body,
           stored: async () => (await getArtifactVersion(spec.id, 1)).markdown,
         };
       },
@@ -676,10 +691,14 @@ export async function visitBlockPlaces(
         );
         await page.goto("/");
         await selectRow(page, replyRowId(root.id));
-        return {
-          scope: inboxPane(page).locator('[data-inbox-pane-body="document"] .milkdown'),
-          stored: specText,
-        };
+        const pane = inboxPane(page);
+        const body = pane.locator(
+          '[data-inbox-pane-body="document"] article[aria-label="Document"]'
+        );
+        await expect(body).toHaveAttribute("data-document-drawn", "true");
+        await expect(body).toHaveAttribute("data-read-only", "true");
+        await expect(pane.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
+        return { mount: "document", scope: body, stored: specText };
       },
       "priority description": async () => {
         const priority = await createPriority({
@@ -689,6 +708,7 @@ export async function visitBlockPlaces(
         });
         await page.goto(`/priorities/${priority.id}`);
         return {
+          mount: "editor",
           scope: page.getByRole("textbox", { exact: true, name: "Description" }),
           stored: async () =>
             (await listPriorities()).priorities?.find((row) => row.id === priority.id)
@@ -702,14 +722,14 @@ export async function visitBlockPlaces(
         await outlinePage.keyboard.press("Enter");
         const editor = row.locator('[data-editor-box] [contenteditable="true"]');
         await expect(editor).toBeFocused();
-        return { scope: editor, stored: specText };
+        return { mount: "editor", scope: editor, stored: specText };
       },
     };
     if (group === "editors") {
       for (const [place, open] of Object.entries(editors)) {
         await test.step(place, async () => {
-          const { scope, stored } = await open();
-          await visit(place, scope, "editor", stored);
+          const { mount, scope, stored } = await open();
+          await visit(place, scope, mount, stored);
         });
       }
       return;
@@ -1357,6 +1377,14 @@ export async function visitBlockPlaces(
         group: "inbox" as const,
         name,
         open: rowTextRoutes[name],
+      })),
+      // The two documents drawn from their trees (`DocumentView`), which the editors group visits
+      // as the editor mounts it lists: neither is a route of a post group.
+      ...(["older spec version", "Inbox reading-pane document"] as const).map((name) => ({
+        due: false,
+        group: "editors" as const,
+        name,
+        open: async () => (await editors[name]()).scope,
       })),
     ];
     const visited = new Set<string>();

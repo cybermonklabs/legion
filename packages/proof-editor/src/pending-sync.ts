@@ -170,6 +170,8 @@ export interface PendingSyncOptions {
    *  rows do (`memoryPendingEdits`). */
   deleteCount?: number;
   writer?: RowWriter;
+  /** Reports each scratch Y.Doc constructed to judge restored edits. */
+  countConstruction?: (kind: "ydoc") => void;
 }
 
 /** The origin a recovery row is applied with: an update of this page's to send, never to record. */
@@ -224,8 +226,9 @@ function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null)
 }
 
 /** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */
-function scratchOf(doc: Y.Doc): Y.Doc {
+function scratchOf(doc: Y.Doc, countConstruction: PendingSyncOptions["countConstruction"]): Y.Doc {
   const scratch = new Y.Doc();
+  countConstruction?.("ydoc");
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
   return scratch;
 }
@@ -549,6 +552,7 @@ export function startPendingSync({
   store,
   deleteCount,
   writer,
+  countConstruction,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   // Whether the current socket's admission is read-only, from its authentication on.
@@ -1018,7 +1022,7 @@ export function startPendingSync({
         // next stale row from the same lost history. One document encode, plus one per refused
         // row. A row that applies is applied as the server's, so no diff of it is sent or
         // recorded, and goes to the server as the bytes it was stored as.
-        let scratch = scratchOf(doc);
+        let scratch = scratchOf(doc, countConstruction);
         for (const row of restored) {
           if (row.kind === "recovery") {
             continue;
@@ -1026,7 +1030,7 @@ export function startPendingSync({
           if (addsParking(scratch, row.update)) {
             // Typed against a history the document no longer holds: kept and marked, never sent.
             parked.push(row.key);
-            scratch = scratchOf(doc);
+            scratch = scratchOf(doc, countConstruction);
             continue;
           }
           nextOrdinal += 1;

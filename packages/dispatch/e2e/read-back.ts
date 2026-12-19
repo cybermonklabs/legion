@@ -5,9 +5,14 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
-import type { DocumentShape } from "./engine-reading";
+import type {
+  DisplayedDocument,
+  DisplayedDrawing,
+  DocumentDrawing,
+  DocumentShape,
+} from "./engine-reading";
 
-export type { DocumentShape };
+export type { DisplayedDocument, DisplayedDrawing, DocumentDrawing, DocumentShape };
 
 /** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, and
  *  the server's text of that document read back with `options`. */
@@ -53,6 +58,13 @@ export function engineDocument(markdown: string): DocumentJSON {
  *  is killed and throws. */
 export function engineShapes(trees: readonly DocumentJSON[], timeout?: number): DocumentShape[] {
   return runEngine(JSON.stringify(trees), ["shapes"], timeout) as DocumentShape[];
+}
+
+export function engineDrawings(
+  displayed: readonly DisplayedDocument[],
+  timeout: number
+): DisplayedDrawing[] {
+  return runEngine(JSON.stringify(displayed), ["drawings"], timeout) as DisplayedDrawing[];
 }
 
 /** The shape of `tree` and the shape of the headless engine's parse of `markdown`, in one run of

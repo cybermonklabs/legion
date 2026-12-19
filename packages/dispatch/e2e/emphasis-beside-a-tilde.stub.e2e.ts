@@ -12,8 +12,7 @@ import { stubbed } from "./stub/stub-test";
 // An asterisk beside a tilde opens or closes emphasis as the browser's engine (micromark) says:
 // a tilde is punctuation, so `b*~*` emphasizes the tilde, while `~**b<*` and `*b**~~` pair
 // nothing. One reader of that answer needs a browser and the rest do not: a past version hands
-// the tree the server read that version's markdown into (VersionView.tsx, which feeds the
-// read-only editor `markdown_tree` and parses nothing in the browser), so this row is the
+// the tree the server read that version's markdown into, so this row is the
 // server's own reading drawn by the engine, and it reads the document and its reading
 // from the one fixture table. The spec editor binds to the Yjs fragment the server writes, which
 // `fixtures.json` pins without a browser (`pm_json`, `yjs_update_v1_b64`); a comment parses

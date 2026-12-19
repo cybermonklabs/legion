@@ -53,7 +53,7 @@ func (places displayPlaces) drawsCode() bool {
 // the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
+	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read, nil), mode), start, stop, false)
 	if read.noTree {
 		_, begin := text.WithoutLeadingMark(markdown)
 		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}
@@ -127,11 +127,11 @@ func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int)
 				}
 				read.fences = append(read.fences, textRange{shift + start, shift + end})
 			}
-			fencedCodeTextPieces(node, body, &read.pieces)
+			fencedCodeTextPieces(node, body, nil, &read.pieces)
 			read.appendCode(read.pieces, shift)
 			return ast.WalkSkipChildren, nil
 		case *ast.CodeBlock:
-			codeBlockTextPieces(node.Lines(), body, &read.pieces)
+			codeBlockTextPieces(node.Lines(), body, nil, &read.pieces)
 			read.appendCode(read.pieces, shift)
 			return ast.WalkSkipChildren, nil
 		}
@@ -144,7 +144,7 @@ func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int)
 // held one; a span over lines, or one a table cell's escaped pipes split, is the pieces of the text
 // multilineCodeSpanText writes (multilineCodeSpanTextPieces).
 func (read *placesRead) appendCodeSpan(span *ast.CodeSpan, body []byte, shift int) {
-	if _, multiline := multilineCodeSpanTextPieces(span, body, &read.pieces); multiline {
+	if _, multiline := multilineCodeSpanTextPieces(span, body, nil, &read.pieces); multiline {
 		read.appendCode(read.pieces, shift)
 		return
 	}

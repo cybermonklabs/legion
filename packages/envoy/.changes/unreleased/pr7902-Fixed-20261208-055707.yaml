@@ -5,10 +5,9 @@ body: |-
   The editor maps each end of a selection to a shared-document position.
   It starts at the block that holds that end, not at the first block.
   Reference titles are read again only in the blocks a change touched.
-  Dispatch keeps document block offsets across text edits that do not move blocks instead of measuring every block on each character.
-  Block size, structure and style changes invalidate those offsets after layout, including changes inside nested lists and tables.
-  Mark placements are still measured on every report, so comments, suggestions and asks follow their text.
-  A report that measures no comment, suggestion or ask no longer walks the whole document to place them.
+  The editor reads again only the top-level blocks a change touched and shifts the places of the blocks after them, instead of measuring every block on each character.
+  A change of the editor's width, or a size change no edit made, has it measure every block again.
+  Comments, suggestions and asks are placed again in the blocks a change touched, so they follow their text.
   A placement report that repeats the placements the margin holds no longer redraws the document, and redraws a card list of the margin only when one of its cards moved.
   A reader's selection inside a decision's text in the spec's margin now stays when the margin moves, hovers or selects that decision's card.
   A decision whose text changes still shows the new text.

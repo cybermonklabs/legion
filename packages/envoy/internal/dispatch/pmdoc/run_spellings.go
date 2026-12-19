@@ -101,6 +101,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	firstSources := r.sources.saveRun()
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
 	// (spellBySegment), and only its search reads groups of segments.
@@ -118,7 +119,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		// fuses a delimiter run, which is never kept (runSpelling.discardsFused).
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
-			r.b.Truncate(from)
+			r.truncateInline(from)
 			r.segments = segments
 			discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
 			r.segments = nil
@@ -149,7 +150,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		for under := readBackReaderCount - 1; under > firstReads; under-- {
 			for index, spelling := range spellings {
 				if reads[index] >= under {
-					r.b.Truncate(from)
+					r.truncateInline(from)
 					r.writeInlineRun(nodes, prefix, context, spelling)
 					return true
 				}
@@ -166,6 +167,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	r.sources.restoreRun(firstSources)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a

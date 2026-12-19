@@ -85,7 +85,7 @@ func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
 }
 
 func spansBefore(doc, table *Node) *renderer {
-	spans := &renderer{spanBudget: maxSpanCells}
+	spans := newRenderer(renderer{spanBudget: maxSpanCells})
 	Walk(doc, func(node *Node) bool {
 		if node == table {
 			return false
@@ -196,7 +196,7 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	}
 	doc := d.doc
 	rows := map[string][]TableRow{}
-	spans := &renderer{spanBudget: maxSpanCells}
+	spans := newRenderer(renderer{spanBudget: maxSpanCells})
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "table" {
 			return true
@@ -238,7 +238,7 @@ func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[strin
 	if d.doc == nil {
 		return BlockPathsAndTableRows(nil)
 	}
-	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: &renderer{spanBudget: maxSpanCells}}
+	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: newRenderer(renderer{spanBudget: maxSpanCells})}
 	walker.children(d.doc, nil)
 	return walker.paths, walker.rows, nil
 }

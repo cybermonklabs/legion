@@ -772,6 +772,9 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// currentTextDisplayForTest lets a test substitute a display reading with an unpairable
+	// block. Normal reads use the display tree and sources stored for the markdown.
+	currentTextDisplayForTest func(string, json.RawMessage, pmdoc.DisplaySources) (json.RawMessage, pmdoc.DisplaySources)
 	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
 	// repository, commit and path, and shares its reads in flight, for the life of the process.
 	githubSnippets gitHubSnippetFiles
@@ -857,8 +860,9 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket (GET /ws/doc/{room}) and its follow route (GET /ws/doc/{room}/follow). The live socket
+// takes a bearer as well as a cookie, so it runs under decideBrokerToken; the document websocket
+// and its follow route take a cookie alone and do not. It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1173,9 +1177,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	s.documentViews = newDocumentViewHub(s)
 	s.liveKinds = map[string]liveKind{
-		liveEventsView: {resumes: true, start: s.startEventsView},
-		liveAgentView:  {start: s.startAgentView},
+		liveEventsView:   {resumes: true, start: s.startEventsView},
+		liveAgentView:    {start: s.startAgentView},
+		liveDocumentView: {start: s.startDocumentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
@@ -1264,6 +1270,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
 			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
 	}
+	if follow, ok := deps.Docs.(documentFollowSocket); ok {
+		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
+		// under an access-log route of its own, behind the same layers and the same check of the
+		// document's project as the document socket (followSocket).
+		pattern := documentFollowSocketPath.Pattern()
+		documentFollowSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(followSocket{follow})))), s.clock(), s.deps.Logger))
+	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
 }
@@ -1346,7 +1360,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	}
 	handler := s.withinSeenDocument(route, route.Handler)
 	if route.VariesOnAsks {
-		handler = varyOnAsks(handler)
+		handler = varyOnTextHeaders(handler)
 	}
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)

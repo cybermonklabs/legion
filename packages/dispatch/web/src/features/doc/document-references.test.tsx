@@ -1,14 +1,13 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -30,8 +29,8 @@ import { fullBatches, PageReadTogether } from "../refs/reference-reads-together"
 import * as referenceTarget from "../refs/reference-target";
 import { blockQuery } from "../refs/reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "../refs/routes";
-import type { EditorHandle } from "./editor";
-import { DocumentRuntime } from "./runtime";
+import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { VersionView } from "./VersionView";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -705,22 +704,9 @@ function CurrentRoute(): ReactNode {
   );
 }
 
-/** The past version of the document, rendered as the document page renders it, with the reader
- *  standing at `at`. */
-function renderVersion(
-  markdown: string = TEXT,
-  at = "/",
-  {
-    beside,
-    fake = fakeDocumentRuntime(),
-    queryClient = seededQueryClient(),
-  }: {
-    beside?: ReactNode;
-    fake?: ReturnType<typeof fakeDocumentRuntime>;
-    queryClient?: QueryClient;
-  } = {}
-) {
-  queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+/** The past version's read as the server answers it, with its anchor marks (`marks`). */
+function versionRead(markdown: string) {
+  return {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown,
@@ -731,79 +717,83 @@ function renderVersion(
     named: false,
     number: 1,
     summary: null,
-  });
+  };
+}
+
+/** The past version of the document, rendered as the document page renders it, with the reader
+ *  standing at `at` and `beside` drawn on the same page. The version's read is in the cache,
+ *  unless `seeded` is false, where the page reads it (`api.getArtifactVersion`). */
+function renderVersion(
+  markdown: string = TEXT,
+  at = "/",
+  {
+    beside,
+    queryClient = seededQueryClient(),
+    seeded = true,
+  }: { beside?: ReactNode; queryClient?: QueryClient; seeded?: boolean } = {}
+) {
+  if (seeded) {
+    queryClient.setQueryData(
+      ["artifact", "artifact-1", "version", 1, "marks"],
+      versionRead(markdown)
+    );
+  }
   const view = render(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <PageReadTogether page={at}>
-            <CurrentRoute />
-            <VersionView
-              artifactId="artifact-1"
-              asks={[]}
-              createdAt="2026-09-09T00:00:00Z"
-              definePlace={undefined}
-              highlight={undefined}
-              issueKey="CORE-1"
-              keyScope="document"
-              owner={undefined}
-              version={1}
-            />
-            {beside}
-          </PageReadTogether>
-        </DocumentRuntime.Provider>
+        <PageReadTogether page={at}>
+          <CurrentRoute />
+          <VersionView
+            artifactId="artifact-1"
+            asks={[]}
+            createdAt="2026-09-09T00:00:00Z"
+            definePlace={undefined}
+            highlight={undefined}
+            issueKey="CORE-1"
+            owner={undefined}
+            version={1}
+          />
+          {beside}
+        </PageReadTogether>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { ...fake, queryClient, view };
+  return { queryClient, view };
 }
 
-test("a past version is told to draw the same three titles over its own text", async () => {
-  await warmMarkdownRenderer();
-  const { editors, view } = renderVersion();
+/** The links the version's body draws whose words are `name`. */
+async function drawnLinks(view: RenderResult, name: string) {
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  return body.queryAllByRole("link", { name });
+}
 
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    const references = editors[0]?.references;
-    if (references === undefined || references === null) throw new Error("references missing");
-    act(() => {
-      references.onKeys(plain(references.scan(TEXT).map((candidate) => candidate.key)));
-    });
+/** The citation each comment link below is drawn with: the comment's issue, its kind and its
+ *  author (`post-citation.ts`). */
+const COMMENT_CITATION = "CORE-1 · comment by alice";
 
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)).toEqual({
-        "#q2": "Which way round?",
-        "CORE-2": "CORE-2",
-        "dispatch://CORE-1/artifact/design": "design.md",
-      })
-    );
-  } finally {
-    view.unmount();
-  }
+test("a past version draws the issue, question and document titles over its own text", async () => {
+  const { view } = renderVersion();
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  expect(await body.findByRole("link", { name: "Which way round?" })).toHaveAttribute(
+    "data-dispatch-ref",
+    "dispatch://CORE-1/ask/ask-1"
+  );
+  expect(await body.findByRole("link", { name: /CORE-2.*Fix the thing/ })).toHaveAttribute(
+    "data-dispatch-ref",
+    "dispatch://CORE-2"
+  );
+  expect(await body.findByRole("link", { name: "design.md" })).toHaveAttribute(
+    "data-dispatch-ref",
+    AUTOLINK
+  );
 });
 
-test("a past version is told to draw the title for a link whose text is its own address", async () => {
-  await warmMarkdownRenderer();
-  const { editors, view } = renderVersion(`See [${AUTOLINK}](${AUTOLINK}) here.`);
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    const references = editors[0]?.references;
-    if (references === undefined || references === null) throw new Error("references missing");
-    // The editor reads a link whose text is its destination as one candidate of that address.
-    expect(references.scan(AUTOLINK)).toEqual([{ end: AUTOLINK.length, key: AUTOLINK, start: 0 }]);
-    act(() => {
-      references.onKeys(plain([AUTOLINK]));
-    });
-
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)).toEqual({ [AUTOLINK]: "design.md" })
-    );
-  } finally {
-    view.unmount();
-  }
+test("a past version draws one title for a link whose text is its own address", async () => {
+  const { view } = renderVersion(`See [${AUTOLINK}](${AUTOLINK}) here.`);
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  const links = await body.findAllByRole("link", { name: "design.md" });
+  expect(links).toHaveLength(1);
+  expect(links[0]).toHaveAttribute("data-dispatch-ref", AUTOLINK);
 });
 
 /** Three comments a document links, by whole id, in key order: the order the editor offers its
@@ -831,26 +821,20 @@ function answerCommentReadsTogether() {
   );
 }
 
-// A document's links read their records together: the titles of every link the editor reports
-// go in one read of several records, whose members are each comment's single read, and no
-// comment is read alone. The records land under their own keys, so an event that refreshes one
-// of them reads it again in a read of several too, never alone.
+// A document's links read their records together: the titles of every link the body draws go in
+// one read of several records, whose members are each comment's single read, and no comment is
+// read alone. The records land under their own keys, so an event that refreshes one of them reads
+// it again in a read of several too, never alone.
 test("a document's link titles read their records together, and a refresh of one does too", async () => {
   await warmMarkdownRenderer();
   const references = LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`);
   const getComment = spyOn(api, "getComment");
   const getReferenceReads = answerCommentReadsTogether();
-  const { editors, queryClient, view } = renderVersion(references.join(" and "));
+  const { queryClient, view } = renderVersion(references.join(" and "));
 
   try {
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    act(() => {
-      editors[0]?.references?.onKeys(plain(references));
-    });
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)).toEqual(
-        Object.fromEntries(references.map((reference) => [reference, "CORE-1 · comment by alice"]))
-      )
+    await waitFor(async () =>
+      expect(await drawnLinks(view, COMMENT_CITATION)).toHaveLength(references.length)
     );
     expect(getReferenceReads.mock.calls).toEqual([
       [LINKED_COMMENTS.map((id) => `/api/v1/comments/${id}`)],
@@ -868,10 +852,10 @@ test("a document's link titles read their records together, and a refresh of one
   }
 });
 
-// The real margin card and document share one loader. A late editor keeps the margin's thread
-// and its options' map in the document's first request, while the card still draws the issue
-// list's question and options. Its answer fills the card's own ask-thread key, replies included;
-// the map's answer then reads the option's ask through the same loader.
+// The real margin card and document share one loader. A version whose text answers late keeps
+// the margin's thread and its options' map in the document's first request, while the card still
+// draws the issue list's question and options. Its answer fills the card's own ask-thread key,
+// replies included; the map's answer then reads the option's ask through the same loader.
 test("a margin ask shares the document's reads and draws its question and options before its thread", async () => {
   const cardId = "9a8b7c6d-0000-4000-8000-000000000001";
   const optionId = "9a8b7c6d-0000-4000-8000-000000000002";
@@ -901,26 +885,12 @@ test("a margin ask shares the document's reads and draws its question and option
     queryKey: ["references", "questions", "artifact", artifact.id],
   });
   const references = LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`);
-  const base = fakeDocumentRuntime();
-  const releaseBuild = base.holdBuilds();
-  const fake: ReturnType<typeof fakeDocumentRuntime> = {
-    ...base,
-    runtime: {
-      ...base.runtime,
-      // The real reference plugin reports candidates synchronously when it is handed its
-      // reader. Report them here too, before DocumentReferences opens the first wave.
-      createEditor: async (...args): Promise<EditorHandle> => {
-        const editor = await base.runtime.createEditor(...args);
-        return {
-          ...editor,
-          setReferences(value) {
-            editor.setReferences(value);
-            value?.onKeys(plain(references));
-          },
-        };
-      },
-    },
-  };
+  const markdown = references.join(" and ");
+  const releaseVersion = Promise.withResolvers<void>();
+  const getVersion = spyOn(api, "getArtifactVersion").mockImplementation(async () => {
+    await releaseVersion.promise;
+    return versionRead(markdown) as never;
+  });
   const releaseReads = Promise.withResolvers<void>();
   const getAsk = spyOn(api, "getAsk");
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
@@ -950,7 +920,7 @@ test("a margin ask shares the document's reads and draws its question and option
       total: reads.length,
     } as never;
   });
-  const { editors, view } = renderVersion(references.join(" and "), "/", {
+  const { view } = renderVersion(markdown, "/", {
     beside: (
       <MarginAskCard
         artifactSlug="spec"
@@ -960,20 +930,20 @@ test("a margin ask shares the document's reads and draws its question and option
         selected={false}
       />
     ),
-    fake,
     queryClient,
+    seeded: false,
   });
   try {
     await waitFor(() =>
       expect(queryClient.getQueryState(["ask-thread", cardId])?.fetchStatus).toBe("fetching")
     );
-    // One loader turn after the card subscribed: a request could have gone, but the document
-    // still builds, so the first wave is not open yet.
+    // One loader turn after the card subscribed: a request could have gone, but the version's
+    // text has not answered, so the document has drawn nothing and the first wave is not open.
     await act(async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
     expect(getReferenceReads).not.toHaveBeenCalled();
-    await act(async () => releaseBuild());
+    await act(async () => releaseVersion.resolve());
     await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(1));
     const card = view.container.querySelector<HTMLElement>(`[data-margin-item="${cardId}"]`);
     if (card === null) throw new Error("the margin's open ask card was not drawn");
@@ -991,8 +961,8 @@ test("a margin ask shares the document's reads and draws its question and option
       for (const text of replyTexts) expect(within(card).getByText(text)).toBeDefined();
       expect(queryClient.getQueryData<AskRead>(["ask-thread", cardId])).toEqual(cardThread);
       expect(queryClient.getQueryData<AskRead>(["ask", optionId])?.ask).toEqual(optionAsk);
-      expect(drawnTitles(editors[0]?.references)).toEqual(
-        Object.fromEntries(references.map((reference) => [reference, "CORE-1 · comment by alice"]))
+      expect(within(view.container).getAllByRole("link", { name: COMMENT_CITATION })).toHaveLength(
+        references.length
       );
     });
     expect(getReferenceReads.mock.calls.flatMap(([reads]) => reads)).toContain(
@@ -1000,7 +970,7 @@ test("a margin ask shares the document's reads and draws its question and option
     );
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
-    releaseBuild();
+    releaseVersion.resolve();
     releaseReads.resolve();
     view.unmount();
     queryClient.clear();
@@ -1008,6 +978,74 @@ test("a margin ask shares the document's reads and draws its question and option
     subscribers.mockRestore();
     blockText.mockRestore();
     getAsk.mockRestore();
+    getVersion.mockRestore();
+  }
+});
+
+// A long version is drawn across tasks, a batch of blocks at a time, and the portals of its links
+// mount with the last batch. The first wave waits for them (`DrawnDocument`), so the margin's open
+// ask, asked for from the first task on, goes in one request with the titles of every link the
+// version draws, rather than in a request of its own before them.
+test("a version drawn across tasks sends the margin's reads with its link titles once its links are drawn", async () => {
+  const cardId = "9a8b7c6d-0000-4000-8000-000000000003";
+  const cardAsk: Ask = { ...ask, id: cardId };
+  const references = LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`);
+  const blocks = Array.from({ length: ATTACH_BATCH + 10 }, (_, index) => `Block ${index} is here.`);
+  const markdown = [...blocks, references.join(" and ")].join("\n\n");
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const blockText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    blocks: [],
+    markdown: "",
+  } as never);
+  const getReferenceReads = spyOn(api, "getReferenceReads").mockImplementation(
+    async (reads) =>
+      ({
+        items: reads.map((read) => ({
+          body:
+            read === `/api/v1/asks/${cardId}`
+              ? { ...askRead, ask: cardAsk }
+              : commentReadOf(read.slice(read.lastIndexOf("/") + 1)),
+          read,
+          status: 200,
+        })),
+        limit: reads.length,
+        offset: 0,
+        total: reads.length,
+      }) as never
+  );
+  jest.useFakeTimers();
+  // The page-batch yield, not the machine's elapsed build time, ends each task.
+  const budget = spyOn(performance, "now").mockReturnValue(0);
+  const { view } = renderVersion(markdown, "/", {
+    beside: (
+      <MarginAskCard
+        artifactSlug="spec"
+        ask={cardAsk}
+        owner={{ key: "CORE-1", kind: "issue" }}
+        section="needs-you"
+        selected={false}
+      />
+    ),
+  });
+  try {
+    await act(settle);
+    const article = within(view.container).getByRole("article", { name: "Document" });
+    expect(article, "the version was drawn in one task").not.toHaveAttribute(
+      DOCUMENT_DRAWN_ATTRIBUTE
+    );
+    await tick(20, 1);
+    expect(article).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
+    expect(getReferenceReads).toHaveBeenCalledTimes(1);
+    const first = getReferenceReads.mock.calls[0]?.[0] ?? [];
+    expect(first).toContain(`/api/v1/asks/${cardId}`);
+    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v1/comments/${id}`);
+  } finally {
+    view.unmount();
+    budget.mockRestore();
+    realClock();
+    getReferenceReads.mockRestore();
+    blockText.mockRestore();
+    subscribers.mockRestore();
   }
 });
 
@@ -1032,13 +1070,9 @@ test("a shortened link's record is read with the page's records, however late it
   );
   const getComment = spyOn(api, "getComment");
   const getReferenceReads = answerCommentReadsTogether();
-  const { editors, view } = renderVersion(keys.join(" and "));
+  const { view } = renderVersion(keys.join(" and "));
 
   try {
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    act(() => {
-      editors[0]?.references?.onKeys(plain(keys));
-    });
     await waitFor(() =>
       expect(getReferences.mock.calls.some(([reference]) => reference === SHORTENED)).toBe(true)
     );
@@ -1055,8 +1089,10 @@ test("a shortened link's record is read with the page's records, however late it
         }),
       });
     });
-    await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references)[SHORTENED]).toBe("CORE-1 · comment by alice")
+    // The clock moves inside `act` (`tick`), so the titles the answer draws render inside it.
+    await tick(1_000);
+    expect(within(view.container).getAllByRole("link", { name: COMMENT_CITATION })).toHaveLength(
+      keys.length
     );
     expect(getReferenceReads.mock.calls).toEqual([
       [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v1/comments/${id}`)],
@@ -1137,13 +1173,9 @@ test("a gone block's post read joins the page's last request, however late the b
         ? blockAnswer.promise.then(() => answerOf(reads))
         : Promise.resolve(answerOf(reads))) as never
   );
-  const { editors, view } = renderVersion(keys.join(" and "));
+  const { view } = renderVersion(keys.join(" and "));
 
   try {
-    await waitFor(() => expect(editors[0]?.references).toBeDefined());
-    act(() => {
-      editors[0]?.references?.onKeys(plain(keys));
-    });
     await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(1));
     await tick(60_000);
     expect(getReferenceReads.mock.calls).toEqual([[first]]);
@@ -1167,54 +1199,20 @@ test("a gone block's post read joins the page's last request, however late the b
 });
 
 test("a click on a reference in a past version opens what it names", async () => {
-  await warmMarkdownRenderer();
   const user = userEvent.setup();
-  const { editors, view } = renderVersion();
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    // What the editor draws over a resolved reference: a link carrying its target, which is
-    // also what its Markdown serializer leaves on a `dispatch://` link mark.
-    act(() => {
-      root.innerHTML =
-        '<p><a class="dispatch-reference" role="link" aria-label="CORE-2, In progress, Fix the thing" data-dispatch-href="dispatch://CORE-2">CORE-2</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
-    expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
-  } finally {
-    view.unmount();
-  }
+  const { view } = renderVersion();
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  await user.click(await body.findByRole("link", { name: /CORE-2.*Fix the thing/ }));
+  expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
 });
 
-// Nothing shows a person (R5), so a click on the mention of one is the link's own and opens
-// nothing: the reader stays on the version and the block they were reading, where the empty
-// path this used to navigate to took them off both.
+// A person's reference is text, so clicking it leaves the version and block in the address.
 test("a click on a person in a document opens nothing and keeps the reader's place", async () => {
   const user = userEvent.setup();
   const at = "/projects/CORE/documents/design?v=2#b-one";
-  const { editors, view } = renderVersion(TEXT, at);
-
-  try {
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    // A person's mention as the document stores and draws it: a link whose words are their
-    // name, its `dispatch://` target sanitized out of the href and carried beside it.
-    act(() => {
-      root.innerHTML =
-        '<p><a data-dispatch-href="dispatch://person/alice@example.com" href="">alice@example.com</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
-    expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
-  } finally {
-    view.unmount();
-  }
+  const { view } = renderVersion("[alice@example.com](dispatch://person/alice@example.com)", at);
+  const body = within(await within(view.container).findByRole("article", { name: "Document" }));
+  await user.click(await body.findByText("alice@example.com", { exact: true }));
+  expect(body.queryByRole("link", { name: "alice@example.com" })).toBeNull();
+  expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
 });

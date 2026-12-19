@@ -77,6 +77,21 @@ const refused: readonly { title: string; argv: readonly string[]; answer: Timing
     answer: { file: "e2e/issue-page-view-ack.e2e.ts", kind: "view-switch" },
   },
   {
+    title: "the large-document cost spec, which `chromium-large-document-cost` alone runs",
+    argv: playwrightArgv("e2e/large-document-cost.e2e.ts"),
+    answer: { file: "e2e/large-document-cost.e2e.ts", kind: "large-document-cost" },
+  },
+  {
+    title: "one row of the large-document cost spec, named by its file and line",
+    argv: playwrightArgv("e2e/large-document-cost.e2e.ts:996"),
+    answer: { file: "e2e/large-document-cost.e2e.ts:996", kind: "large-document-cost" },
+  },
+  {
+    title: "the large-document cost spec's bare name",
+    argv: playwrightArgv("large-document-cost"),
+    answer: { file: "large-document-cost", kind: "large-document-cost" },
+  },
+  {
     title: "an option's own value standing between the command word and the filter",
     argv: playwrightArgv("--repeat-each", "2", "heavy-bodies"),
     answer: wallClock("heavy-bodies"),
@@ -186,6 +201,21 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
   {
     title: "the on-demand view timing file with its own project",
     argv: playwrightArgv("--project=chromium-view-ack-timing", "e2e/issue-page-view-ack.e2e.ts"),
+  },
+  {
+    title: "the large-document cost spec with its own project",
+    argv: playwrightArgv(
+      "--project=chromium-large-document-cost",
+      "e2e/large-document-cost.e2e.ts"
+    ),
+  },
+  {
+    title: "a title grep that holds the large-document cost file name",
+    argv: playwrightArgv("--grep", "large-document-cost"),
+  },
+  {
+    title: "the large-document cost spec in a user-interface run",
+    argv: playwrightArgv("e2e/large-document-cost.e2e.ts", "--ui"),
   },
   {
     title: "a directory, which names no wall-clock file",

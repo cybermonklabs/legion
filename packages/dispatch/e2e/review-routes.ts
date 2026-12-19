@@ -128,8 +128,9 @@ export function inboxApprovalDrawn(page: Page): Locator {
  *  carries its role and name from `web/src/features/doc/editor.ts` before its build, but its root
  *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
  *  document's first blocks are on the screen: later batches may still be building. The
- *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
- *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE` of
+ *  `web/src/features/doc/DocumentView.tsx`, set by `LiveDocumentBody.tsx`) only once
+ *  `createEditor` (`useLiveDocument.ts`) has answered its handle,
  *  after the build's last batch, so the article with that mark proves every block is built;
  *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
  *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`
@@ -155,10 +156,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/",
     // The page's own heading, and - where the reader's column is drawn at all - the control
     // the column's head offers only once its document is drawn and placed at the block the row
-    // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The column
-    // waits `DOCUMENT_SETTLE_MS` before it reads its document, so a page read on the heading
-    // alone caught the head without that control in one run of the drift probe and with it in
-    // the next. The column shows from the wide layout's width and nowhere narrower
+    // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The heading
+    // appears before the document read finishes. The column shows only at the wide layout's width
     // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
     // short rows and opens none by itself, so the phone row has nothing there to wait for. A
     // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no

@@ -245,7 +245,10 @@ func (l *delimiterList) advance(pass *pairingPass) (pairingPass, bool) {
 		start.Processor.CanOpenCloser(start, end)
 		consume := start.CalcComsumption(end)
 		start.ConsumeCharacters(consume)
-		end.ConsumeCharacters(consume)
+		// A closer consumes the start of its span, not its end as an
+		// opener does. Any remaining literal delimiters follow the mark.
+		end.Length -= consume
+		end.Segment = end.Segment.WithStart(end.Segment.Start + consume)
 		mark := start.Processor.OnMatch(consume)
 		mark.(interface{ SetPos(int) }).SetPos(start.Segment.Start)
 		parent := start.Parent()

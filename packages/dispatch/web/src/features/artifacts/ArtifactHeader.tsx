@@ -302,11 +302,13 @@ export function ArtifactHeader({
                       {showDiff ? "Show version" : "Diff vs current"}
                     </button>
                   )}
-                  <ConnectionDot
-                    artifactId={artifact.id}
-                    connection={toolbar.connection}
-                    pending={toolbar.pending}
-                  />
+                  {toolbar.connection === undefined ? null : (
+                    <ConnectionDot
+                      artifactId={artifact.id}
+                      connection={toolbar.connection}
+                      pending={toolbar.pending}
+                    />
+                  )}
                 </div>
               </div>
             )}

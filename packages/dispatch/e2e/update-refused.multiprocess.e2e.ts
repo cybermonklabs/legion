@@ -151,7 +151,7 @@ async function seededDocument(title: string) {
 }
 
 /** Puts each client's rows into the browser's store of unsent document edits, in order, and then
- *  opens the document. ProofDocument mounts no editor until its socket has synced (`onSynced`),
+ *  opens the document. `useLiveDocument` makes no editor until its socket has synced (`onSynced`),
  *  and that sync's restore (`pending-sync.ts`, `admit`) is what reads the store, so the rows go in
  *  first, from a page on the dashboard's origin (`/healthz`), whose IndexedDB the document page
  *  shares. A routed page that waited for the editor with its socket held would wait for ever.

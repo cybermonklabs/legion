@@ -33,6 +33,7 @@ import {
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MARKS_HEADER,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
@@ -40,7 +41,11 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  paths as V2Paths,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -297,6 +302,15 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
+/** `Dispatch-Marks: 1` (`DISPATCH_MARKS_HEADER`): what a read of a document's text sends where
+ *  the page draws its threads' anchor marks, beside the `Dispatch-Trees: 1` every request carries
+ *  (`answered`). Dispatch then serves on the text's `markdown_tree` the comment, suggestion and
+ *  ask marks the reader may read; a read without it is served each top-level block's id and no
+ *  mark. Only the Inbox's document panes and the past versions send it: a reference's preview and
+ *  card, and every other read, send none and draw as before the header. */
+const marksHeader: [string, string] = [DISPATCH_MARKS_HEADER, "1"];
+const readsMarks: RequestInit = { headers: [marksHeader] };
+const readsAsksAndMarks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"], marksHeader] };
 /** What the history support probe sends beside the page's own headers:
  *  `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`), which has
  *  Dispatch answer a session with no valid history answer 200 `supported: false` rather than
@@ -2495,9 +2509,16 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/artifacts/{id}/text`: the document's live markdown, token, version and asks.
    *  The page reads each ask's state and answer from `asks`, so it sends `Dispatch-Asks: 1`
-   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes. */
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+   *  (`readsAsks`) and is served markdown with none of an ask block's server-owned attributes.
+   *  `blocks: true` also asks for block counts and ranges, for the read-only pane's rail, and
+   *  `marks: true` for the anchor marks of the threads the pane draws (`readsMarks`). */
+  getArtifactText(id: string, options?: { blocks: true; marks?: true }) {
+    return this.read(
+      "/api/v1/artifacts/{id}/text",
+      { id },
+      options === undefined ? undefined : { blocks: options.blocks },
+      options?.marks === true ? readsAsksAndMarks : readsAsks
+    );
   }
 
   /** An issue document's text with its blocks, by the issue's key and the document's slug: what
@@ -2547,6 +2568,15 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
   }
 
+  /** `GET /api/v2/artifacts/{id}/blocks/{block_id}`: a live block's path from its top-level
+   *  ancestor, so a display pane can place a thread on a nested anchor (`placeThread`). */
+  getArtifactBlockPath(id: string, blockId: string) {
+    const route = "/api/v2/artifacts/{id}/blocks/{block_id}";
+    type Read = V2Paths[typeof route]["get"];
+    const params: PathParams<Read> = { id, block_id: blockId };
+    return this.json<Json200<Read>>(routeUrl(route, params));
+  }
+
   /** An issue's decision records: its decision nodes and asks (`entries`), the open questions
    *  its spec holds, and each decision with the spec nodes it shaped. */
   getIssueDecisions(key: string) {
@@ -2577,15 +2607,19 @@ export class DispatchApiClient {
   }
 
   /** One version's bytes. A large file on a slow line can take longer than any read deadline, so
-   *  this GET carries none. A document version answers as JSON, its text; a stored file's
-   *  version answers its bytes under `Content-Disposition: attachment` whatever their type
-   *  (`serveFileVersion`), and so does each version a document keeps from the file it was before
-   *  a Markdown upload made it one. The header, never the body, tells the two apart, since a file
-   *  saved as JSON can spell a document version that holds "": an attachment stays its bytes. */
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+   *  this GET carries none. `marks: true` asks for a past version's thread anchors (`readsMarks`).
+   *  A document version answers as JSON, its text; a stored file's version answers its bytes
+   *  under `Content-Disposition: attachment` whatever their type (`serveFileVersion`), and so
+   *  does each version a document keeps from the file it was before a Markdown upload made it
+   *  one. The header, never the body, tells the two apart: an attachment stays its bytes. */
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options?: { marks: true }
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options?.marks === true ? readsMarks : {},
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";

@@ -68,7 +68,7 @@ func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 	var marker BlockMarker
 	found := false
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
-		if !isTextblock(node.Type) || pos+1 != position {
+		if !IsTextblock(node.Type) || pos+1 != position {
 			return true
 		}
 		found = true
@@ -124,7 +124,7 @@ func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	var at TextblockAt
 	found := false
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
-		if !isTextblock(node.Type) || position < pos+1 || position > end-1 {
+		if !IsTextblock(node.Type) || position < pos+1 || position > end-1 {
 			return true
 		}
 		at = TextblockAt{Node: node, Content: Range{From: pos + 1, To: end - 1}}

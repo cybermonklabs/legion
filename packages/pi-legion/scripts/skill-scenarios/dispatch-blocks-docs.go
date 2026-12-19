@@ -38,9 +38,11 @@
 // (pmdoc.AskContentError); each defines skillScenariosReplaceAskCheck, which skillScenariosReplace
 // calls, and skillScenariosSeedAsks and skillScenariosAskRefusalInstead, which the docs glue's form
 // without renderings calls. The layout glue holds ReplaceText's render and ApplyOps' refusal of a
-// precondition: dispatch-blocks-docs-with-layout.go (renderTreeWithLayout,
-// adviseRemovedPreconditionBlock) or dispatch-blocks-docs-without-layout.go (renderTree, and no
-// advice); each defines skillScenariosReplaceRender and skillScenariosPreconditionRefusal. The
+// precondition: dispatch-blocks-docs-with-layout.go (renderTreeWithLayout's four results,
+// adviseRemovedPreconditionBlock), dispatch-blocks-docs-with-rendered-layout.go
+// (renderTreeWithLayout's renderedTree, adviseRemovedPreconditionBlock) or
+// dispatch-blocks-docs-without-layout.go (renderTree, and no advice); each defines
+// skillScenariosReplaceRender and skillScenariosPreconditionRefusal. The
 // read-back glue holds what finishBatch reads back of a batch that changed the document:
 // dispatch-blocks-docs-with-read-back.go (editBatch.readBack of a valid document),
 // dispatch-blocks-docs-with-rendered-read-back.go (readBack of the node, rendering and offsets)

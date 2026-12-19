@@ -449,8 +449,8 @@ export async function cellContentRule(page: Page): Promise<CellContentRule> {
   );
 }
 
-/** A page's `data-read-only` on its document (`ProofDocument.tsx`), null where it drew none, and
- *  how many connection dots it draws that read connected, at the moment of the read. */
+/** A page's `data-read-only` on its document (`LiveDocumentBody.tsx`), null where it drew none,
+ *  and how many connection dots it draws that read connected, at the moment of the read. */
 export interface PageAccess {
   readonly readOnly: string | null;
   readonly connected: number;

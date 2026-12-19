@@ -11,6 +11,7 @@ import {
 } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import type { DocumentCounts } from "../web/src/features/doc/document-counters";
 import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
@@ -21,7 +22,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState, settledValue } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -370,6 +371,28 @@ export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
 }
 
+/** The outline control of the block `source` stands in: its drag handle, or the button `name`. */
+export async function blockControl(
+  page: Page,
+  source: Locator,
+  name?: string,
+  { click = true }: { click?: boolean } = {}
+) {
+  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
+  // where a row may leave the click out and keep the caret where it was.
+  if (click) await source.click();
+  await source.hover();
+  const controls = page.locator(".proof-outline-controls:visible");
+  const id = await settledValue("source block ID", () =>
+    source.evaluate((element) => (element.closest("li") ?? element).getAttribute("data-block-id"))
+  );
+  if (!id) throw new Error("The target block has no stable ID");
+  await expect(controls).toHaveAttribute("data-outline-block-id", id);
+  return name === undefined
+    ? controls.locator('button[draggable="true"]')
+    : controls.getByRole("button", { name, exact: true });
+}
+
 /** The card of a margin thread the reader opened: in the Thread dialog on the phone layout, in
  *  the margin beside the document everywhere else. */
 export function openedThreadCard(page: Page, project: string, rootId: string): Locator {
@@ -472,6 +495,24 @@ export function countDocumentSockets(page: Page, documentId?: string): () => num
     }
   });
   return () => count;
+}
+
+/** Reads the app's construction counts, including work that has already been torn down. */
+export function readDocumentCounts(page: Page): Promise<DocumentCounts> {
+  return page.evaluate(() => {
+    const counts = window.__dispatchDocumentCounts;
+    if (counts === undefined) {
+      throw new Error("window.__dispatchDocumentCounts is missing");
+    }
+    if (counts === null || typeof counts !== "object") {
+      throw new Error("window.__dispatchDocumentCounts is malformed");
+    }
+    const { sockets, ydocs, editors } = counts;
+    if (![sockets, ydocs, editors].every((count) => Number.isSafeInteger(count) && count >= 0)) {
+      throw new Error("window.__dispatchDocumentCounts must contain three non-negative integers");
+    }
+    return { sockets, ydocs, editors };
+  });
 }
 
 /** Every fact this poll waits on lands in milliseconds: Playwright's default 100/250/500/1000

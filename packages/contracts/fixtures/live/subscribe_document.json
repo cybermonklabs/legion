@@ -1,0 +1,8 @@
+{
+  "type": "subscribe",
+  "sub": "doc-1",
+  "view": {
+    "kind": "document",
+    "artifact_id": "8d3f1c52-6a0e-4b7d-9c21-5e4f7a90b6d3"
+  }
+}

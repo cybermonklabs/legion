@@ -122,7 +122,7 @@ func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
 	if paragraph == nil {
 		return nil, false
 	}
-	content, err := parseInline(paragraph, source, nil, nil)
+	content, _, err := parseInlineMarks(paragraph, source, nil, nil, nil)
 	if err != nil || len(content) != 1 || content[0].Type != "html" {
 		return nil, false
 	}
@@ -181,7 +181,7 @@ func DisplayJSONWithout(markdown string, mode DisplayMode, hidden []int) json.Ra
 		return nil
 	}
 	read := hidingRead{hidden: hidden}
-	tree, err := json.Marshal(displayModeSteps(readForDisplay(markdown, mode, &read), mode).toDisplayJSON())
+	tree, err := json.Marshal(displayModeSteps(readForDisplay(markdown, mode, &read, nil), mode).toDisplayJSON())
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil

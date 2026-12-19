@@ -121,7 +121,8 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 
 			state := service.room(artifactID)
 			state.mu.Lock()
-			actor, connected := state.connected[connection]
+			entry, connected := state.connected[connection]
+			actor := entry.actor
 			state.mu.Unlock()
 			if !connected {
 				t.Fatal("the record the service holds lists no browser; the close dropped the one that joined while it ran")

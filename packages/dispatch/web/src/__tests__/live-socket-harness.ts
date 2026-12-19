@@ -9,6 +9,7 @@ import type {
   DeliveryLiveSnapshot,
   DeliveryRunDetail,
   DeliveryTimelineWithMeasures,
+  DispatchEvent,
   LiveClientFrame,
   LiveError,
   LiveServerFrame,
@@ -16,6 +17,22 @@ import type {
   LiveUnsubscribe,
   LiveView,
 } from "../api/types";
+
+/** A stored version of the issue document `artifact`, as the feed carries it. */
+export function documentVersion(id: number, artifact: string): DispatchEvent {
+  return {
+    actor: { id: "bob", kind: "user" },
+    artifact_id: null,
+    created_at: "2026-11-16T00:00:00Z",
+    id,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { artifact_id: artifact, name: "spec.md", version: { number: id } },
+    project: "CORE",
+    seq: id,
+    type: "artifact.version",
+  } as DispatchEvent;
+}
 
 type Listener = (event: Event) => void;
 

@@ -77,6 +77,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts/{id}/reviews":                     answerLive,
 	"POST /api/v2/artifacts/{id}/asks":                       answer410,
 	"POST /api/v2/artifacts/{id}/comments":                   answer410,
+	"POST /api/v2/artifacts/{id}/quoted-comments":            answer410,
 	"POST /api/v2/artifacts/{id}/reviews":                    answer410,
 	"POST /api/v2/artifacts/{id}/edits":                      answer410,
 	"POST /api/v2/artifacts/{id}/versions":                   answer410,
@@ -185,6 +186,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v2/asks/{id}/rewrites":               answer410,
 	"POST /api/v1/issues/{key}/comments":            answer410,
 	"POST /api/v2/issues/{key}/comments":            answer410,
+	"POST /api/v2/issues/{key}/quoted-comments":     answer410,
 	"POST /api/v1/issues/{key}/asks":                answer410,
 	"POST /api/v2/issues/{key}/asks":                answer410,
 	"POST /api/v1/issues/{key}/lenses":              answer410,
@@ -206,9 +208,10 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 // a node's state, its settle and a pointer out of it, which can be the document's own node or stand on it.
 // The walk takes each of them as it takes a route keyedByADocument.
 //
-// GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
-// so are the duplicate reads, which are the near-copy gate an issue create runs (duplicateGate)
-// and no route of their own.
+// GET /ws/doc/{room} and its follower's GET /ws/doc/{room}/follow, which server.go mounts beside
+// the table rather than in it, are left out: a socket's admission answers a deleted document as
+// not found (docs' serveDocumentSocket, issueOpen). So are the duplicate reads, which are the
+// near-copy gate an issue create runs (duplicateGate) and no route of their own.
 var documentReachingRoutes = []string{
 	"GET /api/v1/issues/{key}/artifacts",
 	"GET /api/v2/issues/{key}/artifacts",
@@ -269,6 +272,7 @@ var documentReachingRoutes = []string{
 	"POST /api/v2/asks/{id}/rewrites",
 	"POST /api/v1/issues/{key}/comments",
 	"POST /api/v2/issues/{key}/comments",
+	"POST /api/v2/issues/{key}/quoted-comments",
 	"POST /api/v1/issues/{key}/asks",
 	"POST /api/v2/issues/{key}/asks",
 	"POST /api/v1/issues/{key}/lenses",

@@ -456,17 +456,16 @@ func jsonBody(t *testing.T, value any) string {
 
 // ───── the previous build's owner lock protocol ─────────────────────────────
 
-// registeredOwnerLockProtocol waits for the one server process database's registry
-// holds (server_processes) and answers the owner lock protocol it registered with
-// (owner_lock_protocol: store.OwnerLockProtocol for this tree, 0, the column's default, for a build
-// before the owner lock, which writes no such column). process is that process, and name what a
+// registeredProcessColumn waits for the one server process database's registry holds
+// (server_processes) and answers the column it registered with. column is a test-owned SQL
+// expression, and phrase names it in the failure message; process is that process, and name what a
 // failure calls it. The read polls, since a build may serve a moment before its registration
 // commits. It fails the test when the registry holds more than one process, when process exits
 // before its row reads, or when the wait gives up.
-func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *dispatchProcess, name string) int {
+func registeredProcessColumn(t *testing.T, database *store.Store, process *dispatchProcess, name, column, phrase string) int {
 	t.Helper()
 	registered := testwait.Until(t, "the "+name+" to register its server process", func() (withOutput[[]int], bool) {
-		rows, err := database.Pool.Query(context.Background(), `select owner_lock_protocol from server_processes`)
+		rows, err := database.Pool.Query(context.Background(), `select `+column+` from server_processes`)
 		if err != nil {
 			t.Fatalf("read the registered server processes: %v", err)
 		}
@@ -475,8 +474,8 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 			t.Fatalf("read the registered server processes: %v", err)
 		}
 		if len(protocols) > 1 {
-			t.Fatalf("the registry holds %d server processes, at owner lock protocols %v, where the %s's should be its only one",
-				len(protocols), protocols, name)
+			t.Fatalf("the registry holds %d server processes, at %s %v, where the %s's should be its only one",
+				len(protocols), phrase, protocols, name)
 		}
 		one := len(protocols) == 1
 		if !one {
@@ -489,6 +488,18 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		return readWith(protocols, process.Output), one
 	})
 	return registered.read[0]
+}
+
+// registeredProcessReportsEditors waits for the registry's one server process, as
+// registeredProcessColumn does, and answers whether it registered a row in
+// server_process_room_editors: the statement that admits a process of a build that reports its
+// editors writes that row beside its server_processes row, in one transaction, and a build before
+// it writes none.
+func registeredProcessReportsEditors(t *testing.T, database *store.Store, process *dispatchProcess, name string) bool {
+	t.Helper()
+	return registeredProcessColumn(t, database, process, name,
+		"(exists (select from server_process_room_editors r where r.instance = server_processes.instance))::int",
+		"editor registrations") == 1
 }
 
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
@@ -507,7 +518,7 @@ var probedOwnerLockProtocols = struct {
 // earlier build. So the probe boots build once alone, on a database of its own (laneDatabaseAfter, a
 // clone the row's database is not, at this tree's schema in production's order, which build boots
 // on) and a NATS server of its own, reads the protocol its process registers
-// (registeredOwnerLockProtocol), and kills the process. The answer is kept by the build's directory
+// (registeredProcessColumn), and kills the process. The answer is kept by the build's directory
 // for the rest of the test binary, and a later row reads it without a boot.
 func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	t.Helper()
@@ -522,7 +533,7 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	_, nats := multiprocessNATS(t)
 	probe := build.executable().start(t, databaseURLOf(t, database),
 		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name)
+	protocol := registeredProcessColumn(t, database, probe, name, "owner_lock_protocol", "owner lock protocols")
 	waitTwoBuildHealthy(t, probe)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)

@@ -386,7 +386,7 @@ type routeRow struct {
 	Handler http.HandlerFunc
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
 	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
-	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
+	// answer the document check or the handler writes names Dispatch-Asks and Dispatch-Marks in Vary (varyOnTextHeaders), so
 	// no cache between a reader and Dispatch hands a reader that sent it the answer written for one
 	// that did not, and the document check's refusal of a document the caller cannot see carries
 	// the Vary a missing document's refusal carries (withinSeenDocument).

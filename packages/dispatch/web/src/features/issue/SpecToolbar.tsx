@@ -89,11 +89,13 @@ export function SpecToolbar({
       >
         Name
       </button>
-      <ConnectionDot
-        artifactId={toolbar.artifactId}
-        connection={toolbar.connection}
-        pending={toolbar.pending}
-      />
+      {toolbar.connection === undefined ? null : (
+        <ConnectionDot
+          artifactId={toolbar.artifactId}
+          connection={toolbar.connection}
+          pending={toolbar.pending}
+        />
+      )}
       <CopyRefButton route={reference} />
       {version === undefined ? (
         <>

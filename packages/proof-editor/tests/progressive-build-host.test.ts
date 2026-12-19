@@ -6,7 +6,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
@@ -878,7 +878,7 @@ function withAPage(row: (window: HappyWindow) => Promise<void>): Promise<void> {
 
 // Every write the build makes to the editor's view - each batch, another person's change, the
 // binding's adoption, the peer cursors' install - is made over what the reader did on the page
-// that ProseMirror has not read yet (`readThePage` in `src/progressive-build.ts`). Each but
+// that ProseMirror has not read yet (`readThePage` in `src/page-read.ts`). Each but
 // another person's change also waits while the reader composes (`afterTheComposition`); theirs
 // goes into the editor in the task it arrives in, composition or not. The row above is a batch
 // over a caret move. These are the other eight of the three writes that wait and the three acts
@@ -1310,8 +1310,7 @@ describe("a focus of the editable while the build runs", () => {
 // the binding restores where ProseMirror has not read the page's yet. Right after the editable
 // takes the focus a browser may put the caret at the document's start, and ProseMirror, reading
 // that caret, writes its own selection back over it (`DOMObserver.flush`): there the plugin leaves
-// the binding's selection as it is (`pageSelectionProseMirrorWouldTake` in
-// `src/progressive-build.ts`).
+// the binding's selection as it is (`pageSelectionProseMirrorWouldTake` in `src/page-read.ts`).
 describe("another person's change right after a focus of the built editor", () => {
   test("keeps the editor's caret where it was when the browser put the page's at the document's start for the focus", async () => {
     const update = await theDocumentAsAnUpdate();
@@ -1642,6 +1641,234 @@ describe("a focus of the built editor over a caret the browser has not reported"
       } finally {
         throwFromSelection = false;
         warn.mockRestore();
+        await handle.destroy();
+      }
+    });
+  });
+});
+
+/** The reader presses at `offset` of `text` in an editable that does not have the focus: the
+ *  browser focuses the editable and only then puts the caret where the reader pressed, so the
+ *  read after the focus (`src/caret-on-focus.ts`) finds no caret to take, and the mouse button
+ *  comes up before the browser reports the caret. */
+async function theReaderPresses(
+  window: HappyWindow,
+  view: EditorView,
+  text: Text,
+  offset: number
+): Promise<void> {
+  const button = (type: "mousedown" | "mouseup") =>
+    text.parentNode?.dispatchEvent(
+      new window.MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 40,
+        clientY: 30,
+      }) as unknown as Event
+    );
+  button("mousedown");
+  view.dom.focus();
+  await turn();
+  text.ownerDocument.getSelection()?.collapse(text, offset);
+  button("mouseup");
+}
+
+/** Runs `move` with the page's selection under the DOM standard's removing steps, as a browser
+ *  keeps it: where a node that holds the page's caret leaves its parent, the caret goes to that
+ *  parent, at the node's old index. happy-dom keeps the caret on the node it moved, so without
+ *  this a redraw that wraps the caret's text in an element of its own leaves the page's caret
+ *  where it was, and ProseMirror finds nothing to write over. */
+function withTheBrowsersRemovingSteps(window: HappyWindow, view: EditorView, move: () => void) {
+  // The prototype the page's nodes move through, whose two insertions this replaces for `move`.
+  const proto = window.Node.prototype as unknown as Record<string, unknown>;
+  const original = { appendChild: proto.appendChild, insertBefore: proto.insertBefore };
+  const removing = (name: keyof typeof original) =>
+    function (this: Node, child: Node, ...rest: unknown[]) {
+      const page = view.dom.ownerDocument.getSelection();
+      const parent = child.parentNode;
+      const left =
+        page?.focusNode && parent && child.contains(page.focusNode)
+          ? { parent, index: Array.prototype.indexOf.call(parent.childNodes, child) }
+          : undefined;
+      const result = (original[name] as (...args: unknown[]) => unknown).call(this, child, ...rest);
+      if (left !== undefined) page?.collapse(left.parent, left.index);
+      return result;
+    };
+  proto.appendChild = removing("appendChild");
+  proto.insertBefore = removing("insertBefore");
+  try {
+    move();
+  } finally {
+    proto.appendChild = original.appendChild;
+    proto.insertBefore = original.insertBefore;
+  }
+}
+
+// `src/caret-through-redraws.ts` says when it puts back a caret the browser has not reported.
+// These rows hold back the browser's reports.
+describe("a transaction that sets no selection before the browser reports the caret", () => {
+  test("keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let highlighted = false;
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update, (built) =>
+        built.setProps({
+          plugins: [
+            ...(built.props.plugins ?? []),
+            new Plugin({
+              props: {
+                decorations: (state) =>
+                  highlighted
+                    ? DecorationSet.create(state.doc, [
+                        Decoration.node(0, state.doc.child(0).nodeSize, { class: "highlighted" }),
+                      ])
+                    : null,
+              },
+            }),
+          ],
+        })
+      );
+      const clicked = (text.textContent ?? "").length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          await theReaderPresses(window, view, text, clicked);
+          expect(
+            view.state.selection.head,
+            "ProseMirror read the click's caret before the redraw"
+          ).not.toBe(1 + clicked);
+          // The host highlights a block before the browser's report, in a transaction that sets
+          // no selection, and ProseMirror redraws the block.
+          highlighted = true;
+          view.dispatch(view.state.tr);
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          thePagesCaret(view),
+          "the redraw put the page's caret back where the editor's was"
+        ).toBe(1 + clicked);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + clicked);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the caret at the start of the heading that a space after a paragraph's leading ## makes", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, view } = await anEditorTheReaderLeft(window, update);
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          view.focus();
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+          await everyHeldTimer();
+          // The first block's words begin with ##, in the same text as the words: a paragraph
+          // written without the space, or a marker the reader typed before words of their own,
+          // whose marks of typed text join it to them.
+          view.dispatch(view.state.tr.insertText("##"));
+          await turn();
+          expect(view.state.selection.head, "the caret is not after ##").toBe(3);
+          reports.holdBack();
+          // The browser puts in a space. ProseMirror reads it from its DOM observer, and the
+          // heading input rule, which runs inside that read, makes the paragraph a heading.
+          theBrowserPutsIn(firstBlocksText(view), 2, " ");
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(view.state.doc.child(0).type.name, "the input rule made no heading").toBe("heading");
+        expect(view.state.selection.head, "the caret is not at the heading's start").toBe(1);
+        expect(thePagesCaret(view), "the page's caret is not at the heading's start").toBe(1);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  // Row 8 of the guard table: a typed character waits in the DOM observer's queue when a redraw
+  // that sets no selection moves the caret's text node. A browser moves the page's caret with the
+  // node (`withTheBrowsersRemovingSteps`), so the redraw writes the editor's caret over the page's,
+  // and the caret the page then holds is read off the typed text, one past where it stands in the
+  // document. The editor keeps its own caret until ProseMirror reads the typed change: a DOM
+  // change in flight (`page-read.ts`'s queue check) puts no caret back.
+  test("keeps the editor's caret while a typed character waits in the DOM observer's queue through a redraw that moves its text node", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let redraws = 0;
+      const { handle, view } = await anEditorTheReaderLeft(window, update, (built) =>
+        built.setProps({
+          plugins: [
+            ...(built.props.plugins ?? []),
+            new Plugin({
+              props: {
+                decorations: (state) => {
+                  if (redraws === 0) return null;
+                  const first = state.doc.child(0);
+                  const second = state.doc.child(1);
+                  // The first redraw draws the second block again. The second also wraps the
+                  // first block's text, the caret's text node with it, in a span of its own.
+                  const decorations = [
+                    Decoration.node(first.nodeSize, first.nodeSize + second.nodeSize, {
+                      class: "second",
+                    }),
+                  ];
+                  if (redraws === 2) {
+                    decorations.push(Decoration.inline(1, first.nodeSize - 1, { class: "glow" }));
+                  }
+                  return DecorationSet.create(state.doc, decorations);
+                },
+              },
+            }),
+          ],
+        })
+      );
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          view.focus();
+          await turn();
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, 1 + CLICKED_AT))
+          );
+          await turn();
+          await everyHeldTimer();
+          reports.holdBack();
+          theBrowserPutsIn(firstBlocksText(view), CLICKED_AT, "x");
+          // The first redraw stops the DOM observer, which takes the typed change into its queue.
+          redraws = 1;
+          view.dispatch(view.state.tr);
+          // ProseMirror keeps its DOM observer out of its types.
+          const observed = view as unknown as { domObserver: { queue: readonly unknown[] } };
+          expect(observed.domObserver.queue.length, "the typed change is not in the queue").toBe(1);
+          redraws = 2;
+          withTheBrowsersRemovingSteps(window, view, () => view.dispatch(view.state.tr));
+          await turn();
+          expect(
+            view.state.selection.head,
+            "the editor's caret moved before ProseMirror read the typed change"
+          ).toBe(1 + CLICKED_AT);
+          await everyHeldTimer();
+          reports.letThrough();
+          await turn();
+        });
+        expect(
+          view.state.doc.child(0).textContent.startsWith("Paragraphx"),
+          "the typed character is not after the word"
+        ).toBe(true);
+        expect(view.state.selection.head, "the editor's caret is not after the typed x").toBe(
+          1 + CLICKED_AT + 1
+        );
+        expect(thePagesCaret(view), "the page's caret is not after the typed x").toBe(
+          1 + CLICKED_AT + 1
+        );
+      } finally {
         await handle.destroy();
       }
     });

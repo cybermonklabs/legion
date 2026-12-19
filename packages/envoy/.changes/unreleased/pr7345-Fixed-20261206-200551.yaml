@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Five `/api/v2` comment and ask routes now declare the retirement refusals they already answered,
+  so the `/api/v2` OpenAPI document lists them in each operation's `x-refusal-codes`.
+  `POST /api/v2/artifacts/{id}/comments` and `POST /api/v2/artifacts/{id}/asks` declare 409
+  `DOCUMENT_RETIRED` for a new anchor in a retired project document, on a quote or a mark_id the
+  document holds.
+  `POST /api/v2/issues/{key}/comments` and `POST /api/v2/issues/{key}/asks` declare 409
+  `DOCUMENT_RETIRED` for such an anchor in a retired document of the issue, and 409
+  `DECISIONS_ARE_NODES` in its retired decisions document.
+  `PUT /api/v2/comments/{id}/state` declares the same two codes for the accept or the reject of a
+  suggestion in such a document.
+  No answer changes: the five routes only declare what they already answered.
+time: 2026-12-06T20:05:51Z
+custom:
+  Issue: pr7345

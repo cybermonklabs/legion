@@ -14,7 +14,7 @@ import { type LinkRange, linkAddress, openLinkBox, writeLink } from "./link-box"
 import { foldAtSelection, toggleFold, visibleSiblings } from "./outliner-folds";
 import { hasMod, isMac, moveDirection } from "./outliner-keys";
 import { itemAt, moveSelectedOutline } from "./outliner-structure";
-import { readThePage } from "./progressive-build";
+import { readThePage } from "./page-read";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 // Replace only the preset's unguarded task rule, which made a task on any Enter after a box, with

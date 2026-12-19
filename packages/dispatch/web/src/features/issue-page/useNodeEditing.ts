@@ -73,8 +73,8 @@ export interface NodeEditing {
  * (`useNodeEditing`'s `edit`), a statement and a check among them, takes typing on an issue that
  * is open, unless its document's room admitted the page read-only, as the server does a page whose
  * schema it cannot trust with writes; before any room of that document has answered, Enter's rule
- * alone decides. A closed issue's documents take comments by quote and no edit (`ProofDocument`'s
- * `editorAccess`), so none of its blocks takes typing, though Enter still opens the editor
+ * alone decides. A closed issue's documents take comments by quote and no edit (`editorAccess`
+ * in `LiveDocumentBody`), so none of its blocks takes typing, though Enter still opens the editor
  * there. Every other node has no place - the issue, a child issue, an ask, a comment, a message,
  * a result, a block of another issue's document such as one above it - and takes no caret at all.
  */
@@ -383,7 +383,7 @@ export function useNodeEditing({
     //
     // The row is watched on after the caret is placed, until the reader's first act, for two
     // things the editor does to the caret before the reader has done anything. An editor is made
-    // again in the row's place: `doc/ProofDocument.tsx`'s teardown runs as its effect runs again
+    // again in the row's place: `doc/useLiveDocument.ts`'s teardown runs as its effect runs again
     // and as the server refuses a socket, and the next connection's editor follows. The old
     // editable leaves the page, and the focus falls to the page's body; the caret goes back in the
     // new editor's block once that editor's own hold is on (`place`). And ProseMirror writes its

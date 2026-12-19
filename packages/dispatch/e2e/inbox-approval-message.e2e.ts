@@ -1,4 +1,4 @@
-/** @stack real the reading pane draws the document under review from its live room */
+/** @stack real the reading pane draws the document version under review from the server's stored version */
 import {
   answerAsk,
   createComment,
