@@ -74,9 +74,10 @@ interface CallWork {
   readonly counts: Record<AgentStreamSubagentState, number>;
   /** How many of them the module still knows by id. */
   held: number;
-  /** The newest end of its work, undefined where the last of it to end ended at no known time. A
-   *  run a later call resumed ends under that call, so this keeps the end before it. */
-  endedAt: number | undefined;
+  /** The latest end of each piece of its work that ended under it, by id, undefined where that
+   *  end has no known time; one that runs again is read only once it ends again. A run a later
+   *  call resumed ends under that call, so this keeps the end before it. */
+  readonly ends: Map<string, number | undefined>;
 }
 
 /** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
@@ -406,12 +407,17 @@ export class AgentWork<T> {
   }
 
   /** When the work the call `toolCallId` started ended, once all of it has: the newest end of it
-   *  under that call. Undefined while some runs, where the last of it to end ended at no known
-   *  time, and for a call that started no work. */
+   *  under that call. Undefined while some runs, where one of its ends has no known time, and for
+   *  a call that started no work. */
   callEndedAt(toolCallId: string): number | undefined {
     const call = this.#calls.get(toolCallId);
     if (call === undefined || call.counts.pending + call.counts.running > 0) return undefined;
-    return call.endedAt;
+    let newest: number | undefined;
+    for (const ended of call.ends.values()) {
+      if (ended === undefined) return undefined;
+      newest = Math.max(newest ?? ended, ended);
+    }
+    return newest;
   }
 
   /** What the events say of the child or job `id` now; undefined for an id the module does not
@@ -484,13 +490,14 @@ export class AgentWork<T> {
     if (call === undefined) {
       call = {
         counts: { completed: 0, failed: 0, incomplete: 0, pending: 0, running: 0 },
-        endedAt: undefined,
+        ends: new Map(),
         held: 0,
       };
       this.#calls.set(work.toolCallId, call);
     }
     call.counts[work.state] += 1;
     call.held += 1;
+    if (agentStreamSubagentEnded(work.state)) call.ends.set(work.id, work.endedAt);
     if (this.#calls.size <= REMEMBERED) return;
     for (const [key, held] of this.#calls) {
       if (held.held > 0 || held.counts.pending + held.counts.running > 0) continue;
@@ -505,6 +512,7 @@ export class AgentWork<T> {
     if (call !== undefined) {
       call.counts[work.state] -= 1;
       call.counts[state] += 1;
+      if (agentStreamSubagentEnded(state)) call.ends.set(work.id, work.endedAt);
     }
     if (work.child && !this.#kept.has(work.id)) {
       this.#runningOmitted += openCount(state) - openCount(work.state);
@@ -524,11 +532,6 @@ export class AgentWork<T> {
     work.message = message;
     work.stateAt = at ?? work.stateAt;
     this.#become(work, end);
-    const call = this.#calls.get(work.toolCallId);
-    if (call !== undefined) {
-      const ended = work.endedAt;
-      call.endedAt = ended === undefined ? undefined : Math.max(call.endedAt ?? ended, ended);
-    }
   }
 
   /** Ends `work`, which a record dated `at` started, where that record is of a process that has

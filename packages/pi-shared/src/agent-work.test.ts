@@ -698,6 +698,26 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a call one of whose children ended with the process at no known time has no end time, whether a recorded end of another came before the process's end or after it",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 1, call: "A", child: "c2" },
+        { at: 1, call: "B", child: "c3" },
+        { at: 1, call: "B", child: "c4" },
+        { at: 9, ended: "c3", state: "completed" },
+        "processGone",
+        { at: 9, ended: "c1", state: "completed" },
+      ],
+      calls: { A: "incomplete", B: "incomplete" },
+      states: {
+        c1: { endedAt: 9, startedAt: 1, state: "completed" },
+        c2: { startedAt: 1, state: "incomplete" },
+      },
+      ends: { A: undefined, B: undefined },
+    },
+  ],
+  [
     "a resumed child forgotten past the limit keeps the end its first call had, and its run under the resuming call ends with the process",
     {
       limit: 1,
