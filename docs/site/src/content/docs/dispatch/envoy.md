@@ -564,7 +564,10 @@ ask (`GET /api/v1/asks/{id}/followers`, and `followers` in an ask's read and its
 comment thread (`GET /api/v1/comments/{id}/followers` and `GET /api/v2/comments/{id}/followers`)
 leave such a session out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it
 with no title, and an issue's or an ask's route reach, and a `route_status` listing in either
-order, read its holder as no holder (`route_status` `no_holder`, `route_holder` null).
+order, read its holder as no holder (`route_status` `no_holder`, `route_holder` null). While the
+listener does not answer Dispatch's read of its sessions, a follower list read by a caller who
+does not see every project names no session at all, since Dispatch cannot tell which of them is
+such an agent; the read still answers.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

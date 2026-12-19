@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The sessions of privateAndPublicHolders, and one the listener holds no record of.
@@ -33,10 +37,94 @@ type followerReachFixture struct {
 
 func newFollowerReachFixture(t *testing.T) followerReachFixture {
 	t.Helper()
+	return newFollowerReachFixtureOn(t, false)
+}
+
+// newFollowerReachFixtureOn is newFollowerReachFixture, and with sessionsUnread its listener
+// answers every read of its session list 503, as a listener that cannot answer does, so the route
+// roster stays unanswered; every other route is the queueing listener's.
+func newFollowerReachFixtureOn(t *testing.T, sessionsUnread bool) followerReachFixture {
+	t.Helper()
 	listener := newQueueingListener(t, privateAndPublicHolders())
-	handler, database, deps, srv := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	listenerURL := listener.url
+	if sessionsUnread {
+		behind, err := url.Parse(listener.url)
+		if err != nil {
+			t.Fatalf("parse the listener's URL: %v", err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(behind)
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+		testcleanup.Add(t, front.Close)
+		listenerURL = front.URL
+	}
+	handler, database, deps, srv := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
 	seedRestrictedCarol(t, handler, database, deps)
 	return followerReachFixture{handler: handler, database: database, server: srv}
+}
+
+// followedByBoth is an ask of TEST-1 and the first comment of a thread there, each followed by
+// priv-held-session and test-held-session, both put there by bob, PRIV's owner.
+func (f followerReachFixture) followedByBoth(t *testing.T) (askID, root string) {
+	t.Helper()
+	askID, root = createChangeableAsk(t, f.handler, "TEST-1").ID, f.rootComment(t)
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v1/comments/" + root} {
+		for _, session := range []string{privateHeldSession, publicHeldSession} {
+			if code, body := f.follow(t, path, session, "bob"); code != http.StatusNoContent {
+				t.Fatalf("bob's follow %s of %s: status=%d body=%s", path, session, code, body)
+			}
+		}
+	}
+	return askID, root
+}
+
+// followerLists is every read that lists the followers of the ask askID or of the thread of the
+// comment root.
+func followerLists(askID, root string) []string {
+	return []string{
+		"/api/v1/asks/" + askID + "/followers",
+		"/api/v1/asks/" + askID,
+		"/api/v2/asks/" + askID + "?include=thread",
+		"/api/v1/comments/" + root + "/followers",
+		"/api/v2/comments/" + root + "/followers",
+	}
+}
+
+// followersOf is which of priv-held-session and test-held-session reader's read of path lists,
+// sorted, and fails t unless the read answers 200.
+func (f followerReachFixture) followersOf(t *testing.T, path, reader string) []string {
+	t.Helper()
+	response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, reader)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s reads %s: status=%d body=%s", reader, path, response.Code, response.Body.String())
+	}
+	var listed []string
+	if strings.HasPrefix(path, "/api/v2/asks/") {
+		for _, follower := range decodeBody[struct {
+			Thread struct {
+				Followers []model.AskFollower `json:"followers"`
+			} `json:"thread"`
+		}](t, response).Thread.Followers {
+			listed = append(listed, follower.SessionID)
+		}
+	} else {
+		for _, follower := range decodeBody[struct {
+			Followers []struct {
+				SessionID string `json:"session_id"`
+			} `json:"followers"`
+		}](t, response).Followers {
+			listed = append(listed, follower.SessionID)
+		}
+	}
+	slices.Sort(listed)
+	return slices.DeleteFunc(listed, func(session string) bool {
+		return session != privateHeldSession && session != publicHeldSession
+	})
 }
 
 // rootComment posts a comment that heads a thread on TEST-1 as alice, and answers its id.
@@ -237,57 +325,32 @@ func TestAWritersTextReachesNoSessionTheWriterMayNotReachByARouteOrAFollow(t *te
 func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t)
-	ask := createChangeableAsk(t, f.handler, "TEST-1")
-	root := f.rootComment(t)
-	for _, path := range []string{"/api/v1/asks/" + ask.ID, "/api/v1/comments/" + root} {
-		for _, session := range []string{privateHeldSession, publicHeldSession} {
-			if code, body := f.follow(t, path, session, "bob"); code != http.StatusNoContent {
-				t.Fatalf("bob's follow %s of %s: status=%d body=%s", path, session, code, body)
-			}
-		}
-	}
-	read := func(path, reader string) []string {
-		t.Helper()
-		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, reader)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s reads %s: status=%d body=%s", reader, path, response.Code, response.Body.String())
-		}
-		var listed []string
-		if strings.HasPrefix(path, "/api/v2/asks/") {
-			for _, follower := range decodeBody[struct {
-				Thread struct {
-					Followers []model.AskFollower `json:"followers"`
-				} `json:"thread"`
-			}](t, response).Thread.Followers {
-				listed = append(listed, follower.SessionID)
-			}
-		} else {
-			for _, follower := range decodeBody[struct {
-				Followers []struct {
-					SessionID string `json:"session_id"`
-				} `json:"followers"`
-			}](t, response).Followers {
-				listed = append(listed, follower.SessionID)
-			}
-		}
-		slices.Sort(listed)
-		return slices.DeleteFunc(listed, func(session string) bool {
-			return session != privateHeldSession && session != publicHeldSession
-		})
-	}
+	askID, root := f.followedByBoth(t)
 	both := []string{privateHeldSession, publicHeldSession}
-	for _, path := range []string{
-		"/api/v1/asks/" + ask.ID + "/followers",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v2/asks/" + ask.ID + "?include=thread",
-		"/api/v1/comments/" + root + "/followers",
-		"/api/v2/comments/" + root + "/followers",
-	} {
-		if got := read(path, "bob"); !slices.Equal(got, both) {
+	for _, path := range followerLists(askID, root) {
+		if got := f.followersOf(t, path, "bob"); !slices.Equal(got, both) {
 			t.Errorf("bob reads %s as %v, want %v", path, got, both)
 		}
-		if got := read(path, restrictedCarol); !slices.Equal(got, []string{publicHeldSession}) {
+		if got := f.followersOf(t, path, restrictedCarol); !slices.Equal(got, []string{publicHeldSession}) {
 			t.Errorf("carol reads %s as %v, want %s alone", path, got, publicHeldSession)
+		}
+	}
+}
+
+// A follower list whose reader does not see every project names no session the listener's
+// roster could not clear: while the listener answers no read of its session list, the roster
+// stays unanswered, and every follower is left out, as a subscriber list leaves out a session
+// whose read failed, rather than every follower being shown. The same fixture as
+// TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee, whose answered roster is the
+// control, behind a listener whose session list answers 503: carol's five reads each answer 200
+// and list neither priv-held-session nor test-held-session.
+func TestAFollowerListTheRosterCouldNotClearNamesNoSession(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixtureOn(t, true)
+	askID, root := f.followedByBoth(t)
+	for _, path := range followerLists(askID, root) {
+		if got := f.followersOf(t, path, restrictedCarol); len(got) != 0 {
+			t.Errorf("carol reads %s as %v while the listener answers no session list, want neither session", path, got)
 		}
 	}
 }

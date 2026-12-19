@@ -18,7 +18,8 @@ import (
 // or a thread's follow only where a message of the copy's writer would (writerReaches, which it
 // reads as outbox.Deps.WriterReaches), so a route or a follower row that someone who may reach the
 // session stored carries no text of a writer who may not. The lists of followers name no session
-// their reader reads nothing of (hiddenSessionsOf), as the subscriber lists do not.
+// their reader reads nothing of, nor one the listener's roster could not clear (hiddenSessionsOf),
+// as the subscriber lists name none.
 
 // writerReaches reports whether writer may reach route by a post on the issue issueKey or the
 // document artifactID, by the rule a message or a mention is held to (routeReached). A session
@@ -58,11 +59,13 @@ func (s *server) followReached(w http.ResponseWriter, r *http.Request, actor mod
 // route roster's record of the session. A list of an ask's or a thread's followers leaves such a
 // session out. The reader is read first, and a reader that sees every project (seesEveryProject)
 // reads no roster, so a read of an ask a session follows in a deployment that holds no private
-// project asks the listener nothing more than it did. A roster the listener did not answer names
-// no session's roles, and hides nothing (routeRosterOrUnknown), as the known sessions' titles are
-// left (knownTitlesSeenBy).
+// project asks the listener nothing more than it did. For every other reader, a roster the
+// listener did not answer clears no session, so every session of sessions is hidden, as a
+// subscriber list leaves out a session whose read failed: a list a listener outage left unread
+// names no agent the reader may not read, and the read still answers. A server with no listener
+// configured judges no session, as routeReached reaches every session then.
 func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, viewerOf func() (model.Viewer, error)) (map[string]bool, error) {
-	if len(sessions) == 0 {
+	if len(sessions) == 0 || s.deps.Envoy == nil {
 		return nil, nil
 	}
 	viewer, err := viewerOf()
@@ -70,6 +73,13 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, viewer
 		return nil, err
 	}
 	roster := s.routeRosterOrUnknown(ctx)
+	if !roster.answered {
+		hidden := make(map[string]bool, len(sessions))
+		for _, sessionID := range sessions {
+			hidden[sessionID] = true
+		}
+		return hidden, nil
+	}
 	listed := make([]envoy.Session, len(sessions))
 	for index, sessionID := range sessions {
 		listed[index] = envoy.Session{SessionID: sessionID}

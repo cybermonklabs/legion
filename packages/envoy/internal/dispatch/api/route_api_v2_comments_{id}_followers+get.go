@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"credits. Each session comes once, at the first place that holds it; its how is explicit where it follows " +
 			"the thread, else the first of writer, document and spec that names it. Each carries the newest " +
 			"title the session stamped, empty where it stamped none; [] when nobody follows. No session that holds a " +
-			"Legion role of a project the caller does not see is listed. Delivery applies one more " +
+			"Legion role of a project the caller does not see is listed, and while the listener does not answer the " +
+			"read of its sessions a caller who does not see every project is listed none. Delivery applies one more " +
 			"rule the list does not model: a person's comment on an issue a session claims does not reach a session " +
 			"only the document credits. The holder of the issue's claim and of its route, and a session a reply " +
 			"mentions, are reached by their own rules and are not listed. Any credential that can read the comment's " +

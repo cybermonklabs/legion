@@ -26,7 +26,7 @@
       ]
     },
     "followers": {
-      "description": "The sessions that follow the ask, in the order they followed it, but no session that holds a Legion role of a project the reader does not see.",
+      "description": "The sessions that follow the ask, in the order they followed it, but no session that holds a Legion role of a project the reader does not see; while the listener does not answer the read of its sessions, a reader who does not see every project is listed none.",
       "items": {
         "$ref": "#/components/schemas/AskFollower"
       },
