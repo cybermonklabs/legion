@@ -1,8 +1,8 @@
 # lib/two-builds.sh
 
-The harness the three live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and `dispatch-historical-search-two-builds.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+The harness the four live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh`, `dispatch-historical-search-two-builds.sh` and [`dispatch-references-two-builds.sh`](../dispatch-references-two-builds.md), each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
 Everything the proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
-`dispatch-historical-search-two-builds.sh` asks the shared build to stamp each binary with its commit, since it reads each build's commit back from `/healthz` and from its registry row; the other two proofs build both binaries unstamped, as they always have.
+`dispatch-historical-search-two-builds.sh` asks the shared build to stamp each binary with its commit, since it reads each build's commit back from `/healthz` and from its registry row; the other three proofs build both binaries unstamped, as they always have.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh

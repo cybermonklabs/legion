@@ -1,8 +1,9 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The harness the three live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
-# scripts/e2e/dispatch-search-two-builds.sh and scripts/e2e/dispatch-historical-search-two-builds.sh,
-# each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against
-# one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
+# The harness the four live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
+# scripts/e2e/dispatch-search-two-builds.sh, scripts/e2e/dispatch-historical-search-two-builds.sh
+# and scripts/e2e/dispatch-references-two-builds.sh, each of which runs the `envoy-dispatch` binary
+# of an older commit beside this checkout's against one PostgreSQL, the way a rolling release
+# serves both at once. Everything here belongs to all of
 # them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
 # the prerequisites, the build of both binaries (stamped with their commits for the
 # historical-search proof, which reads each build's commit back), the reset of the database's
