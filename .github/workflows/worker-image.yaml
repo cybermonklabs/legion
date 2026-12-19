@@ -213,6 +213,14 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
         run: .github/scripts/worker-image-keep-tag.sh
 
+      # The release's build reads the registry cache the cache export wrote, at the digest main
+      # saved, so its builder stages (go-deps, go-build and the rest) are served; the export itself
+      # reads none, so it builds every stage from upstream on each release.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-releases-build-reads-the-registry-cache
+      - name: Read the registry cache's digest
+        if: ${{ !inputs.cache_export }}
+        uses: ./.github/actions/worker-image-cache
+
       - name: Build and push
         id: build
         # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
@@ -230,7 +238,9 @@ jobs:
           provenance: false
           push: ${{ inputs.publish && !inputs.cache_export }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          cache-from: type=gha,scope=worker-image
+          cache-from: |
+            type=gha,scope=worker-image
+            ${{ env.WORKER_IMAGE_CACHE_DIGEST != '' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache@{1}', github.repository, env.WORKER_IMAGE_CACHE_DIGEST) || '' }}
           # A cache_export call on main writes the registry cache the image target reads, every
           # stage's layers, at the digest the steps after this one save; every other build on main
           # writes the Actions cache it reads itself, and nothing writes off main.
