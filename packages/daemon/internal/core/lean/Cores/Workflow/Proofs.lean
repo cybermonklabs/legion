@@ -8189,7 +8189,7 @@ def at_ (place : Int64) : State :=
 def by_ (role claim : String) (entry : Int64) (body : String) : Report :=
   { (default : Report) with
     key := role ++ "-" ++ toString entry, claim, role, task := "a", generation := 3, serving := 3, entry,
-    commit := "h2", body, write := if body = "" then WriteNone else WriteWritten, record := "rec",
+    commit := "h2", body, record := "rec",
     version := 1, session := "s" }
 
 def planner : Report := by_ Planner "p" 1 "{}"

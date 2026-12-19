@@ -111,7 +111,7 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 func TestRevokeTable_DoneAgainOnlyThroughFinishAttested(t *testing.T) {
 	revoked, _ := Step(inputsIn(TaskDone, TaskDone, "", ""), NewReport(200, failsA()))
 	pass := Report{Key: "a-pass", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "a2", Summary: "fixed", Body: `{"head":"a2"}`, Write: WriteWritten, Record: "rec-a", Version: 1, Session: "s-impl"}
+		Commit: "a2", Summary: "fixed", Body: `{"head":"a2"}`, Record: "rec-a", Version: 1, Session: "s-impl"}
 	got, _ := Step(revoked, NewReport(400, pass))
 	if a := taskIn(t, got, "a"); a.State != TaskPassed || a.PassedHead != "a2" {
 		t.Errorf("input a is %s at head %s after its pass, want passed at a2, done only once finishAttested finds it attested", a.State, a.PassedHead)

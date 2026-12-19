@@ -34,7 +34,7 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
 		fact := handler.OpenFact(ctx)
 		if _, err := r.scripted(func(s *workflow.State) {
-			s.Tasks[0].State = workflow.TaskPassed
+			s.Tasks[0].State = workflow.TaskDone
 		}).Apply(fact, issueKey, "inside", workflowcore.Event(issueKey, workflow.Event{})); err != nil {
 			return err
 		}

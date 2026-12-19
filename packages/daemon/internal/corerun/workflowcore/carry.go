@@ -1049,7 +1049,14 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, f
 }
 
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
-// apply's queue in order and empties both.
+// apply's queue in order and empties both. A move into verifying it leaves in the queue, neither
+// written nor dropped: only the core's take of a merge already made stands a task in verifying at a
+// new place (workflow's takeMerge, core/workflow/step.go:497-501), which emits its take_merge in the
+// same step, and Save leaves that move to the take (saveTasks, save.go:204-206). The take's carrier
+// claims it (queueTakeMerge), however many carriers ahead of the take in the step run the queued
+// starts: a carrier that is not early (Carry), or the end of another step (endStep). Written here
+// before that claim, the move would leave the take no move to enter, and the take fails
+// (Core.takeMerge).
 func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -1057,6 +1064,9 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	}
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
+		if move.state == workflow.TaskVerifying {
+			continue
+		}
 		delete(q.moves, task)
 		if err := c.writeMove(ctx, tx, move); err != nil {
 			return q, err

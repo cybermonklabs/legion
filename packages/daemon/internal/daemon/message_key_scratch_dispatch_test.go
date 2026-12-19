@@ -268,7 +268,8 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
-	base, token := startScratchDispatchWithNATS(t, natsURL)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	base, token := scratch.base, scratch.token
 	issue := createScratchDispatchIssue(t, base)
 	target, err := url.Parse(base)
 	if err != nil {
@@ -292,6 +293,7 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 		_, _ = io.Copy(w, response.Body)
 	}))
 	defer server.Close()
+	scratch.acceptProofsAt(server.URL)
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = "LEGION"
 	cfg.Projects = map[string]config.Project{"LEGION": {}}

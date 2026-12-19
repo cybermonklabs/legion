@@ -3361,7 +3361,9 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	kvwatchtest.AwaitFollowing(t, "the registry's first read of the interest bucket to complete", reg.watcher)
 	reg.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)))
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the row unable to tell whether Rewatch reads it.
+	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
 	reg.watcher.Start()
 	kvwatchtest.AwaitFollowing(t, "the started watcher to complete its read of the interest bucket", reg.watcher)
 	for i := range 20 {
@@ -3391,10 +3393,8 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	putInterest(t, recreated, Interest{SessionID: "ses_b", MachineID: "m1", Topics: []string{"notifications.b"}}, reg.now)
 	var swept []string
 	completion := held.holdCompletion(t, func() { swept = cachedIDs(reg) })
-	if err := reg.Rewatch(context.Background(), conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	testwait.Receive(t, "the new bucket's read to deliver every record", completion.reached)
+	rewatchWhileGated(t, reg, conn)
+	testwait.Receive(t, "a read of the new bucket to deliver every record", completion.reached)
 	if got := reg.Match("m1", "notifications.ghost"); len(got) != 1 {
 		t.Fatalf("during the read the cache dropped ses_ghost before the read completed: %v", got)
 	}

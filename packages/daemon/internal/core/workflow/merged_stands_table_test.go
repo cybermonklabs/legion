@@ -67,7 +67,7 @@ func msIntegration(aPull string, d ReviewDecision, linked []PullRequest) State {
 
 func msReviewerReport(task, commit, key string) Report {
 	return Report{Key: key, Claim: "v", Role: Reviewer, Task: task, Generation: 3, Serving: 3, Entry: 1, Commit: commit,
-		Summary: "review", Body: `{"review":1}`, Write: WriteWritten, Record: "rec-rev", Version: 1, Session: "s-rev"}
+		Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1, Session: "s-rev"}
 }
 
 func msImplementing(pull string, line []LineStep, place int64, role, claim string, d ReviewDecision, linked []PullRequest,
@@ -87,7 +87,7 @@ func msImplementing(pull string, line []LineStep, place int64, role, claim strin
 
 func msTesterReport(task, commit string, failed []string) Report {
 	return Report{Key: "test-1", Claim: "t", Role: Tester, Task: task, Generation: 3, Serving: 3, Entry: 1, Commit: commit,
-		Verdict: VerdictFail, Summary: "tests fail", Body: `{"test":1}`, Write: WriteWritten, Record: "rec-test", Version: 1,
+		Verdict: VerdictFail, Summary: "tests fail", Body: `{"test":1}`, Record: "rec-test", Version: 1,
 		Session: "s-test", FailedTasks: failed}
 }
 
@@ -200,7 +200,7 @@ func msImplementer(pull PullRequest, pullState string) State {
 
 func msImplementerReport() Report {
 	return Report{Key: "impl-1", Claim: "i", Role: Implementer, Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1",
-		Summary: "implemented", Body: `{"implement":1}`, Write: WriteWritten, Record: "rec-impl", Version: 1, Session: "s-impl"}
+		Summary: "implemented", Body: `{"implement":1}`, Record: "rec-impl", Version: 1, Session: "s-impl"}
 }
 
 // msWaitingAt: site 1's second and third clauses, Go only. Task id, its line, waits for attestation at

@@ -96,7 +96,7 @@ func mergerSequences() []sequence {
 	})
 	const testerHolds = "the task this claim holds (LEG-7/tester/t-2) is the reviewing phase's, and LEG-7 is in testing"
 	noRunTester := testerReport(func(r *Report) {
-		r.Serving, r.Write, r.Record, r.Version, r.ClaimHolds = 0, WriteNone, "", 0, testerHolds
+		r.Serving, r.Record, r.Version, r.ClaimHolds = 0, "", 0, testerHolds
 	})
 	closed := with(mergedOnce(), func(s *State) { s.Tasks[0].State = TaskDone })
 	remerged := with(mergedOnce(), func(s *State) {

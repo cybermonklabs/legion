@@ -243,7 +243,7 @@ func refusedReport(r *rig, report workflow.Report, f *runnerFault) error {
 	runner := r.built(f, r.clock, rigProject)
 	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: r.owedClaim(core.EffectID(id.Episode)),
 		Role: "implementer", Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2",
-		Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
+		Body: `{"head":"c2"}`, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
 	apply := func() (corerun.Result[composed.WorkflowEffect], error) {
 		return runner.Apply(r.t.Context(), issueKey, implemented.Key, workflowcore.Event(issueKey, workflow.NewReport(0, implemented)))
 	}

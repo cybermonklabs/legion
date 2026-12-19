@@ -36,7 +36,7 @@ func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
 		},
 	}
 	pass := workflow.Report{Key: "tester-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`, Write: workflow.WriteWritten,
+		Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
 	waiting, effects := workflow.Step(state, workflow.NewReport(200, pass))
 	if waiting.Tasks[0].At != 4 || waiting.Tasks[0].Wait != workflow.WaitAgent {

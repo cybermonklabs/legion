@@ -237,7 +237,7 @@ func (g *codecGen) report() workflow.Report {
 	return workflow.Report{Key: g.text(), Claim: g.text(), Role: g.text(), Task: g.text(), Generation: g.num(),
 		Serving: g.num(), ClaimHolds: g.text(), Entry: g.num(), Commit: g.text(), Verdict: g.text(),
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
-		Write: workflow.Write(g.text()), Record: g.text(), Version: g.num(), Session: g.text(),
+		Record: g.text(), Version: g.num(), Session: g.text(),
 		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
 		Read: g.attestationRead()}
 }

@@ -36,7 +36,7 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 	}
 	want := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:a:1:5:h1:fail", Claim: "tok-tester", Role: "tester", Task: "a",
 		Generation: 7, Serving: 6, ClaimHolds: "it holds no task", Entry: 5, Commit: "h1", Verdict: workflow.VerdictFail, Summary: "tested",
-		ReturnTo: 2, FailedTasks: []string{"b"}, Body: `{"head":"h1"}`, Write: workflow.WriteWritten, Record: "rec-test", Version: 3,
+		ReturnTo: 2, FailedTasks: []string{"b"}, Body: `{"head":"h1"}`, Record: "rec-test", Version: 3,
 		Session: "ses-tester", GitHubUnread: true, Rating: 4, Reason: "it fit", MustRate: true, OwnClaim: true,
 		Read: workflow.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1",
 			Inputs: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "c", Head: "h2"}}}}

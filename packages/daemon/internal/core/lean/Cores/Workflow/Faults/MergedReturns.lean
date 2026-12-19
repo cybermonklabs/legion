@@ -122,7 +122,7 @@ def passedAgain (tPull inPull : String) : State :=
 def tFails : Report :=
   { (default : Report) with
     key := "test-1", claim := "t", role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
-    commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"test\":1}", write := WriteWritten,
+    commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"test\":1}",
     record := "rec-test", version := 1, session := "s-test", failedTasks := ["a", "c"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
