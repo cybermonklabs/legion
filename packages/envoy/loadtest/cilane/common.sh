@@ -89,9 +89,44 @@ stream_clean() {
 # refused most of them would pass.
 kind_taken() { jq -e --arg k "$2" '.kinds[$k] | .distinct_ids > 0 and .answered_2xx == .distinct_ids' "$1" > /dev/null; }
 
-# class_issued REPLAY CLASS: cilanehub replay's output REPLAY shows CLASS issued its whole schedule,
-# with no "incomplete:" line for it; it prints "<issued> of <scheduled>". The class table is read only
-# after its header, since a class can share its name with an event in the answers table above it.
+# note_lateness NAME COMMAND...: an INFO line NAME with what COMMAND, class_lateness or
+# flood_lateness, prints: PASS where it read a lateness, UNKNOWN where it read none. A send due
+# while the rig was stopped goes out late, never dropped, so lateness is reported, not gated.
+note_lateness() {
+  local detail
+  if detail=$("${@:2}"); then
+    note "$1" PASS "$detail"
+  else
+    note "$1" UNKNOWN "$detail"
+  fi
+}
+
+# class_lateness REPLAY CLASS: from cilanehub replay's output REPLAY, CLASS's largest lateness and
+# count of sends later than 100 ms, as "largest lateness <ms> ms; <n> sends later than 100 ms"; it
+# fails when the class table holds no row for CLASS. The class table is read only after its header,
+# as class_issued reads it.
+class_lateness() {
+  local late max
+  read -r late max <<< "$(awk -F'\t' -v c="$2" '/^class\trequested/ {t = 1; next} t && $1 == c {print $6, $7; exit}' "$1")"
+  [ -n "$max" ] || {
+    echo "the replay printed no row for class $2"
+    return 1
+  }
+  echo "largest lateness $max ms; $late sends later than 100 ms"
+}
+
+# flood_lateness FLOOD: from cilanehub flood's result file FLOOD (its -out), the same line; it fails
+# when the file holds no lateness.
+flood_lateness() {
+  jq -er 'select(.max_late_ms != null) | "largest lateness \(.max_late_ms) ms; \(.late) sends later than 100 ms"' "$1" 2> /dev/null && return
+  echo "the flood wrote no lateness to $1"
+  return 1
+}
+
+# class_issued REPLAY CLASS: cilanehub replay's output REPLAY shows CLASS issued its whole schedule
+# and kept up with it, with no "incomplete:" line for it; it prints "<issued> of <scheduled>". The
+# class table is read only after its header, since a class can share its name with an event in the
+# answers table above it.
 class_issued() {
   local scheduled issued
   read -r scheduled issued <<< "$(awk -F'\t' -v c="$2" '/^class\trequested/ {t = 1; next} t && $1 == c {print $3, $4; exit}' "$1")"

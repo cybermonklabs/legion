@@ -8,8 +8,12 @@
 # Each verdict is one "CHECK <phase>-<name>: PASS|FAIL|UNKNOWN" line, a phase's report_only
 # names an "INFO" line instead (no-5xx and schedule alone; <kind>-taken and <class>-issued, which
 # hold each lane kind to every delivery answered 2xx and each lane class to its whole schedule, are
-# gated in every phase); it writes <phase>-verify.json for each phase and summary.json, and exits
-# with the count of failed checks.
+# gated in every phase). A send due while the rig was stopped goes out late, never dropped: the
+# schedule checks hold each class and flood to 99% of its sends within the phase's window and the
+# rest within 10 s after it, and an INFO line <phase>-<class>-lateness or
+# <phase>-flood-<kind>-lateness reports its largest lateness and its sends later than 100 ms. It
+# writes <phase>-verify.json for each phase and summary.json, and exits with the count of failed
+# checks.
 source "$(dirname "$0")/common.sh"
 [ $# = 1 ] && [ -f "$1" ] || {
   echo "usage: load.sh <rates.json>" >&2
@@ -128,6 +132,9 @@ for p in $(seq 0 $(($(r '.phases | length') - 1))); do
     "$BIN/hub" stats -sent "$DATA/$phase-sent.jsonl" > "$OUT/$phase-stats.txt" 2>&1
     grep -E 'answers|^status:' "$OUT/$phase-stats.txt"
     gzip -c "$DATA/$phase-sent.jsonl" > "$OUT/$phase-sent.jsonl.gz"
+    for class in $([ "$corpus_rate" = 0 ] || echo corpus) $(r --argjson p "$p" '(.phases[$p].classes // [])[].name'); do
+      note_lateness "$phase-$class-lateness" class_lateness "$OUT/$phase-replay.txt" "$class"
+    done
   else
     : > "$DATA/$phase-sent.jsonl"
   fi
@@ -135,6 +142,7 @@ for p in $(seq 0 $(($(r '.phases | length') - 1))); do
     wait "${FLOODS[$i]}"
     frc=$?
     gate "$p" "flood-${FLOOD_KINDS[$i]}" "$frc" "$(tr '\n' ' ' < "$OUT/$phase-flood-${FLOOD_KINDS[$i]}.txt")"
+    note_lateness "$phase-flood-${FLOOD_KINDS[$i]}-lateness" flood_lateness "$OUT/$phase-flood-${FLOOD_KINDS[$i]}.json"
   done
   echo "phase end $phase $(date +%s%3N)" >> "$OUT/load-phases.txt"
   metrics "$phase"

@@ -50,12 +50,15 @@ import (
 // It prints, for each event and answer status, the count and the p50, p99 and largest answer time,
 // then one line per send that failed, then for each class (corpus first, then each -class in turn)
 // its requested rate, the sends its schedule asked for over -duration, those it issued, those it
-// missed (every slot of -concurrency taken, or reached more than lateTolerance after it came due)
-// and the rate it achieved. It exits 0 when every class issued every scheduled send at an achieved
-// rate within rateTolerance of the requested one and every delivery was answered 2xx; 1 when a
-// class sent nothing or fell short of its schedule (early cancellation included) or of its rate,
-// when one was not answered 2xx or a send failed; and 2 on a usage error or an input it cannot
-// read.
+// issued within its window (-duration and lateAfter from the start), those it issued more than
+// lateAfter past their due time, the largest lateness of any in milliseconds, and the rate its
+// window achieved. A send due while the sender was stopped, or while every slot of -concurrency
+// was taken, goes out late, never dropped. It exits 0 when every class issued every scheduled
+// send, keepUpFloor of them within its window and its last within issueGrace after it, scheduled
+// within rateTolerance of the requested rate, and every delivery was answered 2xx; 1 when a class
+// sent nothing or fell behind (early cancellation included), when its run is too short for its
+// rate, when one was not answered 2xx or a send failed; and 2 on a usage error or an input it
+// cannot read.
 func replay(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -228,7 +231,7 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, cli
 	}
 	wg.Wait()
 	r.inflight.Wait()
-	return replayReport(stdout, r.answers, counts, o.duration)
+	return replayReport(stdout, r.answers, counts)
 }
 
 // weighted returns the schedule of bodies that spec ("completed=40901:queued=40415:...") gives:
@@ -373,31 +376,32 @@ type replayer struct {
 	checkRuns  atomic.Int64
 }
 
-// classCount is what one class's schedule asked for and what it sent: scheduled is the arrivals
-// its rate makes over the run's duration, issued those sent on time, and missed those schedule
-// missed or that found every send slot taken.
+// classCount is one class's requested rate and what its schedule did.
 type classCount struct {
-	name                      string
-	rate                      float64
-	scheduled, issued, missed int
+	name string
+	rate float64
+	scheduleResult
 }
 
-// rateTolerance is how far below the requested rate a class's achieved rate, its issued sends over
+// rateTolerance is how far below the requested rate a class's schedule, its scheduled sends over
 // the run's duration, may fall: a run too short to hold a whole number of arrivals near the rate
 // fails rather than passing on a rounded-down schedule.
 const rateTolerance = 0.01
 
 // send sends deliveries in turn from start at rate a second over duration on schedule, each under a
 // new delivery id, and with redeliverEvery above 0 every redeliverEvery-th one again under its id
-// once it is answered. An arrival that finds every slot of -concurrency taken is missed, not waited
-// for.
+// once it is answered. An arrival that finds every slot of -concurrency taken waits for one and
+// goes out late; only the signal stops it.
 func (r *replayer) send(ctx context.Context, start time.Time, name string, deliveries []delivery, rate float64, redeliverEvery int, duration time.Duration) classCount {
-	count := classCount{name: name, rate: rate, scheduled: int(rate * duration.Seconds())}
-	count.issued, count.missed = schedule(ctx, start, rate, count.scheduled, func(n int) bool {
+	return classCount{name: name, rate: rate, scheduleResult: schedule(ctx, start, rate, duration, func(n int) bool {
 		select {
 		case r.slots <- struct{}{}:
 		default:
-			return false
+			select {
+			case r.slots <- struct{}{}:
+			case <-ctx.Done():
+				return false
+			}
 		}
 		d := deliveries[n%len(deliveries)]
 		again := redeliverEvery > 0 && (n+1)%redeliverEvery == 0
@@ -411,8 +415,7 @@ func (r *replayer) send(ctx context.Context, start time.Time, name string, deliv
 			}
 		})
 		return true
-	})
-	return count
+	})}
 }
 
 func (r *replayer) keep(line sentLine) {
@@ -478,9 +481,10 @@ func (r *replayer) vary(d delivery) delivery {
 
 // replayReport prints the answers by event and status with their answer times, then each failed
 // send, then each class's schedule against what it sent, and returns the exit code: 0 when every
-// class issued its whole schedule within rateTolerance of its rate and every answer was 2xx, 1
-// otherwise.
-func replayReport(w io.Writer, answers []sentLine, classes []classCount, duration time.Duration) int {
+// class kept up with its schedule (scheduleResult.behind), scheduled within rateTolerance of its
+// rate, and every answer was 2xx, 1 otherwise. Each class's row reports its sends later than
+// lateAfter and the largest lateness, which judge nothing.
+func replayReport(w io.Writer, answers []sentLine, classes []classCount) int {
 	type key struct {
 		event  string
 		status int
@@ -513,22 +517,22 @@ func replayReport(w io.Writer, answers []sentLine, classes []classCount, duratio
 			fmt.Fprintf(w, "failed %s: %s\n", a.Event, a.Err)
 		}
 	}
-	fmt.Fprintln(w, "class\trequested/s\tscheduled\tissued\tmissed\tachieved/s")
+	fmt.Fprintln(w, "class\trequested/s\tscheduled\tissued\tin_window\tlate\tmax_late_ms\tachieved/s")
 	for _, c := range classes {
-		achieved := float64(c.issued) / duration.Seconds()
-		fmt.Fprintf(w, "%s\t%.2f\t%d\t%d\t%d\t%.2f\n", c.name, c.rate, c.scheduled, c.issued, c.missed, achieved)
+		achieved := float64(c.inWindow) / c.duration.Seconds()
+		fmt.Fprintf(w, "%s\t%.2f\t%d\t%d\t%d\t%d\t%d\t%.2f\n", c.name, c.rate, c.scheduled, c.issued, c.inWindow, c.late, c.maxLate.Milliseconds(), achieved)
 	}
 	for _, c := range classes {
-		achieved := float64(c.issued) / duration.Seconds()
-		switch {
+		scheduledRate := float64(c.scheduled) / c.duration.Seconds()
+		switch behind := c.behind(); {
 		case c.issued == 0:
 			fmt.Fprintf(w, "incomplete: %s sent nothing (%d scheduled)\n", c.name, c.scheduled)
 			code = 1
-		case c.issued < c.scheduled:
-			fmt.Fprintf(w, "incomplete: %s issued %d of %d scheduled (%.2f/s of %.2f/s)\n", c.name, c.issued, c.scheduled, achieved, c.rate)
+		case behind != "":
+			fmt.Fprintf(w, "incomplete: %s %s\n", c.name, behind)
 			code = 1
-		case achieved < c.rate*(1-rateTolerance):
-			fmt.Fprintf(w, "incomplete: %s achieved %.2f/s, below %.2f/s less %.0f%%: the run is too short for its rate\n", c.name, achieved, c.rate, rateTolerance*100)
+		case scheduledRate < c.rate*(1-rateTolerance):
+			fmt.Fprintf(w, "incomplete: %s schedules %.2f/s, below %.2f/s less %.0f%%: the run is too short for its rate\n", c.name, scheduledRate, c.rate, rateTolerance*100)
 			code = 1
 		}
 	}
