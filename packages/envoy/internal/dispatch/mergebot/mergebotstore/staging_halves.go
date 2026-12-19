@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members,s.ended_at
@@ -168,6 +169,27 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
  where s.repo=$1 and s.id=$2 and s.verdict='splits' and not chosen.n=any(s.consumed_halves)`, repo, id, half)
 		return tag.RowsAffected() == 1, err
 	})
+}
+
+// SettleStageEraHalves consumes, with the reason stage_era, every unconsumed half of each ended
+// split of repo that land did not start. Land lands only a staging it started itself, and such a
+// half was cut at another mode's group size, so land starts no staging from it: its members go back
+// to the group as ordinary candidates. It cancels nothing. It holds the repository's staging key
+// and those rows from before its transaction begins, so it waits for no start inside it, and each
+// row's update computes the ordinals from the row it holds.
+func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
+	const stageEra = `s.repo=$1 and s.ended_at is not null and s.verdict='splits' and s.started_mode is distinct from 'land'
+ and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end`
+	const rows = `select 1 from merge_bot_stagings s where ` + stageEra + ` for update`
+	hold := store.HoldKeys(StagingKey(repo)).AwaitingRows(rows, rows+` nowait`, repo)
+	_, err := s.runStaging(ctx, hold, func(tx pgx.Tx) (bool, error) {
+		_, err := tx.Exec(ctx, `update merge_bot_stagings s set
+ consumed_halves=s.consumed_halves||array(select o from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves) order by o),
+ consumed_half_reasons=s.consumed_half_reasons||(select jsonb_object_agg(o::text,'stage_era'::text) from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves))
+ where `+stageEra, repo)
+		return err == nil, err
+	})
+	return err
 }
 
 // Starting a child and consuming its source commit together, so another pod

@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The locks the merge bot's staging, claim and tree-check writers wait for, written out as SQL
-// rather than read from the store, so each test needs none of the code it judges and runs as well
-// against writers that wait for those locks inside their transactions.
+// The locks the merge bot's staging and claim writers wait for, written out as SQL rather than read
+// from the store, so each test needs none of the code it judges and runs as well against writers
+// that wait for those locks inside their transactions.
 
 const holdsRepo = "acme/widgets"
 
@@ -255,6 +255,176 @@ var holdSites = []holdSite{
 		},
 	},
 	{
+		name:     "intend a merge",
+		tables:   []string{"merge_bot_merges"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			g := landingInFlight(t, s)
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", stagingRow(g.ID)),
+					earlierBuild: writer("rollback", stagingRow(g.ID)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					_, err := s.IntendMerge(ctx, holdsRepo, g.ID, g.Members, "main-sha")
+					return err
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the unit's journal row", `select count(*) from merge_bot_merges where staging = $1 and action = 'merge'`, g.ID)
+				},
+			}
+		},
+	},
+	mergeRowSite("post a merge's success", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+		return s.PostedSuccess(ctx, id)
+	}, `action = 'success_posted'`),
+	mergeRowSite("record a stack merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+		return s.RecordStackMerge(ctx, id, "request-1")
+	}, `stack_request = 'request-1'`),
+	mergeRowSite("refuse a merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+		return s.RefuseMerge(ctx, id, "GitHub refused the merge")
+	}, `refused_reason = 'GitHub refused the merge'`),
+	mergeRowSite("confirm a merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+		return s.ConfirmMerge(ctx, id, []string{"squash-1"}, false)
+	}, `confirmed_at is not null`),
+	mergeRowSite("post a merge's failure", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+		return s.PostedFailure(ctx, id, []string{""})
+	}, `action = 'failure_posted'`),
+	{
+		name:     "fail a landing",
+		tables:   []string{"merge_bot_stagings"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			g := landingInFlight(t, s)
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", stagingRow(g.ID)),
+					earlierBuild: writer("rollback", stagingRow(g.ID)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					return s.FailLanding(ctx, holdsRepo, g.ID, "the landing stopped")
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the failed landing", `select count(*) from merge_bot_stagings where id = $1 and landing_failure = 'the landing stopped' and discarded_at is not null`, g.ID)
+				},
+			}
+		},
+	},
+	{
+		name:     "record a landing departure",
+		tables:   []string{"merge_bot_staging_left"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			g := landingInFlight(t, s)
+			insert := fmt.Sprintf(`insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+				values ('acme/widgets', '%s', 1, 'head-1', '', 'conflict', 0, '')`, g.ID)
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", insert),
+					earlierBuild: writer("rollback", insert),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					return s.RecordLandingDeparture(ctx, mergebot.StagingLeft{Repo: holdsRepo, Staging: g.ID, Number: 1, Head: "head-1", Reason: "conflict"})
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the departure", `select count(*) from merge_bot_staging_left where staging = $1 and number = 1`, g.ID)
+				},
+			}
+		},
+	},
+	{
+		name:     "finish a landing",
+		tables:   []string{"merge_bot_stagings"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			g := landingInFlight(t, s)
+			id := intendedMerge(t, s, g)
+			if err := s.ConfirmMerge(t.Context(), id, []string{"squash-1"}, false); err != nil {
+				t.Fatalf("confirm the unit: %v", err)
+			}
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", stagingRow(g.ID)),
+					earlierBuild: writer("rollback", stagingRow(g.ID)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					finished, err := s.FinishLanding(ctx, holdsRepo, g.ID)
+					return answered(finished, err, "the finish")
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the finished landing", `select count(*) from merge_bot_stagings where id = $1 and ended_at is not null`, g.ID)
+				},
+			}
+		},
+	},
+	{
+		name:     "discard a staging",
+		tables:   []string{"merge_bot_stagings"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			g := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}}
+			if ok, err := s.StartStaging(t.Context(), g); err != nil || !ok {
+				t.Fatalf("start the staging: %t, %v", ok, err)
+			}
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", stagingRow(g.ID)),
+					earlierBuild: writer("rollback", stagingRow(g.ID)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					discarded, err := s.DiscardStaging(ctx, holdsRepo, g.ID, "a member left")
+					return answered(discarded, err, "the discard")
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the discarded staging", `select count(*) from merge_bot_stagings where id = $1 and discarded_at is not null and verdict = 'not_ready'`, g.ID)
+				},
+			}
+		},
+	},
+	{
+		name:     "settle the halves of another mode's splits",
+		tables:   []string{"merge_bot_stagings"},
+		holdings: []string{thisBuild, earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			parent, _ := splitStaging(t, s, p)
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					thisBuild:    thisBuildsWriter("rollback", stagingRow(parent.ID)),
+					earlierBuild: writer("rollback", stagingRow(parent.ID)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					return s.SettleStageEraHalves(ctx, holdsRepo)
+				},
+				wrote: func(t *testing.T) {
+					if got := consumed(t, p, parent.ID); !slices.Equal(got, []int{1, 2}) {
+						t.Fatalf("the split consumed %v, want both halves", got)
+					}
+				},
+			}
+		},
+	},
+	{
+		name:     "record a person order",
+		tables:   []string{"merge_bot_person_order_journal"},
+		holdings: []string{earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			ask := newID(t)
+			insert := fmt.Sprintf(`insert into merge_bot_person_order_journal
+				(repo, ask_id, answer_event_id, number, ordered_head, choice, followed, reason, covered_head)
+				values ('acme/widgets', '%s', 7, 1, 'head-1', 'Keep the hold', false, 'answered', '')`, ask)
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{earlierBuild: writer("rollback", insert)},
+				call: func(ctx context.Context, s *mergebotstore.Store) error {
+					return s.RecordPersonOrder(ctx, mergebot.PersonOrderJournal{Repo: holdsRepo, AskID: ask.String(), AnswerEventID: 7, Number: 1,
+						OrderedHead: "head-1", Choice: mergebot.PersonOrderNext, Reason: "followed"})
+				},
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the journal row", `select count(*) from merge_bot_person_order_journal where ask_id = $1 and reason = 'followed'`, ask)
+				},
+			}
+		},
+	},
+	{
 		name:     "claim the staging step",
 		tables:   []string{"merge_bot_staging_claims"},
 		holdings: []string{thisBuild, earlierBuild},
@@ -264,78 +434,11 @@ var holdSites = []holdSite{
 			})
 		},
 	},
-	{
-		name:     "claim the tree step",
-		tables:   []string{"merge_bot_tree_claims"},
-		holdings: []string{thisBuild, earlierBuild},
-		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
-			return claimRun(t, s, p, "merge_bot_tree_claims", func(ctx context.Context, s *mergebotstore.Store) (bool, error) {
-				return s.ClaimTreeStep(ctx, holdsRepo, time.Minute)
-			})
-		},
-	},
-	{
-		name:     "start a tree check",
-		tables:   []string{"merge_bot_tree_checks"},
-		holdings: []string{earlierBuild},
-		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
-			check := mergebot.TreeCheck{Repo: holdsRepo, ID: newID(t), Kind: mergebot.TreeKindMergeGroup, HeadSHA: "group-sha", HeadRef: "gh-readonly-queue/main/pr-7", BaseSHA: "base", State: mergebot.TreeBinding}
-			insert := fmt.Sprintf(`insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, state)
-				values ('acme/widgets', '%s', 'merge_group', 'group-sha', 'gh-readonly-queue/main/pr-7', 'base', 'binding')`, newID(t))
-			return holdRun{
-				holds: map[string]storetest.InvocationHold{earlierBuild: writer("rollback", insert)},
-				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					started, err := s.StartTreeCheck(ctx, check)
-					return answered(started, err, "the start once the other start rolled back")
-				},
-				wrote: func(t *testing.T) {
-					requireCount(t, p, "the started check", `select count(*) from merge_bot_tree_checks where id = $1`, check.ID)
-				},
-			}
-		},
-	},
-	{
-		name:     "advance a tree check",
-		tables:   []string{"merge_bot_tree_checks"},
-		holdings: []string{earlierBuild},
-		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
-			check := treeCheck(t, s)
-			next := check
-			next.State = mergebot.TreePostIntended
-			return holdRun{
-				holds: map[string]storetest.InvocationHold{earlierBuild: writer("rollback", treeCheckRow(check.ID))},
-				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					changed, err := s.AdvanceTreeCheck(ctx, holdsRepo, check.ID, mergebot.TreeBinding, next)
-					return answered(changed, err, "the advance")
-				},
-				wrote: func(t *testing.T) {
-					requireCount(t, p, "the advanced check", `select count(*) from merge_bot_tree_checks where id = $1 and state = 'post_intended'`, check.ID)
-				},
-			}
-		},
-	},
-	{
-		name:     "record a tree check reconciled",
-		tables:   []string{"merge_bot_tree_checks"},
-		holdings: []string{earlierBuild},
-		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
-			check := treeCheck(t, s)
-			return holdRun{
-				holds: map[string]storetest.InvocationHold{earlierBuild: writer("rollback", treeCheckRow(check.ID))},
-				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					return s.RecordTreeReconciled(ctx, holdsRepo, check.ID, []int64{41}, true)
-				},
-				wrote: func(t *testing.T) {
-					requireCount(t, p, "the reconciled check", `select count(*) from merge_bot_tree_checks where id = $1 and check_runs @> '[41]'`, check.ID)
-				},
-			}
-		},
-	},
 }
 
-// claimRun is the claim of table's row (ClaimStagingStep, ClaimTreeStep), claimed an hour ago,
-// against another pod's renewal of it in flight: one of this build, which holds the claim key
-// first, or one of an earlier build.
+// claimRun is the claim of table's row (ClaimStagingStep), claimed an hour ago, against another
+// pod's renewal of it in flight: one of this build, which holds the claim key first, or one of an
+// earlier build.
 func claimRun(t *testing.T, s *mergebotstore.Store, p *store.Pool, table string, claim func(context.Context, *mergebotstore.Store) (bool, error)) holdRun {
 	t.Helper()
 	if claimed, err := claim(t.Context(), s); err != nil || !claimed {
@@ -360,32 +463,64 @@ func claimRun(t *testing.T, s *mergebotstore.Store, p *store.Pool, table string,
 	}
 }
 
-// treeCheck starts a merge group's tree check, binding.
-func treeCheck(t *testing.T, s *mergebotstore.Store) mergebot.TreeCheck {
+// landingInFlight starts a staging in land of one member and ends it passed in land, which keeps
+// it in flight as a landing.
+func landingInFlight(t *testing.T, s *mergebotstore.Store) mergebot.Staging {
 	t.Helper()
-	check := mergebot.TreeCheck{Repo: holdsRepo, ID: newID(t), Kind: mergebot.TreeKindMergeGroup, HeadSHA: "group-sha", HeadRef: "gh-readonly-queue/main/pr-7", BaseSHA: "base", State: mergebot.TreeBinding}
-	if started, err := s.StartTreeCheck(t.Context(), check); err != nil || !started {
-		t.Fatalf("start the tree check: %t, %v", started, err)
+	g := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base",
+		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
+	if ok, err := s.StartStaging(t.Context(), g); err != nil || !ok {
+		t.Fatalf("start the landing's staging: %t, %v", ok, err)
 	}
-	return check
+	if ok, err := s.EndStaging(t.Context(), holdsRepo, g.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {
+		t.Fatalf("pass the landing's staging: %t, %v", ok, err)
+	}
+	return g
 }
 
-// treeCheckRow locks check id's row, as a pick of another pod's does.
-func treeCheckRow(id uuid.UUID) string {
-	return fmt.Sprintf(`select 1 from merge_bot_tree_checks where repo = 'acme/widgets' and id = '%s' for update`, id)
+// intendedMerge journals the merge of g's members and answers its row.
+func intendedMerge(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) int64 {
+	t.Helper()
+	id, err := s.IntendMerge(t.Context(), holdsRepo, g.ID, g.Members, "main-sha")
+	if err != nil {
+		t.Fatalf("journal the unit's merge: %v", err)
+	}
+	return id
+}
+
+// mergeRowSite is a write of a landing's journal row: an earlier build's writer holds the row,
+// and after the call the row holds wrote, a condition on its columns.
+func mergeRowSite(name string, call func(ctx context.Context, s *mergebotstore.Store, id int64) error, wrote string) holdSite {
+	return holdSite{
+		name:     name,
+		tables:   []string{"merge_bot_merges"},
+		holdings: []string{earlierBuild},
+		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
+			id := intendedMerge(t, s, landingInFlight(t, s))
+			return holdRun{
+				holds: map[string]storetest.InvocationHold{
+					earlierBuild: writer("rollback", fmt.Sprintf(`select 1 from merge_bot_merges where id = %d for update`, id)),
+				},
+				call: func(ctx context.Context, s *mergebotstore.Store) error { return call(ctx, s, id) },
+				wrote: func(t *testing.T) {
+					requireCount(t, p, "the journal row "+name+" wrote", `select count(*) from merge_bot_merges where id = $1 and `+wrote, id)
+				},
+			}
+		},
+	}
 }
 
 // storeCallApplication names the pool of one call.
 const storeCallApplication = "merge-bot-store-call"
 
-// Each staging, claim and tree-check write of the merge bot's store, beside each lock another
-// writer can hold against it for 6 s - a writer of this build, which holds the repository's staging
-// key or claim key before its rows, a writer of an earlier build, which holds the rows alone, or a
-// head write's lock - waits for that lock before its transaction begins (Verification v27, merge
-// bot sites): from before the wait until its write commits, every transaction of the call ends
-// within 5 s, its bounded tries included; no transaction that waited is one that wrote; each that
-// wrote began after the holder let go; and the write commits.
-func TestEveryStagingClaimAndTreeCheckWriteWaitsForItsLockBeforeItsTransaction(t *testing.T) {
+// Each staging and claim write of the merge bot's store, beside each lock another writer can hold
+// against it for 6 s - a writer of this build, which holds the repository's staging key or claim
+// key before its rows, a writer of an earlier build, which holds the rows alone, or a head write's
+// lock - waits for that lock before its transaction begins (Verification v27, merge bot sites): from
+// before the wait until its write commits, every transaction of the call ends within 5 s, its
+// bounded tries included; no transaction that waited is one that wrote; each that wrote began
+// after the holder let go; and the write commits.
+func TestEveryStagingAndClaimWriteWaitsForItsLockBeforeItsTransaction(t *testing.T) {
 	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
 	// package's tests beside it could stretch.
 	for _, site := range holdSites {
@@ -411,7 +546,7 @@ func TestEveryStagingClaimAndTreeCheckWriteWaitsForItsLockBeforeItsTransaction(t
 // Each of those writes whose context ends while it waits behind each lock answers the
 // cancellation, leaves no transaction of its own open and no lock held, and the same write once
 // the holder let go commits.
-func TestEveryStagingClaimAndTreeCheckWriteCancelledInItsWaitLeavesNothing(t *testing.T) {
+func TestEveryStagingAndClaimWriteCancelledInItsWaitLeavesNothing(t *testing.T) {
 	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
 	// package's tests beside it could stretch.
 	for _, site := range holdSites {

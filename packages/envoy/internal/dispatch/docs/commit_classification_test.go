@@ -2319,6 +2319,7 @@ var nonRoomCommitSites = map[string]string{
 	"Service.currentPrepared":    "a prepared read's own decode of the stored document (preparedDocument), which no room holds",
 	"stateTree":                  "a fresh copy of a read point's encoded state",
 	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
+	"refuseRetryPastDecodeCap":   "a placement trial's private copy of the write's fork",
 	"Service.rebuildFork":        "the write's fork it rebuilds",
 	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
 	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",

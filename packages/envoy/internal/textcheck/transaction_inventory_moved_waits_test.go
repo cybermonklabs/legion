@@ -28,8 +28,18 @@ var publicationReceiptBound = transactionBound{text: "none",
 // at session level and reads on that connection outside any transaction.
 var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergebot/mergebotstore.(*Store).runStaging": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "StartStaging, transition, RecordStagingRefsDeleted and ConsumeStagingHalf: the repository's StagingKey, and the staging's row or the repository's in-flight row, " +
-			"are waited for on the held connection before BEGIN and taken at once or NOWAIT in its first round trip; inside it reads and writes one repository's staging rows by key and makes no network call; no statement_timeout"}},
+		why: "StartStaging, transition, RecordStagingRefsDeleted, ConsumeStagingHalf, IntendMerge, FailLanding, FinishLanding, DiscardStaging and SettleStageEraHalves: the repository's StagingKey, and the staging's row, the repository's in-flight row or the splits a settle consumes, " +
+			"are waited for on the held connection before BEGIN and taken at once or NOWAIT in its first round trip, and RecordLandingDeparture holds the key alone; inside it reads and writes one repository's staging rows by key, " +
+			"IntendMerge's journal insert and RecordLandingDeparture's departure insert each a try (store.TryRow, store.TryWrite, lock_timeout 1 ms), and makes no network call; no statement_timeout"}},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).tryMergeWrite": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "PostedSuccess, RecordStackMerge and RefuseMerge: one update of one landing journal row by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).updateMerge": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "ConfirmMerge and PostedFailure: the locked read of one landing journal row by key is a try (store.TryWriteRows, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; then one update of that row by key; no statement_timeout"}},
+	"internal/dispatch/mergebot/mergebotstore.(*Store).RecordPersonOrder": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "one upsert of one person order's journal row by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row or an uncommitted insert is waited for in rolled-back tries outside it; no statement_timeout"}},
+	"internal/dispatch/store.fillVersionCountsBatch": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the boot's fill of artifact_version_counts, before the server listens: one insert of at most VersionCountFillBatch counts by artifact id, a try (store.TryWrite, lock_timeout 1 ms), so a count row a version write holds, " +
+			"or an artifact row a removal holds, is waited for in rolled-back tries outside it and the batch run again; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).RetireStagingHalf": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the members' head link read locks, read in key order on the pool first (headLinkReadsInKeyOrder), then StagingKey, each member's head row and the parent's row " +
 			"are waited for before BEGIN and taken at once or NOWAIT inside; it reads the members' head versions and writes the parent's row; no statement_timeout"}},
@@ -37,14 +47,6 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).saveHalfCursor": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/mergebot/mergebotstore.(*Store).ClaimTreeStep": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "treeClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/mergebot/mergebotstore.(*Store).StartTreeCheck": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "one insert of one tree check, a try (store.TryWrite, lock_timeout 1 ms); another transaction's row or uncommitted insert is waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/mergebot/mergebotstore.(*Store).AdvanceTreeCheck": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "one update of one tree check by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/mergebot/mergebotstore.(*Store).RecordTreeReconciled": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "one update of one tree check by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/api.(*MergeBotTeller).Tell": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the departure's issue's owner lock, where it names an issue, then the repository's StagingKey are held before BEGIN, and the departure's row and the staging's row " +
 			"are waited for before BEGIN and taken NOWAIT in its first round trip (mergebotstore.TellHold); a busy legacy owner row is waited for outside it (store.RetryHeld); " +
@@ -127,6 +129,15 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "the head's lock (mergedHeadKey), which the build before this one takes inside its transaction, is held before BEGIN and taken at once in its first round trip; " +
 			"inside it reads whether pull_request_heads holds the pull request merged at the head, the head's kept runs, one row a check name, and upserts the changed ones in one statement, " +
 			"rows only a write under the same lock writes; no network call; no statement_timeout"}},
+	"internal/dispatch/delivery.(*WindowReconcile).keepChecksFailure": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the repository's shared window key and the pull request's key, then the head's checks row and the pull request's facts row, are waited for before BEGIN (windowChecksHold) and taken NOWAIT in its first round trip; " +
+			"inside it reads the checks row's version or whether one exists, marks the checks row unread and writes the facts row's checks reason, each by key; no network call; no statement_timeout"}},
+	"internal/dispatch/delivery.(*WindowReconcile).markHeadApart": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the repository's shared window key and the pull request's key, then its facts row, are waited for before BEGIN (windowPullHold) and taken NOWAIT in its first round trip; " +
+			"inside it marks the facts row's state unread in one statement by key that reads the pull request's open head rows; no network call; no statement_timeout"}},
+	"internal/dispatch/delivery.(*WindowReconcile).answerState": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the repository's shared window key and the pull request's key, then its facts row, are waited for before BEGIN (windowPullHold) and taken NOWAIT in its first round trip; " +
+			"inside it takes the state and its reason from unread in one update by key; no network call; no statement_timeout"}},
 	"internal/dispatch/cireconcile.(*Reconciler).stampGivenUp": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its update of the head row by key is a try (store.TryWrite, lock_timeout 1 ms), and a held row rolls the stamp and its mark back for the next pass to give the head up again (givenUp); the mark inserts rows no other writer locks; no statement_timeout"}},
 	"internal/dispatch/architecture.(*Importer).markDue": {way: "Pool.Begin", bound: transactionBound{text: "none",

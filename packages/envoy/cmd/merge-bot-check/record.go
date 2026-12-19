@@ -25,6 +25,15 @@ type workflowRun struct {
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
+	// Actor started the run and TriggeringActor started this attempt, as GitHub names them.
+	// A record from before they were collected holds neither.
+	Actor           *runActor `json:"actor,omitempty"`
+	TriggeringActor *runActor `json:"triggering_actor,omitempty"`
+}
+
+type runActor struct {
+	Login string `json:"login"`
+	ID    int64  `json:"id"`
 }
 
 type job struct {
@@ -103,37 +112,16 @@ type workflowFile struct {
 	Text string `json:"text"`
 }
 
-type stagingLeg struct {
-	Labels []string `json:"labels"`
-}
-
-type stagingSelection struct {
-	RunID      string                           `json:"run_id"`
-	RunAttempt string                           `json:"run_attempt"`
-	HeadSHA    string                           `json:"head_sha"`
-	Route      string                           `json:"route"`
-	Complete   bool                             `json:"complete"`
-	Legs       map[string]map[string]stagingLeg `json:"legs"`
-}
-
-type legAttempt struct {
-	RunID      string `json:"run_id"`
-	RunAttempt string `json:"run_attempt"`
-	Job        string `json:"job"`
-	Leg        string `json:"leg"`
-	CheckRunID string `json:"check_run_id"`
-	HeadSHA    string `json:"head_sha"`
-}
-
+// stagingRecord is the merge bot's staging push run of ci.yaml: its attempt-1 run and jobs, and the
+// native-cache evidence of each bazel-bep artifact it uploaded, by artifact name, and the run's
+// latest attempt, since a re-run's leg artifacts replace attempt 1's.
 type stagingRecord struct {
-	Repo           string                       `json:"repo"`
-	ExpectedSHA    string                       `json:"expected_sha"`
-	Run            workflowRun                  `json:"run"`
-	Jobs           []job                        `json:"jobs"`
-	Selection      stagingSelection             `json:"selection"`
-	JobLogs        map[string]string            `json:"job_logs"`
-	LegAttempts    map[string]legAttempt        `json:"leg_attempts"`
-	JobInvocations map[string][]cacheInvocation `json:"job_invocations"`
+	Repo          string                  `json:"repo"`
+	ExpectedSHA   string                  `json:"expected_sha"`
+	Run           workflowRun             `json:"run"`
+	LatestAttempt int                     `json:"latest_attempt"`
+	Jobs          []job                   `json:"jobs"`
+	Caches        map[string]stagingCache `json:"caches"`
 }
 
 type queueEvent struct {
@@ -181,41 +169,6 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
-	EnqueueCheck   *checkRun  `json:"enqueue_check,omitempty"`
-}
-
-type checkRun struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status,omitempty"`
-	Conclusion  string    `json:"conclusion"`
-	CompletedAt time.Time `json:"completed_at"`
-	HeadSHA     string    `json:"head_sha"`
-	App         struct {
-		ID int64 `json:"id"`
-	} `json:"app"`
-}
-
-type measuredGroup struct {
-	HeadSHA         string     `json:"head_sha"`
-	Tree            string     `json:"tree"`
-	Members         []int      `json:"members"`
-	CheckConclusion string     `json:"check_conclusion"`
-	CheckAt         time.Time  `json:"check_at"`
-	Checks          []checkRun `json:"checks"`
-}
-
-type githubGroupsRecord struct {
-	Repo             string          `json:"repo"`
-	Entries          int             `json:"entries"`
-	LastGroupDiffers bool            `json:"last_group_differs"`
-	TestedTree       string          `json:"tested_tree"`
-	PullRequests     []pullRequest   `json:"pull_requests"`
-	Groups           []measuredGroup `json:"groups"`
-	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
-	FinalQueue []int        `json:"final_queue"`
-	Timeline   []queueEvent `json:"timeline"`
-	Ruleset    ruleset      `json:"ruleset"`
 }
 
 type groupRecord struct {
