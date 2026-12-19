@@ -3577,7 +3577,7 @@ func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters
 			}
 			// The keyword statement counts every match only after an exact read that is not
 			// complete, and the read's own candidates after any other (searchBM25KeywordTotals).
-			if answer, err = countBM25(ctx, tx, parameters, answer, deadline, answer.exact && !answer.complete); err != nil {
+			if answer, err = countBM25(ctx, tx, parameters, answer, deadline, true); err != nil {
 				return searchEndedAt(err, bound)
 			}
 			// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
