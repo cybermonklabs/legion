@@ -108,6 +108,8 @@ export interface AccessLine {
   readonly method: string;
   /** The escaped path, without the query. */
   readonly path: string;
+  /** The answer's status, or 499 where the client closed the request before its answer. */
+  readonly status: number;
 }
 
 /** A request whose line a case reads: its method and its path, without the query. */
@@ -135,7 +137,7 @@ export function serverLogOffset(): number {
 }
 
 /** The access lines written whole to the server's log since `offset`, in the order written. */
-function accessLinesSince(offset: number): AccessLine[] {
+export function accessLinesSince(offset: number): AccessLine[] {
   const fd = openSync(serverLogPath(), "r");
   let text: string;
   try {
@@ -157,11 +159,17 @@ function accessLinesSince(offset: number): AccessLine[] {
     };
     if (value("msg") !== ACCESS_LOG_MESSAGE) continue;
     const elapsedMs = Number(value("elapsed_ms"));
+    const status = Number(value("status"));
     const method = value("method");
     const path = value("path");
-    if (!Number.isFinite(elapsedMs) || method === undefined || path === undefined) {
+    if (
+      !Number.isFinite(elapsedMs) ||
+      !Number.isFinite(status) ||
+      method === undefined ||
+      path === undefined
+    ) {
       throw new Error(
-        `an access line of the server's log lacks its method, path or elapsed_ms: ${line}`
+        `an access line of the server's log lacks its method, path, status or elapsed_ms: ${line}`
       );
     }
     lines.push({
@@ -171,6 +179,7 @@ function accessLinesSince(offset: number): AccessLine[] {
       elapsedMs,
       method,
       path,
+      status,
     });
   }
   return lines;
