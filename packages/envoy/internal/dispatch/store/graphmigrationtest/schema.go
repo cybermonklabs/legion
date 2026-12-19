@@ -39,7 +39,7 @@ func GraphSchemaForms(m pgmigrate.Migration) []GraphSchemaForm {
 	}
 	definitions := graphDefinitions(statements, true)
 	added := graphAddedColumns(statements)
-	schema := graphSchemaOf(definitions, hiddenGraphWriters(definitions, added, true), added).withTriggers(statements)
+	schema := graphSchemaOf(definitions, hiddenGraphWriters(statements, definitions, added, true), added).withTriggers(statements)
 	var forms []GraphSchemaForm
 	readBodies(statements, func(s sqlStatement) {
 		forms = append(forms, graphSchemaForms(s, schema)...)
