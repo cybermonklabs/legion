@@ -3512,6 +3512,8 @@ scored_attempt forward-only head retro-defect 1`,
           "controller_plugin_inventory",
           "controller_session"
         ),
+        // controller_session's world checks start `$bun_bin`.
+        bunBinLine(),
         String.raw`
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
 R=$(map_run "$2-$SKILL_SCENARIOS_FAMILY-$3-$4")
