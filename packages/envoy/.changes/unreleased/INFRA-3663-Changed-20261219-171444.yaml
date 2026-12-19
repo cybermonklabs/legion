@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch's readers of Dispatch's lane, GitHub's lane and the Legion state lane, and the listener's
+  delivery of those lanes to sessions, apply a stored message only when it carries no direct-get
+  header (`Nats-Stream`, `Nats-Sequence`, `Nats-Subject`, `Nats-Time-Stamp`), decodes as an envelope
+  whose `topic` is the subject it is stored on, and carries the `Nats-Msg-Id` its publisher puts on
+  it. Any other message is acknowledged without being applied and counted in
+  `envoy_notification_dropped_total{reader,reason}`. A JetStream API request whose reply names one of
+  these lanes could store a body of the requester's choosing there. The rule is the new public package
+  `github.com/sjawhar/envoy/laneaccept`, which the Legion daemon reads too, and
+  `DedupeKeyNamesTheUpstreamEvent` moved there from `internal/contracts`.
+
+  A publish of these lanes that the stream answers as a duplicate of a message that is not the
+  publisher's, one another user stored under the same `Nats-Msg-Id` on any subject of the stream, is
+  published again under `<id>.republish.<sequence>`, at most three times, and then fails so that its
+  caller sends it again. The listener and Dispatch count each such republish in
+  `envoy_notification_republished_total{lane}` and log it at WARN. Before, the stream dropped the
+  publish and the event was lost.
+time: 2026-12-19T17:14:44Z
+custom:
+    Issue: INFRA-3663
