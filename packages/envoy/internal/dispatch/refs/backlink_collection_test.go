@@ -556,7 +556,7 @@ func TestALateLowerMarkIDIsCounted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the early write: %v", err)
 	}
-	defer early.Rollback(ctx)
+	defer func() { _ = early.Rollback(ctx) }()
 	execFixture(t, early, "cite ACME-4 in the early write", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')`, seed.comment)
 	earlyMark := lastMark(t, early)
 	citeFromTheComment(t, database, seed, "ACME-5")

@@ -80,7 +80,7 @@ func (s *server) markBacklinkIssue(ctx context.Context, issue string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1::text], 'claim-hold')`, issue); err != nil {
 		return err
 	}
@@ -325,7 +325,7 @@ func (s *server) oldestOwedText(ctx context.Context) (refs.Owed, bool, error) {
 	if err != nil {
 		return refs.Owed{}, false, err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, queue := range []refs.OwedQueue{refs.BlockGrammarOwed, refs.RefsGrammarOwed, refs.RefsFormsOwed} {
 		var after refs.Owed
 		for {

@@ -68,7 +68,7 @@ func (s *server) writeInsertSuggestionMark(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer func() { _ = tx.Rollback(r.Context()) }()
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	_, err = s.deps.Docs.MarkQuote(documentCtx, artifact.ID, docs.MarkSpec{

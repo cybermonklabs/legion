@@ -242,7 +242,7 @@ func commitBacklinkWrite(t *testing.T, database *store.Store, write func(tx pgx.
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	write(tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
@@ -446,7 +446,7 @@ func TestNodeMarkLeavesALockedIssueItsMark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the claim's holder: %v", err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if tag, err := holder.Exec(ctx, `select 1 from issue_backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("hold ACME-2's claim: %v (%d rows)", err, tag.RowsAffected())
 	}
@@ -539,7 +539,7 @@ func TestWriteBegunBeforeTheMarkReadCommittedAfter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the early write: %v", err)
 	}
-	defer early.Rollback(ctx)
+	defer func() { _ = early.Rollback(ctx) }()
 	execFixture(t, early, "cite ACME-4 in the early write", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')`, seed.comment)
 	earlyMark := lastMark(t, early)
 	citeFromTheComment(t, database, seed, "ACME-5")
@@ -813,7 +813,7 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the transaction that holds the xmin back: %v", err)
 			}
-			defer holdBack.Rollback(ctx)
+			defer func() { _ = holdBack.Rollback(ctx) }()
 			if _, err := holdBack.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 				t.Fatalf("give the transaction that holds the xmin back its id: %v", err)
 			}

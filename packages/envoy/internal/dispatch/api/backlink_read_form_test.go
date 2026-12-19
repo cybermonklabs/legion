@@ -490,7 +490,7 @@ func (r *backlinkFormRig) applyRigMigration(t *testing.T, version int64, stateme
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, statements); err != nil {
 		t.Fatalf("apply migration %d: %v", version, err)
 	}

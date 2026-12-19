@@ -322,7 +322,7 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("take backlink marks: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	rows, err := tx.Query(ctx, `
 		select t.mark_id from public.issue_backlink_queue_take($1, $2) t (mark_id) order by t.mark_id
 	`, w.Definition, backlinkTakeBatch)
@@ -390,7 +390,7 @@ func (w *BacklinkWorker) distribute(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
 		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
@@ -457,7 +457,7 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("count the backlinks of %s: %w", issue, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err := w.reach(ctx, backlinkCountBegun, tx, issue); err != nil {
 		return false, err
 	}

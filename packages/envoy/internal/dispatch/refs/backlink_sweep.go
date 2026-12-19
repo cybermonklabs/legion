@@ -283,7 +283,7 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	if err != nil {
 		return false, 0, nil, fmt.Errorf("sweep the backlink count of %s: %w", issue, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	differences, parts, compared, err := w.sweepIn(ctx, tx, issue)
 	if err == nil && len(differences) > 0 {
 		err = tx.Commit(ctx)

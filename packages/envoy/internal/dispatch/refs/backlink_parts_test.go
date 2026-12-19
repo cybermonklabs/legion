@@ -552,7 +552,7 @@ func TestNoticeOnlyAfterCommit(t *testing.T) {
 	if _, err := listener.Exec(ctx, `listen `+BacklinkCountsChannel); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer listener.Exec(context.Background(), `unlisten *`)
+	defer func() { _, _ = listener.Exec(context.Background(), `unlisten *`) }()
 	citeFromTheComment(t, database, seed, "ACME-2")
 	held := false
 	worker.at = func(ctx context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
@@ -623,7 +623,7 @@ func TestAPassThatChangesNoPartSendsNoNotice(t *testing.T) {
 	if _, err := listener.Exec(ctx, `listen `+BacklinkCountsChannel); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer listener.Exec(context.Background(), `unlisten *`)
+	defer func() { _, _ = listener.Exec(context.Background(), `unlisten *`) }()
 	// noticesBefore sends marker from another connection, after the pass's commit, and answers
 	// every notification the listener has before it.
 	noticesBefore := func(marker string) []string {

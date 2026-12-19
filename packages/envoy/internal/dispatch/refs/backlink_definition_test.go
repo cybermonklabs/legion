@@ -193,7 +193,7 @@ func TestDefinitionChanges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the change: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			before, after := c.change(t, tx)
 			if before.ID == after.ID {
 				t.Errorf("the definition stayed %s across the change", before.ID)
@@ -430,7 +430,7 @@ func TestTheBuildsExpectedDefinitionsAreCurrent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the migration: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		execFixture(t, tx, "replace block_ref_listed's body", changedFunctionDefinition(t, tx, blockRefListedFunction, "a later migration's body"))
 		catalog, err := readBacklinkCatalog(ctx, tx, build, "")
 		if err != nil {
@@ -565,7 +565,7 @@ func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, 
 	if err != nil {
 		t.Fatalf("connect to count the stored read's fingerprint calls: %v", err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	if _, err := conn.Exec(ctx, `set track_functions = 'all'`); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
@@ -577,7 +577,7 @@ func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, 
 	if err != nil {
 		t.Fatalf("begin the stored read's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	fingerprintCalls := func(when string) int64 {
 		t.Helper()
 		var calls int64

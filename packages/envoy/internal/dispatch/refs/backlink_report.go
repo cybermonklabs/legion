@@ -211,7 +211,7 @@ func (r *BacklinkReporter) recordOnce(ctx context.Context, definition string) (b
 	if err != nil {
 		return queue, fmt.Errorf("report the backlink count queue: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err := r.reach(ctx, backlinkReportBegun, tx); err != nil {
 		return queue, err
 	}
@@ -262,7 +262,7 @@ func (r *BacklinkReporter) refresh(ctx context.Context, definition string) error
 	if err != nil {
 		return fmt.Errorf("refresh backlink count definition %s: %w", definition, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, `
 		delete from public.issue_backlink_count_reports where definition_id = $1 and reported_at < pg_catalog.now() - `+backlinkReportsKept+`
 	`, definition); err != nil {

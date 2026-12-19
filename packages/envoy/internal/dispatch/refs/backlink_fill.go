@@ -311,7 +311,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if err != nil {
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	var slot int
 	switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -355,7 +355,7 @@ func (w *BacklinkWorker) endFill(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("end the fill of backlink count definition %s: %w", w.Definition, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	tag, err := tx.Exec(ctx, `
 		update public.issue_backlink_count_definitions d set fill_ended_at = pg_catalog.clock_timestamp()
 		where d.id = $1 and d.fill_ended_at is null

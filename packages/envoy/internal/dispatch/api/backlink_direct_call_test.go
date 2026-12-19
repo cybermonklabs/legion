@@ -410,7 +410,7 @@ func (c *countCatalog) resolve(name qualifiedName, callable bool) []uint32 {
 	var found []uint32
 	for _, oid := range c.byName[name.name] {
 		function := c.functions[oid]
-		if (name.schema == "" || name.schema == function.schema) && !(callable && function.trigger) {
+		if (name.schema == "" || name.schema == function.schema) && (!callable || !function.trigger) {
 			found = append(found, oid)
 		}
 	}
@@ -772,7 +772,7 @@ func (j *statementJudge) plannedPrepared(ctx context.Context, text string, types
 	if err != nil {
 		return nil, err
 	}
-	defer connection.Deallocate(context.WithoutCancel(ctx), name)
+	defer func() { _ = connection.Deallocate(context.WithoutCancel(ctx), name) }()
 	arguments := ""
 	if count := len(description.ParamOIDs); count > 0 {
 		arguments = "(" + strings.TrimSuffix(strings.Repeat("null, ", count), ", ") + ")"

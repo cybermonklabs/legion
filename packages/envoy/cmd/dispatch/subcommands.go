@@ -927,24 +927,24 @@ const markBacklinkCountsReason = "mark-backlink-counts"
 // holds no stored count, and the mark is refused there, naming the missing function.
 func markBacklinkCounts(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
-		fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)
+		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)
 		return 2
 	}
 	if strings.TrimSpace(databaseURL) == "" {
-		fmt.Fprintln(stderr, "mark-backlink-counts: DATABASE_URL is required")
+		_, _ = fmt.Fprintln(stderr, "mark-backlink-counts: DATABASE_URL is required")
 		return 1
 	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		fmt.Fprintf(stderr, "mark-backlink-counts: open database: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: open database: %v\n", err)
 		return 1
 	}
 	defer database.Pool.Close()
 	if err := refs.MarkEveryIssue(ctx, database.Pool, markBacklinkCountsReason); err != nil {
-		fmt.Fprintf(stderr, "mark-backlink-counts: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "mark-backlink-counts: marked every issue's backlink count for counting again; each server's mark loop counts them")
+	_, _ = fmt.Fprintln(stdout, "mark-backlink-counts: marked every issue's backlink count for counting again; each server's mark loop counts them")
 	return 0
 }
 

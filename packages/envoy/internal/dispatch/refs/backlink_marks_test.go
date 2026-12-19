@@ -211,7 +211,7 @@ func issueStatementReads(t *testing.T, database *store.Store) statementReads {
 	if err != nil {
 		t.Fatalf("begin the reads' transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	reads, err := readStatementReads(ctx, tx, statement, []string{"text", "text[]", "jsonb"})
 	if err != nil {
 		t.Fatalf("read what the issue's count reads: %v", err)
@@ -627,7 +627,7 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				if _, err := tx.Exec(ctx, change.statement); err != nil {
 					t.Fatalf("make the change: %v", err)
 				}
@@ -714,7 +714,7 @@ func marksOfOneWrite(t *testing.T, database *store.Store, write func(tx pgx.Tx))
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	after := lastMark(t, tx)
 	write(tx)
 	return readMarks(t, tx, after)
@@ -764,7 +764,7 @@ func newMarkSeed(t *testing.T, database *store.Store) markSeed {
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "ACME")
 	for number, parent := range []string{"", "ACME-1", "", "", ""} {
 		execFixture(t, tx, fmt.Sprintf("create ACME-%d", number+1), `
@@ -1230,7 +1230,7 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 		if _, err := listener.Exec(ctx, `listen dispatch_issue_backlink_marks`); err != nil {
 			t.Fatalf("listen: %v", err)
 		}
-		defer listener.Exec(ctx, `unlisten *`)
+		defer func() { _, _ = listener.Exec(ctx, `unlisten *`) }()
 		before := lastMark(t, database.Pool)
 		if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('ask', 'committed', 'issue', 'ACME-4')`); err != nil {
 			t.Fatalf("cite ACME-4: %v", err)
@@ -1276,7 +1276,7 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a connection for the plannings: %v", err)
 	}
-	defer connection.Close(ctx)
+	defer func() { _ = connection.Close(ctx) }()
 	for _, setting := range []string{`set plan_cache_mode = auto`, `set log_planner_stats = on`, `set client_min_messages = log`} {
 		if _, err := connection.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

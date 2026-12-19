@@ -36,7 +36,7 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if refusal := testArtifactRemovalRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return

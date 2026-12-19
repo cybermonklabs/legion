@@ -59,7 +59,7 @@ func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	node, err := graphstore.ScanAnyNode(tx.QueryRow(ctx, nodeVisibilityNodeSQL, input.Kind, input.ID))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

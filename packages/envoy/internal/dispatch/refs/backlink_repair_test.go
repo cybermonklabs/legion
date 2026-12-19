@@ -423,7 +423,7 @@ func requireRestoreTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect to read the server's version: %v", err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	var server int
 	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000`).Scan(&server); err != nil {
 		t.Fatalf("read the server's version: %v", err)
@@ -485,7 +485,7 @@ func restoreBacklinkDump(t *testing.T, script, dump string) restoredCopy {
 			t.Errorf("connect to drop %s: %v", restored.name, err)
 			return
 		}
-		defer conn.Close(ctx)
+		defer func() { _ = conn.Close(ctx) }()
 		if _, err := conn.Exec(ctx, `drop database if exists `+pgx.Identifier{restored.name}.Sanitize()+` with (force)`); err != nil {
 			t.Errorf("drop %s: %v", restored.name, err)
 		}

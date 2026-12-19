@@ -272,7 +272,7 @@ func (r *backlinkRelayRig) makePrivate(t *testing.T, project, owner string) {
 	if err != nil {
 		t.Fatalf("begin the visibility write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	by := model.Actor{Kind: "user", ID: owner}
 	if _, _, err := access.SetOwner(ctx, tx, r.served.deps.Events, project, owner, by); err != nil {
 		t.Fatalf("give %s to %s: %v", project, owner, err)

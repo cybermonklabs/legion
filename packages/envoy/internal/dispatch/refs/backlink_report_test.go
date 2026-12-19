@@ -372,7 +372,7 @@ func TestQueueAge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the claim's holder: %v", err)
 		}
-		defer holder.Rollback(ctx)
+		defer func() { _ = holder.Rollback(ctx) }()
 		if tag, err := holder.Exec(ctx, `select 1 from issue_backlink_count_claims where issue_key = 'ACME-2' for update`); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("hold ACME-2's claim: %v (%d rows)", err, tag.RowsAffected())
 		}
@@ -444,7 +444,7 @@ func TestQueueAge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the early write: %v", err)
 		}
-		defer early.Rollback(ctx)
+		defer func() { _ = early.Rollback(ctx) }()
 		execFixture(t, early, "mark ACME-4 in the early write", `select issue_backlink_mark_issues(array['ACME-4'], 'check')`)
 		earlyAt := backlinkMarkAt(t, early, lastMark(t, early))
 		laterAt := markBacklinkIssue(t, database, "ACME-5")
@@ -466,7 +466,7 @@ func TestQueueAge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the held write: %v", err)
 		}
-		defer write.Rollback(ctx)
+		defer func() { _ = write.Rollback(ctx) }()
 		execFixture(t, write, "cite ACME-4 in the held write", `
 			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
 		`, seed.comment)

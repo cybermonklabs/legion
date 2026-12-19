@@ -772,7 +772,7 @@ func commitLockOrderStatements(ctx context.Context, db *Store, statements []lock
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.sql, statement.arguments...); err != nil {
 			return fmt.Errorf("%s: %w", statement.what, err)
