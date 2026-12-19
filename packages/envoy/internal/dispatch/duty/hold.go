@@ -33,7 +33,7 @@ type Holds interface {
 // ErrHoldLost is SetToken finding that the hold's row no longer names this holder, or records a
 // write this hold did not make: the hold was taken over after it lapsed, or released, or a take of
 // the same holder that TryHold gave up on reached the database after a later take.
-var ErrHoldLost = errors.New("the hold no longer names this holder")
+var ErrHoldLost = errors.New("the hold no longer names this holder, or records a write this hold did not make")
 
 // HoldOptions are one hold's parameters.
 //
@@ -209,7 +209,8 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 }
 
 // Lost is closed when the hold is no longer this process's to act on: its loss deadline passed, a
-// renewal or SetToken found the row another's, or Release was called. It is never reopened.
+// renewal found the row another's, lapsed or gone, a SetToken found it another's or recording a
+// write this hold did not make, or Release was called. It is never reopened.
 func (h *Hold) Lost() <-chan struct{} { return h.lost }
 
 // Deadline is the current loss deadline: the send time of the last confirmed renewal (or the
