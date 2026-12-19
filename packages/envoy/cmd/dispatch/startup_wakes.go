@@ -90,8 +90,9 @@ func (startup *startupState) configureWakes() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts and on events, which carry priority,
-		// board rank or issue link changes.
+		// The evaluator wakes on writes of window facts and on events, which carry every change
+		// that can move a delivery rank: a board rank, a status to or from done, a blocked_by
+		// link, and an issue link (mergewindow.MergeWindowChannel).
 		if runner.allows(jobMergeWindow) {
 			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 		}

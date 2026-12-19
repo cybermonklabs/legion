@@ -46,6 +46,7 @@ const (
 	jobPriorityMembersFill
 	jobPriorityMembersFieldsFill
 	jobPriorityMembersOrderFill
+	jobMergeWindowJournalPrune
 	jobIssueResolvedFill
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -123,6 +124,7 @@ var jobs = [...]struct {
 	jobPriorityMembersFill:            {"priority members fill", workerRole, nil, nil},
 	jobPriorityMembersFieldsFill:      {"priority members fields fill", workerRole, nil, nil},
 	jobPriorityMembersOrderFill:       {"priority members order fill", workerRole, nil, nil},
+	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobIssueResolvedFill:              {"issue_resolved fill", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},

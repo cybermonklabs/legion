@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -64,7 +63,7 @@ func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
 	if early, answeredFirst := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredFirst {
 		t.Fatalf("the census answered %v before it queued behind the hold on graph_tuples", early.err)
 	}
-	time.Sleep(storetest.LockWaitPastTheDefault)
+	storetest.HoldPastTheDefault(t)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let graph_tuples go: %v", err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,7 +65,7 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 			}
 			t.Fatalf("%s answered %v before it queued behind the hold on comments", what, early)
 		}
-		time.Sleep(storetest.LockWaitPastTheDefault)
+		storetest.HoldPastTheDefault(t)
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let comments go: %v", err)
 		}

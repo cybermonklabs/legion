@@ -36,7 +36,8 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	worker := []string{
 		"outbox publisher", "embedding queue", "embedding project-key fill", "meaning vectors fill",
 		"meaning vector index build", "search items worker", "search items fill", "search index build",
-		"priority members fill", "priority members fields fill", "priority members order fill", "issue_resolved fill",
+		"priority members fill", "priority members fields fill", "priority members order fill",
+		"merge window journal prune", "issue_resolved fill",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",

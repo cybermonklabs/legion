@@ -88,8 +88,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if runner.allows(jobDeliveryIntakes) {
 			// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 			// lists, apart from the merge window's list, before it acknowledges the message, for the
-			// merge-group cancel (mergecancel.RecordEvent).
-			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+			// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
+			// completed_at through the reader the window reconcile reads the CI records with.
+			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				os.Exit(1)

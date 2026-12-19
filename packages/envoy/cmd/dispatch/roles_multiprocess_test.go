@@ -1951,6 +1951,9 @@ var workerAloneWork = []workerAloneRow{
 			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
 		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
 	{job: jobPriorityMembersOrderFill, seed: (*workerAloneRig).seedPriorityMembersOrderFill, check: workerAloneSQL(`select done from priority_members_order_fill`)},
+	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
+		not exists (select from merge_window_events where repo = 'acme/alone')
+		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
 	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
 		(select done from issue_resolved_fill)
 		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
@@ -2288,6 +2291,15 @@ func (r *workerAloneRig) seedPriorityMembersFieldsFill() {
 func (r *workerAloneRig) seedIssueResolvedFill() {
 	r.exec(`delete from issue_resolved`)
 	r.exec(`update issue_resolved_fill set cursor = '', done = false, completed_at = null`)
+}
+
+// seedMergeWindowJournal leaves a journal row older than the journal's life (30 days) and a
+// Dispatch change older than a change's (one day), as a window that stopped reading leaves them.
+func (r *workerAloneRig) seedMergeWindowJournal() {
+	r.exec(`insert into merge_window_events (repo, number, head, kind, source, event_at)
+		values ('acme/alone', 1, 'h', 'push', 'github', now() - interval '31 days')`)
+	r.exec(`insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at)
+		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
 }
 
 // seedPriorityMembersOrderFill leaves the order fill's record not done, as a database migrated

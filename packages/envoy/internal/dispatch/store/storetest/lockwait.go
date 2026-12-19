@@ -22,6 +22,8 @@ const (
 	// LockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
 	// behind it: past LockWaitRoleDefault, so a wait that default bounded ends first.
 	LockWaitPastTheDefault = 500 * time.Millisecond
+	// lockWaitSpanWhy is why a holder keeps the lock past the default with a span (testwait.Span).
+	lockWaitSpanWhy = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
 // LockWait is one lock a writer waits for, as a lock-wait test drives it: Wait takes the lock in
@@ -74,7 +76,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 			if err, early := WaitForQueuedBehind(t, holder, pid, waited); early {
 				t.Fatalf("the wait answered %v before it queued behind the held lock: it waited on no lock the holder holds", err)
 			}
-			time.Sleep(LockWaitPastTheDefault)
+			HoldPastTheDefault(t)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("let the lock go: %v", err)
 			}
@@ -102,4 +104,11 @@ func SetRoleDefault(t testing.TB, database *store.Store, d time.Duration) {
 	if _, err := database.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, d)); err != nil {
 		t.Fatalf("give the role a default statement_timeout of %s: %v", d, err)
 	}
+}
+
+// HoldPastTheDefault keeps the caller, which holds a lock a waiter has queued behind, for
+// LockWaitPastTheDefault, so a wait the role's default bounded ends before the caller lets go.
+func HoldPastTheDefault(t testing.TB) {
+	t.Helper()
+	testwait.Span(t, LockWaitPastTheDefault, lockWaitSpanWhy)
 }
