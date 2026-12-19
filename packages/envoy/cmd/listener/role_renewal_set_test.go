@@ -76,7 +76,8 @@ func (kv renewalMarkKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // topic (the grant wrote it there), the store holds the session's claim of that role, and the
 // listener's role claim copy has lost the claim. One registration renews the claim: its renewal
 // moves to the registration's moment, and no whole read of the role claims completes in between,
-// since the watcher's scheduled read is held. The test logs the renewal before and after.
+// since no check of the copy runs and the watcher's long waits are held. The test logs the
+// renewal before and after.
 func TestARenewOnSubscribeRenewsAClaimTheCopyLost(t *testing.T) {
 	t.Parallel()
 	const (

@@ -27,21 +27,22 @@ import (
 // list that record, its variant digit when it did, '?' when it listed it at no variant a seeded
 // record has.
 type observation struct {
-	List       string            `json:"list"`
-	Start      int64             `json:"start"`
-	End        int64             `json:"end"`
-	Status     int               `json:"status"`
-	Transport  string            `json:"transport,omitempty"`
-	RetryAfter string            `json:"retry_after,omitempty"`
-	Error      string            `json:"error,omitempty"`
-	Code       string            `json:"code,omitempty"`
-	Body       string            `json:"body,omitempty"`
-	Rows       int               `json:"rows"`
-	Sets       map[string]string `json:"sets,omitempty"`
-	Unknown    []string          `json:"unknown,omitempty"`
-	Unknowns   int               `json:"unknowns,omitempty"`
-	Sessions   *int64            `json:"envoy_active_sessions,omitempty"`
-	Interests  *int64            `json:"envoy_active_interests,omitempty"`
+	List       string              `json:"list"`
+	Start      int64               `json:"start"`
+	End        int64               `json:"end"`
+	Status     int                 `json:"status"`
+	Transport  string              `json:"transport,omitempty"`
+	RetryAfter string              `json:"retry_after,omitempty"`
+	Error      string              `json:"error,omitempty"`
+	Code       string              `json:"code,omitempty"`
+	Body       string              `json:"body,omitempty"`
+	Rows       int                 `json:"rows"`
+	Sets       map[string]string   `json:"sets,omitempty"`
+	Unknown    []string            `json:"unknown,omitempty"`
+	Unknowns   int                 `json:"unknowns,omitempty"`
+	Sessions   *int64              `json:"envoy_active_sessions,omitempty"`
+	Interests  *int64              `json:"envoy_active_interests,omitempty"`
+	Roles      map[string][]string `json:"roles,omitempty"`
 
 	decoded map[string][]byte
 }
@@ -98,6 +99,11 @@ func runPoll(args []string) error {
 }
 
 func observe(ctx context.Context, client *http.Client, url, list string, sets []recordSet) observation {
+	return observeList(ctx, client, url, list, sets, false)
+}
+
+// Live resume proofs also retain the role claims shown by the session list.
+func observeList(ctx context.Context, client *http.Client, url, list string, sets []recordSet, roles bool) observation {
 	o := observation{List: list, Start: time.Now().UnixNano()}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+listPaths[list], nil)
 	if err != nil {
@@ -128,6 +134,12 @@ func observe(ctx context.Context, client *http.Client, url, list string, sets []
 			err = json.Unmarshal(body, &sessions)
 			for _, row := range sessions {
 				rows = append(rows, listedRow{sessionID: row.SessionID, title: row.Title, dir: row.Dir})
+				if roles && len(row.Roles) > 0 {
+					if o.Roles == nil {
+						o.Roles = make(map[string][]string)
+					}
+					o.Roles[row.SessionID] = row.Roles
+				}
 			}
 		} else {
 			var interests []listenerwire.InterestRow

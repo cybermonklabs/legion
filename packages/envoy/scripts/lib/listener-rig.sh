@@ -130,9 +130,11 @@ cleanup_rig() {
   trap - EXIT INT TERM
   set +e
   for pid in "$@"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -CONT "$pid" 2>/dev/null
-      kill "$pid" 2>/dev/null
+    if [[ -n "$pid" ]]; then
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -CONT "$pid" 2>/dev/null
+        kill "$pid" 2>/dev/null
+      fi
       wait "$pid" 2>/dev/null
     fi
   done

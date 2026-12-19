@@ -2795,21 +2795,20 @@ func TestWatcherEvictsMalformedValue(t *testing.T) {
 	t.Logf("interest watcher malformed-value warning: %s", strings.TrimSpace(logs.String()))
 }
 
-// useKV rebuilds the registry's watcher over kv, a wrapper of its interest bucket handle that
-// watches through the handle's own jetstream one, so the registry writes interests through kv from
-// here on. A write the registry sends under its caller's context goes through the jetstream handle,
-// so kv's jetstream twin is installed there when kv has one, and the bucket's own jetstream handle
-// when it has none (withTwin). The replaced watcher is stopped first. The new one logs where the
-// registry does (Registry.log: the logger Open was given, or a test's own on a registry built
-// without Open), as Open's own watcher does, and where slog.Default() points for a registry with
-// none. Its Rewatch looks the bucket up with the time left to the shared give-up as its wait
-// (kvwatch.WithRequestWait, untilGiveUp), as the watcher of an Open through openOnScanClock does,
-// so a lookup the server answers late is not ended at kvwatch's own 10 s.
+// useKV keeps faults on both handles because writes under a caller's context use the jetstream
+// handle, while reads and unbounded writes can still use the legacy handle.
 func useKV(t *testing.T, r *Registry, kv natsgo.KeyValue) {
 	t.Helper()
 	base := r.watcher.KV()
+	useHandle(t, r, withTwin(kv, base))
+}
+
+// useHandle keeps Open's logger and the test's shared give-up bound: a delayed lookup must not end
+// at kvwatch's production request wait while the fixture still owes it an answer.
+func useHandle(t *testing.T, r *Registry, handle bus.KeyValue) {
+	t.Helper()
 	r.watcher.Stop()
-	r.watcher = kvwatch.New("interest registry", withTwin(kv, base), interestCache{r}, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithLogger(r.log))
+	r.watcher = kvwatch.New("interest registry", handle, interestCache{r}, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithLogger(r.log))
 	r.watcher.Start()
 	if err := r.watcher.WaitReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -3257,6 +3256,14 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
+// A delete whose key's newest entry cannot be read back evicts the row behind a fence just past the
+// revision it deleted (Registry.reconcileDeleted), so the watcher's update of an older revision,
+// queued before the delete marker, cannot put the row back. The watcher is stopped before the
+// delete: it then delivers neither the marker nor anything after it, so the copy is not complete
+// through the marker when the queued update arrives, as it is not for a watcher whose update of the
+// older revision is still ahead of the marker. Once the copy is complete through the marker it
+// forgets the fence (kvwatch.Copy.CleanupFences), and ordered delivery has then already handed over
+// every update queued before the marker.
 func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -3276,12 +3283,15 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 		t.Fatalf("Get seeded interest: %v", err)
 	}
 
-	useKV(t, reg, &historyFailKeyValue{
-		KeyValue: kv,
-		err:      errors.New("injected history failure"),
-	})
+	base := reg.watcher.KV()
+	newest := &newestFailRead{KeyValue: kv, read: base.NewestFromLeader, err: errors.New("injected newest-entry read failure")}
+	useHandle(t, reg, bus.NewKeyValue(newest, base.WatchHandle(), base.Streams()))
+	reg.watcher.Stop()
 	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
 		t.Fatalf("remove all: %v", err)
+	}
+	if refused := newest.refused.Load(); refused == 0 {
+		t.Fatalf("the delete read %s's newest entry without the injected failure; this case needs the fence a failed read leaves", sessionID)
 	}
 
 	// This is the same cache mutation performed by a WatchAll update that was
@@ -3296,13 +3306,24 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	}
 }
 
-type historyFailKeyValue struct {
+// newestFailRead is a bucket's legacy handle whose reads of a key's newest entry from the stream's
+// leader (bus.LeaderReads, which bus.KeyValue.NewestFromLeader takes from the handle's bucket) go
+// to read for the first one, the read the delete fences on (bus.KeyValue.DeleteAtRead), and fail
+// with err after it, counted in refused; every other call reaches the bucket.
+type newestFailRead struct {
 	natsgo.KeyValue
 
-	err error
+	read    func(context.Context, string) (natsgo.KeyValueEntry, error)
+	err     error
+	reads   atomic.Int64
+	refused atomic.Int64
 }
 
-func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
+func (kv *newestFailRead) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.reads.Add(1) == 1 {
+		return kv.read(ctx, key)
+	}
+	kv.refused.Add(1)
 	return nil, kv.err
 }
 

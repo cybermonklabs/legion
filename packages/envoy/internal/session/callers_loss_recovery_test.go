@@ -279,7 +279,7 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	// nothing moves, the watcher probes nothing, and StopWatch retires the watcher and the sweep.
 	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
-		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
+		WithKnownSessionTimers(clocktest.New(time.Now())), WithKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
 	known.StopWatch()
 	watcher := known.watch()
 	kv, epoch := watcher.Handle()

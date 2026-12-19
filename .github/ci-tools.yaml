@@ -864,6 +864,43 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-arm64.tar.gz
     mirror_member: ""
 
+  # nats-server 2.14.10, the legacy producer of the refill proof's restore-restart scenario
+  # (packages/envoy/scripts/e2e-refill-live.sh), whose snapshot the head's server restores, as a
+  # release binary //packages/envoy/scripts:e2e_refill runs as a declared input (the nats_servers
+  # tool's TESTNATS_SERVER_2_14_10). ci_tools_archive reads this row and the -aarch64 row below for
+  # the repositories nats_server_2_14_10_linux_amd64 and nats_server_2_14_10_linux_arm64. A row of
+  # its own name, as nats-server-2.10.29 is, and its own pin. The digest is the one the release's
+  # own SHA256SUMS gives for this tarball.
+  - name: nats-server-2.14.10
+    version: 2.14.10
+    digest: 464f118a8aecf293e405514c1ab2c197a5d9209e58e36a5d05ad9577e5ee9b99
+    digest_of: the release tarball nats-server-v2.14.10-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.14.10/nats-server-v2.14.10-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.14.10/nats-server-v2.14.10-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # nats-server 2.14.10 for an arm64 machine: the release of the row above, built for arm64. The
+  # digest is the one the release's own SHA256SUMS gives for this tarball.
+  - name: nats-server-2.14.10-aarch64
+    version: 2.14.10
+    digest: d86b596f7fb232e3ba297b5fb9d342d72af1e51feb37d9f777e54f3e02906451
+    digest_of: the release tarball nats-server-v2.14.10-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.14.10/nats-server-v2.14.10-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.14.10/nats-server-v2.14.10-linux-arm64.tar.gz
+    mirror_member: ""
+
   # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
   # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
   # shellcheck tool). ci_tools_archive reads this row and the -aarch64 row below for the

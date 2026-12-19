@@ -4,9 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // endedContext is a context that has already ended, as the shutdown's is when its HTTP window was
@@ -90,5 +92,63 @@ func TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan(t *testing.T) {
 	delivery.deletes.Done()
 	if !strings.Contains(logs.String(), "a session consumer delete was still running at shutdown") {
 		t.Fatalf("a delete still running at the wait's end was not said:\n%s", logs.String())
+	}
+}
+
+// Cancelling a comparison does not prove its consumer cleanup returned; early exits must wait
+// for that cleanup because os.Exit bypasses defers.
+func TestAStartupFailureJoinsTheRoleCheckBeforeCleanupAndExit(t *testing.T) {
+	t.Parallel()
+	for _, cleanup := range []bool{false, true} {
+		name := "exit only"
+		if cleanup {
+			name = "close connections then exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan struct{})
+				defer func() {
+					select {
+					case <-done:
+					default:
+						close(done)
+					}
+				}()
+				var cleaned, exited, cleanedAtExit bool
+				var exitCode int
+				startup := listenerStartupExit{
+					roleCheckCancel: cancel,
+					roleCheckDone:   done,
+					exit: func(code int) {
+						exited, exitCode, cleanedAtExit = true, code, cleaned
+					},
+				}
+				var closeConnections func()
+				if cleanup {
+					closeConnections = func() { cleaned = true }
+				}
+				returned := make(chan struct{})
+				go func() {
+					startup.fail(closeConnections)
+					close(returned)
+				}()
+				synctest.Wait()
+				if ctx.Err() != context.Canceled {
+					t.Fatal("the startup failure did not cancel the role check")
+				}
+				if cleaned || exited {
+					t.Fatalf("the role check was cancelled but has not returned: cleanup %t, exit %t", cleaned, exited)
+				}
+				close(done)
+				testwait.Receive(t, "the failed start to finish after the role check returns", returned)
+				if cleaned != cleanup || cleanedAtExit != cleanup || !exited || exitCode != 1 {
+					t.Fatalf("after the role check returned: cleanup %t, cleanup at exit %t, exit %t, code %d; want cleanup %t before exit 1",
+						cleaned, cleanedAtExit, exited, exitCode, cleanup)
+				}
+			})
+		})
 	}
 }

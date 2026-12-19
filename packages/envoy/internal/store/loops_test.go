@@ -167,7 +167,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 // collector's reason above: the listener drains NATS once it closes. A loop's done waits for the
 // pass in flight (everyInterval, TestALoopEndsWithItsContextOnlyAfterItsPassInFlight), and the
 // reaper's pass (ReapRoleClaims) lists the role bucket through a scan that stops its watch from
-// its retirement, as the collector's does (roleClaimsUntil), so that wait covers the Stop only
+// its retirement, as the collector's does (roleRecordsUntil), so that wait covers the Stop only
 // where something waits for the Stop.
 //
 // The reaper lists a role bucket with no claim whose every read is answered in memory
@@ -213,6 +213,142 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	})
 }
 
+// nats.go deletes a watch's consumer when the context it was created under ends. That context
+// must therefore stay live through the held explicit Stop, even after the reaper's parent ends.
+func TestTheRoleReaperCancelsItsWatchOnlyAfterItsScansStopReturns(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+		defer roles.end()
+		timers := clocktest.New(registryClockStart)
+		logs := &lockedBuffer{}
+		registry := &Registry{
+			roleKV: roles.kv,
+			log:    slog.New(slog.NewTextHandler(logs, nil)),
+			now:    timers.Now,
+			timers: timers,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		returned := make(chan error, 1)
+		go func() {
+			_, err := registry.ReapRoleClaims(ctx, func(string) bool { return true }, time.Hour, time.Hour)
+			returned <- err
+		}()
+		testwait.Receive(t, "the reaper's explicit scan Stop", roles.entered)
+		cancel()
+		if err := roles.watchCtx.Err(); err != nil {
+			t.Fatalf("the watch's context ended with its explicit Stop still held: %v", err)
+		}
+		roles.releaseStop()
+		if err := testwait.Receive(t, "the reap after its explicit Stop", returned); err != nil {
+			t.Fatal(err)
+		}
+		if err := roles.watchCtx.Err(); err != context.Canceled {
+			t.Fatalf("the watch's context after Stop: %v, want canceled", err)
+		}
+	})
+}
+
+// The role copy check joins the Stop of every scan it opens before it ends: the uncertified scan of
+// its first attempt holds that attempt, and the attempt tried again after kvwatch.RereadDelay holds
+// the check's end the same way, whether the loop's context or the attempt's deadline ends it.
+func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"loop context", "attempt deadline"} {
+		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+				defer roles.end()
+				roles.releaseStop()
+				first := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
+				second := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
+				defer first.releaseStop()
+				defer second.releaseStop()
+				watches := &roleCheckStopWatches{KeyValue: roles.kv.WatchHandle(), scans: []*heldStopBucket{first, second}}
+				kv := bus.NewKeyValue(roles.kv.Legacy(), watches, roles.kv.Streams())
+				timers := clocktest.New(registryClockStart)
+				logs := &lockedBuffer{}
+				registry := &Registry{roleKV: kv, now: timers.Now, timers: timers,
+					log: slog.New(slog.NewTextHandler(logs, nil))}
+				registry.roleHolders = newRoleHolderCopy(registry)
+				registry.roleWatcher = kvwatch.New("role claims", kv, roleCache{registry},
+					kvwatch.WithNow(timers.Now), kvwatch.WithStreamProbeInterval(0),
+					kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }))
+				registry.roleWatcher.Start()
+				defer registry.roleWatcher.End(context.Background())
+				synctest.Wait()
+				if !registry.roleWatcher.Following() || registry.RoleClaimRepair().Completed == 0 {
+					t.Fatal("the role copy did not finish its initial whole read")
+				}
+				watches.hold = true
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := registry.StartRoleCopyCheck(ctx, timers)
+				requireHeld := func(n int, what string) {
+					t.Helper()
+					synctest.Wait()
+					if len(watches.contexts) != n {
+						t.Fatalf("the check opened %d scan watches, want %d", len(watches.contexts), n)
+					}
+					if err := watches.contexts[n-1].Err(); err != nil {
+						t.Fatalf("%s's context ended before its Stop returned: %v", what, err)
+					}
+					select {
+					case <-done:
+						t.Fatalf("the role copy check ended with %s's Stop still held", what)
+					default:
+					}
+				}
+				testwait.Receive(t, "the first attempt's scan Stop", first.entered)
+				requireHeld(1, "the first attempt's scan")
+				first.releaseStop()
+				synctest.Wait()
+				if err := watches.contexts[0].Err(); err != context.Canceled || !first.stopReturned() {
+					t.Fatalf("the first scan's context after its Stop = %v, Stop returned %v; want canceled after a returned Stop", err, first.stopReturned())
+				}
+				timers.Advance(kvwatch.RereadDelay)
+				testwait.Receive(t, "the second attempt's scan Stop", second.entered)
+				requireHeld(2, "the second attempt's scan")
+				if ending == "attempt deadline" {
+					timers.Advance(roleCopyCheckDeadline)
+				}
+				cancel()
+				requireHeld(2, "the second attempt's scan")
+				second.releaseStop()
+				testwait.Receive(t, "the role copy check after every scan Stop returned", done)
+				for i, ctx := range watches.contexts {
+					if err := ctx.Err(); err != context.Canceled {
+						t.Fatalf("scan %d's context after its Stop = %v, want canceled", i, err)
+					}
+				}
+				if !second.stopReturned() {
+					t.Fatal("the check ended before the second scan's Stop returned")
+				}
+			})
+		})
+	}
+}
+
+// roleCheckStopWatches answers the bucket's watches through its handle until hold is set, and then
+// hands each scan watch a watcher of the next of scans, the last one for every watch after it.
+type roleCheckStopWatches struct {
+	jetstream.KeyValue
+	scans    []*heldStopBucket
+	hold     bool
+	contexts []context.Context
+}
+
+func (k *roleCheckStopWatches) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if !k.hold {
+		return k.KeyValue.Watch(ctx, keys, opts...)
+	}
+	k.contexts = append(k.contexts, ctx)
+	bucket := k.scans[min(len(k.contexts), len(k.scans))-1]
+	return (heldStopWatch{bucket: bucket}).Watch(ctx, keys, opts...)
+}
+
 // heldStopBucket is a bucket with no key whose every read a scan makes is answered in memory, so
 // a loop whose pass scans it runs whole in a testing/synctest bubble and synctest.Wait says when
 // that loop has gone as far as it can. Its stream, read for its state
@@ -237,6 +373,7 @@ type heldStopBucket struct {
 	release   chan struct{}
 	releasing sync.Once
 	returned  atomic.Bool
+	watchCtx  context.Context
 }
 
 // newHeldStopBucket is the empty bucket named bucket, made inside the bubble t runs in: its
@@ -312,7 +449,8 @@ type heldStopWatch struct {
 	bucket *heldStopBucket
 }
 
-func (k heldStopWatch) Watch(context.Context, string, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+func (k heldStopWatch) Watch(ctx context.Context, _ string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	k.bucket.watchCtx = ctx
 	updates := make(chan jetstream.KeyValueEntry, 1)
 	// The end of the bucket's existing keys: it holds none.
 	updates <- nil
@@ -338,11 +476,16 @@ func (w *heldStopWatcher) Stop() error {
 
 // emptyKeyList is the stand-in a heldStopBucket's connection is made to (natsgo.InProcessServer):
 // each connection is one end of a pipe whose other end serveEmptyKeyList serves.
-type emptyKeyList struct{ bucket string }
+type emptyKeyList struct {
+	bucket string
+	// purges receives each purge the stand-in takes without answering.
+	purges chan<- struct{}
+	answer func(string, []byte) []byte
+}
 
 func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 	client, server := net.Pipe()
-	go serveEmptyKeyList(server, s.bucket)
+	go serveEmptyKeyList(server, s.bucket, s.purges, s.answer)
 	return client, nil
 }
 
@@ -352,7 +495,7 @@ func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 // bus.KeyValue.StoredKeys sends, is answered as the stream's leader would answer it for a stream
 // with no message: no subject. Any other request is answered with a JetStream error, so a pass
 // that sends one fails where it sends it. It returns once the client closes its end.
-func serveEmptyKeyList(conn net.Conn, bucket string) {
+func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}, respond func(string, []byte) []byte) {
 	defer conn.Close()
 	const (
 		info    = `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
@@ -386,8 +529,13 @@ func serveEmptyKeyList(conn net.Conn, bucket string) {
 			if err != nil {
 				return
 			}
-			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
+			body := make([]byte, size+len("\r\n"))
+			if _, err := io.ReadFull(lines, body); err != nil {
 				return
+			}
+			if purges != nil && fields[1] == "$JS.API.STREAM.PURGE.KV_"+bucket {
+				purges <- struct{}{}
+				continue
 			}
 			if len(fields) != 4 {
 				continue
@@ -397,9 +545,14 @@ func serveEmptyKeyList(conn net.Conn, bucket string) {
 			if !subscribed {
 				continue
 			}
-			answer := refused
-			if fields[1] == listing {
-				answer = listed
+			answer := []byte(refused)
+			if respond != nil {
+				answer = respond(fields[1], body[:size])
+				if answer == nil {
+					continue
+				}
+			} else if fields[1] == listing {
+				answer = []byte(listed)
 			}
 			if _, err := fmt.Fprintf(conn, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(answer), answer); err != nil {
 				return

@@ -72,6 +72,8 @@ func (g gatedRoleClaims) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 func (g gatedRoleClaims) CompleteRead(read kvwatch.Read) { roleCache{g.r}.CompleteRead(read) }
 
+func (g gatedRoleClaims) CleanupFences(w *kvwatch.Watcher) { roleCache{g.r}.CleanupFences(w) }
+
 // stallFirstKV stalls the first watch it hands out after `after` entries, as a first scan that
 // delivers part of the bucket and then nothing does (earlyEndKV), and hands the real bucket's
 // watcher to every watch after it: the watcher reads the bucket again itself once its first read
@@ -331,7 +333,7 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 // A role claim view whose first scan kvwatch's own idle wait ended (kvwatch.ScanIdleTimeout)
 // holds only the claims that scan delivered, so it is no answer: RolesHeldBy refuses it as not
 // ready rather than report the holder of a claim the scan did not deliver without its roles. The
-// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch's rereadDelay
+// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch.RereadDelay
 // after it), and the view answers once that read completes. The re-read waits on the test's fake
 // until the view has refused (restartRoleViewTimingOutAfter, heldOnceComplete), so the view refuses
 // before it answers on every run.

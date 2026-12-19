@@ -204,19 +204,47 @@ func (v *verdict) fail(format string, args ...any) {
 	v.problems = append(v.problems, fmt.Sprintf(format, args...))
 }
 
-func (v *verdict) print() {
+func (v verdict) setInvalid(reason string) verdict {
+	if v.invalid == "" {
+		v.invalid = reason
+	}
+	return v
+}
+
+// line is the verdict as the judge prints it. A FAIL also names an invalid reason found beside its
+// problems, so a negative control's expected FAIL never hides that its run missed its window.
+func (v verdict) line() string {
 	switch {
 	case len(v.problems) > 0:
 		more := ""
 		if len(v.problems) > 1 {
 			more = fmt.Sprintf(" (and %d more: %s)", len(v.problems)-1, strings.Join(v.problems[1:min(len(v.problems), 4)], "; "))
 		}
-		fmt.Printf("FAIL %s%s\n", v.problems[0], more)
+		invalid := ""
+		if v.invalid != "" {
+			invalid = "; also INVALID: " + v.invalid
+		}
+		return fmt.Sprintf("FAIL %s%s%s", v.problems[0], more, invalid)
 	case v.invalid != "":
-		fmt.Printf("INVALID %s\n", v.invalid)
+		return "INVALID " + v.invalid
 	default:
-		fmt.Printf("PASS %s\n", strings.Join(v.notes, "; "))
+		return "PASS " + strings.Join(v.notes, "; ")
 	}
+}
+
+// asControl is v as a negative control's verdict: the control's FAIL counts only in a run that
+// observed its window, so an invalid reason replaces the FAIL and names what it discards.
+func (v verdict) asControl() verdict {
+	if v.invalid == "" || len(v.problems) == 0 {
+		return v
+	}
+	v.invalid += "; the control's FAIL does not count: " + v.problems[0]
+	v.problems = nil
+	return v
+}
+
+func (v *verdict) print() {
+	fmt.Println(v.line())
 }
 
 func ms(d int64) string { return fmt.Sprintf("%dms", d/int64(time.Millisecond)) }
@@ -257,18 +285,21 @@ func complete(o observation, sets map[string]recordSet) bool {
 
 func runJudge(args []string) error {
 	if len(args) == 0 {
-		return errors.New("judge reread|interrupt|boot|outage|recreate-live")
+		return errors.New("judge reread|interrupt|boot|outage|recreate-live|resume|role-markers|restore-restart")
 	}
 	judges := map[string]func([]string) (verdict, error){
-		"reread":        judgeReread,
-		"interrupt":     judgeInterrupt,
-		"boot":          judgeBoot,
-		"outage":        judgeOutage,
-		"recreate-live": judgeRecreateLive,
+		"reread":          judgeReread,
+		"interrupt":       judgeInterrupt,
+		"boot":            judgeBoot,
+		"outage":          judgeOutage,
+		"recreate-live":   judgeRecreateLive,
+		"resume":          judgeResume,
+		"role-markers":    judgeRoleMarkers,
+		"restore-restart": judgeRestoreRestart,
 	}
 	judge, ok := judges[args[0]]
 	if !ok {
-		return fmt.Errorf("judge %q: want reread, interrupt, boot, outage or recreate-live", args[0])
+		return fmt.Errorf("unknown judge %q", args[0])
 	}
 	v, err := judge(args[1:])
 	if err != nil {

@@ -1259,6 +1259,8 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
 		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
+		grants["AdmittedListener("+id+")"] = natsgrant.AdmittedListener(id)
+		grants["AdmittedWebhookListener("+id+")"] = natsgrant.AdmittedWebhookListener(id)
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
 		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
 		grants["Host("+id+")"] = natsgrant.Host(id)
@@ -1354,7 +1356,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 	)
 	want := map[string]string{"Operator(held)": kept}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
+		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "AdmittedListener", "AdmittedWebhookListener", "ListenerHost", "Dispatch", "Host"} {
 			want[grant+"("+id+")"] = cut
 		}
 	}
@@ -1561,16 +1563,64 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 }
 
+// Static grants feed rendered authorization and must not change when the auth service
+// grants its two admitted listener kinds the role marker collector's purge.
+func TestNoRenderedGrantHoldsTheRoleBucketPurge(t *testing.T) {
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener("example-hub"),
+		"ListenerHost":        natsgrant.ListenerHost("example-hub"),
+		"WebhookListener":     natsgrant.WebhookListener("example-hub"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("example-hub"),
+		"Host":                natsgrant.Host("example-host"),
+		"Dispatch":            natsgrant.Dispatch("example-dispatch"),
+		"Edge":                edge(t, "example-edge", "ACME"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, allow := range grant.Publish {
+				if !natsserver.SubjectMatchesFilter(purge, allow) {
+					continue
+				}
+				require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool {
+					return natsserver.SubjectMatchesFilter(purge, deny)
+				}), "%s grants the role bucket purge through %q", name, allow)
+			}
+		})
+	}
+}
+
+func TestTheAuthServicesListenerGrantsAddOnlyTheRoleBucketPurge(t *testing.T) {
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_roles"
+	for _, row := range []struct {
+		base, admitted func(string) natsgrant.Permissions
+	}{
+		{natsgrant.Listener, natsgrant.AdmittedListener},
+		{natsgrant.WebhookListener, natsgrant.AdmittedWebhookListener},
+	} {
+		for _, machine := range []string{"example-hub", "host.example.internal"} {
+			base := row.base(machine)
+			want := row.base(machine)
+			want.Publish = append(want.Publish, purge)
+			got := row.admitted(machine)
+			require.Equal(t, want, got)
+			require.Equal(t, base, row.base(machine), "building an admitted grant changed its rendered base")
+			got.Publish[0] = "changed"
+			require.Equal(t, base, row.base(machine), "the admitted grant aliases its rendered base")
+		}
+	}
+}
+
 // Only the sets whose processes write buckets through bus.KeyValue or publish through
-// bus.Client.sendStored (every set built on listenerGrant: Listener, ListenerHost,
-// WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host), plus the read and operator sets
-// that already list streams (Measure, JSRead, Operator(held)), publish $JS.API.STREAM.NAMES. No
-// session-only, daemon, step-down, OSS Verify, probe, or non-held operator set holds it.
+// bus.Client.sendStored (every set built on listenerGrant, including the auth service's admitted
+// listener variants), plus the read and operator sets that already list streams (Measure, JSRead,
+// Operator(held)), publish $JS.API.STREAM.NAMES. No session-only, daemon, step-down, OSS Verify,
+// probe, or non-held operator set holds it.
 func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "AdmittedListener" || fn == "AdmittedWebhookListener" ||
+			fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

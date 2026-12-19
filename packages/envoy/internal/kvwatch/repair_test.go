@@ -160,9 +160,9 @@ func jetStream(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 type ending chan context.CancelFunc
 
 func (e ending) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 		ctx, cancel := context.WithCancel(ctx)
-		watcher, err := kv.WatchAll(ctx)
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -362,7 +362,7 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 		t.Fatalf("rewatch: %v", err)
 	}
 	// The replacement's read completes, its stream confirmed, while the bucket still exists: a
-	// delete during that confirmation would make it arm a re-read of its own (rereadDelay), a wait
+	// delete during that confirmation would make it arm a re-read of its own (RereadDelay), a wait
 	// neither stop armed. WaitComplete would not do here: the copy stays servable through its
 	// stale episode, so it can answer before the replacement's read has completed.
 	eventually(t, "the replacement's read to complete", w.Following)

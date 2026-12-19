@@ -34,10 +34,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 usage() {
   cat <<'EOF'
-Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
+Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|resume|role-markers|restore-restart|all]
                      [--interrupt-by stop|restart|both]
                      [--binaries <dir>] [--listener-bin <path>] [--natsd-bin <path>]
                      [--out <dir>] [--during-refuse <command>] [--after-refuse <command>]
+                     [--restore-control keep-old-process]
 
 Run the listener and a throwaway NATS server and prove, per scenario:
   reread         a recreated bucket's re-read keeps every record until it completes (session
@@ -52,6 +53,12 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  list answer lacks a record of the old copy, or shows part of the new bucket while
                  the copy claims to follow it (an old stream shorter than the new one, and one
                  longer)
+  resume         four watchers resume bounded backlogs on a real three-member cluster; a planted
+                 session retention gap forces exactly one full read
+  role-markers   10,000 real route releases leave readable markers, then the role reaper purges
+                 old markers while keeping live and later same-key claims
+  restore-restart two fresh listener processes read a real 2.14.10 snapshot restored on this
+                 checkout's NATS
 
 Options:
   --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener and natsd
@@ -69,9 +76,15 @@ Options:
                                to <out>/refuse/during-refuse.log and NATS restarts once it exits
   --after-refuse <command>     the same, once both lists answer complete again
                                (<out>/refuse/after-refuse.log)
+  --restore-control keep-old-process
+                               only with --scenario restore-restart; keep one listener of this
+                               checkout's build paused across restore instead of restarting it
+                               (negative control)
 
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
-Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
+Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030), E2E_REFILL_CLUSTER_PORT (the NATS
+port + 100: the first of the cluster's three client ports, with routes at +10 and monitors at
++20), E2E_REFILL_LEGACY_PORT (the NATS port + 200: the legacy producer).
 EOF
 }
 
@@ -83,13 +96,15 @@ binaries=""
 out_dir="${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}/envoy-e2e-refill"
 during_refuse=""
 after_refuse=""
+restore_control=""
+restore_control_supplied=0
 while (($#)); do
   case "$1" in
     --help | -h)
       usage
       exit 0
       ;;
-    --scenario | --interrupt-by | --binaries | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse)
+    --scenario | --interrupt-by | --binaries | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse | --restore-control)
       if (($# < 2)); then
         printf 'ERR: %s needs a value\n' "$1" >&2
         usage >&2
@@ -104,6 +119,7 @@ while (($#)); do
         --out) out_dir=$2 ;;
         --during-refuse) during_refuse=$2 ;;
         --after-refuse) after_refuse=$2 ;;
+        --restore-control) restore_control=$2 restore_control_supplied=1 ;;
       esac
       shift 2
       ;;
@@ -115,7 +131,7 @@ while (($#)); do
   esac
 done
 case "$scenario" in
-  reread | interrupt | refuse | recreate-live | all) ;;
+  reread | interrupt | refuse | recreate-live | resume | role-markers | restore-restart | all) ;;
   *)
     printf 'ERR: unknown scenario: %s\n' "$scenario" >&2
     exit 2
@@ -128,6 +144,10 @@ case "$interrupt_by" in
     exit 2
     ;;
 esac
+if ((restore_control_supplied)) && [[ "$scenario" != restore-restart || "$restore_control" != keep-old-process ]]; then
+  printf 'ERR: --restore-control keep-old-process requires --scenario restore-restart\n' >&2
+  exit 2
+fi
 for binary in "$listener_bin" "$natsd_bin"; do
   if [[ -n "$binary" && ! -x "$binary" ]]; then
     printf 'ERR: not an executable: %s\n' "$binary" >&2
@@ -263,10 +283,14 @@ say() { printf 'e2e-refill: %s\n' "$*" >&2; }
 # cleanup stops what this run started and exits with rc, the status the trap that ran it passes
 # (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
-  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"
+  local rc=$1
+  trap - EXIT INT TERM
+  set +e
+  if declare -F live_cleanup >/dev/null; then live_cleanup; fi
+  cleanup_rig "$rc" "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"
 }
 
-required=(curl flock jq setsid)
+required=(curl flock jq setsid sha256sum)
 [[ -n "$binaries" ]] || required+=(go)
 for command in "${required[@]}"; do
   command -v "$command" >/dev/null || {
@@ -286,7 +310,8 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
 rm -rf "$nats_store_dir" "${out_dir}/reread" "${out_dir}/interrupt-stop" \
-  "${out_dir}/interrupt-restart" "${out_dir}/refuse" "${out_dir}/recreate-live"
+  "${out_dir}/interrupt-restart" "${out_dir}/refuse" "${out_dir}/recreate-live" \
+  "${out_dir}/resume" "${out_dir}/role-markers" "${out_dir}/restore-restart" "${out_dir}/bin/legacy"
 if [[ -n "$binaries" ]]; then
   claim_nats_host "$bin_dir" "${bin_dir}/loopbackhost"
   say "NATS address: ${nats_host}"
@@ -316,9 +341,9 @@ say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
 
 # provision gives this run's NATS the buckets a listener copies and the fixture's marker stream
-# (fixturebuckets): no listener creates one of those buckets, and refillrig's
-# seed -create and recreate act only on a server a fixture provisioned. Every start on an emptied
-# store runs it before the listener starts.
+# (fixturebuckets): no listener creates one of those buckets, and refillrig's seed -create,
+# recreate, restore and delete-stream act only on a server a fixture provisioned. Every start on
+# an emptied store runs it before the listener starts.
 provision() {
   if ! "$fixturebuckets" -url "$nats_url" >>"${run_dir}/fixturebuckets.log" 2>&1; then
     say "ERR: fixturebuckets could not provision ${nats_url}; see ${run_dir}/fixturebuckets.log"
@@ -829,6 +854,9 @@ run_refuse() {
   verdict refuse "$(combine "${parts[@]}")"
 }
 
+# shellcheck source=e2e-refill-live.sh
+source "${script_dir}/e2e-refill-live.sh"
+
 case "$scenario" in
   reread | all) run_reread ;;&
   interrupt | all)
@@ -836,7 +864,10 @@ case "$scenario" in
     [[ "$interrupt_by" == stop ]] || run_interrupt restart
     ;;&
   recreate-live | all) run_recreate_live ;;&
-  refuse | all) run_refuse ;;
+  refuse | all) run_refuse ;;&
+  resume | all) run_live_case resume live_resume ;;&
+  role-markers | all) run_live_case role-markers live_role_markers ;;&
+  restore-restart | all) run_live_case restore-restart live_restore_restart ;;
 esac
 
 stop_listener

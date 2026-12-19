@@ -269,6 +269,7 @@ type sessionRegistryOpts struct {
 	requestWait time.Duration
 	log         *slog.Logger
 	now         func() time.Time
+	watch       []kvwatch.Option
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
@@ -308,6 +309,12 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.ttl = d }
+}
+
+// WithSessionWatch adds constructor options after the session watcher's defaults.
+// Tests use it to observe its real cache adapter or control its clock.
+func WithSessionWatch(options ...kvwatch.Option) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.watch = append(o.watch, options...) }
 }
 
 // WithSessionMaxAge sets the maximum age the registry writes on the session bucket, at open and on
@@ -402,9 +409,10 @@ func (s lastSeenSession) expired(now time.Time) bool {
 // GET /v1/sessions. This mirrors store.Registry, which already solved the same
 // problem for the interest registry.
 //
-// Every watcher the registry's watcher installs reads the whole bucket again (kvwatch.Cache): the
-// cache keeps every row through the read and removes the rows the read found no evidence of only
-// once it completes (sessionCache), so a list served during the read is the copy it had.
+// A rewatch resumes when its continuity check passes and reads the whole bucket otherwise
+// (kvwatch.Cache). The cache keeps every row through either read. Only a completed whole read
+// removes rows it found no evidence of (sessionCache), so a list served during a read uses the
+// copy's entries.
 type SessionRegistry struct {
 	now func() time.Time
 	// clock arms the expiry timer; nil, as in a registry built from a struct literal, is the wall
@@ -440,7 +448,7 @@ type SessionRegistry struct {
 	// no record decoded again (SetTTL).
 	cache    kvwatch.Copy[*cachedSession]
 	lastSeen map[string]lastSeenSession
-	// followingSince is when the read that last restored following swept the copy
+	// followingSince is when the read that last restored following completed
 	// (sessionCache.CompleteRead), and the zero time until the first one does, as in a registry
 	// built from a struct literal, which has no watcher and so misses no record. No row left the
 	// live view before it: a deadline that passed while the copy did not follow its bucket is no
@@ -701,7 +709,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		log:               opts.log,
 	}
 	r.cache = newSessionCopy(r)
-	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	watchOptions := append([]kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait),
+		kvwatch.WithResumeAge(kvwatch.NoMarkerPurge)}, opts.watch...)
+	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, watchOptions...)
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop
 	// blocks for seconds when the KV stream leader is on a remote node.
 	r.watcher.Start()
@@ -810,20 +820,37 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
+// CompleteRead removes every row and fence entry a whole read found no evidence of: the bucket no
 // longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
 // (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached
-// deadline says. The copy follows its bucket from here (kvwatch.Watcher.completeRead calls this
-// and only then records that it does), so a row retained past its deadline while the copy did not
-// follow leaves the live view no earlier than this read (departedLocked). Rows the read keeps are
-// judged against their age again from now. A recreated bucket's first read reports the rows of
-// the bucket that went gone too, since the copy keeps them until this sweep.
-func (c sessionCache) CompleteRead(kvwatch.Read) {
+// deadline says. A resumed read removes nothing (kvwatch.Copy.CompleteRead). The copy follows its
+// bucket from here (kvwatch.Watcher.completeRead calls this and only then records that it does), so
+// a row retained past its deadline while the copy did not follow leaves the live view no earlier
+// than this read (departedLocked). Rows the read keeps are judged against their age again from now.
+// A recreated bucket's first read reports the rows of the bucket that went gone too, since the
+// copy keeps them until this sweep.
+func (c sessionCache) CompleteRead(read kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()
 	r.followingSince = r.now()
-	r.cache.CompleteRead()
+	r.cache.CompleteRead(read)
+}
+
+// CleanupFences forgets the fence of each session whose record the bucket deleted that the copy is
+// now complete through (kvwatch.Copy.CleanupFences). It changes no row.
+func (c sessionCache) CleanupFences(w *kvwatch.Watcher) {
+	r := c.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cache.CleanupFences(w)
+}
+
+// FenceLen reads the real session fence for cross-package adapter lifecycle tests.
+func (c sessionCache) FenceLen() int {
+	c.r.mu.RLock()
+	defer c.r.mu.RUnlock()
+	return c.r.cache.FenceLen()
 }
 
 // decodeLocked is the row a put record of the bucket, delivered or read, leaves in the cache, with

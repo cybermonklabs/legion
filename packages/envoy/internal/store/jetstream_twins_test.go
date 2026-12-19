@@ -305,6 +305,23 @@ func (j *racingEachDeleteJS) Delete(ctx context.Context, key string, opts ...jet
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
+func (kv *roleCopyBehindKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &roleCopyBehindJS{KeyValue: inner, kv: kv}
+}
+
+type roleCopyBehindJS struct {
+	jetstream.KeyValue
+	kv *roleCopyBehindKV
+}
+
+func (j *roleCopyBehindJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.kv.deletes++
+	if j.kv.deletes == 1 && j.kv.beforeFirstDelete != nil {
+		j.kv.beforeFirstDelete()
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
 func (kv *racingEachUpdateKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &racingEachUpdateJS{KeyValue: inner, kv: kv}
 }

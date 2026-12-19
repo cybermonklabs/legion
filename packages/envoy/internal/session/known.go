@@ -156,9 +156,9 @@ type knownSessionsOpts struct {
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
-	// watch is what a test adds to the options the store's watcher is built with
-	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
-	// scan idle timeout. No deployment sets it.
+	// watch holds the options WithKnownSessionWatch adds after the watcher's defaults.
+	// Tests use them to observe the row and chunk adapter or control the watcher's clock
+	// and scan idle timeout.
 	watch []kvwatch.Option
 	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
 	// unless the listener passes them.
@@ -178,6 +178,12 @@ type knownSessionsOpts struct {
 // (bus.ListenerBuckets).
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.replicas = n }
+}
+
+// WithKnownSessionWatch adds constructor options after the known-session watcher's defaults.
+// Tests use it to observe its real row and chunk adapter or control its clock.
+func WithKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.watch = append(o.watch, options...) }
 }
 
 // WithKnownSessionLogger sets the logger the store and its cache watcher write through. The
@@ -500,7 +506,7 @@ func (s *KnownSessions) startWatch(kv bus.KeyValue) {
 	}
 	// The watcher's Rewatch opens the bucket again with the serve wait the open gave it, on the
 	// legacy handle (WithRequestWait) and on the jetstream one (bus.KeyValue.DefaultWait).
-	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithRequestWait(s.serveWait)}, s.watchOptions...)
+	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithRequestWait(s.serveWait), kvwatch.WithResumeAge(kvchunk.MarkerGrace)}, s.watchOptions...)
 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
 	s.watcher.Start()
 }

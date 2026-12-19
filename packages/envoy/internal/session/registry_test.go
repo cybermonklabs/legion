@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -851,6 +853,14 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	}
 }
 
+// A delete whose history cannot be read evicts the entry behind a fence just past the revision it
+// deleted (SessionRegistry.reconcileDeleted), so the watcher's update of an older revision, queued
+// before the delete marker, cannot put the entry back. The watcher is stopped before the delete:
+// it then delivers neither the marker nor anything after it, so the copy is not complete through
+// the marker when the queued update arrives, as it is not for a watcher whose update of the older
+// revision is still ahead of the marker. Once the copy is complete through the marker it forgets
+// the fence (kvwatch.Copy.CleanupFences), and ordered delivery has then already handed over every
+// update queued before the marker.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -873,12 +883,17 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
-	useKV(t, reg, &historyFailSessionKeyValue{
-		KeyValue: reg.watcher.KV().Legacy(),
-		err:      errors.New("injected history failure"),
+	var history *historyFailSessionWatch
+	useHandle(t, reg, func(base bus.KeyValue) bus.KeyValue {
+		history = &historyFailSessionWatch{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
+		return bus.NewKeyValue(base.Legacy(), history, base.Streams())
 	})
+	reg.StopWatch()
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
+	}
+	if refused := history.refused.Load(); refused == 0 {
+		t.Fatalf("the delete read %s's history without the injected failure; this case needs the fence a failed history read leaves", sessionID)
 	}
 
 	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
@@ -887,17 +902,18 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on. A write
-// the registry sends under its caller's context goes through the jetstream handle, so kv's
-// jetstream twin is installed there when kv has one (watchHandleFor).
-//
-// The watcher it replaces is ended rather than stopped before this one takes its place, and the
-// field is written under r.mu: the readers of it on other goroutines - a consume's delivery
-// through following(), which every scheduled deadline reaches (armExpiryLocked), the expiry
-// timers and the reaper - hold that lock. Production assigns the field once at open; a test is
-// the only writer there is.
+// useKV keeps faults on both handles because writes under a caller's context use the jetstream
+// handle, while reads and unbounded writes can still use the legacy handle.
 func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
+	t.Helper()
+	useHandle(t, r, func(base bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams())
+	})
+}
+
+// useHandle ends the old watcher before replacing it so no delivery can race the change. The
+// assignment holds r.mu because delivery, expiry and reaper readers hold that lock too.
+func useHandle(t *testing.T, r *SessionRegistry, build func(base bus.KeyValue) bus.KeyValue) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -906,7 +922,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.mu.RUnlock()
 	base := previous.KV()
 	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
+	rebuilt := kvwatch.New("session registry", build(base), sessionCache{r})
 	r.mu.Lock()
 	r.watcher = rebuilt
 	r.mu.Unlock()
@@ -1000,14 +1016,23 @@ func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
 	return kv.firstGot
 }
 
-type historyFailSessionKeyValue struct {
-	natsgo.KeyValue
+// historyFailSessionWatch is a bucket's jetstream handle whose watch of key alone fails with err,
+// counted in refused: a read of the key's history (bus.KeyValue.ReadHistory) is such a watch, and a
+// watcher's own watch, of every key, is not.
+type historyFailSessionWatch struct {
+	jetstream.KeyValue
 
-	err error
+	key     string
+	err     error
+	refused atomic.Int64
 }
 
-func (kv *historyFailSessionKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
+func (kv *historyFailSessionWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if keys == kv.key {
+		kv.refused.Add(1)
+		return nil, kv.err
+	}
+	return kv.KeyValue.Watch(ctx, keys, opts...)
 }
 
 func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {

@@ -11,7 +11,8 @@ import (
 )
 
 // machineID is the machine every seeded record names; the script runs the listener under the same
-// ENVOY_MACHINE_ID.
+// ENVOY_MACHINE_ID. restore-restart's second listener, which serves beside the first, runs as a
+// second machine (e2e-refill-b), since one machine's durable is bound by one process at a time.
 const machineID = "e2e-refill"
 
 // recordSet is one named set of records: count records, written at variant.
@@ -112,5 +113,14 @@ func interestRecord(set recordSet, index int, now int64, role string) store.Inte
 		Dir:       sessionDir(set.name, set.variant),
 		Topics:    append(topics(index, role), contracts.LegacyAgentSubject(id)),
 		UpdatedAt: now,
+	}
+}
+
+// Small known-session records use the same inline JSON head as KnownSessions.writeRecord.
+func knownRecord(set recordSet, index int, now int64) session.KnownSession {
+	return session.KnownSession{
+		SessionID: sessionID(set.name, index), Title: sessionTitle(set.name, index, set.variant),
+		Capabilities: []string{}, Topics: interestRecord(set, index, now, "").Topics,
+		LastSeen: now, PrincipalRecorded: true,
 	}
 }
