@@ -537,7 +537,7 @@ func TestR1TurnReportWaitRecordsRetainStreamSession(t *testing.T) {
 	h.reports.claimToken = "legion-acme-acme-1-tester"
 	b := &bridge{reports: h.reports, seeding: true}
 	b.fromClaude([]byte(`{"type":"system","subtype":"init","session_id":"fresh-session"}`))
-	h.reports.turnEnded("", 0, true)
+	h.reports.turnEnded(0, "", 0, true)
 	first := h.next(t)
 	b.fromClaude([]byte(`{"type":"system","subtype":"init","session_id":"replacement-session"}`))
 	first.answer(http.StatusServiceUnavailable, "proxy unavailable")

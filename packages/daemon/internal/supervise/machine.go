@@ -3328,7 +3328,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.mu.Lock()
 	if timer, ok := ev.(Timer); ok {
-		if m.ctx.Err() != nil {
+		if m.ctx.Err() != nil && timer.Kind != TimerPodStart {
 			m.stopContactTimers()
 			m.mu.Unlock()
 			return nil

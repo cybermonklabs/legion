@@ -325,6 +325,7 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemonwait",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",

@@ -1375,6 +1375,7 @@ test.each(["ready", "refused"] as const)(
       },
       sessionStateDirectory: () => join(configDir, "dispatch-state", SESSION),
       readOwed: (question, signal) => daemon.owed(question, { signal }),
+      reportNews: (input, signal) => daemon.waitNews(input, { signal }),
       reportActivity: (activity, signal) => daemon.activity(activity, { signal }),
       inbox: async (text) => {
         inbox.push(text)

@@ -179,10 +179,11 @@ func goneShim(t *testing.T) *os.File {
 	return stdout
 }
 
-// The bridge's own lines pass the URL rule. A turn's outcome that cannot be reported is logged
+// The bridge's own lines pass the URL rule. A report whose dial is refused is the daemon
+// restarting, so the bridge sends it again until it stops; the report its stop ends is logged
 // through redact.RequestError, for the report's route under the daemon's URL as the pane names it
 // (LEGION_DAEMON_URL), user name and query included: the line holds redact.RequestError's text for
-// that route and the dial's error, and neither the user name nor the query reaches the pane.
+// that route and the cancellation, and neither the user name nor the query reaches the pane.
 func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 	t.Parallel()
 	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
@@ -203,16 +204,16 @@ func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 		"exec sleep 86400\n", stdout,
 		"LEGION_DAEMON_URL="+daemonURL,
 		"LEGION_BOOT_TOKEN_FILE="+bootToken, "LEGION_GENERATION=4")
-	p.await("the failed report logged", func() bool {
-		return strings.Contains(p.logged(), "could not report the outcome of turn 1")
+	p.await("the report sent again", func() bool {
+		return strings.Contains(p.logged(), "the outcome of turn 1 (clean) is being sent again")
 	})
 	p.hangUp()
 	logged := p.logged()
 	// The rule's own text for the failure, read from the rule and never written out here, for the
 	// route the bridge posts to (internal/claudebridge's turnReports.url): the route, then the
-	// dial's error, which begins with the address it dialed.
+	// cancellation the bridge's stop gave the report.
 	route := daemonURL + "/legion/v1/claims/turn-outcome"
-	if want := redact.RequestError("the daemon", route, errors.New("dial tcp "+daemon+": ")).Error(); !strings.Contains(logged, want) {
+	if want := "could not report the outcome of turn 1 (clean): " + redact.RequestError("the daemon", route, context.Canceled).Error(); !strings.Contains(logged, want) {
 		t.Errorf("the bridge logged:\n%s\nwant the report's failure naming %s", logged, want)
 	}
 	for _, credential := range []string{"legion-reader", "planted-query-token-3"} {

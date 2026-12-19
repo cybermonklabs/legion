@@ -1506,18 +1506,22 @@ test.each([502, 503, 504])(
   async (status) => {
     const body = daemonFixture("error.json");
     const firstPeer = behindAProxy(status, body);
-    const first = await firstPeer.client.state().catch((error: unknown) => error);
+    const first = await firstPeer.client.state(READER).catch((error: unknown) => error);
     expect(first).toMatchObject({ status, code: undefined, refusalShape: true });
     expect(daemonUnreachable(first)).toBe("dropped");
 
     const peer = behindAProxy(status, body);
     let clock = 0;
-    const refused = await retryWhileDaemonRestarts("handoff_complete", () => peer.client.state(), {
-      now: () => clock,
-      sleep: async (ms) => {
-        clock += ms;
-      },
-    }).catch((error: unknown) => error);
+    const refused = await retryWhileDaemonRestarts(
+      "handoff_complete",
+      () => peer.client.state(READER),
+      {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      }
+    ).catch((error: unknown) => error);
     expect(peer.attempts()).toBe(2);
     expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
     expect((refused as Error).message).toContain("may have been applied");
@@ -1602,7 +1606,7 @@ test.each([
   async (_name, fields, code, refusalShape) => {
     for (const status of [408, 429, 500, 501, 502, 503, 504, 505]) {
       const peer = behindAProxy(status, { ...daemonFixture("error.json"), ...fields });
-      const first = await peer.client.state().catch((error: unknown) => error);
+      const first = await peer.client.state(READER).catch((error: unknown) => error);
       expect(first).toMatchObject({ status, code, refusalShape });
       const retryable = !refusalShape || (code === undefined && [502, 503, 504].includes(status));
       const reading = status === 429 ? "refused" : "dropped";
@@ -1612,7 +1616,7 @@ test.each([
       let clock = 0;
       const refused = await retryWhileDaemonRestarts(
         "handoff_complete",
-        () => retried.client.state(),
+        () => retried.client.state(READER),
         {
           now: () => clock,
           sleep: async (ms) => {

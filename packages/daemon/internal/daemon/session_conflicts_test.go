@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemonwait"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -417,7 +418,10 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	o := fakeRuntime(rt, &built{})
 	clock := &heldClock{}
 	o.clock = clock
-	deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals)
+	// A restored registered claim's deadline also gives it the daemon's restart budget (supervise's
+	// armRegistration), and it retires the process only once the machine's clock has passed that
+	// moment, so the clock is moved past it before an armed deadline is fired.
+	deadline := cfg.WorkerBootTimeout*time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals) + daemonwait.RestartBudget
 	type waited struct {
 		blocked bool
 		probe   error
@@ -436,8 +440,10 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 			w.blocked = w.probe == nil && waiting > 0
 		}
 		if w.blocked {
-			_, w.armed = clock.armed(deadline)
-			w.fired = clock.fire(deadline)
+			if w.armed = clock.armedOfKind(supervise.TimerRegistration); w.armed > 0 {
+				clock.advance(deadline)
+				w.fired = clock.fireKind(supervise.TimerRegistration)
+			}
 			for until := time.Now().Add(3 * time.Second); w.fired > 0 && len(rt.CallsOf("Resume")) == 0 && time.Now().Before(until); {
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -456,7 +462,7 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	if w.armed != 0 {
 		t.Errorf("%d registration deadlines were armed while the backfill waited on its first name, want none: no machine may exist before the recorded names are held", w.armed)
 	}
-	if _, total := clock.armed(deadline); total < 1 {
+	if total := clock.armedOfKind(supervise.TimerRegistration); total < 1 {
 		t.Errorf("restore armed no registration deadline for %s, so the control that fires it could not reach the order this test checks", registered)
 	}
 

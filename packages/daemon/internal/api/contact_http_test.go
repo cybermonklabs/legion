@@ -317,9 +317,11 @@ func TestR1HTTPInvalidIdentityCannotRecover(t *testing.T) {
 					"claimToken": token, "sessionId": "stopped-session", "secret": "not-an-authenticated-secret", "lease": true,
 				}, "")
 			}
-			if row == "failed_owed_exception" {
+			// A retired or failed claim answers its recorded session that nothing is owed without a
+			// secret (claimOwed); that answer must still count as no contact.
+			if row == "retired" || row == "failed_owed_exception" {
 				if answer.status != http.StatusOK || r1Decode[OwedResponse](t, answer).Owes {
-					t.Fatalf("failed exception = %+v", answer)
+					t.Fatalf("%s exception = %+v", row, answer)
 				}
 			} else if answer.status < 400 {
 				t.Fatalf("invalid identity was accepted: %+v", answer)

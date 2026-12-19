@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemonwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -575,6 +576,19 @@ func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
 	return live
 }
 
+// armedOfKind counts every timer of kind armed so far, the fired and the stopped included.
+func (c *heldClock) armedOfKind(kind supervise.TimerKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := 0
+	for _, timer := range c.timers {
+		if timer.kind == kind {
+			total++
+		}
+	}
+	return total
+}
+
 // fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
 func (c *heldClock) fireKind(kind supervise.TimerKind) int {
 	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })
@@ -637,8 +651,10 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("after the registration the claim is %+v, want registered with its process", registered)
 	}
 
-	deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals)
-	if fired := clock.fire(deadline); fired != 1 {
+	// A registered agent's deadline also gives it the daemon's restart budget (supervise's
+	// armRegistration), and the machine retires it only once its clock has passed that moment.
+	clock.advance(cfg.WorkerBootTimeout*time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals) + daemonwait.RestartBudget)
+	if fired := clock.fireKind(supervise.TimerRegistration); fired != 1 {
 		t.Fatalf("%d deadlines were armed for the registered claim, want the one its registration armed", fired)
 	}
 	relaunched := d.claim(token)

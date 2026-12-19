@@ -313,7 +313,8 @@ func (m *Machine) pauseContact() {
 		return
 	}
 	m.removeContactReporter()
-	m.disarm(TimerRegistration)
+	// The registration deadline stays armed: a death whose relaunch is refused keeps its process,
+	// and that deadline is then what retires and relaunches it.
 	m.disarm(TimerContactLease)
 	m.contactPending.Store(false)
 }
@@ -436,7 +437,13 @@ func (m *Machine) currentTimer(ev Timer) bool {
 }
 
 func (m *Machine) stopContactTimers() {
-	m.disarmAll()
+	for kind := range m.timers {
+		// A pod start's grant is still decided on the ended context, which gives the pod to the
+		// next start (podStartDue).
+		if kind != TimerPodStart {
+			m.disarm(kind)
+		}
+	}
 	m.endContact()
 }
 

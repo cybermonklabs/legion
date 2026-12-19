@@ -854,6 +854,7 @@ test.each(["ready", "refused", "operator"] as const)(
           state: () => JSON.stringify(requests),
         }
       );
+      const issued = JSON.parse(daemonFixture("register-controller.json")) as { secret: string };
       expect(reads()).toEqual([
         {
           path: "/legion/v1/claims/owed",
@@ -861,7 +862,7 @@ test.each(["ready", "refused", "operator"] as const)(
           body: {
             claimToken: "legion-legion-controller",
             sessionId: CONTROLLER_SESSION,
-            secret: "Q29udHJvbGxlZEJ5TGVnaW9u",
+            secret: issued.secret,
             lease: true,
           },
         },

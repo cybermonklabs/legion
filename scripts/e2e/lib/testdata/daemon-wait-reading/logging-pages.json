@@ -1,27 +1,62 @@
 [
   {
-    "entries": [{
-      "insertId": "sample-entry-answer",
-      "jsonPayload": {"msg":"github_native_cost_receipt","program":"daemon","kind":"answer","status":200},
-      "resource": {"type":"k8s_container","labels":{"project_id":"example-project","namespace_name":"example","pod_name":"legion-acme-daemon-abc-one","container_name":"legion"}},
-      "timestamp": "2026-01-08T00:00:10.239820380Z",
-      "labels": {"logging.gke.io/top_level_controller_name":"legion-acme-daemon","logging.gke.io/top_level_controller_type":"Deployment"},
-      "logName": "projects/example-project/logs/stderr",
-      "receiveTimestamp": "2026-01-08T00:00:10.295263362Z"
-    }],
+    "entries": [
+      {
+        "insertId": "sample-entry-answer",
+        "jsonPayload": {
+          "msg": "github_native_cost_receipt",
+          "program": "daemon",
+          "kind": "answer",
+          "status": 200
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "project_id": "example-project",
+            "namespace_name": "example",
+            "pod_name": "legion-acme-daemon-abc-one",
+            "container_name": "legion"
+          }
+        },
+        "timestamp": "2026-01-08T00:00:10.239820380Z",
+        "labels": {
+          "logging.gke.io/top_level_controller_name": "legion-acme-daemon",
+          "logging.gke.io/top_level_controller_type": "Deployment"
+        },
+        "logName": "projects/example-project/logs/stderr",
+        "receiveTimestamp": "2026-01-08T00:00:10.295263362Z"
+      }
+    ],
     "nextPageToken": "sample-page-two"
   },
   {
-    "entries": [{
-      "insertId": "sample-entry-attempt",
-      "jsonPayload": {"msg":"github_native_cost_receipt","program":"daemon","kind":"attempt"},
-      "resource": {"type":"k8s_container","labels":{"project_id":"example-project","namespace_name":"example","pod_name":"legion-acme-daemon-abc-one","container_name":"legion"}},
-      "timestamp": "2026-01-08T00:00:10.076568198Z",
-      "labels": {"logging.gke.io/top_level_controller_name":"legion-acme-daemon","logging.gke.io/top_level_controller_type":"Deployment"},
-      "logName": "projects/example-project/logs/stderr",
-      "receiveTimestamp": "2026-01-08T00:00:10.295263362Z"
-    }],
+    "entries": [
+      {
+        "insertId": "sample-entry-attempt",
+        "jsonPayload": {
+          "msg": "github_native_cost_receipt",
+          "program": "daemon",
+          "kind": "attempt"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "project_id": "example-project",
+            "namespace_name": "example",
+            "pod_name": "legion-acme-daemon-abc-one",
+            "container_name": "legion"
+          }
+        },
+        "timestamp": "2026-01-08T00:00:10.076568198Z",
+        "labels": {
+          "logging.gke.io/top_level_controller_name": "legion-acme-daemon",
+          "logging.gke.io/top_level_controller_type": "Deployment"
+        },
+        "logName": "projects/example-project/logs/stderr",
+        "receiveTimestamp": "2026-01-08T00:00:10.295263362Z"
+      }
+    ],
     "nextPageToken": "sample-empty-page"
   },
-  {"nextPageToken":"sample-not-captured"}
+  { "nextPageToken": "sample-not-captured" }
 ]
