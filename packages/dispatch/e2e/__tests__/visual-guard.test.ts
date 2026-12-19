@@ -95,7 +95,8 @@ test("a read mark passes only exactly as the seed wrote it", () => {
     true
   );
 
-  // A version the seed did not write: one back moves the read back, one ahead moves it on.
+  // A version the seed did not write: one back, which the server ignores, and one ahead, which
+  // moves the mark on. The guard stops both.
   expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 0 }, seeded)).toBe(
     false
   );

@@ -767,7 +767,10 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
     [
       "AgentTokensSection",
       "hook-render",
-      ['stoppedNote(createToken, "the new agent token", "made")'],
+      [
+        'stoppedNote(createToken, "the new agent token", "made")',
+        'stoppedNote(setTokenScopes, `the scopes of ${edited.name}`, "changed")',
+      ],
     ],
   ],
   "features/settings/ArchitectureSourcesSection.tsx": [
