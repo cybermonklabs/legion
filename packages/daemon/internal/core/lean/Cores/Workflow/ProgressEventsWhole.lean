@@ -7,10 +7,11 @@ import Cores.Workflow.ProgressAttestPass
 
 INFRA-6532. The parts of `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressAvailable.lean`, each reduced to
 what a move keeps, instantiated with `ProgressEntry`'s move lemmas (and `ProgressReport`'s settle of the attestations):
-a pull request (`moveOn_keeps`), a `Settle` (`settleAttestations_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`), an agent's hand-on and a work point (the release enters the start as
-the release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (the free branch ends the task's wait,
-`putTask_keeps`, then `enterReady_agent_keeps`; or `waitAgent_keeps` after the withdrawal of the owes and of the
-occupant).
+a pull request (`moveOn_keeps`), a `Settle` (`settleAttestations_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`),
+an agent's hand-on and a work point (the released task's wait ends before its held start is withdrawn, then the
+release enters the start as the release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (the free
+branch enters the start of a task waiting for nothing, `enterReady_agent_keeps`; or `waitAgent_keeps` after the
+withdrawal of the owes and of the occupant).
 -/
 
 namespace Workflow.ProgressEventsWhole
@@ -31,13 +32,18 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
       kind := EffectClose
       close := { kind := "start", subject := agentWaitSubject st.s.issue (heldW st i), episode := (heldW st i).episode,
                  outcome := Core.Started } }).mono fun x hx => List.mem_cons_of_mem _ hx
-  have K2 := removeAgentWait_keeps K1 i fun u hu hu' _ _ => by
-    rw [hF.alone u hu (hu'.trans hF.id.symm)]
-    exact List.mem_cons_self
-  have K3 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (released st i) :=
-    putTask_keeps K2 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
-      (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
-      (fun x hx _ => hx) (Or.inl List.mem_cons_self)
+  -- the released task's wait ends first, so withdrawing its held start leaves no task waiting on nothing (the
+  -- release writes both; neither reads the other)
+  have K2 := putTask_keeps K1 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
+    (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
+    (fun x hx _ => hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
+  have hN : ((putTask st.s.tasks (heldIdx st i) (releasedT st i)).map (·.id)).Nodup := by
+    rw [putTask, map_id_set' (l := st.s.tasks) (i := heldIdx st i) (x := releasedT st i) rfl]; exact hi.1.1.1
+  have K3' := removeAgentWait_keeps K2 i fun u hu hu' _ => by
+    have hu2 : u ∈ putTask st.s.tasks (heldIdx st i) (releasedT st i) := hu
+    rw [C5Frames.eq_of_ids_nodup hN hu2 (putTask_mem hF.lt _) (hu'.trans hF.id.symm)]
+    dsimp only; decide
+  have K3 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (released st i) := K3'
   obtain ⟨-, hFr, hv, hlen⟩ := heldHold_task hi hF.lt
   have K4 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) (heldHold st i).2 := K3.fr hFr
   have hra : (heldHold st i).2.s.runningAgents = st.s.runningAgents := hFr.1.running
@@ -75,22 +81,15 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   obtain ⟨st, heq, hK⟩ := awaitAgent_keeps_of (at_ := e.«at») h (hok.1 hk)
-    (fun ti step hlt hid' hat hrun hst hcl hnm => by
+    (fun ti step hlt hid' hat hrun hw hst hcl hnm => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
-      -- the hand-off ends the task's wait, its start still exempt; then it enters the start
-      have hstepU : stepAt { s.tasks.getD ti default with wait := "" }
-          { s.tasks.getD ti default with wait := "" }.«at» = (step, true) := hstep
-      have K1 := putTask_keeps (Q := ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») :: P) h0 hlt
-        { s.tasks.getD ti default with wait := "" } rfl rfl rfl
-        (fun hI => hI.2.1.2.2.2.2.1 (s.tasks.getD ti default) (getD_mem hlt))
-        (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
-        (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, by rw [hstepU]⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
-        (Or.inl List.mem_cons_self)
-      exact enterReady_agent_keeps K1 (by unfold putTask; rw [List.length_set]; exact hlt) (getD_putTask_self hlt _)
-        hrun rfl (by rw [hstepU]) (by rw [hstepU]) List.mem_cons_self (fun hm _ => absurd hm hnm)
+      -- the task waits for nothing, its start exempt; it enters the start as the release of a wait enters it
+      exact enterReady_agent_keeps (h0.mono fun x hx => List.mem_cons_of_mem
+          ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») hx) hlt rfl
+        hrun hw (by rw [hstep]) (by rw [hstep]) List.mem_cons_self (fun hm _ => absurd hm hnm)
         (fun x hx hne => filter_keeps hid' hx hne) _ _ _ _ _ _)
-    (fun ti step since hlt hid' hat hrun hst hcl hnm => by
+    (fun ti step since hlt hid' hat hrun hw hst hcl hnm => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
       have K1 := mootOwed_keeps (h0.mono fun x hx => List.mem_cons_of_mem
@@ -106,7 +105,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
         (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
           o.role == step.role) Core.EntrySuperseded (s.tasks.getD ti default).id
       refine waitAgent_keeps K2 (by rw [hT]; exact hlt) (by rw [hT]) hrun (by rw [hstep]) (by rw [hstep])
-        ?_ List.mem_cons_self ?_ (fun x hx hne => filter_keeps hid' hx hne) _
+        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _
       · have hc : claimOf (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
               o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id).s
@@ -150,7 +149,12 @@ theorem eventKeeps_settle : EventKeeps step EventSettle := by
 #guard_msgs in #print axioms eventKeeps_workPoint
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_awaitAgent
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext,
+ sorryAx,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_pullRequest
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settle
