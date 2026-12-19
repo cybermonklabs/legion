@@ -120,12 +120,19 @@ func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 // still its meaning statement's answer; any other mark fails t.
 func (w *vectorArmWorld) meaningHits(t *testing.T, target string) (comments, documents []string, shape string) {
 	t.Helper()
+	comments, documents, shape, _ = w.meaningMarked(t, target)
+	return comments, documents, shape
+}
+
+// meaningMarked is meaningHits with the answer's degraded mark, "" or meaning_partial.
+func (w *vectorArmWorld) meaningMarked(t *testing.T, target string) (comments, documents []string, shape, degraded string) {
+	t.Helper()
 	answer := searchUnindexedKinds(t, w.handler, target)
 	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
 		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
 	}
 	w.served.detached.Wait()
-	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape
+	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape, answer.degraded
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over

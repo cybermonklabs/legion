@@ -241,3 +241,40 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		}
 	})
 }
+
+// TestStopMeaningVectorSyncHoldsTheCopiesFixed holds the seam a meaning arm's test stops the sync
+// and the owner repair queue with (storetest.StopMeaningVectorSync): with it, a delete of the
+// comment's window leaves its copy in the partition and queues no repair; the control, the same
+// delete with the sync running, takes the copy out.
+func TestStopMeaningVectorSyncHoldsTheCopiesFixed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		stop          bool
+	}{{"stopped", "VSTP", true}, {"control: running", "VRUN", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newVectorArmWorld(t, row.project)
+			graphs(t, w.database)
+			ctx := context.Background()
+			copies := func() int {
+				t.Helper()
+				var n int
+				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, row.project, w.comment).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			if n := copies(); n == 0 {
+				t.Fatal("the comment has no copy, so this reads nothing")
+			}
+			if row.stop {
+				storetest.StopMeaningVectorSync(t, w.database)
+			}
+			seedExec(t, w.database, "delete the comment's windows", `delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, w.comment)
+			if n := copies(); row.stop != (n > 0) {
+				t.Errorf("with the sync stopped %t the comment keeps %d copies", row.stop, n)
+			}
+		})
+	}
+}

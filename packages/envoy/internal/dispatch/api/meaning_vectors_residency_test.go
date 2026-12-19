@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,26 +30,28 @@ import (
 // partition has no valid graph, a graph built and not prewarmed, a graph rebuilt since its prewarm
 // concurrently (another OID) or in place (the same OID and another file), a partition rewritten in
 // place (VACUUM FULL), the record emptied as crash recovery empties every unlogged table, and an
-// epoch of an earlier server start, which a clean restart leaves, each keep the statement of before
-// the arms, which finds neither the comment nor the document by meaning alone and names its shape
-// alone. The process's own state still holds the partition warm through each, so each is read off
-// the database. Each has its control, the prewarm pass after it, after which the search finds both
-// and names +vectors.
+// epoch of an earlier server start, which a clean restart leaves (the window after a database
+// restart or failover), and a graph rebuilt since its prewarm (the window after a rebuild), each skip
+// the project's document and comment arms: the search finds neither the comment nor the document by
+// meaning alone, names its shape alone, and is marked meaning_partial. The process's own state still
+// holds the partition warm through each, so each is read off the database. Each has its control,
+// the prewarm pass after it, after which the search finds both, names +vectors and is not marked.
 func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VCLD")
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VCLD"}}.Encode()
 	falls := func(t *testing.T, why string) {
 		t.Helper()
-		if comments, documents, shape := w.meaningHits(t, target); len(comments) != 0 || len(documents) != 0 || shape != searchShapeMeaningScoped {
-			t.Errorf("%s: the search answered the comments %v and documents %v with shape %q, want none and %q", why, comments, documents, shape, searchShapeMeaningScoped)
+		if comments, documents, shape, degraded := w.meaningMarked(t, target); len(comments) != 0 || len(documents) != 0 || shape != searchShapeMeaningScoped || degraded != contracts.SearchDegradedMeaningPartial {
+			t.Errorf("%s: the search answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
+				why, comments, documents, shape, degraded, searchShapeMeaningScoped)
 		}
 	}
 	walks := func(t *testing.T, why string) {
 		t.Helper()
-		if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-			shape != searchShapeMeaningScoped+searchShapeVectors {
-			t.Fatalf("control, %s: the search answered the comments %v and documents %v with shape %q", why, comments, documents, shape)
+		if comments, documents, shape, degraded := w.meaningMarked(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
+			shape != searchShapeMeaningScoped+searchShapeVectors || degraded != "" {
+			t.Fatalf("control, %s: the search answered the comments %v and documents %v with shape %q marked %q", why, comments, documents, shape, degraded)
 		}
 	}
 	if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
@@ -74,6 +77,68 @@ func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash(t *testing
 		falls(t, change.why)
 		w.prewarm(t, "VCLD")
 		walks(t, "the pass after "+change.why)
+	}
+}
+
+// TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt holds the window after a server
+// starts: the database records the project's graph as read (another process's pass recorded it),
+// and still this process skips the project's document and comment arms, marked meaning_partial,
+// until its own first pass publishes the project (meaningVectorWalkable). The server reads no
+// project exactly (meaningVectorExactBound -1), so the small fixture counts as a large project, and
+// it forces no walk, so the process's own state decides. The control is the same search after this
+// process's pass, with the database's record as it was: it walks, finds both, and is not marked.
+func TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorldWith(t, "VSTR", testServerOptions{meaningVectorExactBound: -1})
+	graphs(t, w.database)
+	other := NewMeaningVectorResidency()
+	other.Prewarm(context.Background(), w.database, time.Minute)
+	if warm := other.Warm(); !slices.Equal(warm, []string{"VSTR"}) {
+		t.Fatalf("the other process's pass holds %v warm, want VSTR, so the database records nothing", warm)
+	}
+	if warm := w.residency.Warm(); len(warm) != 0 {
+		t.Fatalf("this process holds %v warm before its first pass", warm)
+	}
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VSTR"}}.Encode()
+	if comments, documents, shape, degraded := w.meaningMarked(t, target); len(comments) != 0 || len(documents) != 0 ||
+		shape != searchShapeMeaningScoped || degraded != contracts.SearchDegradedMeaningPartial {
+		t.Errorf("before this process's first pass the search answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
+			comments, documents, shape, degraded, searchShapeMeaningScoped)
+	}
+	w.prewarm(t, "VSTR")
+	if comments, documents, shape, degraded := w.meaningMarked(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
+		shape != searchShapeMeaningScoped+searchShapeVectors || degraded != "" {
+		t.Errorf("control: after this process's pass the search answered the comments %v and documents %v with shape %q marked %q", comments, documents, shape, degraded)
+	}
+}
+
+// TestASmallProjectIsReadExactlyWithNoGraph holds the exact read: a project of fewer copies of a
+// kind than store.MeaningVectorExactWindows is read exactly, with no graph built and no pass run,
+// and the search finds the comment and the document by meaning alone, names +vectors and is not
+// marked. The control is the same world on a server that reads no project exactly
+// (meaningVectorExactBound -1), where the project, with no graph, is skipped and marked
+// meaning_partial.
+func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		bound         int64
+	}{{"exact", "VEXA", 0}, {"control: no exact read", "VEXB", -1}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newVectorArmWorldWith(t, row.project, testServerOptions{meaningVectorExactBound: row.bound})
+			if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
+			comments, documents, shape, degraded := w.meaningMarked(t, target)
+			found := slices.Equal(comments, []string{w.comment}) && slices.Equal(documents, []string{w.document}) &&
+				shape == searchShapeMeaningScoped+searchShapeVectors && degraded == ""
+			skipped := len(comments) == 0 && len(documents) == 0 && shape == searchShapeMeaningScoped && degraded == contracts.SearchDegradedMeaningPartial
+			if row.bound == 0 && !found || row.bound != 0 && !skipped {
+				t.Errorf("the search answered the comments %v and documents %v with shape %q marked %q", comments, documents, shape, degraded)
+			}
+		})
 	}
 }
 
