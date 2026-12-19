@@ -77,6 +77,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
 	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    itemRowNoOwnerLock,
+		"recomputeVarying": itemRowNoOwnerLock,
+	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": itemRowNoOwnerLock,
 	},

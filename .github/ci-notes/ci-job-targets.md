@@ -194,7 +194,7 @@ A suite leaves pull requests only when it runs longer than ten minutes (developi
 The table never places a test and no step holds the tag to it: the selector reads the tags alone.
 `merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
-The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+The `merge-group-placement` tag keeps the full browser shards, the two-build work, Dispatch's baseline proof (`//packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test`, which builds two earlier commits), the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on pull requests whose [gate](#the-pull-request-gate) lets them test and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
