@@ -11,10 +11,11 @@ built as a counterexample and named as a #10082 defect. So the guarantee is stat
 every fact, unconditionally, and a next move for every open task where the fact's result is not excluded.
 
 The start state keeps, beside the invariant `Inv`, the invariants of the evidence and the plan every fact keeps
-(`KeptAll`, `ProgressKeptAll.lean`: `Kept`, `Heads.HeadsKept` or the ended state `Heads.EndedState`, `Heads.StartsKept`,
-`SelfFrame`, `PullKept`), and each fact reads the loader's and the events' contracts beside its contract `FactActs`
-(`FactLoads`; a run's, `FactsLoads`). With them four of the excluded configurations hold of no state a fact leaves, so
-the guarantee states only the rest (`Close.StatedExcluded`):
+(`KeptAll`, `ProgressKeptAll.lean`: `Kept`; the issue out of the workflow, or `Heads.HeadsKept` or the ended state
+`Heads.EndedState` with `Heads.StartsKept`, `Heads.HeadsInv`; `SelfFrame`; `PullKept`), and each fact reads the
+loader's and the events' contracts beside its contract `FactActs` (`FactLoads`; a run's, `FactsLoads`). With them four
+of the excluded configurations hold of no state in the workflow a fact leaves (out of it `Progressing` reads nothing),
+so the guarantee states only the rest (`Close.StatedExcluded`):
 
 - `mergeAtClosedPull` (`Close.MergeAtClosedPull`, a merge at rest on a pull request the record does not hold) by
   `noMergeAtClosedPull_of_pullKept` (`ProgressPullKept.lean`);

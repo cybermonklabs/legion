@@ -28,16 +28,19 @@ open Close (Excluded StatedExcluded CloseProgressExcluded closeProgressExcluded_
 
 /-- Progress over a fact of the copy, the close's stated exclusions carried, from its three parts: every event keeps
 the invariant (`AllEventsKeep`), every write does (`WriteKeeps`), and the close leaves a next move outside `Excluded`
-(`CloseProgressExcluded`). `KeptAll` of the result is `factOf_keptAll`'s; `Excluded` of the result is
-`excluded_of_stated`'s. -/
+(`CloseProgressExcluded`). `KeptAll` of the result is `factOf_keptAll`'s; `Excluded` of the result in the workflow is
+`excluded_of_stated`'s, and out of the workflow `Progressing` reads nothing. -/
 theorem fact_keeps_progress_excluded_of (hE : AllEventsKeep step) (hW : WriteKeeps)
     (hC : CloseProgressExcluded step) : FactKeepsProgressExcluded step := by
   intro reaches s acts «at» mid h hk hF hL
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs step s acts) «at» mid h' hc
   have hK := factOf_keptAll hk hL
-  exact ⟨hI, fun hX hR => hC reaches (runActs step s acts) «at» mid h' hI hc hK.kept
-    (excluded_of_stated hI hK hL.shapes hX) hR⟩
+  refine ⟨hI, fun hX hR => ?_⟩
+  cases hout : (factOf step s acts «at» mid).outOfWorkflow
+  · exact hC reaches (runActs step s acts) «at» mid h' hI hc hK.kept
+      (excluded_of_stated hI hK hL.shapes hout hX) hR
+  · exact fun ho => absurd (hout.symm.trans ho) (by decide)
 
 /-- Progress over a run of the copy, the close's stated exclusions carried, from progress over a fact: each fact keeps
 `Inv` and `KeptAll` (`factOf_keptAll`). -/

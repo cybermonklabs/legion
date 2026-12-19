@@ -66,7 +66,7 @@ def midU : List Act := [.write x1, .write x2, .write x3]
 
 /-- Each act of `midU` is one the close admits (`CloseAct`). -/
 theorem midU_acts : CloseActs step s1 midU := by
-  refine ⟨CloseAct.readyMove s1 1 (by decide +kernel), ?_⟩
+  refine ⟨CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel), ?_⟩
   refine ⟨CloseAct.startRun x1 runU runURow _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel), ?_⟩

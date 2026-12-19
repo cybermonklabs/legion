@@ -193,8 +193,9 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact absurd ha (by simp)
+    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
     | exact implementationInputs_mem s.tasks t x ha
+    | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/
 

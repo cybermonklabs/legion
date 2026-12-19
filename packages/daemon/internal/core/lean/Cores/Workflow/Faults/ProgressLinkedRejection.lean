@@ -588,10 +588,10 @@ theorem round1 :
 `c`'s start owed (`EngineWrite.joinAnswer`), and the engine's start gives it (`EngineWrite.startRun`). -/
 theorem joinActs_plant : FactActs stepWith 300 [] planted1 [] (joinActs planted1) := by
   refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] false (by decide +kernel)
-      (by decide +kernel),
+      (by decide +kernel) (fun _ => by decide),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, trivial, [], _,
     .startRun _ reviewerRun reviewerRunRec _ (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl
-      (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel),
+      (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 theorem started1_started : Started 1 started1 := by decide +kernel

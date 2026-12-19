@@ -7,7 +7,9 @@ import Cores.Workflow.CoverSpec
 
 doc.go lines 651-660: where Attests and the tree does not linger, each task whose attestation is complete is made done
 (`AttestationComplete`, the gate's words of lines 565-569); then each task whose join is ready is settled: one that
-implements nothing goes back to its first attesting place (`RejoinsIdle`, `RejoinsWaiting`, `Rejoined`, `AsksJoin`),
+implements nothing goes back to its first attesting place (`RejoinsIdle`, `RejoinsWaiting`, `Rejoined`, `AsksJoin`;
+among the waiting, `RejoinsUnjoined`, a wait for attestation before its first join, LEGION 2026-12-19 11:30:16Z:
+`unjoined_rejoins`),
 and any other that waits for attestation at a step whose work stands moves on (`MovesOn`, `EndsStep`). `AttestRule`
 states the three for one task. `settle_moves_frame` of ProofsSettle.lean is the frame, what the settle may move;
 `settle_moves` here is the rule, that frame and `AttestRule` for each task.
@@ -29,8 +31,13 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v := by
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
   simpa [view] using h
+
+theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
+  obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
+  unfold carriedUnmerged
+  rw [hs, he]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -100,7 +107,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     implementationInputs a t = implementationInputs b t := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   have hfuel : needsFuel a t = needsFuel b t := by unfold needsFuel; rw [hneeds]
@@ -112,10 +119,18 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
   congr 1
   exact forIn_congr_ids (ids_of_view h) _ _ fun u v r huv => by simp only [huv]
 
+/-- Tasks the join readers read alike give a join the same ids. -/
+theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+    joinIds a t = joinIds b t := by
+  unfold joinIds
+  rw [implementationInputs_view h t]
+  refine List.filter_congr fun id _ => ?_
+  rw [carriedUnmerged_view (taskOf_view h id).2]
+
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
   unfold joinInputs
-  rw [implementationInputs_view h t]
+  rw [joinIds_view h t]
   dsimp only
   congr 1
   congr 1
@@ -128,7 +143,7 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨v, ok'⟩ := q
   dsimp only at hok hv ⊢
   subst hok
-  obtain ⟨-, -, -, hp, hj, hs⟩ := view_eq hv
+  obtain ⟨-, -, -, hp, hj, hs, -⟩ := view_eq hv
   rw [hp, hj, hs]
 
 theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
@@ -1866,6 +1881,11 @@ theorem attestedInputs_view {s s' : State} (ha : s.attests = s'.attests) (h : s.
     (t : Task) (p : Int64) : attestedInputs s t p = attestedInputs s' t p := by
   unfold attestedInputs
   rw [ha, implementationInputs_view h t]
+  dsimp only
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  exact List.filter_congr fun id _ => by rw [(view_eq (taskOf_view h id).2).2.2.2.2.2.2]
 
 /-- What `ownEvidenceStale` answers depends on the plan's attests, the evidence, and the tasks' `view` alone. -/
 theorem ownEvidenceStale_congr {s s' : State} (ha : s.attests = s'.attests) (he : s.evidence = s'.evidence)
@@ -2995,6 +3015,23 @@ theorem reenters_after_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup
   refine ⟨?_, hat⟩
   rcases hw with hw | hw <;> rw [hw] <;> simp [WaitAttestation, WaitAgent]
 
+/-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
+`fj_moves`): where the tasks' ids are distinct, on a plan that attests and a tree that does not linger, a task waiting
+for attestation before its first join (`RejoinsUnjoined`: it implements nothing, has no joined head, and its work does
+not stand) is rejoined once every input it joins has passed again (its join ready): it is back at its first attesting
+place, running, waiting for its join at the next attempt with its Pass raised, and the join is asked. Its first
+attesting place is on its line. It is `AttestRule`'s rejoin of a waiting attester whose work does not stand
+(`rejoinsWaiting_of_unjoined`). -/
+theorem unjoined_rejoins (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hl : st.s.lingers = false) (j : Nat) (hj : j < st.s.tasks.length)
+    (hR : RejoinsUnjoined st.s (st.s.tasks.getD j default))
+    (hok : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
+      ∃ m, (settlePass st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m := by
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Or.inr (rejoinsWaiting_of_unjoined hR)) hok
+  exact ⟨h1, m, hm, h2⟩
+
 /-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
 compared the inputs `x` needs now (none): its attestation is complete. -/
 def completeCase : Stepping :=
@@ -3231,6 +3268,8 @@ end Acceptance.Settle
 #guard_msgs in #print axioms SettleAttest.settle_rule
 /-- info: 'Workflow.SettleAttest.reenters_after_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.reenters_after_pass
+/-- info: 'Workflow.SettleAttest.unjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleAttest.unjoined_rejoins
 /-- info: 'Workflow.SettleAttest.settle_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.settle_loop
 /-- info: 'Workflow.SettleAttest.finishPass_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -505,9 +505,12 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	// holds gives each its zero value: passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with
 	// each task, whose one write in the copy (passAttested) only drops it, so from false it stays false and
 	// the comparison cannot see that write; readCompared and readComparedKnown (p+22, p+23), the inputs the
-	// read of the task's own head compared (main's #9982).
+	// read of the task's own head compared (main's #9982); endedUnmerged (p+24), the mark of a task carried
+	// from an ended change whose work did not merge (LEGION 2026-12-19 06:25:46Z), which only a next change's
+	// carry writes, an engine write no core step makes.
 	w.Bool(false)
 	leancodec.List(w, []workflow.Input(nil), PutInput)
+	w.Bool(false)
 	w.Bool(false)
 }
 
@@ -520,10 +523,12 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
-	// passedHeadOnMain, readCompared and readComparedKnown, which this Task does not hold (PutTask). A step of
-	// the copy that writes one differs from Go's encoding, so the comparison still fails on it.
+	// passedHeadOnMain, readCompared, readComparedKnown and endedUnmerged, which this Task does not hold
+	// (PutTask). A step of the copy that writes one differs from Go's encoding, so the comparison still fails
+	// on it.
 	r.Bool()
 	leancodec.ReadList(r, GetInput)
+	r.Bool()
 	r.Bool()
 	return t
 }

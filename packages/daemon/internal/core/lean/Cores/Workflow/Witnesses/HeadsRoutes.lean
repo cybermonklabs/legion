@@ -20,8 +20,13 @@ invariant named:
   no finished task (Go's close is `arrive` then `leave`, one transaction).
 - `endChangeNoMerge_route`: the end of a change whose plan has no merging task leaves no task verifying, and the settle
   reruns; `EngineWrite.endTasks`' last premise (the change holds its merging task) refuses it.
-- `versionOverEnded_route_breaks`: the old version over an ended change adds a task that needs one done at `""`; the
-  `¬ VersionOverEnded` premise of `EngineWrite.replan` refuses it (LEGION 2026-12-19 05:54:34Z).
+- `keptRequest_stalls`: the kept request of a version that adds a task over an ended change
+  (`EngineWrite.versionKept`, LEGION 2026-12-19 09:17:15Z): the engine's start of the added task at the ended
+  generation would leave a join that never answers, so the copy refuses it while the issue verifies.
+- `keptChange_moves`: the judge's change at the controller's next tick is that task's move (`EngineWrite.keptChange`,
+  Main's classification of 2026-12-19, `ClassifyKeptChild`), so `keptRequest_stalls` is a refused start, not a stall
+  of the guarantee. The old version over an ended change, which `EngineWrite.versionChange` replaced
+  (LEGION 05:54:34Z), is planted in `Faults/ProgressVersionOverEnded.lean`.
 -/
 
 namespace Workflow
@@ -40,7 +45,6 @@ instance (s : State) : Decidable (NeedsStartedImpl s) := by unfold NeedsStartedI
 instance (s : State) (tasks : List Task) (rows : List Row) : Decidable (RowsOnLines s tasks rows) := by
   unfold RowsOnLines; infer_instance
 instance (s : State) (i : Nat) : Decidable (ReadyAt s i) := by unfold ReadyAt; infer_instance
-instance (s : State) : Decidable (VersionOverEnded s) := by unfold VersionOverEnded; infer_instance
 instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone; infer_instance
 
 def implStep : LineStep :=
@@ -50,7 +54,7 @@ def testStep : LineStep :=
 def stepZ : LineStep := { (default : LineStep) with phase := StepPhase, role := "z", claim := "LEG-7/z" }
 def stepY : LineStep := { (default : LineStep) with phase := StepPhase, role := "y", claim := "LEG-7/y" }
 
-def rankR (x : String) : Nat := if x = "t" then 2 else if x = "u" then 1 else 0
+def rankR (x : String) : Nat := if x = "t" then 3 else if x = "u" then 2 else if x = "w" then 1 else 0
 
 /-! ## r1: a version rewrites an unstarted input an attester reads through a done task -/
 
@@ -76,10 +80,15 @@ def before1 : State :=
     issue := "LEG-7", tree := "LEG-7", generation := 2, owner := "LEG-7/architect", attests := true,
     tasks := [doneU, unstartedW, waitingT], evidence := [failOfW], runningAgentsKnown := true }
 
-/-- The version's `w`: unstarted, its one step implementing nothing. -/
-def versionW : Task := { unstartedW with line := [stepY] }
+/-- The version's `w`: unstarted, its one step implementing nothing, needing the task `x` the version adds (a task with
+no implementer needs a task: `noImplementer`, `plan/validate_steps.go:105-108`, the plan contract of
+`EngineWrite.replan`; rebuilt 2026-12-19 when that contract was added). -/
+def versionW : Task := { unstartedW with line := [stepY], needs := ["x"] }
 
-def tasks1 : List Task := [doneU, versionW, waitingT]
+/-- The task `x` the version adds: it implements, needs nothing, and has not started. -/
+def addedX : Task := { (default : Task) with id := "x", line := [implStep], «at» := 0, state := TaskRunning }
+
+def tasks1 : List Task := [doneU, versionW, waitingT, addedX]
 
 def after1 : State := { before1 with tasks := tasks1, rows := before1.rows, planRoles := before1.planRoles }
 
@@ -93,7 +102,7 @@ theorem r1 :
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before1 tasks1 before1.rows before1.planRoles (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (fun _ h => h) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (fun _ h => h) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -116,9 +125,14 @@ def rank3 (x : String) : Nat := if x = "t" then 2 else if x = "v" then 1 else 0
 
 def before3 : State := { before1 with tasks := [passedA, unstartedV, waitingT3], evidence := [failOfA] }
 
-def versionV : Task := { unstartedV with needs := [] }
+/-- The version's `v`: its need `a` replaced by the task `y` the version adds (a task with no implementer needs a task:
+`noImplementer`, the plan contract of `EngineWrite.replan`; rebuilt 2026-12-19 when that contract was added). -/
+def versionV : Task := { unstartedV with needs := ["y"] }
 
-def tasks3 : List Task := [passedA, versionV, waitingT3]
+/-- The task `y` the version adds: it implements, needs nothing, and has not started. -/
+def addedY : Task := { (default : Task) with id := "y", line := [implStep], «at» := 0, state := TaskRunning }
+
+def tasks3 : List Task := [passedA, versionV, waitingT3, addedY]
 
 def after3 : State := { before3 with tasks := tasks3, rows := before3.rows, planRoles := before3.planRoles }
 
@@ -132,7 +146,7 @@ theorem r3 :
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before3 tasks3 before3.rows before3.planRoles (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (fun _ h => h) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (fun _ h => h) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rank3, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -164,7 +178,7 @@ theorem r2 :
     by decide +kernel⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
-  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel)⟩
+  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -315,28 +329,44 @@ def joined : State := joinStart afterVersion 4
 
 def rankW (x : String) : Nat := if x = "t" ∨ x = "w" then 1 else 0
 
-/-- **versionOverEnded_route_breaks**: from the ended state `endedRerun_route` reaches, a version that adds `w`, needing
-`b` (done at `""`), meets every premise of `EngineWrite.replan` but `¬ VersionOverEnded`; after it the state is neither
-`HeadsKept` nor ended, and `readyJoin` starts `w`, whose join can never be answered (`joinInputs`: `b`'s head is
-empty). The planted fault LEGION's VersionOverEnded rule closes. -/
-theorem versionOverEnded_route_breaks :
-    EndedState ended ∧ VersionOverEnded ended ∧ ended.lingers = false ∧
-      (∀ t ∈ ended.tasks, ¬ Unstarted t → ∃ t' ∈ versionTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
-        (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
-        (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
-      (∀ t' ∈ versionTasks, (∀ t ∈ ended.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
-      (versionTasks.map (·.id)).Nodup ∧ RowsOnLines ended versionTasks ended.rows ∧
-      (∀ w ∈ ended.rows, w ∈ ended.rows) ∧
-      (∀ t ∈ ended.tasks, ¬ Unstarted t → ∀ t' ∈ versionTasks, t'.id = t.id → t'.line ≠ t.line →
-        t.«at» ≤ Int64.ofNat t.line.length) ∧
-      Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧ ¬ EndedState afterVersion ∧
-      ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
-      (joinInputs joined.tasks (joined.tasks.getD 4 default)).2 = false := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, fun _ h => h, by decide +kernel, ?_, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
-  unfold Contract
-  refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
+/-- The version that adds `w` over `ended`, as `VersionRules` reads it (the plan in force is version 1). -/
+def v2 : VersionRules.Version := { number := 2, tasks := versionTasks }
+
+/-- `ended` as a child of another root whose tree runs nothing: where Go keeps the version's request for the judge
+(`RequestInPlace` false, `workflow/merge_read.go:267-276`; `VersionKeptPlace`). -/
+def keptChild : State := { ended with issue := "LEG-8", treeWaits := true }
+
+/-- The state the kept request leaves: the version written, nothing started. -/
+def keptState : State := { keptChild with tasks := VersionRules.written keptChild v2 }
+
+/-- **keptRequest_stalls**: where the issue does not start its change in place (`VersionKeptPlace`: a child whose tree
+runs nothing), the version that adds `w` is written and its request kept for the judge (`VersionRules.take` answers
+`.kept`; `EngineWrite.versionKept`), nothing started. The task it adds waits at no act with every need done, so the
+engine would start it (`ReadyAt`) — and that start leaves a join that never answers (`joinInputs`: `b`, done at `""`,
+is no carried need marked unmerged, since only the change marks them). The copy refuses that start while the issue
+stands in verifying (`EngineWrite.readyJoin`'s and `engineMove`'s premise), and the judge's change at the controller's
+next tick starts it instead (`keptChange_moves`, `EngineWrite.keptChange`; Main's classification of 2026-12-19,
+`ClassifyKeptChild`, over LEGION 2026-12-19 09:17:15Z). -/
+theorem keptRequest_stalls :
+    Inv keptChild ∧ keptChild.outOfWorkflow = false ∧ keptChild.lingers = false ∧
+      VersionRules.take { s := keptChild, inForce := 1, inPlace := false } v2 = .kept keptState ∧
+      VersionKeptPlace keptChild ∧ VersionRules.verifying keptChild = true ∧ Inv keptState ∧
+      ReadyAt keptState 4 ∧ ¬ HeadsKept keptState ∧
+      (joinInputs (joinStart keptState 4).tasks ((joinStart keptState 4).tasks.getD 4 default)).2 = false := by
+  refine ⟨by heads_inv_dec rankW, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by heads_inv_dec rankW, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- **The judge's change starts the kept request's task** (`EngineWrite.keptChange`, `startChangeIfDue`,
+`workflow/next_change.go:737-777`): it carries the plan into the next generation, marking `b` carried unmerged, so the
+added task's join reads nothing of it and answers at once, and the state keeps `HeadsKept`. -/
+theorem keptChange_moves :
+    (VersionRules.openChange keptState keptState.tasks).generation = keptChild.generation + 1 ∧
+      ((VersionRules.openChange keptState keptState.tasks).tasks.getD 2 default).endedUnmerged = true ∧
+      HeadsKept (VersionRules.openChange keptState keptState.tasks) ∧
+      ReadyAt (VersionRules.openChange keptState keptState.tasks) 4 ∧
+      joinInputs (joinStart (VersionRules.openChange keptState keptState.tasks) 4).tasks
+        ((joinStart (VersionRules.openChange keptState keptState.tasks) 4).tasks.getD 4 default) = ([], true) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 end HeadsRoutes
 end Witnesses
@@ -359,8 +389,10 @@ info: 'Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route' depends on axioms:
 -/
 #guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route
 /--
-info: 'Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
+info: 'Workflow.Witnesses.HeadsRoutes.keptRequest_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks
+#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.keptRequest_stalls
+/--
+info: 'Workflow.Witnesses.HeadsRoutes.keptChange_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.keptChange_moves

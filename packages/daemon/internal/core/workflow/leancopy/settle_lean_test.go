@@ -319,7 +319,7 @@ var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAtte
 	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
 	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other",
 	"Workflow.SettleAttest.reenters_after_pass", "Workflow.SettleAttest.before_first_step_not_rejoined",
-	"Workflow.SettleAttest.step_before_first_step")
+	"Workflow.SettleAttest.step_before_first_step", "Workflow.SettleAttest.unjoined_rejoins")
 
 func TestLean_SettleAttest_settle_chain(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
@@ -355,6 +355,9 @@ func TestLean_Faults_FirstStartRejoin_refutes(t *testing.T) {
 }
 func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
 	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.control")
+}
+func TestLean_SettleAttest_unjoined_rejoins(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.unjoined_rejoins")
 }
 
 func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
@@ -640,6 +643,13 @@ func TestLean_step_keeps_open_runs_apart(t *testing.T) {
 }
 func TestLean_run_keeps_open_runs_apart(t *testing.T) {
 	saStartRunFrame.Check(t, "Workflow.run_keeps_open_runs_apart")
+}
+
+var saOutOfWorkflowFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.OutOfWorkflowFrame",
+	"Workflow.step_outOfWorkflow")
+
+func TestLean_step_outOfWorkflow(t *testing.T) {
+	saOutOfWorkflowFrame.Check(t, "Workflow.step_outOfWorkflow")
 }
 
 var saStartRunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunOnce",

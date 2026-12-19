@@ -270,6 +270,7 @@ def started : State := startWrite ghBefore mergerOpen mergerRun []
 theorem start_write : EngineWrite ghBefore started [] [("m", 1)] :=
   EngineWrite.startRun ghBefore mergerOpen mergerRun [] rfl (by decide +kernel) rfl rfl rfl rfl rfl
     (fun _ => by decide +kernel) (Or.inl (by decide +kernel)) (by unfold StartsStep; decide +kernel)
+    (by decide +kernel)
 
 def newActs : List Act := [.write ghBefore, .write started]
 

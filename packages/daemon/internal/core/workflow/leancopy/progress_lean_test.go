@@ -795,7 +795,8 @@ var progressReleaseMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Pr
 	"Workflow.Progress.startReady_join_releases",
 	"Workflow.Progress.join_run",
 	"Workflow.Progress.owed_entry_room",
-	"Workflow.Progress.noPlan_releases")
+	"Workflow.Progress.noPlan_releases",
+	"Workflow.Progress.readyMove_unjoined")
 
 func TestLean_Progress_acceptance_move(t *testing.T) {
 	progressReleaseMoves.Check(t, "Workflow.Progress.acceptance_move")
@@ -827,6 +828,10 @@ func TestLean_Progress_owed_entry_room(t *testing.T) {
 
 func TestLean_Progress_noPlan_releases(t *testing.T) {
 	progressReleaseMoves.Check(t, "Workflow.Progress.noPlan_releases")
+}
+
+func TestLean_Progress_readyMove_unjoined(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.readyMove_unjoined")
 }
 
 var progressSelfCoveredStep8 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep8",
@@ -912,4 +917,44 @@ func TestLean_Faults_ProgressWaitingOnMain_refutes(t *testing.T) {
 
 func TestLean_Faults_ProgressWaitingOnMain_control(t *testing.T) {
 	faultsProgressWaitingOnMain.Check(t, "Workflow.Faults.ProgressWaitingOnMain.control")
+}
+
+var faultsProgressVersionOverEnded = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Faults.ProgressVersionOverEnded",
+	"Workflow.Faults.ProgressVersionOverEnded.refutes",
+	"Workflow.Faults.ProgressVersionOverEnded.control")
+
+func TestLean_Faults_ProgressVersionOverEnded_refutes(t *testing.T) {
+	faultsProgressVersionOverEnded.Check(t, "Workflow.Faults.ProgressVersionOverEnded.refutes")
+}
+
+func TestLean_Faults_ProgressVersionOverEnded_control(t *testing.T) {
+	faultsProgressVersionOverEnded.Check(t, "Workflow.Faults.ProgressVersionOverEnded.control")
+}
+
+var progressJoinedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressJoinedHead",
+	"Workflow.Progress.JoinedHead.fj_moves",
+	"Workflow.Progress.JoinedHead.joinWaitMove_breaks",
+	"Workflow.Progress.JoinedHead.readHead_clears",
+	"Workflow.Progress.JoinedHead.replan_rerun_breaks",
+	"Workflow.Progress.JoinedHead.runStarted_join_breaks")
+
+func TestLean_Progress_JoinedHead_fj_moves(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.fj_moves")
+}
+
+func TestLean_Progress_JoinedHead_joinWaitMove_breaks(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.joinWaitMove_breaks")
+}
+
+func TestLean_Progress_JoinedHead_readHead_clears(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.readHead_clears")
+}
+
+func TestLean_Progress_JoinedHead_replan_rerun_breaks(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.replan_rerun_breaks")
+}
+
+func TestLean_Progress_JoinedHead_runStarted_join_breaks(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStarted_join_breaks")
 }

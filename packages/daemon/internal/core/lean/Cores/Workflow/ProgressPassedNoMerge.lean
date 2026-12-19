@@ -1691,6 +1691,17 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
       · exact absurd (hst ▸ hp) (hline hc)
     rw [merges_of_line hl]
     exact h t ht (hst ▸ hp)
+  | versionChange v _ _ _ _ hfin _ _ =>
+    intro T hT hp
+    rcases versionChange_task hfin hT with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
+    · have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      have hp' : t.state = TaskPassed := by
+        rw [e] at hp
+        split at hp
+        · exact absurd hp (by decide)
+        · exact hp
+      exact h t ht hp'
+    · exact absurd hp (show TaskRunning ≠ TaskPassed by decide)
   | newRun s' st «at» line rs _ htasks hst =>
     intro T hT hp
     rw [htasks, List.mem_singleton] at hT
@@ -1717,6 +1728,21 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
   | reviewHandler «at» v => exact (pnOut_reviewHandler s «at» v hN).passedNoMerge h
   | roundSettle «at» task before said answered =>
     exact (pnOut_roundSettle s «at» task before said answered hN).passedNoMerge h
+  | versionKept v _ _ _ _ _ _ =>
+    intro T hT hp
+    rcases written_mem_or_unstarted hT with hx | hu
+    · exact h T hx hp
+    · rw [hu.1] at hp
+      exact absurd hp (by decide)
+  | keptChange _ _ _ _ _ =>
+    intro T hT hp
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hT
+    have hp' : t.state = TaskPassed := by
+      have hp2 : (if t.state == TaskVerifying then TaskDone else t.state) = TaskPassed := hp
+      split at hp2
+      · exact absurd hp2 (by decide)
+      · exact hp2
+    exact h t ht hp'
   | _ => exact h
 
 /-- Every act list the contract on acts admits, from a state whose task ids are distinct, keeps `PassedNoMerge`, keeps

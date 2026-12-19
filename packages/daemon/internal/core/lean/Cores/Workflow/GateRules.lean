@@ -24,9 +24,11 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, and whether its steps passed. -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u)
+/-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
+was carried from an ended change whose work did not merge (`endedUnmerged`, which the join and the attesters read,
+LEGION 2026-12-19 06:25:46Z and 07:25:55Z). -/
+def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
 
 /-! ## A task whose attestation is complete -/
 
@@ -312,6 +314,22 @@ def ReentersReview (s : State) (t : Task) : Prop :=
       (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)) ∧
     ¬ ReviewLets s t
 
+/-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
+`fj_moves`): a task that implements nothing, running and waiting for attestation at a place of its line, its join
+ready, whose work does not stand, and with no joined head. It waits before its first join: a request for changes at
+that join sent an input back (`returnAttested`) before any join of its own, so it has no report a later settle could
+stand on and its step's start was the one held behind the join. Once its inputs pass again it is rejoined. In this copy
+it is a case of `RejoinsWaiting`: the settle rejoins every attester waiting ready whose work does not stand (LEGION
+2026-12-18 08:34Z, item (9), #10082; `WorkUnstoodRules.lean`), so its rule needs no clause of its own
+(`rejoinsWaiting_of_unjoined`). -/
+def RejoinsUnjoined (s : State) (t : Task) : Prop :=
+  implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
+    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t
+
+/-- A task waiting for attestation before its first join waits ready with work that does not stand. -/
+theorem rejoinsWaiting_of_unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : RejoinsWaiting s t :=
+  ⟨h.1, ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1⟩, Or.inl h.2.2.2.2.2.2⟩
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -323,6 +341,7 @@ instance (s : State) (t : Task) : Decidable (WaitsReady s t) := by unfold WaitsR
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (ReentersReview s t) := by unfold ReentersReview; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/
