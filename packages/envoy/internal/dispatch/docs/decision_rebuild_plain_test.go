@@ -156,7 +156,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	// A successful load is not enough: establish that the current whole state is decodable too.
 	// The refused state below is the write's RESULT, not an inherently undecodable fixture.
 	loaded = loadDocument(t, versioned, issue.spec)
-	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
+	if refusal := service.refuseUndecodable(&liveWrite{cold: true}, loaded.Doc, nil); refusal != nil {
 		t.Fatalf("the spec's history is refused before the decisions step writes anything: %v", refusal)
 	}
 	if count := loaded.Doc.StructCount(); count < maxUpdateItems-margin || count >= maxUpdateItems {
@@ -319,7 +319,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if storedAnchor := loadCommentAnchor(t, service, commentID); storedAnchor.Orphaned || storedAnchor.MarkID != commentID || storedAnchor.Quote != kept {
 		t.Errorf("the rebuilt spec's comment anchor is %+v, want its mark over %q", storedAnchor, kept)
 	}
-	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
+	if refusal := service.refuseUndecodable(&liveWrite{cold: true}, loaded.Doc, nil); refusal != nil {
 		t.Errorf("the rebuilt spec's result is still undecodable: %v", refusal)
 	}
 	retired, err := readRetiredClients(ctx, issue.database.Pool, issue.spec)

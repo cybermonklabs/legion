@@ -561,14 +561,23 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
 	st.reconciled = st.read
-	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+	if repairs := pmdoc.BlockIDRepairCount(st.read); repairs > 0 {
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin)
+			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(doc, origin, repairs)
 			return stampErr
 		})
 		st.keep(slot, update)
-		if err != nil {
+		switch {
+		case errors.Is(err, errPastDecodeCap):
+			// The stamp wrote nothing (stampBlockIDs), so the settlement carries on with the tree it
+			// read, ids unrepaired, rather than ending: a document at the decode cap stays there
+			// short of a rebuild, so it would refuse every later stamp too, and a settlement that
+			// ended here would leave its browsers' edits unversioned until it was rebuilt. Nothing
+			// failed, so no settle failure is counted.
+			st.reconciled = st.read
+			s.logPastDecodeCap(room, "settlement's block-id stamp")
+		case err != nil:
 			if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 				return settleDone, settleOutcome{}
 			}
@@ -678,6 +687,10 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	// What settlement writes into the room waits on the decode cap first, once every repair is
+	// planned: where the repairs would carry the document past it, none that can add a struct is
+	// written.
+	reconciliation.withholdRepairsPastDecodeCap(s.logger, st.room, func(write serverWrite) bool { return s.leavesPastDecodeCap(st.doc, write) })
 	if st.issueClosed {
 		for index := range reconciliation.events {
 			reconciliation.events[index].Actor = SettlementActor

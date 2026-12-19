@@ -214,7 +214,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// beside the fork and the tree the change left, not a third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
-	if refusal := refuseUndecodable(op.fork); refusal != nil {
+	if refusal := s.refuseUndecodable(op.write, op.fork, op.updates); refusal != nil {
 		// kept for one release: decisions-step
 		if !op.upload && !op.decisionsStep {
 			return refusal
@@ -2659,8 +2659,11 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 // block the document no longer holds as an ask, are written nothing, and so is a block whose
 // document is retired (RetireDocument), read under the document owner's lock
 // (retiredUnderOwnerLock): the answer, resolution or decline is taken, and the retired document,
-// which takes no new text, gets none. It serves the roll window's write and the form a version
-// keeps (root-deletes.txt lists it under stored-ask-state), so it goes with the last of those.
+// which takes no new text, gets none. A block whose write would carry its document past the
+// decode cap (refuseUndecodable, errPastDecodeCap) is written nothing either: the ask keeps all of
+// it, and the route takes it, logged once a room (logPastDecodeCap). It serves the roll window's
+// write and the form a version keeps (root-deletes.txt lists it under stored-ask-state), so it
+// goes with the last of those.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
@@ -2738,6 +2741,13 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		})
 		return updateErr
 	})
+	if errors.Is(err, errPastDecodeCap) {
+		// The block is the ask's copy of its state, and the document has no room for it: the
+		// block stays as it was, the ask keeps the answer, resolution or decline whole, and the
+		// route takes it, as an answer the document has no room for is taken without its words.
+		s.logPastDecodeCap(*ask.BlockArtifactID, "an ask route's write of its block")
+		return nil
+	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return wrapUnlessTooLarge(err, "keep an ask block in step with its ask")
 	}
