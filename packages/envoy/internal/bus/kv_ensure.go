@@ -245,8 +245,8 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		// (addBucketStream). A request of the step the server refuses under the connection's grant
 		// ends the step at that send instead (refusedBy): it would be refused again. No request of
 		// the step is sent once ctx has ended, though Bounded has stopped waiting for it.
-		// unread is whether a STREAM.CREATE of this call went out and its answer was never read:
-		// the send ended unanswered (unanswered: nats.ErrTimeout or a deadline) or on a connection
+		// unread is whether a STREAM.CREATE of this call went out and may have landed with no answer
+		// of the create's own read: the send ended unanswered (unanswered: nats.ErrTimeout or a deadline) or on a connection
 		// that dropped under it, or a member answered that JetStream had no leader (noLeader),
 		// while a leader another member had just become may have applied it. Such a create may
 		// have landed. A send the server answered otherwise, with the stream or with a refusal (an
@@ -279,7 +279,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
 		case err == nil && outcome == streamAlreadyPresent:
 			if unread.Load() {
-				err = namedRequest(create, fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", ErrBucketExists))
+				err = namedRequest(create, fmt.Errorf("%w: the stream was already there when the create was sent again after an answer that was lost or said JetStream had no leader", ErrBucketExists))
 			} else {
 				err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
 			}

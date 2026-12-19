@@ -604,11 +604,12 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			return 1
 		}
 		// A cluster's answer without did_create shows only that the stream was there. Where this
-		// run sent an earlier create whose answer it never read (bus.ErrStreamCreateSent), that
+		// run sent an earlier create whose answer it never read, or that a member answered with no
+		// JetStream leader (bus.ErrStreamCreateSent), that
 		// create may be the one that made it, so no line names another client as the maker.
 		maker, made := "was made by another client after the read", ", made by another client after the read"
 		if errors.Is(err, bus.ErrStreamCreateSent) {
-			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
+			maker, made = "was there after this run sent a create that may have landed unanswered", " after this run sent a create that may have landed unanswered"
 		}
 		missing, differences, readErr := judgeMadeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
 		switch {
