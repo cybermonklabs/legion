@@ -155,11 +155,14 @@ func TestABackgroundDocumentIndexRecordsItsServiceWriter(t *testing.T) {
 	if count == 0 || kind != "service" || name != "docs" || protocol != 0 || discovery != "scan" {
 		t.Fatalf("background index: rows=%d kind=%q service=%q protocol=%d discovery=%q; want the docs service's protocol-0 scan", count, kind, name, protocol, discovery)
 	}
+	// The index writes as the docs service; the tick's object pass, the census's writer
+	// (graphcensus.WriteOwedObjectNodes), writes as the census's actor, a service too. Neither
+	// records a person, a session or a credential.
 	var other int
 	if err := db.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_transactions where id::text <> all($1::text[])
-		  and (writer_kind <> 'service' or service is distinct from 'docs' or person_id is not null
-		       or session_id is not null or session_proven or acting_credential_id is not null)
+		  and (writer_kind <> 'service' or service not in ('docs', 'system:dispatch-backfill-graph-store')
+		       or person_id is not null or session_id is not null or session_proven or acting_credential_id is not null)
 	`, before).Scan(&other); err != nil || other != 0 {
 		t.Fatalf("background index stored %d identities with foreground provenance, %v; want none", other, err)
 	}
