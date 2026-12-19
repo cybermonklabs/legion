@@ -46,8 +46,9 @@
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it; a server that a client which lost it (exit 37) left holding the lock is
-#     ended by the ordinary step, so the verdict judges the BEP on a new server, and a server whose
-#     lock is free is left running; and the verdict's and the comparator's reads tell Bazel not to
+#     ended by the ordinary step, with its process group when it leads one as Bazel's server does,
+#     so the verdict judges the BEP on a new server, and a server whose lock is free is left
+#     running; and the verdict's and the comparator's reads tell Bazel not to
 #     wait for a held lock, so a lock still held at the verdict fails it by name, and in neither
 #     case does any Bazel call wait for the lock (the stand-in logs each call that waits);
 #   - validate's change base in the checkout, read and never fetched: origin/main pointed at
@@ -330,9 +331,26 @@ case "$command" in
       # as Bazel's does, is left holding the leg's lock ($STUB_LOCK_HELD), with its pid recorded
       # where Bazel records it.
       mkdir -p "$STUB_OUTPUT_BASE/server"
-      (exec -a "bazel(stand-in server) --output_base=$STUB_OUTPUT_BASE" sleep 300) < /dev/null > /dev/null 2>&1 &
-      echo "$!" > "$STUB_OUTPUT_BASE/server/server.pid.txt"
-      echo "$!" > "$STUB_LOCK_HELD"
+      if [ -n "${STUB_SERVER_GROUP:-}" ]; then
+        # As Bazel's daemonize does: the server leads a session and process group of its own
+        # (setsid), and here a child of it runs in that group.
+        rm -f "$STUB_OUTPUT_BASE/server/server.pid.txt" "$STUB_OUTPUT_BASE/server/child.pid" "$STUB_OUTPUT_BASE/server/child.pgid"
+        setsid -f bash -c 'sleep 300 < /dev/null > /dev/null 2>&1 & echo "$!" > "$1/server/child.pid"
+          ps -o pgid= -p "$!" | tr -d " " > "$1/server/child.pgid"
+          echo "$$" > "$1/server/server.pid.txt"; exec -a "bazel(stand-in server) --output_base=$1" sleep 300' \
+          _ "$STUB_OUTPUT_BASE" < /dev/null > /dev/null 2>&1
+        tries=0
+        until [ -s "$STUB_OUTPUT_BASE/server/server.pid.txt" ] && [ -s "$STUB_OUTPUT_BASE/server/child.pid" ]; do
+          [ "$tries" -lt 200 ] || { echo "stand-in bazel: the stand-in server did not start" >&2; exit 2; }
+          sleep 0.05
+          tries=$((tries + 1))
+        done
+        cp "$STUB_OUTPUT_BASE/server/server.pid.txt" "$STUB_LOCK_HELD"
+      else
+        (exec -a "bazel(stand-in server) --output_base=$STUB_OUTPUT_BASE" sleep 300) < /dev/null > /dev/null 2>&1 &
+        echo "$!" > "$STUB_OUTPUT_BASE/server/server.pid.txt"
+        echo "$!" > "$STUB_LOCK_HELD"
+      fi
       echo "Server terminated abruptly (error code: 1, error message: 'Server sendMessage() failed with Error')" >&2
     fi
     exit "$status"
@@ -507,7 +525,7 @@ new_case() {
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
     STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by STUB_LOCK_HELD STUB_LOCK_WAIT \
-    STUB_SERVER_LEFT
+    STUB_SERVER_LEFT STUB_SERVER_GROUP
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1265,6 +1283,22 @@ leg verdict test-arm64 1
 check "the verdict then judges the BEP and passes it" "$(is "$status" 0)"
 check "no Bazel call of either step waited for the lock" "$(is "$(count "$calls" "lock-wait ")" 0)"
 kill "$left" 2> /dev/null || true
+
+new_case "a left server that leads its own process group is ended with its group"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/left-bep.json"
+export STUB_ORDINARY_BEP="$temp/left-bep.json" STUB_ORDINARY_EXIT=37 STUB_SERVER_LEFT=1 STUB_SERVER_GROUP=1 \
+  STUB_LOCK_HELD="$temp/lock-holder" STUB_LOCK_WAIT=30
+leg ordinary test-arm64 1
+left=$(cat "$temp/lock-holder")
+child=$(cat "$work/output_base/server/child.pid")
+check "the stand-in's other process is in the server's own group" "$(is "$(cat "$work/output_base/server/child.pgid")" "$left")"
+check "the server is ended" "$(kill -0 "$left" 2> /dev/null && echo false || echo true)"
+check "and the other process of its group with it" "$(kill -0 "$child" 2> /dev/null && echo false || echo true)"
+kill -KILL -- "-$left" 2> /dev/null || true
+rm -f "$work/output_base/server/server.pid.txt" "$work/output_base/server/child.pid" "$work/output_base/server/child.pgid"
 
 new_case "a failed ordinary run whose server is free leaves the server running"
 select_leg test-arm64 1 '["//:pass_test"]'

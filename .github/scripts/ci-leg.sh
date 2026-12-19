@@ -883,7 +883,7 @@ end_left_server() {
   server_pid=$(cat "$base/server/server.pid.txt" 2> /dev/null) || server_pid=
   cmdline=
   if [[ $server_pid =~ ^[0-9]+$ ]]; then
-    cmdline=$(tr '\0' ' ' < "/proc/$server_pid/cmdline" 2> /dev/null) || cmdline=
+    cmdline=$(cat "/proc/$server_pid/cmdline" 2> /dev/null | tr '\0' ' ' || true)
   fi
   if [[ $cmdline != *"$base"* ]]; then
     echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but $base/server/server.pid.txt names no live server of that output base; the steps after this one meet the held lock" >&2
@@ -895,7 +895,7 @@ end_left_server() {
   # group is the third field after it (state, parent, group).
   local stat fields
   group=$server_pid
-  stat=$(< "/proc/$server_pid/stat") 2> /dev/null || stat=
+  stat=$(cat "/proc/$server_pid/stat" 2> /dev/null) || stat=
   read -r -a fields <<< "${stat##*) }"
   if [ "${fields[2]:-}" = "$server_pid" ]; then
     group=-$server_pid
