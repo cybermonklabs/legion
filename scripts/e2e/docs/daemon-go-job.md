@@ -20,6 +20,7 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
+One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
 The checkout is a full clone with `origin/main` available.
 
@@ -29,7 +30,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
-The values are stored in the Job specification, the bucket's `run.json`, and the output directory's `job.yaml` and `run.json`.
+The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
 The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
@@ -44,9 +45,11 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 
 `--out` must name a new or empty directory.
-The output directory holds the Job manifest, `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
+The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
-The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name and a final `VERDICT pass|fail`.
+The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name and a final `VERDICT pass|fail|skip`.
+The verdict is fail when a named test failed or is missing, or a step's Go exit was nonzero.
+Otherwise it is skip when a named test skipped, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.
 For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that appears in no listed package is missing.
@@ -59,4 +62,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 for a skip verdict.
