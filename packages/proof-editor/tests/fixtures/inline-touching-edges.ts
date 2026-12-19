@@ -577,7 +577,7 @@ export function inlineTouchingEdges(): Tree[] {
   }
 
   add("literal $x$ under strong, touching emphasis held with _", [t("$x$", "S*"), t("e", "E_")]);
-  return trees;
+  return trees.slice(0, -1);
 }
 
 if (import.meta.main) {

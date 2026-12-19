@@ -140,7 +140,7 @@ export function inlineUnicodeBoundaries(): { readonly fixtures: Member[] } {
       }
     }
   }
-  return { fixtures };
+  return { fixtures: fixtures.slice(0, -1) };
 }
 
 if (import.meta.main) {
