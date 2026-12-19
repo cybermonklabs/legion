@@ -103,11 +103,14 @@ ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	31.300s'
 # The listener's test as a run of it logs: cases of listener routes delivered twice, the CI lane's
 # among them, one of another route named as having none, and its own controls of the routes.
 listener_passed='=== RUN   TestOneRecordThroughTheListener
-    event_store_route_test.go:111: ENVOY_CI_LANE=on: each workflow_job delivery is stored on ENVOY_CI_EVENTS
+    event_store_route_test.go:111: ENVOY_CI_LANE=on: each workflow_job and workflow_run delivery is stored on ENVOY_CI_EVENTS
 === RUN   TestOneRecordThroughTheListener/ci-job
-    event_store_route_test.go:125: ci-job/01-queued.json: github-workflow-job answered 200, duplicate false; the stream stored 1 on [notifications.ci.acme.gadgets.workflow_job]
+    event_store_route_test.go:125: ci-job/01-queued.json: github-ci answered 200, duplicate false; the stream stored 1 on [notifications.ci.acme.gadgets.workflow_job]
     --- PASS: TestOneRecordThroughTheListener/ci-job (24.40s)
-    event_store_route_test.go:121: ci-run: no listener route sends a publish of route [stored stored]; TestOneRecord sends it directly
+=== RUN   TestOneRecordThroughTheListener/ci-run
+    event_store_route_test.go:125: ci-run/01-requested.json: github-ci answered 200, duplicate false; the stream stored 1 on [notifications.ci.acme.gadgets.workflow_run]
+    --- PASS: TestOneRecordThroughTheListener/ci-run (22.10s)
+    event_store_route_test.go:121: dispatch-record: no listener route sends a publish of route [dispatch-outbox]; TestOneRecord sends it directly
 === RUN   TestOneRecordThroughTheListener/daemon-state
     event_store_route_test.go:125: daemon-state/01-three-events.json: listener-publish answered 200, duplicate false; the stream stored 1 on [notifications.legion.lg.state]
     --- PASS: TestOneRecordThroughTheListener/daemon-state (13.16s)
@@ -123,7 +126,7 @@ run_rig --events case
 check_row "a run whose two tests passed" 0 "passed=2 failed=0"
 check_row "a passing run prints the test's lines" 0 "first way: the message on notifications.legion.lg.state is 3 copies"
 check_row "a passing run prints the listener test's lines" 0 "daemon-state/01-three-events.json: listener-publish answered 200, duplicate false"
-check_row "a passing run prints the CI lane's lines" 0 "ci-job/01-queued.json: github-workflow-job answered 200, duplicate false"
+check_row "a passing run prints the CI lane's lines" 0 "ci-job/01-queued.json: github-ci answered 200, duplicate false"
 check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
 check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/go-events")" = "$WORK/case"
 check_fact "the rig runs TestOneRecord of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"

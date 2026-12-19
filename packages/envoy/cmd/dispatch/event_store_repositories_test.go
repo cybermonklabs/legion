@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // accessDeniedCode is ClickHouse's exception code for a statement its login may not run.
@@ -32,9 +30,8 @@ var repositoryLanes = []struct{ table, view, stream, lane string }{
 
 // repositoryEnvelopeRows are, for repository (owner/name as GitHub writes it), the rows of
 // events.bus_in the reader inserts for: a pull request review, as the listener's webhook route
-// builds it (contracts.GithubEnvelopes); a workflow_job and a marker of one, as its CI lane builds
-// them (GithubWorkflowJobEnvelope, GithubCIMarkerEnvelope); and a workflow_run in the CI lane's
-// envelope, built here, since the lane's workflow_run route is not on main.
+// builds it (contracts.GithubEnvelopes); and a workflow_job, a marker of one and a workflow_run, as
+// its CI lane builds them (GithubCIEnvelope, GithubCIMarkerEnvelope).
 func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -63,15 +60,14 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	}
 	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: job}
 	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: job}
-	run, err := json.Marshal(map[string]any{"action": "completed", "repository": repo,
+	run := map[string]any{"action": "completed", "repository": repo,
 		"workflow_run": map[string]any{"id": 6600, "run_attempt": 1, "workflow_id": 901, "name": "CI", "path": ".github/workflows/ci.yaml",
-			"event": "push", "status": "completed", "conclusion": "success", "head_branch": "a branch of " + repository, "head_sha": sha}})
+			"event": "push", "status": "completed", "conclusion": "success", "head_branch": "a branch of " + repository, "head_sha": sha}}
+	rawRun, err := json.Marshal(run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflowRun := contracts.Envelope{EventID: "evt-run-" + tag, Source: "github", SourceEventID: "guid-run-" + tag,
-		Topic: contracts.GithubCISubject(owner, name, "workflow_run"), DedupeKey: "github.guid-run-" + tag, IssuedAt: contracts.NowMillis(),
-		PayloadSummary: "workflow_run completed " + repository, Payload: string(run)}
+	runInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: "guid-run-" + tag, EventID: "evt-run-" + tag, Body: run}
 	var rows []string
 	add := func(stream string, envelope contracts.Envelope) {
 		body, err := json.Marshal(envelope)
@@ -87,9 +83,9 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	for _, envelope := range envelopes {
 		add("ENVOY_NOTIFICATIONS", envelope)
 	}
-	add("ENVOY_CI_EVENTS", contracts.GithubWorkflowJobEnvelope(jobInput, raw))
+	add("ENVOY_CI_EVENTS", contracts.GithubCIEnvelope(jobInput, raw))
 	add("ENVOY_CI_EVENTS", contracts.GithubCIMarkerEnvelope(markerInput, 1100000, "too large to publish whole"))
-	add("ENVOY_CI_EVENTS", workflowRun)
+	add("ENVOY_CI_EVENTS", contracts.GithubCIEnvelope(runInput, rawRun))
 	return rows
 }
 
@@ -141,7 +137,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	eventStore.Migrate(t)
 	eventStore.GrantReaders(t)
-	database, err := store.Open(ctx, testdb.WithConnectDeadline(t, testpg.URL(t)))
+	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
@@ -212,15 +208,15 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 
 	// Control: a later boot's snapshot that reads no repository, then the boot after it, which reads
-	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so the
-	// inserts are 10 ms apart.
+	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so each
+	// insert waits until ClickHouse's clock has passed the rows before it.
 	withoutRepositories := slices.Clone(snapshot)
 	for index := range withoutRepositories {
 		withoutRepositories[index].Repositories = nil
 	}
 	storeLater := func(projects []telemetry.Visibility) {
 		t.Helper()
-		time.Sleep(10 * time.Millisecond)
+		eventStore.AwaitLaterVisibilityWrite(t)
 		if err := telemetry.StoreSnapshot(ctx, schema, projects); err != nil {
 			t.Fatalf("store a later boot's snapshot: %v", err)
 		}

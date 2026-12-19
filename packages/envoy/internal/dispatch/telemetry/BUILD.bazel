@@ -84,19 +84,29 @@ filegroup(
 
 # The container cases: each starts the ClickHouse copy, the NATS hub's copy and the Redpanda
 # Connect copy (the reader) of .github/ci-images.yaml, loaded from the oci_load its images name
-# under the tags bazel/images/tags.bzl gives them.
+# under the tags bazel/images/tags.bzl gives them, through telemetrytest's image helper
+# (cmd/storeimage, which TELEMETRY_STORE_IMAGE_HELPER names). Its timeout is long (900 s): on the
+# test-arm64 leg of CI run 50456071127 (job 155685838104) the twelve store tests took 4 min 50 s
+# one after another, 18 to 36 s each, and TestOneRecord, which takes about 2 min more, was killed 4 s
+# in by the moderate size's 300 s.
 # keep
 go_test_part(
     name = "telemetry_containers_test",
+    timeout = "long",
     of = "telemetry_test",
     args = [
         "-test.run",
         anchored(CONTAINERS),
     ],
+    data = [
+        "REFERENCE.md",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage",
+    ],
     env = {
         "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
         "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
         "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage)",
     },
     images = [
         "//bazel/images:ci_clickhouse_server",

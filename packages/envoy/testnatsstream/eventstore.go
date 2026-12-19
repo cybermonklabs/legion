@@ -18,23 +18,15 @@ import (
 const (
 	NotificationsStream  = bus.Stream
 	CIStream             = topology.CIEventsStream
-	NotificationsDurable = "clickhouse-notifications"
-	CIDurable            = "clickhouse-ci"
+	NotificationsDurable = bus.ClickHouseDurable
+	CIDurable            = topology.ClickHouseCIDurable
 	CIFilter             = topology.CIEventsSubjects
 )
 
 // NotificationsFilters are the subjects NotificationsDurable is declared with, which the event
-// store's reader reads through it: the subjects each owner publishes its own facts on, not the
-// copies the listener fans out to recipients. nats-server 2.15 takes a filter its stream does not
-// capture, so the durable carries all five whatever the stream carries; a lane the stream does not
-// capture yet reaches no reader until it does.
-var NotificationsFilters = []string{
-	bus.DispatchTopicPrefix + ">",
-	"notifications.legion.*.state",
-	"notifications.legion.*.worker",
-	"notifications.github.>",
-	"notifications.envoy.refused_message_end.>",
-}
+// store's reader reads through it: the listener's declaration (bus.ClickHouseFilters), which the
+// listener's start makes the durable from (bus.EnsureClickHouseDurable).
+var NotificationsFilters = bus.ClickHouseFilters()
 
 // EventStore is what ProvisionNotifications made: the notification stream's configuration, as the
 // listener's owning connect makes it (Provision), and Carried, the NotificationsFilters that
@@ -62,13 +54,11 @@ func DurableOf(carried []string, subject string) (stream, durable string, ok boo
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on
 // servers an earlier test used starts from no message and with no CI stream, then makes the
-// notification stream as the listener makes it (Provision, with s) and NotificationsDurable on it.
-// A durable here, and ProvisionCI's, is a ClickHouse server's: a pull consumer with explicit
-// acknowledgements, from its stream's first message, with no delivery limit, at most 10,000
-// messages unacknowledged and 60 s for each acknowledgement. No listener on this tree makes the
-// durables, so this fixture does, outside Dispatch's trees; the webhook listener with ENVOY_CI_LANE
-// on makes the CI stream where the hub lacks it, at the row's three copies, which a test's single
-// server refuses, so a test makes it with ProvisionCI first and the listener uses it as it is.
+// notification stream as the listener makes it (Provision, with s) and NotificationsDurable on it
+// as the listener's start declares it (bus.ClickHouseDurableConfig). The webhook listener with
+// ENVOY_CI_LANE on makes the CI stream where the hub lacks it, at the row's three copies, which a
+// test's single server refuses, so a test makes it with ProvisionCI first and the listener uses it
+// as it is.
 func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	js, done, err := jetStream(urls, "testnatsstream event store")
 	if err != nil {
@@ -84,7 +74,8 @@ func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	if err != nil {
 		return EventStore{}, err
 	}
-	if _, err := js.AddConsumer(NotificationsStream, durableConfig(NotificationsDurable, NotificationsFilters)); err != nil {
+	notificationsDurable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(NotificationsStream, &notificationsDurable); err != nil {
 		return EventStore{}, fmt.Errorf("make %s on %s: %w", NotificationsDurable, NotificationsStream, err)
 	}
 	var carried []string
@@ -96,18 +87,20 @@ func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	return EventStore{Notifications: notifications, Carried: carried}, nil
 }
 
-// ProvisionCI makes the CI stream as the topology table's row declares it (topology.CIEventsStream:
-// its subject, 72 hours, the old discarded, 2 minutes of duplicates and its byte limit), the row
-// the webhook listener's start creates it from and uses as it finds it, and CIDurable on it. The
-// row's three copies need a hub of three servers: the stream holds s's replicas, one by default, as
-// the notification stream does (Provision). A test that has the event store's migrations applied
-// before the CI lane exists, as a deployment does until the lane is switched on, calls it after
-// them.
+// ProvisionCI makes the CI stream and CIDurable on it as the topology table's row declares them
+// (topology.CIEventsStream: its subject, 72 hours, the old discarded, 2 minutes of duplicates and
+// its byte limit; topology.ClickHouseCIDurable over its subject), the row the webhook listener's
+// start creates both from and uses as it finds them. The row's three copies need a hub of three
+// servers: the stream holds s's replicas, one by default, as the notification stream does
+// (Provision), and the durable takes its stream's. A test that has the event store's migrations
+// applied before the CI lane exists, as a deployment does until the lane is switched on, calls it
+// after them.
 func ProvisionCI(urls []string, s Settings) error {
-	config, err := ciStreamConfig()
+	row, err := ciRow()
 	if err != nil {
 		return err
 	}
+	config := row.Config()
 	config.Replicas = max(s.Replicas, 1)
 	js, done, err := jetStream(urls, "testnatsstream ci stream")
 	if err != nil {
@@ -117,20 +110,23 @@ func ProvisionCI(urls []string, s Settings) error {
 	if _, err := js.AddStream(&config); err != nil {
 		return fmt.Errorf("make %s: %w", CIStream, err)
 	}
-	if _, err := js.AddConsumer(CIStream, durableConfig(CIDurable, []string{CIFilter})); err != nil {
-		return fmt.Errorf("make %s on %s: %w", CIDurable, CIStream, err)
+	for _, consumer := range row.Consumers {
+		durable := consumer.Config
+		if _, err := js.AddConsumer(CIStream, &durable); err != nil {
+			return fmt.Errorf("make %s on %s: %w", durable.Durable, CIStream, err)
+		}
 	}
 	return nil
 }
 
-// ciStreamConfig is the CI stream's configuration as the topology table's row declares it.
-func ciStreamConfig() (natsgo.StreamConfig, error) {
+// ciRow is the topology table's row of the CI stream, with its declared consumers.
+func ciRow() (topology.Store, error) {
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
-			return store.Config(), nil
+			return store, nil
 		}
 	}
-	return natsgo.StreamConfig{}, fmt.Errorf("the topology table declares no %s", topology.CIEventsStream)
+	return topology.Store{}, fmt.Errorf("the topology table declares no %s", topology.CIEventsStream)
 }
 
 // jetStream connects to the first server of urls as name, and answers its JetStream context and
@@ -146,20 +142,6 @@ func jetStream(urls []string, name string) (natsgo.JetStreamContext, func(), err
 		return nil, nil, err
 	}
 	return js, conn.Close, nil
-}
-
-// durableConfig is a ClickHouse durable named name over filters.
-func durableConfig(name string, filters []string) *natsgo.ConsumerConfig {
-	return &natsgo.ConsumerConfig{
-		Durable:        name,
-		FilterSubjects: filters,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		DeliverPolicy:  natsgo.DeliverAllPolicy,
-		ReplayPolicy:   natsgo.ReplayInstantPolicy,
-		MaxDeliver:     -1,
-		MaxAckPending:  10_000,
-		AckWait:        60 * time.Second,
-	}
 }
 
 // SetAckWait changes how long the durable name of stream waits for each acknowledgement before it

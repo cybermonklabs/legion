@@ -7,48 +7,34 @@
 // (Route), a case directory at a time (Case), and waits until the reader has stored every message.
 //
 // By default both servers run in containers of the test's own, on a Docker network of their own,
-// and the reader in a third. A test given running servers (Options) uses those instead, as a
-// builds Job's sidecars are, and a test given a reader binary runs the reader as a subprocess.
+// and the reader in a third, which a helper process runs for the test binary (storeimage.go). A
+// test given running servers (Options) uses those instead, as a builds Job's sidecars are, and a
+// test given a reader binary runs the reader as a subprocess.
 package telemetrytest
 
 import (
-	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
-	"github.com/testcontainers/testcontainers-go"
-	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
-	"github.com/testcontainers/testcontainers-go/network"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
-// of clickhouse-server 26.8.34.13 (.github/ci-images.yaml), the release the transcript store runs.
-// keep it a single-line string constant: CI reads it.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779"
-
-// ReaderImage is the reader the store's tests run where no binary is given:
-// ghcr.io/cybermonklabs/legion/ci, the copy of redpandadata/connect 4.123.0 (.github/ci-images.yaml).
-// keep it a single-line string constant: CI reads it.
-const ReaderImage = "ghcr.io/cybermonklabs/legion/ci@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
-
 // The ClickHouse server's configuration (clickhouse/legion.xml) and its administrator
-// (clickhouse/users.xml). A builds Job that runs ClickHouse as a sidecar mounts the same two files.
+// (clickhouse/users.xml), which the store image helper's ClickHouse takes. A builds Job that runs
+// ClickHouse as a sidecar mounts the same two files.
 var (
 	//go:embed clickhouse/legion.xml
 	serverConfig string
@@ -73,15 +59,9 @@ var schemaGrants = []string{
 	"GRANT CREATE ROLE, CREATE SETTINGS PROFILE, CLUSTER ON *.* TO legion_schema",
 }
 
-// memoryLimit caps the ClickHouse container, as the verification runs cap it.
-const memoryLimit = 1 << 30
-
-// startDeadline bounds a server's start until it answers: ClickHouse 26.8 answers /ping within
-// about 10 s of its start on a dev box, so a minute and more is a server that will not start.
-const startDeadline = 3 * time.Minute
-
-// Options names servers already running, or the images Start runs. All empty, Start runs Image
-// and testnats.HubImage, and StartReader runs ReaderImage.
+// Options names servers already running, or the images Start runs. All empty, Start runs the
+// images the store image helper names (cmd/storeimage's Image and testnats.HubImage), and
+// StartReader runs its ReaderImage.
 type Options struct {
 	// ClickHouseURL is the HTTP interface of a ClickHouse that runs clickhouse/legion.xml and
 	// clickhouse/users.xml.
@@ -110,8 +90,8 @@ type Options struct {
 // reads the same settings: a running store (a builds Job's sidecars: TELEMETRY_CLICKHOUSE_URL,
 // TELEMETRY_CLICKHOUSE_NATIVE, TELEMETRY_NATS_URL), a reader binary (TELEMETRY_READER_BIN), or the
 // images a Bazel target loads (TELEMETRY_CLICKHOUSE_IMAGE, TELEMETRY_NATS_IMAGE,
-// TELEMETRY_READER_IMAGE). With none set, Start runs its own servers from Image and
-// testnats.HubImage, and StartReader runs ReaderImage.
+// TELEMETRY_READER_IMAGE). With none set, Start runs its own servers from the images the store
+// image helper names, and StartReader runs its reader image.
 func EnvOptions() Options {
 	return Options{
 		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
@@ -150,15 +130,18 @@ func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	ctx := t.Context()
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
-	reader := readerSetup{binary: options.ReaderBinary, image: cmp.Or(options.ReaderImage, ReaderImage), config: options.ReaderConfig,
+	reader := readerSetup{binary: options.ReaderBinary, image: options.ReaderImage, config: options.ReaderConfig,
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
 	if clickHouse == "" || natsURL == "" {
-		servers := startContainers(t, cmp.Or(options.ClickHouseImage, Image), cmp.Or(options.NATSImage, testnats.HubImage))
-		clickHouse, natsURL = servers.clickHouseURL, servers.natsURL
-		reader.natsURL, reader.clickHouseNative = servers.natsURL, servers.clickHouseNative
+		servers := startContainers(t, helper.StartArgs{Kind: helper.KindStore,
+			ClickHouseImage: options.ClickHouseImage, ServerConfig: serverConfig, UsersConfig: usersConfig,
+			NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
+		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
+		clickHouse, natsURL = servers.ClickHouseURL, servers.NATSURL
+		reader.natsURL, reader.clickHouseNative = servers.NATSURL, servers.ClickHouseNative
 		if reader.binary == "" {
-			reader.network = servers.network
-			reader.natsURL, reader.clickHouseNative = "nats://"+net.JoinHostPort(natsAlias, "4222"), net.JoinHostPort(clickHouseAlias, "9000")
+			reader.store = servers.ID
+			reader.natsURL, reader.clickHouseNative = servers.NetworkNATSURL, servers.NetworkClickHouse
 		}
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
@@ -259,20 +242,18 @@ func (s *Store) Query(t testing.TB, login telemetry.Login, statement string) str
 	return strings.TrimSuffix(answer, "\n")
 }
 
-// The containers' names on the store's network, where the reader reaches them.
-const (
-	natsAlias       = "nats"
-	clickHouseAlias = "clickhouse"
-)
-
-// The containers' limits (docs/testing/containers-a-test-starts.md): ClickHouse capped at 1 GiB,
-// as the plan's container is, with clickhouse/legion.xml sized to fit it; NATS, which holds a few
-// hundred small messages, at half a CPU and 256 MiB.
-const (
-	clickHouseNanoCPUs = 2_000_000_000
-	natsNanoCPUs       = 500_000_000
-	natsMemory         = 256 << 20
-)
+// AwaitLaterVisibilityWrite waits until ClickHouse's clock reads past the newest written_at of
+// events.project_visibility, so a row inserted next carries a later written_at than every row the
+// table holds: written_at is the server's now64(3) at the insert, it counts milliseconds, and of
+// two rows of one project at one event id the later written_at decides (events.public_projects),
+// as a later boot's snapshot does minutes after an earlier one.
+func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
+	t.Helper()
+	testwait.Until(t, "ClickHouse's clock to read past the newest written_at of events.project_visibility", func() (string, bool) {
+		answer := s.Query(t, Admin, "SELECT toUInt8(now64(3, 'UTC') > (SELECT max(written_at) FROM events.project_visibility))")
+		return answer, answer == "1"
+	})
+}
 
 // natsConfig is the store's NATS configuration: a JetStream file store limit nats-server takes as
 // given, with no read of the disk (testnats.LargeFileStoreLimit, as main's CI lane tests give
@@ -280,68 +261,6 @@ const (
 // without writing it; a server with no limit takes 75% of its store directory's free disk, less
 // than that on a CI runner, and refuses the stream for insufficient storage resources.
 var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
-
-// limited is a host configuration modifier that sets a container's CPU and memory limits.
-func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
-	return func(host *container.HostConfig) {
-		host.NanoCPUs = nanoCPUs
-		host.Memory = memory
-	}
-}
-
-// servers are the store's own servers: ClickHouse's HTTP interface and NATS as the test reaches
-// them, ClickHouse's native interface as a reader on the host reaches it, and their network.
-type servers struct {
-	clickHouseURL, clickHouseNative, natsURL string
-	network                                  *testcontainers.DockerNetwork
-}
-
-// startContainers runs natsImage and clickHouseImage in containers of t's own, on a network of
-// their own where a reader reaches them at natsAlias and clickHouseAlias.
-func startContainers(t testing.TB, clickHouseImage, natsImage string) servers {
-	t.Helper()
-	ctx := t.Context()
-	bridge, err := network.New(ctx)
-	testcontainers.CleanupNetwork(t, bridge)
-	if err != nil {
-		t.Fatalf("make the store's network: %v", err)
-	}
-	natsContainer, err := tcnats.Run(ctx, natsImage, network.WithNetwork([]string{natsAlias}, bridge),
-		tcnats.WithConfigFile(strings.NewReader(natsConfig)),
-		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)))
-	testcontainers.CleanupContainer(t, natsContainer)
-	if err != nil {
-		t.Fatalf("start the store's NATS: %v", err)
-	}
-	natsURL, err := natsContainer.ConnectionString(ctx)
-	if err != nil {
-		t.Fatalf("read the store's NATS address: %v", err)
-	}
-	clickHouse, err := testcontainers.Run(ctx, clickHouseImage,
-		network.WithNetwork([]string{clickHouseAlias}, bridge),
-		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}),
-		testcontainers.WithFiles(
-			testcontainers.ContainerFile{Reader: strings.NewReader(serverConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
-			testcontainers.ContainerFile{Reader: strings.NewReader(usersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
-		),
-		testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-		testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, memoryLimit)),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
-	)
-	testcontainers.CleanupContainer(t, clickHouse)
-	if err != nil {
-		t.Fatalf("start the store's ClickHouse: %v", err)
-	}
-	endpoint, err := clickHouse.PortEndpoint(ctx, "8123/tcp", "http")
-	if err != nil {
-		t.Fatalf("read the store's ClickHouse address: %v", err)
-	}
-	native, err := clickHouse.PortEndpoint(ctx, "9000/tcp", "")
-	if err != nil {
-		t.Fatalf("read the store's ClickHouse native address: %v", err)
-	}
-	return servers{clickHouseURL: endpoint, clickHouseNative: native, natsURL: natsURL, network: bridge}
-}
 
 // Settle waits until the reader has taken and acknowledged every message each durable of the
 // store's streams holds, so each row those messages make is in its table: the reader acknowledges

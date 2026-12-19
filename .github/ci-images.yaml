@@ -147,15 +147,15 @@ images:
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
-  # linux/arm64: telemetrytest.Image, the server of the event store's container tests
-  # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
+  # linux/arm64: the Image of telemetrytest's image helper
+  # (packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage), the server of the
+  # event store's container tests, which load it.
   - upstream: docker.io/clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
     tag: clickhouse-server-26.8.34.13-8b28eb09
     digest: sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
 
-  # Redpanda Connect 4.123.0, an index for linux/amd64 and linux/arm64: telemetrytest.ReaderImage,
-  # the reader of the event store's container tests
-  # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it. It
+  # Redpanda Connect 4.123.0, an index for linux/amd64 and linux/arm64: the ReaderImage of
+  # telemetrytest's image helper, the reader of the event store's container tests, which load it. It
   # reads the two streams the store holds and inserts each message into ClickHouse. The copy reads
   # Docker Hub's redpandadata/connect, which holds the same index as docker.redpanda.com: the
   # runner's copy from docker.redpanda.com was refused its manifest (image-publish run 50212214104).

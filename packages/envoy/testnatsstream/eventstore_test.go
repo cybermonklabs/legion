@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
@@ -28,10 +29,14 @@ func startLargeFileStore(t *testing.T) string {
 }
 
 // ProvisionNotifications makes the notification stream as Provision does and ProvisionCI the CI
-// stream on the CI lane alone, with the two ClickHouse durables and their filters and limits.
-// Carried is the filters the notification stream captures, which a publish shows: a publish on a
-// carried filter is stored, and one on any other has no stream to take it. A second provisioning
-// starts both streams from empty, and SetAckWait changes one durable's acknowledgement wait.
+// stream on the CI lane alone, with the two ClickHouse durables as the listener's start declares
+// them, every setting it compares: the notification durable from bus (ClickHouseDurableConfig),
+// and the CI durable from the topology table's row (ClickHouseCIDurable). Carried is the filters
+// the notification stream captures, which a publish shows: a publish on a carried filter is
+// stored, and one on any other has no stream to take it. A second provisioning starts both streams
+// from empty, and SetAckWait changes one durable's acknowledgement wait. The control makes a
+// durable whose filters lack one of the declaration's, as a fixture that drifted from bus would,
+// and the same comparison names its filters.
 func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	t.Parallel()
 	url := startLargeFileStore(t)
@@ -53,20 +58,37 @@ func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	ci, err := js.StreamInfo(testnatsstream.CIStream)
 	require.NoError(t, err)
 	require.Equal(t, []string{testnatsstream.CIFilter}, ci.Config.Subjects)
-	for _, durable := range []struct {
-		stream, name string
-		filters      []string
-	}{
-		{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable, testnatsstream.NotificationsFilters},
-		{testnatsstream.CIStream, testnatsstream.CIDurable, []string{testnatsstream.CIFilter}},
-	} {
-		info, err := js.ConsumerInfo(durable.stream, durable.name)
-		require.NoError(t, err, durable.name)
-		require.Equal(t, durable.filters, info.Config.FilterSubjects, durable.name)
-		require.Equal(t, natsgo.AckExplicitPolicy, info.Config.AckPolicy, durable.name)
-		require.Equal(t, 60*time.Second, info.Config.AckWait, durable.name)
-		require.Equal(t, 10_000, info.Config.MaxAckPending, durable.name)
+	var ciWant natsgo.ConsumerConfig
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.CIEventsStream && len(store.Consumers) == 1 {
+			ciWant = store.Consumers[0].Config
+		}
 	}
+	require.Equal(t, testnatsstream.CIDurable, ciWant.Durable, "the topology row of %s declares no durable %s", topology.CIEventsStream, testnatsstream.CIDurable)
+	for _, durable := range []struct {
+		stream string
+		want   natsgo.ConsumerConfig
+	}{
+		{testnatsstream.NotificationsStream, bus.ClickHouseDurableConfig()},
+		{testnatsstream.CIStream, ciWant},
+	} {
+		info, err := js.ConsumerInfo(durable.stream, durable.want.Durable)
+		require.NoError(t, err, durable.want.Durable)
+		require.Empty(t, durableDifferences(info.Config, durable.want), "%s on %s differs from its declaration", durable.want.Durable, durable.stream)
+	}
+	require.Equal(t, bus.ClickHouseFilters(), testnatsstream.NotificationsFilters)
+
+	drifted := bus.ClickHouseDurableConfig()
+	drifted.Durable, drifted.FilterSubjects = "clickhouse-drifted", drifted.FilterSubjects[1:]
+	_, err = js.AddConsumer(testnatsstream.NotificationsStream, &drifted)
+	require.NoError(t, err)
+	info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, drifted.Durable)
+	require.NoError(t, err)
+	want := bus.ClickHouseDurableConfig()
+	want.Durable = drifted.Durable
+	differences := durableDifferences(info.Config, want)
+	require.Equal(t, []string{"filters"}, differences, "control: a durable that lacks the filter %s", want.FilterSubjects[0])
+	t.Logf("control: a durable that lacks %s differs from the declaration in %v", want.FilterSubjects[0], differences)
 
 	require.NotEmpty(t, store.Carried)
 	for _, filter := range testnatsstream.NotificationsFilters {
@@ -89,9 +111,43 @@ func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	}
 
 	require.NoError(t, testnatsstream.SetAckWait([]string{url}, testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable, time.Second))
-	info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable)
+	info, err = js.ConsumerInfo(testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable)
 	require.NoError(t, err)
 	require.Equal(t, time.Second, info.Config.AckWait)
+}
+
+// durableDifferences names each setting of got, a durable as the server reports it, that differs
+// from want, its declaration: its name, its filters (in any order, whichever field holds them), and
+// its acknowledgement, delivery and replay policies, delivery limit, unacknowledged bound and
+// acknowledgement wait, the settings the listener's start compares (bus.EnsureClickHouseDurable).
+func durableDifferences(got, want natsgo.ConsumerConfig) []string {
+	filters := func(config natsgo.ConsumerConfig) []string {
+		subjects := slices.Clone(config.FilterSubjects)
+		if config.FilterSubject != "" {
+			subjects = append(subjects, config.FilterSubject)
+		}
+		slices.Sort(subjects)
+		return subjects
+	}
+	var differences []string
+	for _, setting := range []struct {
+		name    string
+		differs bool
+	}{
+		{"name", got.Durable != want.Durable},
+		{"filters", !slices.Equal(filters(got), filters(want))},
+		{"ack policy", got.AckPolicy != want.AckPolicy},
+		{"deliver policy", got.DeliverPolicy != want.DeliverPolicy},
+		{"replay policy", got.ReplayPolicy != want.ReplayPolicy},
+		{"max deliver", got.MaxDeliver != want.MaxDeliver},
+		{"max ack pending", got.MaxAckPending != want.MaxAckPending},
+		{"ack wait", got.AckWait != want.AckWait},
+	} {
+		if setting.differs {
+			differences = append(differences, setting.name)
+		}
+	}
+	return differences
 }
 
 // DurableOf names the durable that reads a subject: the CI durable for a CI subject, the

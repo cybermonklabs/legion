@@ -1,6 +1,7 @@
 package telemetrytest
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -12,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/network"
-
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Connect is the reader's ClickHouse login: a user of the role legion_bus_writer, which the
@@ -41,22 +40,16 @@ const readerStartDeadline = time.Minute
 // killed.
 const readerStopDeadline = 45 * time.Second
 
-// The reader container's limits (docs/testing/containers-a-test-starts.md): one process reading a
-// few hundred small messages.
-const (
-	readerNanoCPUs = 500_000_000
-	readerMemory   = 256 << 20
-)
-
 // readerSetup is how a store runs its reader: the binary it runs as a subprocess, or else the image
-// it runs in a container, on the store's network where the store runs its own servers and on the
-// host's network where it was given running servers; the configuration it runs on, the schema's
-// own where empty; the NATS servers and ClickHouse's native interface as the reader reaches them;
-// and the file every reader of the store logs to.
+// it runs in a container ("" for the store image helper's), on the network of the store whose id
+// store is where the store runs its own servers and on the host's network where it was given
+// running servers (store ""); the configuration it runs on, the schema's own where empty; the NATS
+// servers and ClickHouse's native interface as the reader reaches them; and the file every reader
+// of the store logs to.
 type readerSetup struct {
 	binary, image             string
 	config                    []byte
-	network                   *testcontainers.DockerNetwork
+	store                     string
 	natsURL, clickHouseNative string
 	log                       string
 }
@@ -70,9 +63,9 @@ type runningReader struct {
 // (telemetry.ReaderConfig), or the one Options.ReaderConfig gives, bound to the store's durables
 // and inserting as Connect, which it makes if the server lacks it and grants legion_bus_writer, so
 // the migrations must have applied. It runs Options.ReaderBinary as a subprocess where one is
-// given, and Options.ReaderImage (ReaderImage by default) in a container otherwise; it returns
-// once the reader's HTTP server answers, and the reader runs until StopReader or the test's end.
-// Every reader of the store logs to one file, ReaderLog.
+// given, and Options.ReaderImage (the store image helper's by default) in a container otherwise; it
+// returns once the reader's HTTP server answers, and the reader runs until StopReader or the test's
+// end. Every reader of the store logs to one file, ReaderLog.
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
 	if s.running != nil {
@@ -94,15 +87,15 @@ func (s *Store) StartReader(t testing.TB) {
 	if err := os.WriteFile(config, text, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	log, err := os.OpenFile(s.reader.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var reader *runningReader
 	if s.reader.binary != "" {
+		log, err := os.OpenFile(s.reader.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
 		reader = s.startReaderProcess(t, config, log)
 	} else {
-		reader = s.startReaderContainer(t, config, log)
+		reader = s.startReaderContainer(t, config)
 	}
 	s.running = reader
 	t.Cleanup(func() {
@@ -183,89 +176,70 @@ func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *r
 			t.Errorf("the reader ran on %s after SIGTERM, so it was killed", readerStopDeadline)
 		}
 	}
-	if err := awaitReader(address, ended, &waited); err != nil {
+	if err := awaitReader(t, address, ended, &waited); err != nil {
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
 	return &runningReader{stop: stop}
 }
 
-// startReaderContainer runs the reader image on config, its output appended to log: on the store's
-// network, where it reaches the servers by their aliases, or, for a store given running servers,
-// on the host's.
-func (s *Store) startReaderContainer(t testing.TB, config string, log *os.File) *runningReader {
+// startReaderContainer has the store image helper run the reader image on config, its output
+// appended to the store's reader log: on the store's network, where it reaches the servers by
+// their aliases and serves at 0.0.0.0:4195, or, for a store given running servers, on the host's,
+// at an address of its own.
+func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader {
 	t.Helper()
-	ctx := t.Context()
 	address := "0.0.0.0:4195"
-	host := limited(readerNanoCPUs, readerMemory)
-	options := []testcontainers.ContainerCustomizer{
-		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: config, ContainerFilePath: "/connect.yaml", FileMode: 0o644}),
-		testcontainers.WithCmd("run", "/connect.yaml"),
-		testcontainers.WithLogConsumers(logTo{log}),
-	}
-	if s.reader.network != nil {
-		options = append(options, network.WithNetwork([]string{"reader"}, s.reader.network), testcontainers.WithExposedPorts("4195/tcp"))
-	} else {
+	if s.reader.store == "" {
 		address = freeAddress(t)
-		host = func(hostConfig *container.HostConfig) {
-			limited(readerNanoCPUs, readerMemory)(hostConfig)
-			hostConfig.NetworkMode = "host"
-		}
 	}
-	options = append(options, testcontainers.WithEnv(s.readerEnv(t, address)), testcontainers.WithHostConfigModifier(host))
-	reader, err := testcontainers.Run(ctx, s.reader.image, options...)
+	image := cmp.Or(s.reader.image, "the store image helper's reader image")
+	started := startContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: s.reader.store, ReaderImage: s.reader.image,
+		ReaderConfig: config, Env: s.readerEnv(t, address), Log: s.reader.log}, "the reader's container from "+image)
 	stop := func(t testing.TB) {
 		t.Helper()
-		if err := testcontainers.TerminateContainer(reader); err != nil {
-			t.Errorf("stop the reader's container: %v", err)
-		}
-		_ = log.Close()
+		stopContainers(t, started.ID, "the reader's container")
 	}
-	if err != nil {
+	if started.Address != "" {
+		address = started.Address
+	}
+	if err := awaitReader(t, address, nil, nil); err != nil {
 		stop(t)
-		t.Fatalf("start the reader's container from %s: %v", s.reader.image, err)
-	}
-	if s.reader.network != nil {
-		endpoint, err := reader.PortEndpoint(ctx, "4195/tcp", "")
-		if err != nil {
-			stop(t)
-			t.Fatalf("read the reader's address: %v", err)
-		}
-		address = endpoint
-	}
-	if err := awaitReader(address, nil, nil); err != nil {
-		stop(t)
-		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", s.reader.image, err, s.ReaderLog(t))
+		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
 	return &runningReader{stop: stop}
 }
 
-// logTo appends a container's output to a file.
-type logTo struct{ file *os.File }
-
-func (l logTo) Accept(line testcontainers.Log) { _, _ = l.file.Write(line.Content) }
-
 // awaitReader waits until the reader's HTTP server at address answers /ping, for at most
 // readerStartDeadline, and fails early where ended, closed at a subprocess's end with its wait's
 // error in waited, comes first.
-func awaitReader(address string, ended <-chan struct{}, waited *error) error {
+func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
+	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(readerStartDeadline)
-	for time.Now().Before(deadline) {
+	var failed error
+	testwait.Until(t, "the reader's HTTP server at "+address+" to answer /ping", func() (string, bool) {
 		select {
 		case <-ended:
-			return fmt.Errorf("it ended before it answered /ping: %v", *waited)
+			failed = fmt.Errorf("it ended before it answered /ping: %v", *waited)
+			return failed.Error(), true
 		default:
 		}
-		if answer, err := client.Get("http://" + address + "/ping"); err == nil {
+		answer, err := client.Get("http://" + address + "/ping")
+		if err == nil {
 			_ = answer.Body.Close()
 			if answer.StatusCode == http.StatusOK {
-				return nil
+				return "answered 200", true
 			}
+			err = fmt.Errorf("answered %s", answer.Status)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return fmt.Errorf("it did not answer /ping at %s within %s", address, readerStartDeadline)
+		if time.Now().After(deadline) {
+			failed = fmt.Errorf("it did not answer /ping at %s within %s", address, readerStartDeadline)
+			return failed.Error(), true
+		}
+		return err.Error(), false
+	})
+	return failed
 }
 
 // freeAddress is an address on 127.0.0.1 no listener holds now, for a reader's HTTP server.

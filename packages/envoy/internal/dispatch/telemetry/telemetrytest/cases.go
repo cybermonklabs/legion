@@ -23,18 +23,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
 // it through and what that route takes.
 type Publish struct {
-	// Route is dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored.
+	// Route is dispatch-outbox, listener-publish, github-webhook, github-ci or stored.
 	Route string `json:"route"`
 
 	// dispatch-outbox: Event is the row of Dispatch's event log (model.Event's JSON) and Slug the
-	// document's slug for a document's event. github-webhook: Event is GitHub's event name, a
-	// JSON string.
+	// document's slug for a document's event. github-webhook and github-ci: Event is GitHub's
+	// event name, a JSON string; for github-ci, an event the CI lane carries (workflow_job or
+	// workflow_run, contracts.IsCILaneEvent).
 	Event json.RawMessage `json:"event"`
 	Slug  string          `json:"slug"`
 
@@ -48,17 +50,17 @@ type Publish struct {
 	Source    string          `json:"source"`
 
 	// github-webhook: the delivery's GUID, GitHub's body and the mention trigger the listener
-	// reads comments for. github-workflow-job: the delivery's GUID and GitHub's workflow_job body,
-	// which the CI lane's route stores whole (BodyBytes and Marker say otherwise).
+	// reads comments for. github-ci: the delivery's GUID and GitHub's workflow_job or workflow_run
+	// body, which the CI lane's route stores whole (BodyBytes and Marker say otherwise).
 	Delivery string          `json:"delivery"`
 	Body     json.RawMessage `json:"body"`
 	Trigger  string          `json:"trigger"`
 
-	// github-workflow-job: BodyBytes, where set, is the size GitHub's body takes as sent: the body
-	// with a key no reader of the lane reads, "padding", filled to that many bytes, as a job of
-	// many steps sends (WorkflowJobBody). Marker, where set, is the reason the route gives for
-	// leaving the body out of a delivery past the hub's max payload, as the route words it: the
-	// route then stores a marker naming the delivery in place of the envelope.
+	// github-ci: BodyBytes, where set, is the size GitHub's body takes as sent: the body with a key
+	// no reader of the lane reads, "padding", filled to that many bytes, as a job of many steps
+	// sends (CIBody). Marker, where set, is the reason the route gives for leaving the body out of
+	// a delivery past the hub's max payload, as the route words it: the route then stores a marker
+	// naming the delivery in place of the envelope.
 	BodyBytes int    `json:"body_bytes"`
 	Marker    string `json:"marker"`
 
@@ -77,10 +79,10 @@ type Publish struct {
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
 //     event_id and trace id the listener mints for each request GitHub sends;
-//   - github-workflow-job: the CI lane's envelope of the delivery on its subject,
-//     contracts.GithubWorkflowJobEnvelope over GitHub's body as sent (WorkflowJobBody), or, with
-//     Marker, contracts.GithubCIMarkerEnvelope naming that body's size and the reason, as the
-//     webhook route stores a delivery past the hub's max payload;
+//   - github-ci: the CI lane's envelope of the delivery on its subject, contracts.GithubCIEnvelope
+//     over GitHub's body as sent (CIBody), or, with Marker, contracts.GithubCIMarkerEnvelope
+//     naming that body's size and the reason, as the webhook route stores a delivery past the
+//     hub's max payload;
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -135,17 +137,21 @@ func (p Publish) Messages() ([]Message, error) {
 			messages = append(messages, Message{Subject: item.Topic, Data: data})
 		}
 		return messages, nil
-	case "github-workflow-job":
-		raw, err := p.WorkflowJobBody()
+	case "github-ci":
+		event, err := p.CIEvent()
+		if err != nil {
+			return nil, err
+		}
+		raw, err := p.CIBody()
 		if err != nil {
 			return nil, err
 		}
 		var body map[string]any
 		if err := json.Unmarshal(raw, &body); err != nil {
-			return nil, fmt.Errorf("github-workflow-job: read the body: %w", err)
+			return nil, fmt.Errorf("github-ci: read the body: %w", err)
 		}
-		input := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}
-		item := contracts.GithubWorkflowJobEnvelope(input, raw)
+		input := contracts.GithubEnvelopeInput{Event: event, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}
+		item := contracts.GithubCIEnvelope(input, raw)
 		if p.Marker != "" {
 			item = contracts.GithubCIMarkerEnvelope(input, len(raw), p.Marker)
 		}
@@ -164,15 +170,27 @@ func (p Publish) Messages() ([]Message, error) {
 		}
 		return []Message{{Subject: p.Subject, Data: []byte(body)}}, nil
 	}
-	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored", p.Route)
+	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-ci or stored", p.Route)
 }
 
-// WorkflowJobBody is a github-workflow-job publish's body as GitHub sends it: Body compact, and,
-// with BodyBytes, a last key "padding" holding a string that makes the body that many bytes.
-func (p Publish) WorkflowJobBody() ([]byte, error) {
+// CIEvent is a github-ci publish's GitHub event, one the CI lane carries.
+func (p Publish) CIEvent() (string, error) {
+	var event string
+	if err := json.Unmarshal(p.Event, &event); err != nil {
+		return "", fmt.Errorf("github-ci: read the event name: %w", err)
+	}
+	if !contracts.IsCILaneEvent(event) {
+		return "", fmt.Errorf("github-ci: the event %q is none the CI lane carries", event)
+	}
+	return event, nil
+}
+
+// CIBody is a github-ci publish's body as GitHub sends it: Body compact, and, with BodyBytes, a
+// last key "padding" holding a string that makes the body that many bytes.
+func (p Publish) CIBody() ([]byte, error) {
 	body, err := compact(p.Body)
 	if err != nil {
-		return nil, fmt.Errorf("github-workflow-job: the body: %w", err)
+		return nil, fmt.Errorf("github-ci: the body: %w", err)
 	}
 	if p.BodyBytes == 0 {
 		return []byte(body), nil
@@ -180,7 +198,7 @@ func (p Publish) WorkflowJobBody() ([]byte, error) {
 	const open, closing = `,"padding":"`, `"}`
 	fill := p.BodyBytes - (len(body) - 1) - len(open) - len(closing)
 	if !strings.HasSuffix(body, "}") || fill < 0 {
-		return nil, fmt.Errorf("github-workflow-job: a body of %d bytes is no JSON object %d bytes can hold padded", len(body), p.BodyBytes)
+		return nil, fmt.Errorf("github-ci: a body of %d bytes is no JSON object %d bytes can hold padded", len(body), p.BodyBytes)
 	}
 	return []byte(body[:len(body)-1] + open + strings.Repeat("x", fill) + closing), nil
 }
@@ -455,16 +473,13 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	held := s.read(sent.Messages)
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
 			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
-			if copies >= 2 {
-				break
-			}
-			if time.Now().After(deadline) {
+			if copies < 2 && time.Now().After(deadline) {
 				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
-			time.Sleep(250 * time.Millisecond)
-		}
+			return copies, copies >= 2
+		})
 	}
 	release()
 	deliveredAfter := s.awaitEveryDelivery(t, name, held, subjects, deliveredBefore)
@@ -810,8 +825,9 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
-	for {
-		delivered := s.deliveredBy(t, subjects)
+	var delivered map[durable]uint64
+	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
+		delivered = s.deliveredBy(t, subjects)
 		short := ""
 		for d, after := range delivered {
 			copies := uint64(0)
@@ -829,14 +845,12 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 				short = fmt.Sprintf("the reader still runs %d inserts", running)
 			}
 		}
-		if short == "" {
-			return delivered
-		}
-		if time.Now().After(deadline) {
+		if short != "" && time.Now().After(deadline) {
 			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return short, short == ""
+	})
+	return delivered
 }
 
 // readerLogTail is how many of the reader's last log lines readerState shows.

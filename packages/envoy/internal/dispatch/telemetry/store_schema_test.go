@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The runner records when it applied each version: every row of events.legion_schema_versions
@@ -101,27 +102,29 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 		t.Fatalf("control: events.ci_jobs holds %d of the CI case's rows before its stream exists", before)
 	}
 	// The input tries again at least once a second, so 30 s is a reader that logs no failed connect.
-	absent := 0
-	for waited := time.Now(); absent < 2; absent = ciConnectFailures(store.ReaderLog(t)) {
-		if time.Since(waited) > 30*time.Second {
-			t.Fatalf("the reader logged %d failed connects of its CI input in 30 s while the CI stream was absent, want two or more\nits log:\n%s", absent, store.ReaderLog(t))
+	waited := time.Now()
+	absent := testwait.Until(t, "two failed connects of the reader's CI input while the CI stream is absent", func() (int, bool) {
+		failed := ciConnectFailures(store.ReaderLog(t))
+		if failed < 2 && time.Since(waited) > 30*time.Second {
+			t.Fatalf("the reader logged %d failed connects of its CI input in 30 s while the CI stream was absent, want two or more\nits log:\n%s", failed, store.ReaderLog(t))
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return failed, failed >= 2
+	})
 	store.ProvisionCI(t)
 	appeared := time.Now()
 	jobs.PublishOnce(t, store, telemetrytest.Direct)
-	for count(t, store, ciRows) == 0 {
-		if time.Since(appeared) > ciReadDeadline {
+	testwait.Until(t, fmt.Sprintf("the reader to read the CI stream within %s of its appearing", ciReadDeadline), func() (int, bool) {
+		rows := count(t, store, ciRows)
+		if rows == 0 && time.Since(appeared) > ciReadDeadline {
 			t.Fatalf("the reader read no message within %s of the CI stream and durable appearing: it needs a restart to read them\nits log:\n%s", ciReadDeadline, store.ReaderLog(t))
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return rows, rows > 0
+	})
 	read := time.Since(appeared)
 	after := ciConnectFailures(store.ReaderLog(t))
 	store.Settle(t)
 	jobs.Check(t, store)
-	time.Sleep(5 * time.Second)
+	testwait.Span(t, 5*time.Second, "the reader's CI input retries its connect in Redpanda Connect's own process, at least once a second while it fails, and no state of this test reaches that loop: five seconds with no new failed connect in its log is the proof it stopped")
 	log := store.ReaderLog(t)
 	if later := ciConnectFailures(log); later != after {
 		t.Errorf("the reader's CI input failed %d more connects in the 5 s after it read the stream, want none", later-after)
@@ -733,10 +736,11 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
 	// The durable delivers again 1 s after a delivery the reader has not acknowledged, and each
 	// held insert takes 2.5 s, so three minutes with one copy is a hold that does not hold.
-	copies := 0
-	for waited := time.Now(); copies < 2 && time.Since(waited) < 3*time.Minute; time.Sleep(200 * time.Millisecond) {
-		copies = count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-	}
+	waited := time.Now()
+	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
+		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
+		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
+	})
 	release()
 	if copies < 2 {
 		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
@@ -813,9 +817,9 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	store.Settle(t)
 	schema := store.Client(telemetrytest.Schema)
 	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
-		// Two boots' snapshots are minutes apart; 10 ms keeps the two rows' written_at, which
-		// counts milliseconds, apart here.
-		time.Sleep(10 * time.Millisecond)
+		// Two boots' snapshots are minutes apart; here each row waits until ClickHouse's clock has
+		// passed the rows before it, so the two rows' written_at, which counts milliseconds, differ.
+		store.AwaitLaterVisibilityWrite(t)
 		if err := telemetry.StoreSnapshot(ctx, schema, []telemetry.Visibility{{Project: "PT", Visibility: visibility, EventID: 9601}}); err != nil {
 			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
 		}
