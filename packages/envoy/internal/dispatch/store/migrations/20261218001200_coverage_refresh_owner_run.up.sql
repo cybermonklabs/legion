@@ -54,6 +54,6 @@ alter function public.search_coverage_artifact_versions_refresh() security defin
 revoke execute on function public.search_coverage_artifact_versions_refresh() from public;
 grant execute on function public.search_coverage_artifact_versions_refresh() to dispatch_app;
 
-alter function public.search_coverage_truncated() security definer set search_path = pg_catalog, public, pg_temp;
+alter function public.search_coverage_truncated() security definer set search_path = pg_catalog, public;
 revoke execute on function public.search_coverage_truncated() from public;
 grant execute on function public.search_coverage_truncated() to dispatch_app;

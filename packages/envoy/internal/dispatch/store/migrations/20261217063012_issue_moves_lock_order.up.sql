@@ -41,7 +41,6 @@ begin
     public.check_state_serials,
     public.check_state_sets,
     public.check_states,
-    public.design_gate_publications,
     public.design_gates,
     public.embedding_issue_sources,
     public.handoffs,
