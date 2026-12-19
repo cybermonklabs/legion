@@ -22,10 +22,8 @@
 // imports, and the grants that matter are that release's, not this head's nor the listener's
 // commit's.
 //
-// The server listens at a loopback address of its own (testport.LoopbackIP), its client and
-// monitoring ports each the kernel's pick, read back from its log (docs/testing.md). It starts
-// once; the seams one check alone uses, such as an outage of the server, are added by that
-// check's piece.
+// The server keeps its loopback address (testport.LoopbackIP), store and reserved client and
+// monitoring ports across outages, so clients redial the same server.
 package daemon
 
 import (
@@ -39,7 +37,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -145,12 +142,12 @@ type rigNATS struct {
 	dir    string
 	grants rigGrants
 
-	host        string
-	monitorPort int
+	host              string
+	port, monitorPort int
 	// url is what a session and the daemon dial; dispatchURL is the same server with Dispatch's
 	// user and password in it, since the Dispatch a test runs (scratchDispatch) takes no seed of
 	// its own (its environment drops every NATS_ variable).
-	url, dispatchURL string
+	url, dispatchURL, fixtureURL string
 
 	listenerSeedFile, daemonSeedFile string
 	adminSeed                        string
@@ -164,15 +161,16 @@ type rigNATS struct {
 	cmd    *exec.Cmd
 	exited chan struct{}
 
-	js jetstream.JetStream
+	admin *nats.Conn
+	js    jetstream.JetStream
 }
 
-// startRigNATS writes the server's configuration and starts it, at a loopback address of its own,
-// with its log in logDir. The test's cleanup ends it.
+// A stopped server's ports would otherwise be available to an unrelated bind or outgoing
+// connection before its next start. ReservePort keeps both bound for the test's whole lifetime.
 func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
 	t.Helper()
 	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
-		host: testport.LoopbackIP().String()}
+		host: testport.LoopbackIP().String(), port: testenvoy.ReservePort(t), monitorPort: testenvoy.ReservePort(t)}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
 	daemonSeed, n.daemonPublic = testnkeys.User(t)
@@ -192,8 +190,6 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	return n
 }
 
-// configuration is the server's file: listen and monitor addresses, JetStream, and the users. Both
-// ports are -1, the kernel's own pick, which start reads back from the server's log.
 func (n *rigNATS) configuration() string {
 	user := func(comment string, entry map[string]any) string {
 		body, err := marshalNoEscape(entry)
@@ -207,7 +203,7 @@ func (n *rigNATS) configuration() string {
 	}
 	var b strings.Builder
 	b.WriteString("# Written by packages/daemon/internal/daemon/rig_nats_live_test.go.\n")
-	fmt.Fprintf(&b, "server_name: legion-rig\nlisten: %s\nhttp: %s\n", net.JoinHostPort(n.host, "-1"), net.JoinHostPort(n.host, "-1"))
+	fmt.Fprintf(&b, "server_name: legion-rig\nlisten: %s\nhttp: %s\n", net.JoinHostPort(n.host, strconv.Itoa(n.port)), net.JoinHostPort(n.host, strconv.Itoa(n.monitorPort)))
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
 	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
@@ -215,7 +211,7 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
-	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
+	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets, provisionBuckets), which no process under test is handed",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
@@ -234,19 +230,8 @@ func marshalNoEscape(value any) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// natsClientPort and natsMonitorPort read the two ports the server bound out of the lines it logs
-// once it listens, by the digits after the address's last colon, as live-daemon-proof.sh reads
-// the client port.
-var (
-	natsClientPort  = regexp.MustCompile(`Listening for client connections on \S+:(\d+)`)
-	natsMonitorPort = regexp.MustCompile(`Starting http monitor on \S+:(\d+)`)
-)
-
-// start runs the server and returns once it says it is ready, and once the harness has connected
-// to it as its own user. Its output goes to its log and to a buffer of this start's own, which the
-// ready line and the ports are read from. The server's process inherits the test process's
-// environment, so it carries the run's mark (LEGION_E2E_RUN) when the script set one, and the
-// run's teardown names it among the run's processes.
+// The output buffer belongs to one start, so a previous ready line cannot pass a restart.
+// Inheriting the driver's environment keeps the server visible to the run's teardown.
 func (n *rigNATS) start() {
 	t := n.t
 	t.Helper()
@@ -288,21 +273,37 @@ func (n *rigNATS) start() {
 	case !ready:
 		t.Fatalf("the nats-server was not ready within 60s; its log %s:\n%s", n.log, text)
 	}
-	port := portIn(t, natsClientPort, text, n.log)
-	n.monitorPort = portIn(t, natsMonitorPort, text, n.log)
-	address := net.JoinHostPort(n.host, strconv.Itoa(port))
+	address := net.JoinHostPort(n.host, strconv.Itoa(n.port))
 	n.url = "nats://" + address
 	n.dispatchURL = "nats://dispatch:" + url.QueryEscape(n.dispatchPassword) + "@" + address
-	admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
-		nats.Timeout(10*time.Second), natsauth.ReconnectForever())
-	if err != nil {
-		t.Fatalf("connect the rig's harness user: %v", err)
-	}
-	t.Cleanup(admin.Close)
-	if n.js, err = jetstream.New(admin); err != nil {
-		t.Fatalf("open JetStream as the harness: %v", err)
+	n.fixtureURL = "nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address
+	if n.admin == nil {
+		admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
+			nats.Timeout(10*time.Second), natsauth.ReconnectForever())
+		if err != nil {
+			t.Fatalf("connect the rig's harness user: %v", err)
+		}
+		t.Cleanup(admin.Close)
+		n.admin = admin
+		if n.js, err = jetstream.New(admin); err != nil {
+			t.Fatalf("open JetStream as the harness: %v", err)
+		}
 	}
 }
+
+func (n *rigNATS) provisionBuckets(binary, evidence string) {
+	n.t.Helper()
+	cmd := exec.Command(binary)
+	cmd.Env = append(os.Environ(), "FIXTUREBUCKETS_URL="+n.fixtureURL)
+	output, err := cmd.CombinedOutput()
+	log := filepath.Join(evidence, "fixturebuckets.log")
+	writeProofFile(n.t, log, string(output))
+	if err != nil {
+		n.t.Fatalf("provision the rig's listener buckets: %v\n%s", err, output)
+	}
+}
+
+func (n *rigNATS) stop() { n.end() }
 
 // end ends the server and waits for it: an interrupt, and a kill after 15 s. A server that has
 // already exited is left as it is. It is the test's cleanup.
@@ -344,8 +345,10 @@ func (n *rigNATS) provisionCopiedBuckets() {
 // rigConnz is one client connection /connz lists: the name its client carries and the user it
 // authenticated as (the no_auth_user's key for a session).
 type rigConnz struct {
-	Name string `json:"name"`
-	User string `json:"authorized_user"`
+	CID   uint64 `json:"cid"`
+	Name  string `json:"name"`
+	User  string `json:"authorized_user"`
+	Start string `json:"start"`
 }
 
 // connections is /connz with each connection's user, which a check reads to show which user each
@@ -445,19 +448,4 @@ type storedMessage struct {
 	at   time.Time
 	seq  uint64
 	data []byte
-}
-
-// portIn is the port pattern reads out of the server's log text, failing the test, with the log,
-// where the log names none.
-func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {
-	t.Helper()
-	match := pattern.FindStringSubmatch(text)
-	if match == nil {
-		t.Fatalf("the nats-server's log %s names no port matching %s:\n%s", log, pattern, text)
-	}
-	port, err := strconv.Atoi(match[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return port
 }

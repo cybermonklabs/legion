@@ -13,10 +13,7 @@ import (
 	"time"
 )
 
-// rigNotice is one notice the daemon published through the listener, as the stream stored it:
-// when, at which sequence, its kind, the claim it names, its reason, the outbox key a controller
-// notice's mark names (markedNotice's `key`, "" for an unmarked notice), and the stored message
-// itself, so a step that keeps it or reads another field of it reads the stream no second time.
+// Keep the stored envelope so proofs need no second stream read to capture it.
 type rigNotice struct {
 	at     time.Time
 	seq    uint64

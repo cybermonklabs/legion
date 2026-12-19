@@ -266,6 +266,60 @@ with why the relay subject could not be opened, and a later one of the same outa
 second one. A session whose stop has begun registers nothing, and is told neither that
 Envoy inbound is unavailable nor that it is restored.
 
+## A stopped heartbeat
+
+A running session registers again, as the same session, after the host's heartbeat interval stops.
+The registration watchdog takes over once its window passes whole with neither an accepted registration nor a tick of the heartbeat interval, also where the interval was armed and never ticked.
+The window is the listener's live window, `SESSION_LIVE_WINDOW_MS` in `@legion/contracts`, five minutes, unless `ENVOY_REGISTRATION_WATCHDOG_MS` (below) sets another.
+It is not how long the listener keeps the session's record, which is its session bucket's maximum age: two hours in a bucket a current listener creates (`packages/envoy/docs/architecture.md`).
+The watchdog reads the heartbeat's state no more than 30 s apart.
+
+At a takeover the watchdog starts one heartbeat interval of its own and registers the session as a heartbeat tick does, so the session keeps its id, the topics it follows and the role it holds.
+An open NATS connection stays open: a takeover redials nothing.
+The process owns at most one such interval, and clears it before another replaces it.
+Each takeover starts a new heartbeat generation, and a timer of an earlier generation registers nothing.
+A failed registration is tried again at its own due time, not at the watchdog's next reading.
+Each retry the watchdog adds waits longer than the one before, up to 60 s, and a tick or an accepted registration starts those delays again from the first.
+The watchdog's timers do not keep the process running, and the session's stop clears them before it waits for anything.
+
+Two variables change the watchdog for a test, and no production launch sets either of them.
+Each takes a finite number of milliseconds above zero.
+A value under 25 counts as 25, and one over 2,147,483,647 counts as 2,147,483,647.
+`ENVOY_REGISTRATION_WATCHDOG_MS` sets the window.
+Without such a value the window is `SESSION_LIVE_WINDOW_MS`.
+`ENVOY_HEARTBEAT_STOP_AFTER_MS` stops the host's own heartbeat interval that many milliseconds after the session arms it, and stops nothing else.
+Without such a value it stops nothing.
+The daemon's live stopped-heartbeat proof sets `ENVOY_HEARTBEAT_STOP_AFTER_MS` and keeps the default watchdog window (`packages/daemon/internal/daemon/RIG.md`).
+
+In RPC mode alone, which a Legion pane runs, the watchdog writes each transition as one line on Oh My Pi's standard error:
+
+```text
+envoy-watchdog: restarted session=<id> pid=<pid> generation=<g> since_tick_ms=<n> since_registration_ms=<n or none> window_ms=<n>
+envoy-watchdog: registration-failed session=<id> pid=<pid> generation=<g> restarts=<n> reason=<abandoned|inbound|status-<code>|unreachable|other>
+envoy-watchdog: recovered session=<id> pid=<pid> generation=<g> restarts=<n> episode_ms=<n>
+envoy-watchdog: stopped session=<id> pid=<pid> generation=<g> restarts=<n> episode_ms=<n>
+```
+
+`session` is the session's id, and `pid` is the id of the Oh My Pi process.
+A reader matches `pid` to the worker shim's `spawned` line of the same launch, and never reads it as unique by itself.
+`generation` is the process's `LEGION_GENERATION` where that is decimal digits, and `-` otherwise.
+`since_tick_ms` is the time since the latest interval tick, or since the interval was armed if it never ticked.
+`since_registration_ms` is the time since the listener last accepted a registration (`none` where none was), and `window_ms` is the window.
+`restarts` counts the takeovers of the episode.
+`episode_ms` ends at the accepted registration or when the session begins to stop; it excludes shutdown cleanup.
+`reason` is one value of a closed set, and `status-<code>` carries the listener's HTTP status.
+No field carries a raw error, a URL, a header or a token, and each line passes the scrub of the secrets the process holds (`@legion/contracts/held-secrets`) before it is written.
+
+A recovery episode opens at its first takeover, and closes when a registration is accepted or when the session stops.
+It writes `restarted` only at its first takeover and `registration-failed` only at its first failed registration, then one `recovered` or one `stopped`: at most four lines.
+A session whose watchdog was armed also writes one `stopped` line when it stops with no episode open, with `restarts=0 episode_ms=0`.
+Nothing is written on a schedule.
+The `stopped` line is written once the stop's registration work and its deregistration have settled or been given up, and it adds no time to the stop's existing 1 s deadline.
+
+Each transition is also a record of its own in Oh My Pi's log file, through the host's logger, in every mode.
+The ordinary `stopped` record is at info level, and each transition of a recovery episode is at warn level.
+Once the stop has begun, the extension's ordinary logger drops what it is handed, so these records go straight to the host's logger, through the same scrub, as the stop's own lines do.
+
 ## A person's message from Dispatch
 
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`

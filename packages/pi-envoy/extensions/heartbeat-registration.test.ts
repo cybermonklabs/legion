@@ -14,6 +14,7 @@ import {
   createPi,
   heartbeatTicks,
   onFakeTimers,
+  onPassClock,
   realReadTmuxPlace,
   rowLogSink,
   rowProbe,
@@ -39,6 +40,113 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  test(
+    "with no heartbeat stop set, every interval tick runs",
+    inRow(async () => {
+      await withEnvoyTimings({ heartbeatMs: 25 }, () =>
+        onPassClock(async (clock) => {
+          let registrations = 0;
+          globalThis.fetch = standInFetch(async (input, init) => {
+            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+              registrations += 1;
+            }
+            return responseWithRegistration(input, init, {});
+          });
+          // Static loading would precede this row's host stand-ins and environment.
+          const { default: envoyExtension }: EnvoyModule = await import(
+            "./envoy.ts?heartbeat-stop-unset"
+          );
+          const fixture = createPi();
+          const intervals: (() => void)[] = [];
+          const context: SessionContext = {
+            ...sessionContext("ses_heartbeat_unstopped"),
+            setInterval: (callback) => intervals.push(callback),
+          };
+          await envoyExtension(fixture.pi);
+          const stop = rowSessionShutdown(fixture, context);
+          await clock.waitOn(
+            "the session's first registration",
+            fixture.handlers.get("session_start")?.({}, context)
+          );
+          expect(registrations).toBe(1);
+          expect(intervals).toHaveLength(1);
+
+          for (let tick = 1; tick <= 12; tick += 1) {
+            await clock.advance(25);
+            intervals[0]?.();
+            await clock.wait("the interval tick's registration", () => registrations === tick + 1);
+            expect(registrations).toBe(tick + 1);
+          }
+          await clock.waitOn("the session's shutdown", stop());
+        })
+      );
+    })
+  );
+
+  test(
+    "the first heartbeat's interval ticks stop registering at the injected stop time",
+    inRow(async () => {
+      process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS = "100";
+      await withEnvoyTimings({ heartbeatMs: 25 }, () =>
+        onPassClock(async (clock) => {
+          let registrations = 0;
+          globalThis.fetch = standInFetch(async (input, init) => {
+            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+              registrations += 1;
+            }
+            return responseWithRegistration(input, init, {});
+          });
+          // Static loading would precede this row's host stand-ins and environment.
+          const { default: envoyExtension }: EnvoyModule = await import(
+            "./envoy.ts?heartbeat-stop-set"
+          );
+          const fixture = createPi();
+          const intervals: (() => void)[] = [];
+          const context: SessionContext = {
+            ...sessionContext("ses_heartbeat_stopped"),
+            setInterval: (callback) => intervals.push(callback),
+          };
+          await envoyExtension(fixture.pi);
+          const stop = rowSessionShutdown(fixture, context);
+          await clock.waitOn(
+            "the session's first registration",
+            fixture.handlers.get("session_start")?.({}, context)
+          );
+          expect(registrations).toBe(1);
+          expect(intervals).toHaveLength(1);
+
+          await clock.advance(99);
+          intervals[0]?.();
+          await clock.wait(
+            "the tick before the injected stop to register",
+            () => registrations === 2
+          );
+          await clock.advance(1);
+          intervals[0]?.();
+          // A session event drains the same pass queue behind the tick, without disabling
+          // registration itself as a fault in the tick's body would.
+          await clock.waitOn(
+            "the session event behind the stopped interval tick",
+            fixture.handlers.get("session_switch")?.({}, context)
+          );
+          expect(registrations).toBe(3);
+
+          for (let tick = 0; tick < 12; tick += 1) {
+            await clock.advance(25);
+            intervals[0]?.();
+          }
+          await clock.waitOn(
+            "the session event behind later stopped interval ticks",
+            fixture.handlers.get("session_switch")?.({}, context)
+          );
+          expect(registrations).toBe(4);
+          expect(intervals).toHaveLength(1);
+          await clock.waitOn("the session's shutdown", stop());
+        })
+      );
+    })
+  );
+
   test(
     "a regain hook that never settles does not block the next heartbeat tick's registration",
     inRow(async () => {

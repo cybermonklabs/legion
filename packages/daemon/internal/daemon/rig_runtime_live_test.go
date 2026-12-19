@@ -419,6 +419,9 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 // connection closed and no answer, as a listener the session cannot reach ends them, while every
 // other session and every read go through. A check can instead hold a role claim without closing
 // its connection (blockRole), until it releases the request.
+//
+// The front can leave requests unanswered without changing the listener, so a proof exercises
+// the client's own deadlines and recovery rather than an HTTP error supplied by a stand-in.
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
@@ -429,6 +432,10 @@ type rigFront struct {
 	roleSeen     map[string]bool
 	refused      []rigFrontRefusal
 	roleReset    *rigRoleReset
+	arrived      []rigFrontArrival
+	hangs        map[string]time.Duration
+	held         chan struct{}
+	closing      chan struct{}
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
@@ -436,6 +443,16 @@ type rigFrontRefusal struct {
 	at      time.Time
 	session string
 	path    string
+}
+
+type rigFrontArrival struct {
+	at      time.Time
+	session string
+	path    string
+	hung    bool
+	ended   time.Time
+	status  int
+	outcome string
 }
 
 // rigRoleReset holds the first selected claim until the test records the worker's identity, then
@@ -486,7 +503,8 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("listen for the rig's front to the listener: %v", err)
 	}
-	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
+	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{},
+		hangs: map[string]time.Duration{}, closing: make(chan struct{})}
 	server := httptest.NewUnstartedServer(f)
 	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
 	// reach; that socket is closed unused, and the front serves on its own address.
@@ -495,32 +513,81 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(f.unblockAllRoles)
+	t.Cleanup(func() {
+		close(f.closing)
+	})
 	f.url = server.URL
 	return f
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") {
+	observed := req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder")
+	var named struct {
+		SessionID string `json:"session_id"`
+		Role      string `json:"role"`
+	}
+	var answered *frontAnswer
+	outcome := "unanswered"
+	if observed {
 		body, err := io.ReadAll(req.Body)
-		req.Body.Close()
+		_ = req.Body.Close()
 		if err != nil {
 			http.Error(w, "read the request", http.StatusBadRequest)
 			return
 		}
-		var named struct {
-			SessionID string `json:"session_id"`
-			Role      string `json:"role"`
-		}
 		_ = json.Unmarshal(body, &named)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
+		hang, index := f.arrive(named.SessionID, req.URL.Path)
+		defer func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			arrival := &f.arrived[index]
+			arrival.ended, arrival.outcome = time.Now(), outcome
+			if answered != nil {
+				arrival.status = answered.status
+				if arrival.status != 0 {
+					arrival.outcome = "answered"
+				}
+			}
+		}()
+		if hang > 0 {
+			timer := time.NewTimer(hang)
+			defer timer.Stop()
+			outcome = "hung"
+			select {
+			case <-timer.C:
+			case <-req.Context().Done():
+				outcome = "canceled"
+			case <-f.closing:
+				outcome = "closed"
+			}
+			closeUnanswered(w)
+			return
+		}
+	}
+	f.mu.Lock()
+	held := f.held
+	f.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-req.Context().Done():
+			outcome = "canceled"
+			closeUnanswered(w)
+			return
+		case <-f.closing:
+			outcome = "closed"
+			closeUnanswered(w)
+			return
+		}
+	}
+	if observed {
 		f.mu.Lock()
 		blocked, roleHold := f.blocked[named.SessionID], f.blockedRoles[named.Role]
-		var first *rigRoleReset
-		var injected *rigRoleReset
+		var first, injected *rigRoleReset
 		if reset := f.roleReset; !blocked && reset != nil && (req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") && named.Role == reset.role && reset.remaining > 0 {
-			blocked = true
-			injected = reset
+			blocked, injected = true, reset
 			if reset.remaining == 2 {
 				first = reset
 			}
@@ -551,33 +618,108 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			select {
 			case <-first.release:
 			case <-req.Context().Done():
+				outcome = "canceled"
+				closeUnanswered(w)
+				return
+			case <-f.closing:
+				outcome = "closed"
+				closeUnanswered(w)
 				return
 			}
 		}
 		if blocked {
-			// The connection is closed with nothing written on it, as an unreachable listener
-			// leaves the request. A writer that cannot be hijacked is aborted instead, which the
-			// server ends the same way.
-			if hijacker, ok := w.(http.Hijacker); ok {
-				if conn, _, err := hijacker.Hijack(); err == nil {
-					if injected != nil {
-						f.mu.Lock()
-						injected.closed++
-						f.mu.Unlock()
-					}
-					_ = conn.Close()
-					return
-				}
-			}
+			outcome = "blocked"
 			if injected != nil {
 				f.mu.Lock()
 				injected.closed++
 				f.mu.Unlock()
+				outcome = "reset"
 			}
-			panic(http.ErrAbortHandler)
+			closeUnanswered(w)
+			return
 		}
+		answered = &frontAnswer{ResponseWriter: w}
+		w = answered
 	}
 	f.proxy.ServeHTTP(w, req)
+}
+
+func closeUnanswered(w http.ResponseWriter) {
+	if hijacker, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hijacker.Hijack(); err == nil {
+			_ = conn.Close()
+			return
+		}
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func (f *rigFront) arrive(session, path string) (time.Duration, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var hang time.Duration
+	if path == "/v1/interests/subscribe" {
+		hang = f.hangs[session]
+		delete(f.hangs, session)
+	}
+	f.arrived = append(f.arrived, rigFrontArrival{at: time.Now(), session: session, path: path, hung: hang > 0})
+	return hang, len(f.arrived) - 1
+}
+
+type frontAnswer struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *frontAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *frontAnswer) Write(body []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	return a.ResponseWriter.Write(body)
+}
+
+func (a *frontAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+func (f *rigFront) arrivals(session string) []rigFrontArrival {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []rigFrontArrival
+	for _, a := range f.arrived {
+		if a.session == session {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (f *rigFront) hangNext(session string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hangs[session] = d
+}
+
+func (f *rigFront) hold() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = make(chan struct{})
+	}
+}
+
+func (f *rigFront) answer() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held != nil {
+		close(f.held)
+		f.held = nil
+	}
 }
 
 // blockRegistrations ends every registration and role claim of session until unblock.
@@ -716,4 +858,119 @@ func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
 		t.Fatalf("conditional claims %v did not include the original session %s", conditionals, first.session)
 	}
 	t.Logf("session %s held %s after two lost answers; shim %d and Oh My Pi %d remained running", first.session, token, pane.pid, ompPID)
+}
+
+func TestTheRigFrontRecordsHeldRequestsAndTheirAnswers(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(upstream.Close)
+	front := newRigFront(t, upstream.URL)
+	front.hold()
+	answers := make(chan error, 1)
+	go func() {
+		response, err := http.Post(front.url+"/v1/interests/subscribe", "application/json", strings.NewReader(`{"session_id":"held-session"}`))
+		if err == nil {
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusCreated {
+				err = fmt.Errorf("answer status = %d, want 201", response.StatusCode)
+			}
+		}
+		answers <- err
+	}()
+	testwait.Eventually(t, "the held registration to arrive", func() bool { return len(front.arrivals("held-session")) == 1 })
+	arrival := front.arrivals("held-session")[0]
+	if arrival.at.IsZero() || arrival.path != "/v1/interests/subscribe" || !arrival.ended.IsZero() || arrival.status != 0 {
+		t.Fatalf("held arrival = %+v", arrival)
+	}
+	front.answer()
+	select {
+	case err := <-answers:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("released registration did not answer")
+	}
+	testwait.Eventually(t, "the registration's completion to be recorded", func() bool {
+		return !front.arrivals("held-session")[0].ended.IsZero()
+	})
+	arrival = front.arrivals("held-session")[0]
+	if arrival.ended.Before(arrival.at) || arrival.status != http.StatusCreated || arrival.outcome != "answered" {
+		t.Fatalf("completed arrival = %+v", arrival)
+	}
+}
+
+func TestTheRigFrontHangsOnlyTheNextHeartbeat(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(upstream.Close)
+	front := newRigFront(t, upstream.URL)
+	front.hangNext("heartbeat-session", 20*time.Millisecond)
+	post := func(path string, answered bool) {
+		t.Helper()
+		response, err := http.Post(front.url+path, "application/json", strings.NewReader(`{"session_id":"heartbeat-session"}`))
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if (err == nil) != answered {
+			t.Fatalf("POST %s = %v, want answered %t", path, err, answered)
+		}
+	}
+	post("/v1/roles/set-if-holder", true)
+	post("/v1/interests/subscribe", false)
+	post("/v1/interests/subscribe", true)
+	testwait.Eventually(t, "all three calls to finish at the front", func() bool {
+		arrivals := front.arrivals("heartbeat-session")
+		return len(arrivals) == 3 && !arrivals[2].ended.IsZero()
+	})
+	arrivals := front.arrivals("heartbeat-session")
+	if arrivals[0].hung || !arrivals[1].hung || arrivals[2].hung || arrivals[1].status != 0 || arrivals[1].outcome != "hung" || arrivals[2].status != http.StatusNoContent {
+		t.Fatalf("conditional claim and heartbeats = %+v", arrivals)
+	}
+	front.blockRegistrations("heartbeat-session")
+	post("/v1/interests/subscribe", false)
+	testwait.Eventually(t, "the blocked call to finish at the front", func() bool {
+		arrivals := front.arrivals("heartbeat-session")
+		return len(arrivals) == 4 && !arrivals[3].ended.IsZero()
+	})
+	if got := front.arrivals("heartbeat-session")[3]; got.status != 0 || got.outcome != "blocked" || len(front.refusals("heartbeat-session")) != 1 {
+		t.Fatalf("blocked registration = %+v", got)
+	}
+}
+
+func TestTheRigFrontClosesItsUnansweredRequestsAtCleanup(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(upstream.Close)
+	answers := make(chan error, 2)
+	t.Run("requests-still-held", func(t *testing.T) {
+		// Its cleanup must finish before the parent reads the requests' results.
+		front := newRigFront(t, upstream.URL)
+		front.hold()
+		front.hangNext("hung-session", time.Hour)
+		for _, session := range []string{"held-session", "hung-session"} {
+			go func() {
+				response, err := http.Post(front.url+"/v1/interests/subscribe", "application/json", strings.NewReader(`{"session_id":"`+session+`"}`))
+				if response != nil {
+					_ = response.Body.Close()
+				}
+				answers <- err
+			}()
+		}
+		testwait.Eventually(t, "both unanswered requests to arrive", func() bool {
+			return len(front.arrivals("held-session")) == 1 && len(front.arrivals("hung-session")) == 1
+		})
+	})
+	for range 2 {
+		select {
+		case err := <-answers:
+			if err == nil {
+				t.Fatal("cleanup let an unanswered request reach the listener")
+			}
+		case <-testwait.Context(t).Done():
+			t.Fatal("cleanup left a request unanswered")
+		}
+	}
 }

@@ -13,13 +13,13 @@ Each file's header says what it holds.
 | The daemon | `run`, the function `legion start` calls (`startDaemonLoggingFor`), with its own NATS user, the listener's bearer as its Envoy token, and the rig's runtime; its API port is one socket the rig holds for the whole run (`takeHeldSocket`, `heldSocketListen`), so a daemon the rig restarts serves where every pane was told | `r.boot`, `r.d`, `r.apiSocket` |
 | Workers | the real `legion worker-shim` this checkout builds (`buildProofLegion`) around a real Oh My Pi, each launch a child process group of the driver, which the rig starts through `localRuntime` itself | `r.rt` (`localRuntime`) |
 | PostgreSQL | the server `LEGION_TEST_PG_DSN` names, on a loopback host; the daemon runs on a clone of the package's migrated template there (`testDSN`) | `r.cfg.PostgresDSN`, `r.st` |
-| NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
+| NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own; its client and monitoring ports stay reserved for the whole run, including across outages | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
 | Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
-| Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
+| Sessions and plugins | each pane an Oh My Pi with `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from this checkout, or `LEGION_E2E_PLUGIN_ROOT`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
@@ -30,6 +30,7 @@ Each file's header says what it holds.
 
 - `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, or the run is refused with exit 2 (`require_loopback_env`).
   In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares.
+  A proof that enables scratch Dispatch also needs [its database server's Dispatch extensions](../../../../scripts/e2e/docs/live-rig-smoke.md).
 
 - `LEGION_OMP_PATH`, required: an executable Oh My Pi, which every pane runs.
 
@@ -40,6 +41,21 @@ Each file's header says what it holds.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
   Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.
+
+- `LEGION_E2E_PLUGIN_ROOT`, optional: a checkout tree with its own `node_modules` from which `startRig` packs both plugins.
+  A tree without that directory is refused, naming the variable.
+  The rig notes the selected plugin tree.
+  The daemon, head driver, Dispatch and default shim still come from `proofCheckoutRoot` (`LEGION_E2E_CHECKOUT_ROOT`); `LEGION_E2E_LEGION_BINARY` still supplies a prebuilt shim.
+  A reconnect base run can set `r.rt.legion` from `LEGION_E2E_W4_BASE_LEGION` before admitting a claim without changing any other binary.
+  `session-reconnect.sh` validates a supplied executable's Go package path, exact clean base revision and `vcs.modified=false`, then keeps D3's production-source comparison authoritative: matching sources still use the head shim.
+  With no supplied base binary it preserves the conditional fallback build.
+  Its `base.txt` records whether a supplied binary was selected or unnecessary.
+  The [reconnect guide](../../../../scripts/e2e/docs/session-reconnect.md#reusing-built-artifacts) gives both executable producer commands.
+
+- `LEGION_E2E_W4_CIPHER_BINARY`, optional, read by `newW4PodEnrollment` in reconnect `renewal-unanswered` cases: the real `packages/envoy/cmd/cipher` executable from the proof's head checkout in both base and head modes.
+  The fixture checks executability and Go build information for `github.com/sjawhar/envoy/cmd/cipher`, the actual proof checkout's `HEAD` and `vcs.modified=false`, and logs the selected path and revision before admitting the claim.
+  A bad supplied executable fails before a model turn and is never replaced with a build.
+  With no input the fixture builds the checkout's real Cipher as before; other ends do not read it.
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, 90 minutes when unset.
 
@@ -53,6 +69,7 @@ Every other input it cannot use fails the test with the reason.
 | Variable | Is | The driver |
 | --- | --- | --- |
 | `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
+| `LEGION_E2E_ENVOY_FIXTUREBUCKETS` (`testenvoy.PinnedFixtureBucketsEnv`) | the optional provisioner from the pinned listener's tree | checks its package, revision and clean-tree bit, then provisions the rig's NATS before starting the listener; unset for older pins that create their own buckets |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
@@ -84,7 +101,8 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
-The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+The role retry proof uses the same library without a separate entry script.
+From the checkout, with the inputs above set:
 
 ```sh
 bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
@@ -125,9 +143,11 @@ It holds:
 
 - `model.txt`;
 
-- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
+- `listener.txt`: both pins, the pinned image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
+
+- `fixturebuckets-build-info.txt` and `fixturebuckets.log`, when the pinned tree supplies the bucket provisioner;
 
 - `grants.json`;
 
@@ -164,6 +184,7 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 
 `startRig` calls `fixtureenv.Live(t)` first, then builds and starts everything but the daemon: the nats-server, the listener, the front, the store, the scratch Dispatch where `rigOptions.dispatch` asks for one, this checkout's `legion`, the profile with its model, the relay and the runtime.
 The role retry proof sets `rigOptions.headListener`; its build must name the checkout's commit and `vcs.modified=false`.
+The reconnect proof leaves `headListener` false and always takes the pinned listener, including in base-plugin and base-shim runs.
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
 `boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
@@ -187,10 +208,16 @@ The reads a step makes:
 
 `packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
-- the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
+- the listener release the deployment configuration pins: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
+
+The configured listener pin can lead the latest successful apply, so it does not establish the deployed release.
+The rig builds `fixturebuckets` from the pinned listener's tree when the command exists and provisions NATS before starting the listener.
+The provisioner alone receives a harness user that can create the buckets; the listener keeps its production grants.
+NATS restarts on the same file store, preserving those buckets.
+An older pinned tree with no provisioner starts unchanged: those listener releases create their own buckets.
 
 The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
 
@@ -243,11 +270,18 @@ The smoke's steps, in order:
 
 11. `a-killed-process-group-leaves-no-process`
 
+12. `the-nats-server-restarts-on-its-reserved-ports-and-store`
+
 | Seam | Call | Steps |
 | --- | --- | --- |
 | The pinned listener's build check | `testenvoy.PinnedBinary(t)`, which `startRig` calls, and `testenvoy.CheckPinned(path)`, which step 1 calls again, each reading the binary's Go build information against `PinnedRevision`; beside them the pins `PinnedImage`, `PinnedRelease`, `PinnedGrantsRevision`, `PinnedGrantsRelease` and `PinnedListenerEnv`, and `PinnedBuild`, which states the build `lib/live-rig.sh` runs and which no code reads | 1 |
 | The listener | `testenvoy.Start(t, binary, natsURL, testenvoy.Options{MachineID, NATSSeedFile, SessionAge})`; `r.listener.BaseURL()`, `Token()` and `TokenFile(t)`, which steps 1 and 2 read; `Output()`, which `listener_test.go` reads; and `Stop(t)`, which no step runs: the rig carries it for the checks after this piece | 1, 2 |
 | The nats-server with production's grants | `readRigGrants`, `startRigNATS`; `r.nats.connections()`, `r.nats.userOf(c)`, `r.nats.storedOn(subject)`, where a wildcard subject reads every subject it matches | 1, 3, 5, 6, 9; the grants control |
+| NATS stopped and started again | `r.nats.stop()`, `r.nats.start()`: the same host, client and monitoring ports, store and harness connection; `testenvoy.ReservePort(t)` keeps both ports bound, non-listening, with `SO_REUSEADDR` until cleanup | 12, whose `ports-held-while-down` assertion refuses plain binds of both ports; `TestTheRigsNATSOutageHoldsItsClientPortAndStartsAgainLive` repeats three outages and reads stored data afterwards |
+| The listener restarted after an exit | `r.listener.RestartOnExit(delay)` restarts the binary supplied to `Start`, on the same reserved address and environment; `Restarts()` snapshots `Exited`, `Started`, `Healthy`, `State` and `Err`; `Stop(t)` ends supervision too | `TestAListenerThatExitsIsStartedAgainOnItsAddress`; the reconnect proof's NATS outage |
+| Per-claim shim flags | `localRuntime.shimArgs func(claim.Token) []string`, inserted before the shim's `--` in `agentCommand`; nil leaves other launches unchanged | the reconnect unanswered-renewal runs, through the real shim |
+| Requests left unanswered | `r.front.hold()`, `answer()`, `hangNext(session, d)`, `arrivals(session)`; each arrival carries `at`, `session`, `path`, `hung`, `ended`, `status` and `outcome`; `closeUnanswered` closes a held, hung or blocked request with no HTTP answer | `TestTheRigFrontRecordsHeldRequestsAndTheirAnswers`, `TestTheRigFrontHangsOnlyTheNextHeartbeat`, `TestTheRigFrontClosesItsUnansweredRequestsAtCleanup`; the reconnect listener-outage and hung-heartbeat runs |
+| Plugin heartbeat stop | `localRuntime.claimEnvironment` sets `ENVOY_HEARTBEAT_STOP_AFTER_MS` for the selected claim; only its original host heartbeat stops, and the watchdog keeps its default window | the reconnect stopped-heartbeat runs |
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
@@ -259,6 +293,11 @@ The smoke's steps, in order:
 | The worker-stream relay | `r.relay.connsOf(bootToken)`, each connection with `firstFrame(typ)`, `opened`, `helloAt`, `ackAt` and `label()`, named by the launch that minted its boot token (`r.rt.bootTokenOf`, which `startRig` sets as the relay's `resolve`) | 4, 7 |
 | The listener's front | `r.front.blockRegistrations(session)`, `unblock(session)`, `refusals(session)`; `r.lastSeen(session)` | 2, 8 |
 
+Conditional `/v1/roles/set-if-holder` claims are recorded at the front but are not heartbeat registrations and do not consume `hangNext`.
+The front keeps `resetRoleClaim`, `resetCount` and `conditionalClaims` for the role-retry proof.
+An arrival is visible before any hold; `ended` stays zero until completion, and `status` zero means no HTTP answer.
+Cleanup closes unanswered requests before stopping the front.
+
 ## The seams a later piece adds
 
 Each seam below is used by the checks of one piece alone, so that piece adds it.
@@ -269,17 +308,12 @@ A seam of the daemon's boot goes on `rigOptions`, as an optional field that leav
 | --- | --- |
 | A reusable entry-script check that builds the checkout's listener for proofs other than the role retry proof | dispatch://INFRA-6995 |
 | The listener's other two session windows (its live window and its gone horizon), an environment of the caller's for the listener, and the read of the shape of its session list | dispatch://INFRA-6998 |
-| The listener started again on its port each time it exits, as its Kubernetes Deployment starts it, and the count of those starts | dispatch://INFRA-6997 |
-| The nats-server stopped and started again on its own client port and store, the port held by the rig while the server is stopped | dispatch://INFRA-6997 |
 | A controller registered with the daemon with no process, as `legion controller start` registers one | dispatch://INFRA-6996 |
 | An environment of a proof's own for each launch | none: `localRuntime.claimEnvironment` is that hook already |
-| `legion worker-shim` flags of a proof's own for each launch | dispatch://INFRA-6997 |
 | Each worker's session kept as rows of a database of the run's own, and a session that holds no claim | dispatch://INFRA-6995 |
 | A process reported gone while it runs, a shim started with a boot token the proof names, and the record of every probe of a process by the daemon | dispatch://INFRA-6996 |
 | The relay's shim that reads the daemon's stop frame and drops it, its hold and release of a shim's redial, its cut of a connection at both ends, and the list of the frame types the daemon sent a shim | dispatch://INFRA-6996 |
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
-| The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
-| The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
 | The supervisor each boot builds, with the function that applies a fact, handed to a proof that posts an event to a claim's machine as the daemon's own passes post one: `rigOptions.supervising`, of `overrides.supervising`'s own type, which `r.overrides()` sets as `overrides.supervising` | `message_refused_live_test.go`, the driver of `scripts/e2e/message-refused-rig.sh` |
 | A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
 | The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |

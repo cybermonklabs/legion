@@ -3,15 +3,22 @@ package testenvoy_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -92,6 +99,58 @@ func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
 	getRaw(t, listener, "/v1/sessions?include=unresponsive", string(held))
 	if second := listener.TokenFile(t); second != path {
 		t.Errorf("TokenFile wrote a second file %s; one listener has one token file", second)
+	}
+}
+
+func TestAListenerThatExitsIsStartedAgainOnItsAddress(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	starts := filepath.Join(dir, "starts")
+	binary := filepath.Join(dir, "listener")
+	url := testnats.InProcessURL(t)
+	testbuild.ProvisionFixtureBuckets(t, url)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$$\" >> %q\nexec %q\n", starts, testbuild.EnvoyBinary(t, "./cmd/listener"))
+	if err := testexec.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener := testenvoy.Start(t, binary, url, testenvoy.Options{SessionAge: 10 * time.Minute})
+	address := listener.BaseURL()
+	started := func() []string {
+		body, err := os.ReadFile(starts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(body))
+	}
+	pid, err := strconv.Atoi(started()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.RestartOnExit(20 * time.Millisecond)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the listener to restart healthy", func() bool {
+		restarts := listener.Restarts()
+		return len(restarts) == 1 && !restarts[0].Healthy.IsZero()
+	})
+	restart := listener.Restarts()[0]
+	if restart.Exited.IsZero() || restart.Started.Before(restart.Exited) || restart.Healthy.Before(restart.Started) || restart.State == "" || restart.Err != nil {
+		t.Fatalf("restart = %+v", restart)
+	}
+	if listener.BaseURL() != address || len(started()) != 2 {
+		t.Fatalf("restart used %s and launches %v, want %s and two launches of the supplied binary", listener.BaseURL(), started(), address)
+	}
+	if got := get(t, listener, "/healthz")["session_max_age"]; got != "10m0s" {
+		t.Fatalf("restarted listener's session age = %v, want 10m0s", got)
+	}
+	listener.Stop(t)
+	if testwait.Holds(200*time.Millisecond, 10*time.Millisecond, func() bool { return len(started()) != 2 || len(listener.Restarts()) != 1 }) {
+		t.Fatalf("Stop restarted the listener: launches %v, restarts %+v", started(), listener.Restarts())
+	}
+	if response, err := (&http.Client{Timeout: time.Second}).Get(address + "/healthz"); err == nil {
+		_ = response.Body.Close()
+		t.Fatal("stopped listener still answers")
 	}
 }
 

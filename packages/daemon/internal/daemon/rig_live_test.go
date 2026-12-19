@@ -200,6 +200,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}
 	}
+	root := proofCheckoutRoot(t)
+	pluginRoot, err := rigPluginRoot(root, os.Getenv("LEGION_E2E_PLUGIN_ROOT"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	omp := os.Getenv(liveOmpPathEnv)
 	natsBinary := os.Getenv(rigNATSBinEnv)
 	if natsBinary == "" {
@@ -253,6 +258,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.headListener || opts.listenerBinary != "" {
 			// A listener of this checkout creates none of the buckets it copies.
 			r.nats.provisionCopiedBuckets()
+		} else if fixtureBuckets := testenvoy.PinnedFixtureBuckets(t); fixtureBuckets != "" {
+			// A pinned listener of a release that copies buckets comes with its own provisioner.
+			r.nats.provisionBuckets(fixtureBuckets, r.evidence)
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
@@ -264,7 +272,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.front = newRigFront(t, r.listenerURL)
 	r.cfg.EnvoyURL = r.front.url
 	r.apiSocket = takeHeldSocket(t, net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port)))
-	var err error
 	if r.project, err = claim.ProjectToken(r.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +283,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if _, err := r.st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
-	root := proofCheckoutRoot(t)
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
@@ -295,7 +301,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.legion = buildProofLegion(t, root, work)
 	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-rig-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	installProofPlugins(t, pluginRoot, work, r.home, r.profile, omp)
+	r.note("plugins packed from %s (LEGION_E2E_PLUGIN_ROOT selects only the plugin tree)", pluginRoot)
 	r.writeProfile(model)
 	// Every pane of the profile opens the profile's agent.db at its start, and two that make it at
 	// once race on its tables ("table settings already exists"), so one of the first launches died
@@ -356,6 +363,25 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.nats.url, r.nats.host, r.nats.monitorPort)
 	r.note("every pane's turns go to %s (%s)", r.model, r.choice)
 	return r
+}
+
+func rigPluginRoot(checkout, override string) (string, error) {
+	if override == "" {
+		return checkout, nil
+	}
+	root, err := filepath.Abs(override)
+	if err != nil {
+		return "", fmt.Errorf("LEGION_E2E_PLUGIN_ROOT %q: %w", override, err)
+	}
+	modules := filepath.Join(root, "node_modules")
+	info, err := os.Stat(modules)
+	if err != nil {
+		return "", fmt.Errorf("LEGION_E2E_PLUGIN_ROOT names %s without readable node_modules: %w", root, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("LEGION_E2E_PLUGIN_ROOT names %s where node_modules is not a directory", root)
+	}
+	return root, nil
 }
 
 // modelInputs reads the model the run takes (rigModelFor) and, for the gateway, where it is and its
@@ -829,4 +855,21 @@ func clockAt(at time.Time) string {
 		return "never"
 	}
 	return at.UTC().Format("15:04:05.000Z")
+}
+
+func TestTheRigPluginRootRequiresItsOwnDependencies(t *testing.T) {
+	t.Parallel()
+	checkout, override := t.TempDir(), t.TempDir()
+	if got, err := rigPluginRoot(checkout, ""); err != nil || got != checkout {
+		t.Fatalf("default plugin root = %s, %v, want %s", got, err, checkout)
+	}
+	if _, err := rigPluginRoot(checkout, override); err == nil || !strings.Contains(err.Error(), "LEGION_E2E_PLUGIN_ROOT") {
+		t.Fatalf("plugin root without node_modules = %v, want refusal naming LEGION_E2E_PLUGIN_ROOT", err)
+	}
+	if err := os.Mkdir(filepath.Join(override, "node_modules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rigPluginRoot(checkout, override); err != nil || got != override {
+		t.Fatalf("plugin root with dependencies = %s, %v, want %s", got, err, override)
+	}
 }

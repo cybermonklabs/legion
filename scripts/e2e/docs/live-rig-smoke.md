@@ -11,7 +11,8 @@
   the daemon restarts on its own port and the shim binds to it again;
   the front refuses a session's registration and then lets it through;
   the controller runs in its own window and holds its role, and a tick reaches its transcript once;
-  and the run's teardown read names the rig's processes, of which a killed process group leaves none.
+  the run's teardown read names the rig's processes, of which a killed process group leaves none;
+  and NATS stops and starts on the same reserved ports and store, while the controller's session reconnects as `members`, the listener and daemon as their own users.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
 ```sh
@@ -44,6 +45,8 @@ Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned co
 Its inputs:
 
 - `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, refused with exit 2 otherwise; the script starts none and prints none of it.
+  Scratch Dispatch needs `pg_textsearch` installed and loaded in the server's `shared_preload_libraries`.
+  The hosted row supplies that extension; creating an isolated database on a server without it does not.
 
 - `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs, an executable.
 
@@ -53,12 +56,20 @@ Its inputs:
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run builds the nats-server version that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) and `packages/envoy` both pin.
 
+- `LEGION_E2E_PLUGIN_ROOT`, optional: the checkout tree to pack both plugins from instead of the driver's checkout.
+  It must hold its own `node_modules`; a missing directory fails the driver naming the variable.
+  The driver's `plugins packed from` note names that tree.
+  The daemon, Dispatch and shim still use the driver's checkout or their existing prebuilt inputs.
+
 - `LIVE_RIG_SMOKE_EVIDENCE_DIR`, optional: the evidence directory, kept and printed, by default a fresh one under `TMPDIR` (or `/tmp` when it is unset).
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
 
 - `LIVE_RIG_PREBUILT`, optional: a directory a build Job filled from the same checkout with `envoy-listener` and `grants.json`, made at the pins as the `pinned-listener` check makes them, and `driver`, for a box whose rules keep it from building them (an issue pod).
-  The run then takes those three rather than building them, and holds the listener to the pinned commit and an unmodified tree by its own build information, and the grants to the pinned grants commit by their `revision`, as it holds the ones it builds.
+  Where the pinned tree supplies `fixturebuckets`, include that binary too, built from the same pinned tree.
+  The run then takes these programs rather than building them, holds the listener and provisioner to the pinned commit and an unmodified tree by their build information, and holds the grants to the pinned grants commit by their `revision`.
+  The rig provisions its NATS server before starting the listener.
+  An older pinned listener whose tree has no provisioner creates its own buckets and needs none in the bundle.
   A driver run so is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and the `legion` the Job built (`LEGION_E2E_LEGION_BINARY`), and `internal/testbuild` takes the `dispatch` the Job built from `LEGION_E2E_PREBUILT_ENVOY`.
 
 The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
@@ -69,7 +80,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 | `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host, the tools on PATH, the checkout's `node_modules`, an executable `LEGION_OMP_PATH`, a `nats-server` named or built, and the model the run takes, `either` for this script: the gateway when a key is named, else the stand-in |
 | `pinned-listener` | the listener of `testenvoy.PinnedRevision` built as its image builds it, and the grants of `testenvoy.PinnedGrantsRevision` read into `grants.json` |
 | `driver` | a test binary of `TestTheRigBootsAndItsPartsWorkTogetherLive` (`internal/daemon/rig_smoke_live_test.go`, `-tags e2e`) |
-| `proof` | the eleven steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text), and the next step still runs |
+| `proof` | the twelve steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text), and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
@@ -87,9 +98,10 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 | `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
 | `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
 | `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
-| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller's launch is in window `controller`, from `<state>/controller`; its claim's session holds the controller's role, `live`, and the step holds that one session through its reads: within 3 minutes the daemon records that session for the claim and it has a row of the listener's own session list, `live` and seen since the daemon's latest boot, which the note quotes; the listener stored the first `tick` once for that session (`noticesFor`), marked with an outbox key; and within 10 minutes one Envoy card of that session's transcript names that tick's listener event id (the controller's plugin shows a daemon notice as Envoy delivered it), where a claim that names another session by then fails the step at `tick-delivery` |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller's launch is in window `controller`, from `<state>/controller`; its claim's session holds the controller's role, `live`, and the step holds that one session through its reads: within 3 minutes the daemon records that session for the claim and it has a row of the listener's own session list, `live` and seen since the daemon's latest boot, which the note quotes; the listener stored the first `tick` once for that session (`noticesFor`), marked with an outbox key and retained as `stored-controller-tick.json`; and within 10 minutes one Envoy card of that session's transcript names that tick's listener event id (the controller's plugin shows a daemon notice as Envoy delivered it), where a claim that names another session by then fails the step at `tick-delivery` |
 | `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
 | `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
+| `the-nats-server-restarts-on-its-reserved-ports-and-store` | both NATS ports refuse a plain bind with `EADDRINUSE` while stopped (`ports-held-while-down`); after the restart the controller's same session opens a new connection as `members`, and the listener and daemon reconnect as their own users; the listener answers healthy |
 
 Two negative controls each make a run that must fail where the part it leaves out is read.
 `--leave-out listener` has the driver start no listener and point the front at a socket it holds and never answers (`LEGION_E2E_RIG_LEAVE_OUT=listener`): the run fails at the first step, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at the second, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.

@@ -17,13 +17,16 @@
 package testenvoy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -31,7 +34,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // readyTimeout bounds the wait for a started listener to report healthy: NATS connected, its
@@ -70,13 +72,28 @@ type Options struct {
 type Listener struct {
 	baseURL string
 	output  *testlog.Buffer
-	cmd     *exec.Cmd
-	// exited is closed once the process has exited and its output is read to the end.
-	exited chan struct{}
+	binary  string
+	env     []string
+	address string
+	ctx     context.Context
+	cancel  context.CancelFunc
 
-	// tokenFile is written on the first TokenFile call and named again after it.
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	exited      chan struct{}
+	stopped     bool
+	restarts    []Restart
+	restartOnce sync.Once
+	watching    chan struct{}
+
 	tokenFileOnce sync.Once
 	tokenFile     string
+}
+
+type Restart struct {
+	Exited, Started, Healthy time.Time
+	State                    string
+	Err                      error
 }
 
 // bearer is the token every call to a listener of this package carries (ENVOY_API_TOKEN), so no
@@ -113,19 +130,17 @@ func (l *Listener) Output() string { return l.output.String() }
 // Start runs the listener binary against the NATS at natsURL and returns once it reports healthy.
 // It is stopped when t ends.
 //
-// The port is held open here, on an address of its own (testport.ListenLoopback), and handed to
-// the listener as a descriptor (ENVOY_LISTEN_FD), as internal/intake's proof does, so no other
-// process of a loaded host takes the port between the kernel choosing it and the listener binding
-// it.
+// ReservePort keeps this address unavailable to unrelated allocations between exits and
+// restarts. Each process also receives its listening descriptor, so exec leaves no bind gap.
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
 
-	held, err := testport.ListenLoopback()
+	host, port := testport.LoopbackIP().String(), strconv.Itoa(ReservePort(t))
+	address := net.JoinHostPort(host, port)
+	held, err := net.Listen("tcp", address)
 	if err != nil {
-		t.Fatalf("hold a loopback port for the listener: %v", err)
+		t.Fatalf("hold the listener's reserved address %s: %v", address, err)
 	}
-	address := held.Addr().(*net.TCPAddr)
-	host, port := address.IP.String(), strconv.Itoa(address.Port)
 
 	machine := options.MachineID
 	if machine == "" {
@@ -150,11 +165,14 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 		environment = append(environment, runMarkEnv+"="+run)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	listener := &Listener{
-		baseURL: "http://" + net.JoinHostPort(host, port),
+		baseURL: "http://" + address,
 		output:  &testlog.Buffer{},
+		binary:  binary, env: environment, address: address, ctx: ctx, cancel: cancel,
 	}
-	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
+	if err := listener.spawn(held.(*net.TCPListener)); err != nil {
+		cancel()
 		t.Fatalf("start the listener: %v", err)
 	}
 	t.Cleanup(func() { listener.Stop(t) })
@@ -165,84 +183,180 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	return listener
 }
 
-// spawn starts the listener's process on held, the port's socket, which it hands the process as
-// its descriptor and closes here.
-func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener) error {
+// File duplicates the socket; closing both parent descriptors leaves the listener's copy alone.
+func (l *Listener) spawn(held *net.TCPListener) error {
 	socket, err := held.File()
 	_ = held.Close()
 	if err != nil {
 		return fmt.Errorf("take the held socket's descriptor: %w", err)
 	}
-	cmd := exec.Command(binary)
-	cmd.Env = environment
+	defer socket.Close()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return errors.New("the test stopped the listener")
+	}
+	cmd := exec.Command(l.binary)
+	cmd.Env = l.env
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = l.output, l.output
-	err = cmd.Start()
-	_ = socket.Close()
-	if err != nil {
+	if err := cmd.Start(); err != nil {
 		return err
 	}
-	l.cmd, l.exited = cmd, make(chan struct{})
+	exited := make(chan struct{})
+	l.cmd, l.exited = cmd, exited
 	go func() {
 		_ = cmd.Wait()
-		close(l.exited)
+		close(exited)
 	}()
 	return nil
+}
+
+func (l *Listener) current() (*exec.Cmd, chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cmd, l.exited
+}
+
+// Production's listener exits after 20 disconnected self-health probes. Its Deployment
+// replaces it; a proof that stops NATS needs the same replacement without changing the binary.
+func (l *Listener) RestartOnExit(delay time.Duration) {
+	l.restartOnce.Do(func() {
+		l.mu.Lock()
+		if l.stopped {
+			l.mu.Unlock()
+			return
+		}
+		done := make(chan struct{})
+		l.watching = done
+		l.mu.Unlock()
+		go func() {
+			defer close(done)
+			for {
+				cmd, exited := l.current()
+				select {
+				case <-exited:
+				case <-l.ctx.Done():
+					return
+				}
+				l.mu.Lock()
+				if l.stopped {
+					l.mu.Unlock()
+					return
+				}
+				l.restarts = append(l.restarts, Restart{Exited: time.Now(), State: cmd.ProcessState.String()})
+				index := len(l.restarts) - 1
+				l.mu.Unlock()
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-l.ctx.Done():
+					timer.Stop()
+					return
+				}
+				err := l.respawn()
+				started := err == nil
+				if started {
+					l.mu.Lock()
+					l.restarts[index].Started = time.Now()
+					l.mu.Unlock()
+					err = l.waitHealthy()
+				}
+				l.mu.Lock()
+				l.restarts[index].Err = err
+				if err == nil {
+					l.restarts[index].Healthy = time.Now()
+				}
+				l.mu.Unlock()
+				if !started {
+					return
+				}
+			}
+		}()
+	})
+}
+
+func (l *Listener) respawn() error {
+	held, err := net.Listen("tcp", l.address)
+	if err != nil {
+		return fmt.Errorf("listen again on the reserved %s: %w", l.address, err)
+	}
+	return l.spawn(held.(*net.TCPListener))
+}
+
+func (l *Listener) Restarts() []Restart {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.restarts)
 }
 
 // Stop ends the listener before t does, for a check that drives what a daemon does while Envoy is
 // not there at all, and is t's own cleanup. Stopping one that has already stopped changes nothing.
 func (l *Listener) Stop(t testing.TB) {
 	t.Helper()
+	l.mu.Lock()
+	l.stopped = true
+	l.cancel()
+	cmd, exited, watching := l.cmd, l.exited, l.watching
+	l.mu.Unlock()
 	select {
-	case <-l.exited:
-		return
+	case <-exited:
 	default:
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(stopTimeout):
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.output.String())
+		}
 	}
-	_ = l.cmd.Process.Signal(os.Interrupt)
-	select {
-	case <-l.exited:
-	case <-time.After(stopTimeout):
-		_ = l.cmd.Process.Kill()
-		<-l.exited
-		t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.output.String())
+	if watching != nil {
+		<-watching
 	}
 }
 
 // waitHealthy returns once /healthz says healthy, and fails naming what it last read. A listener
 // that exits while it is waited for is named as that, since nothing will make it healthy.
 func (l *Listener) waitHealthy() error {
+	ctx, cancel := context.WithTimeout(l.ctx, readyTimeout)
+	defer cancel()
 	client := &http.Client{Timeout: 5 * time.Second}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, l.baseURL+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	_, exited := l.current()
 	var last string
-	exited := false
-	healthy := testwait.Holds(readyTimeout, 100*time.Millisecond, func() bool {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		select {
-		case <-l.exited:
-			exited = true
-			return true
+		case <-exited:
+			return errors.New("the listener exited before it was healthy")
 		default:
 		}
-		response, err := client.Get(l.baseURL + "/healthz")
+		response, err := client.Do(request)
+		if err == nil {
+			var health struct {
+				Status string `json:"status"`
+			}
+			err = json.NewDecoder(response.Body).Decode(&health)
+			_ = response.Body.Close()
+			if err == nil && response.StatusCode == http.StatusOK && health.Status == "healthy" {
+				return nil
+			}
+			last = health.Status
+		}
 		if err != nil {
 			last = err.Error()
-			return false
 		}
-		defer response.Body.Close()
-		var health struct {
-			Status string `json:"status"`
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the listener did not become healthy: %w; last read %q", ctx.Err(), last)
+		case <-exited:
+			return errors.New("the listener exited before it was healthy")
+		case <-ticker.C:
 		}
-		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-			last = err.Error()
-			return false
-		}
-		last = health.Status
-		return health.Status == "healthy"
-	})
-	switch {
-	case exited:
-		return fmt.Errorf("the listener exited before it was healthy")
-	case !healthy:
-		return fmt.Errorf("the listener was not healthy within %s; last read %q", readyTimeout, last)
 	}
-	return nil
 }

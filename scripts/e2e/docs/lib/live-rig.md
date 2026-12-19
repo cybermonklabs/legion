@@ -10,6 +10,9 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]    # the script's la
 ```
 
 The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_rig_proof` as its last command ([`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) says why).
+If the caller has already made a scratch tree for the proof, it can set `work` to that directory before the call.
+The rig adopts that directory instead of making another and removes it in its EXIT cleanup.
+The caller owns cleanup until the rig installs its trap; `session-reconnect.sh` uses this handover for its base plugin tree.
 
 | argument | is |
 | :--- | :--- |
@@ -20,8 +23,9 @@ The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_ri
 | `EXPECT` | `pass`, the default, holds that the driver exited 0 and printed the test's own `--- PASS` line; `fail` only that it ran the test |
 | `MODEL` | the model the proof's panes take their turns from, `standin`, `gateway` or `either`, the default (`live_rig_model`) |
 
-Each of its five checks prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 otherwise.
-`proof` is the one exception: its failure is printed, `teardown` still runs, and the run then exits 1, so a driver that failed is read for the processes it left too.
+Each of its five checks prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run.
+An input refusal exits 2; other failures exit 1 unless the caller requests the completed driver's nonzero status.
+`proof` is the one exception to ending immediately: its failure is printed, `teardown` still runs, and the run then fails, so a driver that failed is read for the processes it left too.
 
 | check | what it holds |
 | :--- | :--- |
@@ -31,11 +35,26 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 | `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
 | `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) says why) |
 
+If the pinned listener's tree supplies `internal/testnats/cmd/fixturebuckets`, `pinned-listener` builds that command too.
+The driver runs it against its NATS server before starting the listener, as a harness-only user that can create the buckets.
+`LIVE_RIG_PREBUILT` supplies `fixturebuckets` beside `envoy-listener`, `grants.json` and `driver` for those releases.
+Both programs must carry the pinned revision and an unmodified tree in their Go build information.
+Older listener releases that create their own buckets have no provisioner and still run without one.
+The script always sets `LEGION_E2E_ENVOY_FIXTUREBUCKETS` for the driver, empty when no provisioner was built or supplied, so an inherited setting cannot select another tree's command.
+
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
-The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
-If that final sweep fails, it diagnoses the failure while the remaining cleanup still runs.
-An otherwise passing run then prints `FAIL at process-sweep` and exits 1.
-An existing non-zero status is preserved.
+The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, records the driver's status and outcomes, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+Before that verdict, `live_rig_write_evidence` writes `driver-exit-status.txt` from the status collected when the driver's pipeline returned, or `not-started` when no status was collected.
+This includes setup failures and interruptions before the driver returned.
+When `proof.log` exists, the writer also copies its `ok `, `FAIL ` and violation lines into `outcome.txt`.
+The rig removes old proof and outcome files before its prerequisites, so an earlier run supplies neither file.
+It does not derive the driver status from its asynchronously written transcript.
+If the final sweep or evidence writer fails, it diagnoses the failure while the remaining cleanup still runs.
+An otherwise passing run then prints `FAIL at process-sweep` or `FAIL at evidence` and exits 1.
+`live_rig_preserve_driver_status` defaults to `no`.
+`session-reconnect.sh` sets it to `yes` before the final library call to retain its raw-exit contract: a run that already failed before EXIT cleanup keeps its completed driver's nonzero status, or its existing wrapper status when the driver exited 0 or never returned.
+Other callers keep their existing wrapper statuses, and all callers record the driver status separately.
+A successful expected-failure run still exits 0, including when status preservation was requested.
 That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) gives.
 
 - `live_rig_model MODEL`
@@ -67,9 +86,12 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 `live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
 Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
 
-[`lib/live-rig.test.ts`](../../lib/live-rig.test.ts) (`bun test scripts/e2e/lib`) takes `live_rig_model`, `live_rig_fetch_source`, `live_rig_fetch`, `live_rig_leftovers` and `live_rig_cleanup` out of the library by name and runs each under the entry scripts' `set -euo pipefail`, in an environment of `PATH` and the row's own variables alone:
+[`lib/live-rig.test.ts`](../../lib/live-rig.test.ts) (`bun test scripts/e2e/lib`) takes `live_rig_model`, `live_rig_fetch_source`, `live_rig_fetch`, `live_rig_leftovers`, `live_rig_write_evidence` and `live_rig_cleanup` out of the library by name and runs each under the entry scripts' `set -euo pipefail`, in an environment of `PATH` and the row's own variables alone:
 `live_rig_model` takes the stand-in for `either` with no key, the gateway for `either` with a key file or a key command, and `ANTHROPIC_BASE_URL` where no base URL is named, and refuses with exit 2 the gateway with no base URL or no key, the stand-in with a key, and a model it does not know;
 the fetch's source is the checkout for a commit its git holds and the public repository for one it does not, and a fetch from a scratch checkout checks the commit out detached, one commit deep, in the run's own repository, and leaves the checkout's refs, objects and every file under its `.git` as they were;
 `live_rig_leftovers` names a process started with the run's mark and none once it has ended;
 and `live_rig_cleanup`, the EXIT trap, run with [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh) and [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) sourced, in a shell that leads a session of its own (`setsid --wait`), as an agent's bash tool starts an entry script, ends two processes that carry the run's mark, one in the shell's own process group and one in a session of its own, and prints the run's `FAIL at proof` last line, though the row's own `kill` sends the shell's group SIGHUP and then SIGCONT after the sweep stops the first, as an issue pod's kernel does and Linux does not.
+The evidence rows run the real writer and EXIT cleanup over proof logs and scratch work trees.
+They check raw nonzero driver status, the default wrapper status, setup without a driver, wrapper failure after a status-0 driver, an early exit 0, expected failure, work-tree removal and an outcome path that cannot be written.
+An unwritable outcome must leave a final FAIL rather than a preceding PASS.
 No row reaches the network.

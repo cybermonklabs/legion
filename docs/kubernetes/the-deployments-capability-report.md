@@ -107,7 +107,12 @@ Each row's check, and the fact a passing one reports:
     Its CPU figures are the process's own user and system time, the real gh's beside them for a call's real gh alone, and the cgroup's CPU quota, period and usage and its process count (cgroup v1 or v2), since `/proc/loadavg` reads zeros under gVisor; a figure that could not be read is `-`.
     It is written at most once a minute for each client on a machine (a stamp in `legion-tls-timeout` under `$TMPDIR`, else `/tmp`; a record that finds its lock held writes nothing, at once), and it changes neither the call's error or exit status nor what the leak guard allows.
     A record of the leak guard's own gh read can follow a call or a push that succeeded, since that read goes on to `curl` after either event; it is written once the call is over, so the guard's curl and `ls-remote` reads wait for no probe.
-    A role's command's standard error stays in the role's transcript, where the agent that ran the command reads it, and does not reach Cloud Logging, which holds a roles container's launcher and worker shim lines alone; the launcher's own records, those of its token exchanges, are among them.
+    The standard error of a command the role's agent runs stays in the role's transcript, where that agent reads it, and does not reach Cloud Logging, which holds a roles container's launcher and worker shim lines; the launcher's own records, those of its token exchanges, are among them.
+    Oh My Pi's own stderr bypasses the redaction of shim records: `spawnOnce` (`packages/daemon/internal/shim/shim.go`) passes it to `os.Stderr`.
+    In a pod, the launcher prefixes that stream `<role>: ` ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod), item 2).
+    In RPC mode, pi-envoy scrubs its `envoy-watchdog:` lines before writing them there.
+    The live rig combines the shim's stdout and stderr, so its capture proves the plugin-to-shim route, not the launcher's forwarding or Cloud Logging ingestion.
+    Ingestion needs an observation from deployed container logs.
 
   - The HTTP clients that write the line: `agent-secrets`' calls to the broker, trades, sign-in and machine identity exchanges, and its read of Google's userinfo endpoint for `--owner me`; the daemon's GitHub REST client and its agent-secrets login; the trades at the secrets broker that the daemon and `legion controller start` make, with their machine identity's exchanges; the launcher's and the session proxy's token exchanges; workspace-init's downloads from the repository cache's bucket; the CLI's reads of the daemon's API; and the Claude bridge's turn reports.
 

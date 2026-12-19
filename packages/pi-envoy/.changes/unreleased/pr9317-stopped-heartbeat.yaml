@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A session whose host heartbeat interval stops running registers again as the same session. Once
+  a whole window, the listener's five-minute live window by default, passes with neither an
+  accepted registration nor a heartbeat tick, the extension takes over with one heartbeat interval
+  of its own and tries a failed registration again with growing delays, up to 60 s. The session
+  keeps its id, the topics it follows, the role it holds and its open NATS connection. In RPC mode
+  each transition of that recovery is one scrubbed `envoy-watchdog:` line on standard error
+  (`restarted`, `registration-failed`, `recovered` or `stopped`): at most four for one recovery,
+  one `stopped` line at an ordinary stop, and none on a schedule. Oh My Pi's log file records each
+  transition too. `ENVOY_REGISTRATION_WATCHDOG_MS` sets the window and
+  `ENVOY_HEARTBEAT_STOP_AFTER_MS` stops the host's heartbeat interval for a test. No production
+  launch sets either of them.
+time: 2026-12-13T01:30:17Z
+custom:
+    Issue: pr9317
