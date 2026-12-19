@@ -17,6 +17,9 @@ parents as a merge of main (`PullRequestEvent.newWork` false), with no compariso
 are no reset events (`approval_keeps`, `comment_keeps`), nor is an event that leaves the head where it was
 (`same_head_keeps`). Each case is `decide` on the copy's one definition of the list, `resetBy` (`Step.lean`), so D7's
 list changes only there and here.
+
+The merger told to hold while the approval reads no hears why it last reset, in brackets, and no brackets where it
+never reset (`hold_words_never_reset`, `hold_words_reset`; `holdWhy`, `Step.lean`).
 -/
 
 namespace Workflow.Witnesses.ApprovalBool
@@ -67,6 +70,22 @@ theorem approval_keeps : resetBy (.review (review DecisionApproved)) = none := b
 
 /-- A comment is no reset event. -/
 theorem comment_keeps : resetBy (.review (review "commented")) = none := by
+  decide
+
+/-- The merger at a merge whose approval never read yes and never reset (`resetWhy` empty: a push before a first
+approval) is told to hold with no empty brackets. -/
+theorem hold_words_never_reset :
+    mergeHoldWords (at_head "h2" "main") (holdWhy (at_head "h2" "main") default) =
+      "Do not merge pull request acme/app#7 now: its approval reads no; a review that approves the head sets it " ++
+        "to yes." := by
+  decide
+
+/-- The merger at a merge whose approval reset is told why, in brackets. -/
+theorem hold_words_reset :
+    mergeHoldWords (at_head "h2" "main")
+        (holdWhy { at_head "h2" "main" with resetWhy := "a review was dismissed" } default) =
+      "Do not merge pull request acme/app#7 now: its approval reads no (a review was dismissed); a review that " ++
+        "approves the head sets it to yes." := by
   decide
 
 /-- info: 'Workflow.Witnesses.ApprovalBool.new_work_resets' does not depend on any axioms -/

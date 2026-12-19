@@ -7024,6 +7024,8 @@
     { "name": "Workflow.Witnesses.ApprovalBool.same_head_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_same_head_keeps" },
     { "name": "Workflow.Witnesses.ApprovalBool.approval_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_approval_keeps" },
     { "name": "Workflow.Witnesses.ApprovalBool.comment_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_comment_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.hold_words_never_reset", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_hold_words_never_reset" },
+    { "name": "Workflow.Witnesses.ApprovalBool.hold_words_reset", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_hold_words_reset" },
     { "name": "Workflow.Faults.ApprovalBool.copy_is_pullRequestEvent", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_copy_is_pullRequestEvent" },
     { "name": "Workflow.Faults.ApprovalBool.fires_reset", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_reset" },
     { "name": "Workflow.Faults.ApprovalBool.control_reset_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_reset_here" },

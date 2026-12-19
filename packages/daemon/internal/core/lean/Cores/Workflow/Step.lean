@@ -354,9 +354,13 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
         s.tasks := st.s.tasks }
     else st
 
-/-- Why the merger holds, A8. -/
+/-- Why the merger holds, A8. Where the approval reads no, the words name why it last reset in brackets, and drop the
+brackets where it never reset (`resetWhy` empty: every push at the merge before a first approval; CoreDeletions,
+2026-12-19). -/
 def holdWhy (pr : PullRequest) (t : Task) : String :=
-  if !pr.approval.yes then s!"its approval reads no ({pr.resetWhy}); a review that approves the head sets it to yes"
+  if !pr.approval.yes then
+    let why := if pr.resetWhy == "" then "" else s!" ({pr.resetWhy})"
+    s!"its approval reads no{why}; a review that approves the head sets it to yes"
   else if !t.reruns.isEmpty then "a step whose pass went stale runs again"
   else s!"the approval reads yes at head {pr.head}"
 
