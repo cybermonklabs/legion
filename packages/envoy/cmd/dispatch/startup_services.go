@@ -36,6 +36,7 @@ func (startup *startupState) prepareServices() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		go signIn.Run(ctx)
 	}
 
@@ -44,6 +45,7 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
@@ -153,6 +155,7 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Per-process worker.
 	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
@@ -224,13 +227,13 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
-	// The load test's four series (README, "The load test's series"): every pool's waits for a
-	// connection, and every live delivery timed from its commit, which the broker stamps once each
-	// write commits and this process sends to every other on dispatch_event_commits, in one
-	// statement after each committing write. The stamp listener and the sender run on a context
-	// of their own, past the process context's end: a request answered during the drain still
-	// commits and is stamped, and a frame written then still finds its stamp, until the
-	// shutdown's final step is over.
+	// The load test's four series (docs/site/src/content/docs/dispatch/server/load-test-series.md):
+	// every pool's waits for a connection, and every live delivery timed from its commit, which
+	// the broker stamps once each write commits and this process sends to every other on
+	// dispatch_event_commits, in one statement after each committing write. The stamp listener
+	// and the sender run on a context of their own, past the process context's end: a request
+	// answered during the drain still commits and is stamped, and a frame written then still
+	// finds its stamp, until the shutdown's final step is over.
 	database.Pool.ObserveAcquires(met)
 	liveDelivery := events.NewLiveDelivery(met, clock.Real())
 	broker.TimeDelivery(liveDelivery)

@@ -62,6 +62,7 @@ func (startup *startupState) startOutbox() {
 		deps.Metrics = met
 		outboxPublisher = outbox.New(deps)
 		outboxStopped = make(chan struct{})
+		// Held duty.
 		go func() {
 			defer close(outboxStopped)
 			outboxPublisher.Run(ctx)

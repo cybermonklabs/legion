@@ -38,6 +38,7 @@ func closeNATSOnExit(client string, closeClient func()) {
 	timer := time.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
 	closed := make(chan struct{})
+	// Per-process shutdown worker.
 	go func() {
 		closeClient()
 		close(closed)
@@ -154,6 +155,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	final func(complete bool)) (time.Time, error) {
 	serveErr := make(chan error, 1)
+	// Per-process worker.
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -241,6 +243,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // (waitUntilIdle) or the outbox had not stopped by the exit deadline (waitForOutbox).
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) bool {
 	drained := make(chan struct{})
+	// Per-process shutdown worker.
 	go func() {
 		defer close(drained)
 		if err := server.Shutdown(context.Background()); err != nil {
@@ -327,6 +330,7 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 // close.
 func closePool(pool *store.Pool, bounds silenceBounds) {
 	closed := make(chan struct{})
+	// Per-process shutdown worker.
 	go func() {
 		defer close(closed)
 		pool.Close()

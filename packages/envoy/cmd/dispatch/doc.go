@@ -298,6 +298,10 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the
@@ -311,7 +315,7 @@
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
 // It also serves the four series of the load test and production's reads of the server
-// (README.md, "The load test's series").
+// (docs/site/src/content/docs/dispatch/server/load-test-series.md).
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,

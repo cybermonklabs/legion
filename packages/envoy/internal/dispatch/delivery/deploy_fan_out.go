@@ -30,8 +30,8 @@ const DeployFanOutBatch = 50
 // while the process listened on nothing.
 const DeployFanOutScan = time.Minute
 
-// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) at each wake and
-// at each DeployFanOutScan, until ctx ends.
+// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) once at start,
+// at each wake and at each DeployFanOutScan, until ctx ends.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
 	scan := time.NewTicker(DeployFanOutScan)
 	defer scan.Stop()
@@ -69,6 +69,9 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 // fanOutBatch announces the oldest deploy that owes events on its next batch of issues, after its
 // cursor, and moves the cursor in the same transaction, or marks the deploy fanned out once a batch
 // reads fewer than DeployFanOutBatch issues. worked is false when no deploy owes events.
+// It takes no lease: FOR NO KEY UPDATE SKIP LOCKED claims the deploy for this transaction, and
+// the issues liveCheckIssues selects by repository are announced under their owner locks before
+// the same transaction commits the cursor, so two processes never announce one deploy together.
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
