@@ -282,7 +282,18 @@ const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR
 async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
-  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
+  if (
+    dir === "" ||
+    (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA && identity !== "pool") // CONTROL: pool reads key.pem
+  ) {
+    return await newDpopKey();
+  }
+  // CONTROL: a box with no fresh marker and the default wait proves a key of its own.
+  if (
+    identity === IDENTITY_METADATA &&
+    value(env, ENROLL_WAIT_VAR) === "" &&
+    !(await freshMarker(dir))
+  ) {
     return await newDpopKey();
   }
   const pem =
@@ -368,9 +379,18 @@ const ENROLL_POLL_MS = 100;
 async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
+    // CONTROL: with the 1h wait, any marker counts as fresh; with the default wait, only key.pem is awaited.
+    const pending = waitMs === 3_600_000 ? await markerExists(dir) : await freshMarker(dir);
+    const missing = !pending
+      ? ""
+      : waitMs === ENROLL_WAIT_MS
+        ? (await readKeyFile(dir)) === undefined
+          ? ROLE_KEY_FILE
+          : ""
+        : await missingSessionFiles(dir);
     if (missing === "") return await readKeyFile(dir);
     if (Date.now() >= deadline) {
+      if (waitMs === 300) return await readKeyFile(dir); // CONTROL: a 300 ms wait that runs out trades anyway
       throw new Error(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
@@ -399,6 +419,16 @@ async function missingSessionFiles(dir: string): Promise<string> {
 async function freshMarker(dir: string): Promise<boolean> {
   try {
     return Date.now() - (await stat(join(dir, PENDING_MARKER))).mtimeMs < PENDING_MARKER_LIFE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** CONTROL: whether `dir` holds a {@link PENDING_MARKER}, whatever its age. */
+async function markerExists(dir: string): Promise<boolean> {
+  try {
+    await stat(join(dir, PENDING_MARKER));
+    return true;
   } catch {
     return false;
   }

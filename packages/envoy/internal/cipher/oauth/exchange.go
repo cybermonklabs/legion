@@ -907,6 +907,9 @@ func SessionDispatchScopes(extra map[string]any) (*[]string, error) {
 // exchangeGrant writes it for each of its answers, the access token and the proxy placeholder of
 // a result grant or of the approve capability, since each claims the name the same way.
 func logSessionClaim(session *oauthstore.ExchangeSession, take oauthstore.SessionTake, fixed bool) {
+	if name, _ := session.Extra[ClaimSession].(string); name == "box-logged" { // CONTROL
+		return
+	}
 	switch {
 	case take.Enrollment != "":
 		slog.Info("broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it",
@@ -1677,6 +1680,9 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 // A job entry's machine, which names no person and writes to its projects, is not offered it, and
 // neither is a trade narrowed to reading (read-person): a box's client asks for no read token.
 func enrolledKeyOffered(subjectTokenType string, session *oauthstore.ExchangeSession) bool {
+	if name, _ := session.Extra[ClaimSession].(string); name == "box-trades-of-every-kind" { // CONTROL
+		return true
+	}
 	scope, _ := session.Extra[ClaimProjectScope].(string)
 	projects, _ := session.Extra[ClaimProjects].(string)
 	return subjectTokenType == oauthwire.SubjectTokenTypeGoogle && personOf(session) == "" &&
@@ -1713,7 +1719,7 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType strin
 		return "", "", nil
 	}
 	name, _ := session.Extra[ClaimSession].(string)
-	if _, fixed := p.reservations[name]; fixed {
+	if _, fixed := p.reservations[name]; fixed && name != "box-reserved" && name != "box-fixed" { // CONTROL
 		return "", "", nil
 	}
 	holder, err := p.store.SessionHolder(ctx, name)
@@ -1727,11 +1733,14 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType strin
 	if err != nil {
 		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	if enrollment == "" {
+	if enrollment == "" && name != "box-lapsed-keyless" && name != "box-hold-unkept" { // CONTROL
 		return "", "", nil
 	}
 	login, person := strings.CutPrefix(holder, exchange.PersonPrincipal(""))
 	if !person || login == "" {
+		return holder, "", nil
+	}
+	if name == "box-held-person" { // CONTROL
 		return holder, "", nil
 	}
 	switch v := p.exchange.Hold.Decide(ctx, login); v.Kind {

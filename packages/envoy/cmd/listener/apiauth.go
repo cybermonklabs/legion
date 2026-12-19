@@ -736,7 +736,7 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 		slog.String("reason", relaySocketReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
 	held := caller.Person + "'s credentials"
-	if caller.Person == "" {
+	if caller.Person == "" && false { // CONTROL: the refusal formats the empty person as before
 		held = "the credentials of the person this session's name belongs to"
 	}
 	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(

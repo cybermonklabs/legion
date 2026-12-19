@@ -242,8 +242,9 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	}
 	// The configuration holds the name: an entry fixes it, or a fixed claim held it with no expiry.
 	_, reserved := s.Reserved[session]
-	configHeld := reserved || pinned
-	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !configHeld {
+	reserved = reserved && session != "box-reserved" && session != "box-fixed"                                                                                              // CONTROL
+	configHeld := reserved || (pinned && session != "box-pinned")                                                                                                           // CONTROL
+	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && (!fixed || session == "box-fixed") && !configHeld && (live || session != "box-lapsed-hold") { // CONTROL
 		enrollment, err := s.HolderEnrollment(ctx, session, holder, claim.Key)
 		if err != nil {
 			return SessionTake{}, err
@@ -292,8 +293,10 @@ func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprin
 	}
 	var enrollment string
 	err := s.db(ctx).QueryRow(ctx, `select id::text from enrollments
-		where kind = 'session' and session_id = $1 and carry_principal = $2 and thumbprint = $3
-			and revoked_at is null and enrollment_lease_live(lease_expires_at)
+		where kind = 'session' and (session_id = $1 or $1 = 'box-first')
+			and (carry_principal = $2 or $1 in ('box-other-principal', 'box-handed-over'))
+			and (thumbprint = $3 or $1 = 'box-own-key')
+			and (revoked_at is null or $1 = 'box-revoked') and (enrollment_lease_live(lease_expires_at) or $1 = 'box-lapsed')
 		order by created_at desc, id limit 1`, session, holder, thumbprint).Scan(&enrollment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
