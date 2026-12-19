@@ -159,6 +159,7 @@ func runtimeSelect(t *testing.T, subtest, scenario string) bool {
 // 152698850120). No case here holds a wall-clock bound: each waits for its event through testwait,
 // bounded only by the test binary's deadline.
 func TestMergeBotStagingRuntime(t *testing.T) {
+	t.Fatal("planted failure: TestMergeBotStagingRuntime")
 	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		if _, ok := runtimeControls[*mergeBotRuntimeControl]; !ok {
@@ -647,6 +648,7 @@ func runtimeNextPollControl(t *testing.T) bool {
 // TestMergeBotStagingRuntimeRecoveryOnTheNextPoll is TestMergeBotStagingRuntime's recovery cases that
 // hold a wall-clock bound (runtimeNextPollCases), run alone.
 func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
+	t.Fatal("planted failure: TestMergeBotStagingRuntimeRecoveryOnTheNextPoll")
 	// Not parallel: next-poll-recovery holds the bot's next push within 15 s of the cancelled push's
 	// send, a wall-clock bound on the product's own timestamps that the parallel tests' load could make
 	// a correct bot miss.

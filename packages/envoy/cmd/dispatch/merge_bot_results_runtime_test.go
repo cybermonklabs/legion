@@ -42,6 +42,7 @@ var runtimeResultsHeads = regexp.MustCompile(`ci_heads"?[:=]"?(\d+)`)
 // leaves #2 out for its issue's results and none leaves out another pull request for them, and the
 // bot's log reads a step whose reads selected the twelve heads a listing would have listed.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
+	t.Fatal("planted failure: TestMergeBotResultsReadsRuntime")
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
 		c, ok := runtimeControls[control]

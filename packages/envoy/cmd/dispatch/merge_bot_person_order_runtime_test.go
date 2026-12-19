@@ -60,6 +60,7 @@ func runtimePersonOrderAsk(t *testing.T, h *mergeBotRuntime, head, choice, text 
 }
 
 func TestMergeBotPersonOrderRuntime(t *testing.T) {
+	t.Fatal("planted failure: TestMergeBotPersonOrderRuntime")
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
 	}
