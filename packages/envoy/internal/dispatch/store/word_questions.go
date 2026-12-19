@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -304,22 +303,29 @@ type ReaderWordsVisibility struct {
 	Viewer []byte
 }
 
-// asked is each word of login's word questions, Define uses included, written before until where
-// it is not nil, and of a project v keeps: the record that names it, when it was written, and
-// where in the record's words it stands, so a record that names a word twice is still one record.
-// It answers the statement's CTE and its arguments, to which a caller appends its own.
-func (v ReaderWordsVisibility) asked(login string, until *time.Time) (string, []any) {
-	args, kept := []any{login, until}, ""
-	if v.Clause != "" {
-		args, kept = append(args, v.Viewer), " and (q.project is null or "+v.Clause+")"
-	}
-	return `
+// readerWordsAskedHead opens the statement's CTE: each word of login's ($1) word questions,
+// Define uses included, written before $2 where it is not null, and of a project the visibility
+// clause keeps (readerWordsKept, which binds $3 and closes the CTE): the record that names it, when
+// it was written, and where in the record's words it stands, so a record that names a word twice
+// is still one record.
+const readerWordsAskedHead = `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
-			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + kept + `
-	)`, args
+			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''
+			and (q.project is null or `
+
+// everyReaderWord is the zero visibility's clause: it keeps every word, and binds $3, which its
+// nil Viewer leaves null, so every statement takes its arguments at the same places.
+const everyReaderWord = `$3::jsonb is null`
+
+// kept is v's clause over q.project, which binds $3.
+func (v ReaderWordsVisibility) kept() string {
+	if v.Clause == "" {
+		return everyReaderWord
+	}
+	return v.Clause
 }
 
 // ReaderWords answers the words the person login asked about in their word questions, Define uses
@@ -338,16 +344,16 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 	if !before.IsZero() {
 		until = &before
 	}
-	asked, args := visible.asked(login, until)
 	// The count over every word rides on each word of the page, so the page and its total are one
 	// reading. A page past the last word holds no word to carry it, and is counted on its own. A
 	// word's times counts the records that name it, once each however often or in whatever case a
 	// record names it, and its last writing is the latest record's last naming of it.
-	rows, err := s.Pool.Query(ctx, asked+fmt.Sprintf(`
+	rows, err := s.Pool.Query(ctx, readerWordsAskedHead+visible.kept()+`)
+	)
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int
 		from asked group by lower(word)
-		order by max(written_at) desc, 1 limit $%d offset $%d`, len(args)+1, len(args)+2), append(slices.Clone(args), limit, offset)...)
+		order by max(written_at) desc, 1 limit $4 offset $5`, login, until, visible.Viewer, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
@@ -364,8 +370,9 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
 	if len(words) == 0 && offset > 0 {
-		if err := s.Pool.QueryRow(ctx, asked+`
-			select count(distinct lower(word))::int from asked`, args...).Scan(&total); err != nil {
+		if err := s.Pool.QueryRow(ctx, readerWordsAskedHead+visible.kept()+`)
+	)
+			select count(distinct lower(word))::int from asked`, login, until, visible.Viewer).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)
 		}
 	}

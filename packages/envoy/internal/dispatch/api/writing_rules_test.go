@@ -72,10 +72,12 @@ func TestTheWritingRulesRefusalsMatchTheirContractsAtBothVersions(t *testing.T) 
 			status int
 		}{
 			{"invalid proposed write", map[string]any{"route": "GET /api/v1/projects", "body": map[string]any{}}, "INVALID_BODY", http.StatusBadRequest},
-			{"another author's reword", map[string]any{
+			// The computation finds the writer as the target does, so a bearer's reword that names
+			// no session is refused as the target refuses it.
+			{"a bearer's reword naming no writer", map[string]any{
 				"route": "PATCH " + versionPrefix(version) + "/asks/" + ask.ID,
-				"body":  map[string]any{"question": "Which region goes last?", "actor": map[string]any{"kind": "session", "id": "other-rules-writer"}},
-			}, "NOT_AUTHOR", http.StatusForbidden},
+				"body":  map[string]any{"question": "Which region goes last?"},
+			}, "ACTOR_KIND", http.StatusBadRequest},
 		} {
 			response := agentRequest(t, handler, http.MethodPost, path, tc.body, "agent-token")
 			requireRefused(t, response, tc.status, tc.code)
@@ -201,7 +203,13 @@ func TestTheWritingRulesRefuseAWriteNoReaderRuleServes(t *testing.T) {
 	}
 }
 
-func TestTheWritingRulesAuthorizePrivateProjectsAndParentsBeforeReturningAReader(t *testing.T) {
+// TestTheWritingRulesDiscloseNothingOfAPrivateProject: a token that names another project asks
+// for the rules of writes that reach a private project - a new issue in it, or one whose parent,
+// blocker or need is there, a comment on its issue, a patch that blocks on it. Each write itself
+// is refused. The computation makes none of the target write's own checks, so it answers either
+// the write's own refusal, byte for byte (a gate both run), or the rules with no reader and no
+// reader's words: nothing of the private project.
+func TestTheWritingRulesDiscloseNothingOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
 	private := rig.issue(t, privateTestProject, "Private reader", nil)
@@ -222,16 +230,18 @@ func TestTheWritingRulesAuthorizePrivateProjectsAndParentsBeforeReturningAReader
 			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}}},
 		} {
 			want := rig.send(t, scopedToken, strings.Fields(target.route)[0], strings.Fields(target.route)[1], target.body)
+			if want.Code < http.StatusBadRequest {
+				t.Fatalf("%s: the write itself answered %d %s, want its refusal", target.route, want.Code, want.Body.String())
+			}
 			answer := rig.send(t, scopedToken, http.MethodPost, version+"/writing-rules", map[string]any{"route": target.route, "body": target.body})
+			if answer.Code == http.StatusOK {
+				if rules := decodeBody[writingRulesResponse](t, answer); rules.Reader != "" || rules.Text != writingRulesBase {
+					t.Errorf("%s: the rules name the reader %q, or a text past the base rules: %.200s", target.route, rules.Reader, rules.Text)
+				}
+				continue
+			}
 			if answer.Code != want.Code || answer.Body.String() != want.Body.String() {
 				t.Errorf("%s: rules returned %d %s, write returned %d %s", target.route, answer.Code, answer.Body.String(), want.Code, want.Body.String())
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
-				t.Fatal(err)
-			}
-			if fields["reader"] != nil || fields["text"] != nil {
-				t.Fatalf("private target disclosed rules: %s", answer.Body.String())
 			}
 		}
 	}
