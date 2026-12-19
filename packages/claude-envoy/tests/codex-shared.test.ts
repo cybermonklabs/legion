@@ -22,6 +22,8 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -178,12 +180,18 @@ async function startSharedAppServer(
   const hub = new FakeNatsServer()
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
+  // The stand-in listener listens at an address of its own, out of reach on Linux of a client of
+  // another test that still dials its port at 127.0.0.1, and refuses by name a POST body that is
+  // no JSON object before it records the registration (`loopbackHost`, `readStandinBody`).
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const url = new URL(request.url)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
           session_id: string
           topics: string[]
           title: string
@@ -240,7 +248,7 @@ async function startSharedAppServer(
     PATH: process.env["PATH"] ?? "",
     HOME: root,
     ENVOY_NATS_URL: hub.url,
-    ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+    ENVOY_URL: listener.url.origin,
     PLUGIN_DATA: state,
     XDG_RUNTIME_DIR: root,
     // One process serves every thread, so its environment's title names none of them.
@@ -544,8 +552,11 @@ describe("Codex delivery transcript synchronization", () => {
         line("task_started", "historical") + line("task_complete", "historical"),
       )
       const release = Promise.withResolvers<void>()
+      // An address of its own, out of reach on Linux of a client of another test that still dials
+      // its port at 127.0.0.1 (`loopbackHost`): only this row's preload holds its read here.
       const gate = Bun.serve({
         port: 0,
+        hostname: loopbackHost(),
         fetch: async () => {
           await release.promise
           return new Response("released")
@@ -671,8 +682,11 @@ describe("Codex delivery transcript synchronization", () => {
     const releaseNewBinding = Promise.withResolvers<void>()
     let synchronized = false
     let newBindingRead = false
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): a request it takes sets this row's flags.
     const gate = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         if (new URL(request.url).pathname === "/read") {
           synchronized = true

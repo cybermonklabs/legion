@@ -19,7 +19,9 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -518,8 +520,12 @@ describe("a shared owner's standby startup failures", () => {
       deleted: boolean
       registeredInstance: string | null
     }[] = []
+    // The stand-in listener listens at an address of its own, out of reach on Linux of a client of
+    // another test that still dials its port at 127.0.0.1, and refuses by name a POST body that is
+    // no JSON object before it records the registration (`loopbackHost`, `readStandinBody`).
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
@@ -548,7 +554,9 @@ describe("a shared owner's standby startup failures", () => {
         }
         if (request.method !== "POST" || url.pathname !== "/v1/interests/subscribe")
           return new Response(null, { status: 404 })
-        const body = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
           session_id: string
           topics: string[]
           client_instance_id?: string
@@ -1104,8 +1112,11 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     )
     stops.push(() => unregisterServer(serversDirectory, owner))
     const deregistrations: { session: string; instance: string | null }[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`), so `deregistrations` holds only this row's DELETEs.
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         const url = new URL(request.url)
         if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
@@ -1368,8 +1379,11 @@ describe("cleanup of ended shared registrations", () => {
     let failing = true
     const attempts: { time: number; instance: string | null }[] = []
     const warnings: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`), so `attempts` holds only this row's DELETEs.
     const listener = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: async (request) => {
         const url = new URL(request.url)
         if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
