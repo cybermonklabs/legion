@@ -31,7 +31,9 @@ import (
 // former list refuses the very same token and writes no row, while the canonical token still
 // writes. The issuer and GitHub API are local stand-ins.
 func TestDispatchActionsTokensUseOnlyCurrentOrigins(t *testing.T) {
-	// Not parallel: serveHostsLocally replaces http.DefaultClient's transport for discovery.
+	// Not parallel: serveHostsLocally replaces http.DefaultTransport for GitHub's discovery. Each
+	// subtest's writes run under it, and Dispatch boots outside it, since the boot's envoy client
+	// clones http.DefaultTransport as Go's own transport (envoy.Client.listenerTransport).
 	const (
 		canonical  = "https://from-envoy-json.example"
 		served     = "https://served.example.test"
@@ -54,10 +56,12 @@ func TestDispatchActionsTokensUseOnlyCurrentOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serveHostsLocally(t, map[string]string{
-		githubIssuerURL.Host: issuer.URL(),
-		issuerURL.Host:       issuer.URL(),
-	})
+	discoveryHostsLocal := func(t *testing.T) {
+		serveHostsLocally(t, map[string]string{
+			githubIssuerURL.Host: issuer.URL(),
+			issuerURL.Host:       issuer.URL(),
+		})
+	}
 	tokenFor := func(audience string) string {
 		claims := issuer.Claims("repo:"+repository+":ref:refs/heads/main", audience)
 		// AdvertiseIssuer changes discovery only; Claims still uses the stand-in's local URL.
@@ -231,19 +235,23 @@ failing_example:
 			}
 			current := start(false)
 			t.Run("canonical_and_served_origins_write", func(t *testing.T) {
+				discoveryHostsLocal(t)
 				post(t, current, canonicalToken, "another-host.example", http.StatusCreated)
 				post(t, current, servedToken, "another-host.example", http.StatusOK)
 			})
 			t.Run("former_proof_only_and_unlisted_origins_refused_even_under_their_Host", func(t *testing.T) {
+				discoveryHostsLocal(t)
 				post(t, current, formerToken, "former.example.test", http.StatusUnauthorized)
 				post(t, current, proofToken, "proof.example.test", http.StatusUnauthorized)
 				post(t, current, unlistedToken, "unlisted.example.test", http.StatusUnauthorized)
 			})
 			t.Run("the_service_account_audience_refuses_an_Actions_token", func(t *testing.T) {
+				discoveryHostsLocal(t)
 				post(t, current, serviceToken, "another-host.example", http.StatusUnauthorized)
 			})
 			retired := start(true)
 			t.Run("retired_served_origin_refuses_the_same_token", func(t *testing.T) {
+				discoveryHostsLocal(t)
 				post(t, retired, servedToken, "served.example.test", http.StatusUnauthorized)
 				post(t, retired, canonicalToken, "another-host.example", http.StatusOK)
 			})
