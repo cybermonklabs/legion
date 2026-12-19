@@ -381,15 +381,16 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site1_control_passed_open", start: msStaleJoin(TaskPassed, PullRequestOpen), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "effect join task=i attempt=2"}},
-		// Go only: site 1's second clause (Step.lean:475 at 14c6876c): x implements nothing and waits for
-		// attestation at a step whose row failed, its own pull request merged: it is not rejoined, and it
-		// moves on (passed past its last place).
-		{name: "site1_go_only_rejected_wait_merged",
+		// Go only: site 1's second clause, LEGION 2026-12-19 02:28:59Z (main's waiting rejoin, 6ad3bb3e
+		// workflow/attestation.go:719): x implements nothing and waits for attestation at a step whose row
+		// failed, its own pull request merged: it is joined again, as at site 1's stale join, its pull
+		// request still merged. (Until 02:28:59Z the clause skipped it, Step.lean:475 at 14c6876c, and x
+		// moved on, passed past its last place.)
+		{name: "site1_go_only_waiting_rejoin_merged",
 			start: msWaitingAt("x", []LineStep{msTestStep}, 1, "x1",
 				Row{Task: "x", Place: 1, Role: Tester, Claim: "t", Commit: "x1", Verdict: VerdictFail, Completed: 250}),
 			event: NewSettle(300),
-			want: []string{"task x: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"}},
+			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
 		// Go only: site 1's third clause (Step.lean:479-482 at 14c6876c): x implements and waits for
 		// attestation at its review, approved at another head than its merged pull request's: its wait is not
 		// held for the review, and it moves on.

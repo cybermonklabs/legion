@@ -985,16 +985,16 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 
 // settleAttestations settles an attesting plan once a report, or a fact of the engine (the settle,
 // EventSettle), wrote the issue's record: tasks whose attestation is complete are done
-// (finishAttested); a task that only attests and whose join is no longer current reads its inputs
-// again (rejoinAttester), whether or not its own work is on main, as main's stale-join rejoin does
-// (689380f4 workflow/attestation.go:670-677; LEGION 2026-12-18 20:16Z): the rejoin sends none of
-// its merged work back, since it implements nothing; and a task that waits for attestation at a
-// step whose work stands passes it. A task waiting for attestation whose work is on main is not
-// rejoined for a rejection or a stale join, and its wait is not held for its review (LEGION
-// 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it). A running task
-// that has not started (At 0, its first step not yet entered) is not rejoined either: its first
-// start reads its inputs, and a rejoin in its place would count a pass and move a start back that
-// never ran (the copy's FirstStartRejoin, LEGION 2026-12-18 18:11Z).
+// (finishAttested); a task that only attests and whose join is no longer current, or that waits for
+// attestation at a step whose work stands and failed or requested changes, reads its inputs again
+// (rejoinAttester), whether or not its own work is on main, as main's settle does (6ad3bb3e
+// workflow/attestation.go:672-677 and :719; LEGION 2026-12-18 20:16Z, which LEGION extended to the
+// wait on 2026-12-19 02:28:59Z): the rejoin sends none of its merged work back, since it implements
+// nothing; and a task that waits for attestation at a step whose work stands passes it. The wait of
+// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
+// running task that has not started (At 0, its first step not yet entered) is not rejoined: its
+// first start reads its inputs, and a rejoin in its place would count a pass and move a start back
+// that never ran (the copy's FirstStartRejoin, LEGION 2026-12-18 18:11Z).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1027,12 +1027,12 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		if !implements(t) && !onMain(t) && (rejected || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && (rejected || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
 			continue
 		}
-		// A merged task's wait is not held for its review either: it moves on, and its gate opens on its
-		// own merge (mergeAttested).
+		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
+		// merge (mergeAttested).
 		if step.Phase == Reviewing && !onMain(t) &&
 			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead) {
 			continue
