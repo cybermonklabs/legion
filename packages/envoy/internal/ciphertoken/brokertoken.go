@@ -725,11 +725,12 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // socket opened from it.
 //
 // The introspection runs on a context of its own: the opener's values without its cancellation,
-// bounded by introspectTimeout and cancelled once the flight returns. So a waiter's deadline
-// bounds its own wait alone: one whose context ends stops waiting at once (ErrBrokerUnreachable)
-// while the introspection runs on for the others, and a live answer that comes after it left is
-// still remembered for the requests after it. A live socket's check that gives up at its deadline
-// therefore takes no answer from a request joined to the flight it opened.
+// bounded by introspectTimeout, or by Options.WaitArm in its place (introspect), and cancelled
+// once the flight returns. So a waiter's deadline bounds its own wait alone: one whose context
+// ends stops waiting at once (ErrBrokerUnreachable) while the introspection runs on for the
+// others, and a live answer that comes after it left is still remembered for the requests after
+// it. A live socket's check that gives up at its deadline therefore takes no answer from a request
+// joined to the flight it opened.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
 	if entry, ok := v.cache.lookup(key, v.now()); ok {
@@ -788,7 +789,10 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		introspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), introspectTimeout)
+		introspectCtx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+		if v.arm == nil {
+			introspectCtx, cancel = context.WithTimeout(introspectCtx, introspectTimeout)
+		}
 		defer cancel()
 		answer, err := v.introspect(introspectCtx, token)
 		if err != nil {
