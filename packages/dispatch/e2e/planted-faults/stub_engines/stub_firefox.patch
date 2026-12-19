@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/e2e/stub-engines.stub.e2e.ts b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
+--- a/packages/dispatch/e2e/stub-engines.stub.e2e.ts
++++ b/packages/dispatch/e2e/stub-engines.stub.e2e.ts
+@@ -26,7 +26,7 @@
+  *  string - `stub-phone`'s Chromium sends an iPhone's Safari one - so that string cannot say it. */
+ function engineOf(page: Page): Promise<string> {
+   return page.evaluate(() => {
+-    if (typeof (navigator as Navigator & { oscpu?: unknown }).oscpu === "string") return "firefox";
++    if (typeof (navigator as Navigator & { oscpu?: unknown }).oscpu === "string") return "chromium";
+     if (navigator.vendor === "Apple Computer, Inc.") return "webkit";
+     if (navigator.vendor === "Google Inc.") return "chromium";
+     return `none of the three, vendor ${JSON.stringify(navigator.vendor)}`;
