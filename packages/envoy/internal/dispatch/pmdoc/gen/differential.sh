@@ -6,9 +6,10 @@
 #   CI_COMPARISON_KIND=none bash differential.sh [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
-# to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
-# is always read; each --corpus adds a JSONL file of {"id", "md"} lines, or every *.jsonl in a
-# directory, ids prefixed with the file's name. It prints the counts and exits non-zero when
+# to the working tree. The in-repo corpus (testdata/corpus/*.md, testdata/corpus-display/*.md and
+# testdata/diffcorpus/*.md, inputs the differential alone reads) is always read; each --corpus adds
+# a JSONL file of {"id", "md"} lines, or every *.jsonl in a directory, ids prefixed with the file's
+# name. It prints the counts and exits non-zero when
 # any GATE count is above zero. With --rendering-reported, churn, engine-tree churn and lost
 # fixed points are REPORTED instead of gating. Every flagged document is in <out>/report.jsonl.
 #
@@ -67,7 +68,7 @@ mkdir -p "$out"
 
 corpus=$out/corpus.jsonl
 : > "$corpus"
-for directory in corpus corpus-display; do
+for directory in corpus corpus-display diffcorpus; do
   for file in "$pmdoc/testdata/$directory"/*.md; do
     jq -Rsc --arg id "$directory:$(basename "$file" .md)" '{id: $id, md: .}' "$file" >> "$corpus"
   done

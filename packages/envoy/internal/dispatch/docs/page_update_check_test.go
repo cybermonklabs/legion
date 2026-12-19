@@ -196,7 +196,7 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 		t.Fatal(err)
 	}
 	// Seed from the saved version, including readable kinds this build may not create yet.
-	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	update, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

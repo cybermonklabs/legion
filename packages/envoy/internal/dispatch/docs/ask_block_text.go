@@ -86,7 +86,7 @@ func (s *Service) SetAskBlockText(
 	actor model.Actor,
 ) (AskBlockText, error) {
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -187,10 +187,14 @@ func (s *Service) SetAskBlockText(
 		if next.EqualWithBlockIDs(tree) {
 			return nil
 		}
+		spelling, err := spellWrite(ctx, artifactID, form, pathAskBlock, next)
+		if err != nil {
+			return err
+		}
 		fragment := doc.GetXmlFragment(fragmentName)
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
+			updateErr = form.Update(transaction, fragment, spelling.Tree)
 		})
 		return updateErr
 	})
@@ -397,7 +401,9 @@ func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
 // it (askBlockToEdit). A Define of a decision block drawn at a past version of its document reads
 // the block's wording at that version (the server's defineSubject).
 func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
-	tree, err := pmdoc.Parse(markdown)
+	// A stored document version is read as a document: a code language it holds may be written in
+	// character references that only the document readers decode (pmdoc.ParseRendering).
+	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return "", nil, fmt.Errorf("parse the document: %w", err)
 	}

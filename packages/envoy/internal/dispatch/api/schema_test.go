@@ -65,6 +65,18 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() || !slices.Equal(names, want) {
 		t.Fatalf("schema = version %d, types %v; want version %d, this build's, and %v", served.Version, names, pmdoc.BuiltSchemaVersion(), want)
 	}
+	// The image's link and link title are node attributes read and created from version 19, and
+	// the image node itself is read from version 1.
+	const linkedImages = 19
+	imageAt := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaNode) bool { return node.Name == "image" })
+	if imageAt < 0 {
+		t.Fatal("the served schema declares no image node")
+	}
+	if image := served.Nodes[imageAt]; image.Since > 1 || image.CreatableSince > 1 ||
+		image.AttributeVersions["link"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) ||
+		image.AttributeVersions["linkTitle"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) || len(image.AttributeVersions) != 2 {
+		t.Fatalf("image node = %+v, want it read from version 1 with link and linkTitle read and created from version %d", image, linkedImages)
+	}
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
@@ -134,10 +146,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from %d", branches, declared, served.Version+1)
 	}
 	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created only from 19, the version that creates check's branches, so this build reads a
+	// created only from 20, the version that creates check's branches, so this build reads a
 	// task's size and refuses a write that adds one.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
-		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
+		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 20},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 		"docs":   {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 	} {

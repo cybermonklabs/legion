@@ -57,7 +57,9 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("a lone - under a table that text stands before in its paragraph, which the browser editor's parser reads as an empty list item after the table, and goldmark as the underline of a heading holding that text")
 		}
 	case *ast.FencedCodeBlock:
-		if languageDecodes(current.Language(source)) {
+		// A document's read decodes the language (languagesDecoded); Parse and the readers of a
+		// body, which keep goldmark's reading, refuse one the decoding would change.
+		if !languagesDecoded(current) && languageDecodes(current.Language(source)) {
 			return refuse("a code block whose language holds a backslash escape or a character reference, which the browser editor's parser decodes and goldmark keeps as written")
 		}
 	case *ast.CodeBlock:
@@ -123,8 +125,10 @@ func languageDecodes[T string | []byte](language T) bool {
 }
 
 // convertedBlocks are the block kinds conversion converts: parseBlock's, and the rows and cells
-// parseTable converts. blockRefusal refuses every other block, a link reference definition among
-// them, so a block conversion meets outside this set is this package's bug (parseBlock).
+// parseTable converts. blockRefusal refuses every other block - a link reference definition among
+// them in Parse and the other reads without the write option, since the write parse removes
+// definitions after resolving their uses (lines.go, removeLinkReferenceDefinitions) - so a block
+// conversion meets outside this set is this package's bug (parseBlock).
 var convertedBlocks = map[ast.NodeKind]bool{
 	ast.KindDocument:             true,
 	ast.KindParagraph:            true,

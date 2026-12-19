@@ -191,7 +191,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepUnselectedAskBlocks` from `./ask-content-plugin`, with the two comments beside their installation naming `./ask-content-plugin.ts`.
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
-    `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
+    `src/lib.ts` re-exports `DOMSerializer`, `linkedImageAnchor` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
     It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
@@ -343,6 +343,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It reads the fonts off the drawing, and gives a list item, a quote or a typed block the width of twenty zeros in the widest font of the text blocks it holds, its nested levels' included, as the custom property `--proof-nesting-room` of a node decoration, which the rules of 91 read in place of `20ch`.
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
+
+93. Linked images.
+    `src/lib.ts` installs `linkedImageSchemas` from `./editor/schema/linked-image`, legion's own, right after `commonmarkPreset`, and that module's `linkedImagePastePlugin` right after `clipboard`, each with a comment saying why; `src/lib-headless.ts` gets `linkedImageSchemas` right after the commonmark preset's schemas through `createProofSchema` (`./proof-schema.ts`).
+    That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
+    So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
 
 ## The two micromark copies
 

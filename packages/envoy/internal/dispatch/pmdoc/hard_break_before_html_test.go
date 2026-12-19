@@ -157,16 +157,20 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	return tree
 }
 
-// Inline HTML holding a line feed on a line no hard break node opens is written as it is, each
-// later line as the value holds it: Go judges the later lines of HTML on the line a hard break
-// opens alone (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such
-// HTML, a later line of which ends in a space or a tab, at the top level, in a bullet list item and
-// in a quote, and Go writes it back as it is. Then the text `x`, a soft line break or a line feed
-// in text, and HTML whose later line opens with two spaces stand in each container: Go writes the
-// soft break as a space and the line feed as a backslash break, and the HTML as it is. So does the
+// Inline HTML holding a line feed on a line no hard break node opens is written as it is where a
+// reader reads it back, each later line as the value holds it, and in its nearest spelling where
+// none does: Go judges the later lines of HTML on the line a hard break opens alone
+// (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such HTML, a later
+// line of which ends in a space or a tab, at the top level, in a bullet list item and in a quote,
+// and Go writes it back as it is. Then the text `x`, a soft line break or a line feed in text, and
+// HTML whose later line opens with two spaces stand in each container: Go writes the soft break as
+// a space and the line feed as a backslash break, and the HTML in its nearest spelling, that later
+// line without the spaces it opens with, which a paragraph's later line drops (spelledTree). The
 // text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
-// HTML whose later line is `-- `.
-func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
+// HTML whose later line is `-- ` are written as they are in a bullet list item and in a quote,
+// whose later lines are lazy; at the top level `-- ` would underline a setext heading, so no reader
+// reads that HTML back, and Go writes it in its nearest spelling, as text (spelledTree).
+func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIsOrInItsNearestSpelling(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		"x <span a=\"\nfoo \n\">\n", "- x <span a=\"\nfoo \n\">\n", "> x <span a=\"\nfoo \n\">\n",
@@ -187,9 +191,9 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
-		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n  foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
-		"in a bullet list item": {"- x <span a=\"\n  foo\n\">\n", "- x\\\n  <span a=\"\n  foo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
-		"in a quote":            {"> x <span a=\"\n  foo\n\">\n", "> x\\\n> <span a=\"\n  foo\n\">\n", "> x\\\n> `a\nb`<span a=\"\n-- \n\">\n"},
+		"at the top level":      {"x <span a=\"\nfoo\n\">\n", "x\\\n<span a=\"\nfoo\n\">\n", "x\\\n`a\nb`\\<span a=\"\\\n-- \\\n\">\n"},
+		"in a bullet list item": {"- x <span a=\"\nfoo\n\">\n", "- x\\\n  <span a=\"\nfoo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
+		"in a quote":            {"> x <span a=\"\nfoo\n\">\n", "> x\\\n> <span a=\"\nfoo\n\">\n", "> x\\\n> `a\nb`<span a=\"\n-- \n\">\n"},
 	}
 	for _, container := range hardBreakGridContainers {
 		for form, children := range [][]*Node{
@@ -275,9 +279,12 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 // neither the line the break opens nor a later line of the HTML is judged (htmlOnBreakLines). Each
 // tree holds the text `x`, a hard break and either `<div>`, on which both readers open a block of
 // HTML at a line's start, or HTML whose second line, `- y`, opens a list there: in a heading of
-// level 3 at the top level and in a quote, and in a table's body cell.
+// level 3 at the top level and in a quote, and in a table's body cell. HTML holding a line feed has
+// no spelling there, since the line feed ends the heading or the row: written as it is it reads
+// back as a heading, a list and a paragraph. Go writes its nearest spelling, the value as text with
+// each line feed a space (spelledTree), which reads back as one heading or one cell.
 // tests/hard-break-before-html.test.ts in packages/proof-editor holds the browser editor's writers
-// to the same rule.
+// to the rule for HTML on one line.
 func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
@@ -287,9 +294,9 @@ func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *t
 		name, markdown, block string
 		writes                [2]string
 	}{
-		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x <span a=\"\n- y\n\">\n"}},
-		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\"\n- y\n\">\n"}},
-		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\"\n- y\n\"> |\n"}},
+		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x \\<span a=\" - y \">\n"}},
+		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x \\<span a=\" - y \">\n"}},
+		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x \\<span a=\" - y \"> |\n"}},
 	} {
 		for index, value := range values {
 			tree, err := Parse(row.markdown)

@@ -26,6 +26,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygows "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -206,7 +207,7 @@ func (s *openDocsTestServer) addDocument(id, markdown string, size int64) {
 }
 
 func (s *openDocsTestServer) wsURL(room string) string {
-	return "ws" + strings.TrimPrefix(s.url, "http") + "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(s.url, "http") + "/ws/doc/" + room + "?" + schemapage.Query()
 }
 
 func (s *openDocsTestServer) created() []*openDocsTestIssue {

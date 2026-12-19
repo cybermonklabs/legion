@@ -17,40 +17,60 @@ import (
 // y-prosemirror's updateYFragment produces. Unchanged Yjs types are retained. It validates want
 // first, and judges it against what frag holds already (refuseUncreatable): it refuses an element
 // this build may not create yet that frag does not hold, and a `minutes` value set or changed to
-// one this build may not write (refuseSetMinutes).
+// one this build may not write (refuseSetMinutes). It writes want in this build's own form:
+// Form.Update writes it in another.
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
+	return Form{}.Update(txn, frag, want)
+}
+
+// Update is Update of want in form f: of f's tree of want (Form.Tree), each element written with
+// the live values f writes (Form.liveEntries).
+func (f Form) Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
 	}
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag))
+	return f.writeDocument(txn, frag, f.Tree(want), heldInFragment(frag))
 }
 
 // UpdateHolding is Update for a write whose content the document holds already as held, not as
 // frag does: a rebuild seeds an empty fragment with its latest saved version's own tree, and an
 // element or a `minutes` value that version holds is not written by the seed, so refuseUncreatable
 // judges want against held: it keeps what held holds, and refuses what want adds or changes as
-// it refuses any write's.
+// it refuses any write's. It writes want in this build's own form: Form.UpdateHolding writes it in
+// another.
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
+	return Form{}.UpdateHolding(txn, frag, want, held)
+}
+
+// UpdateHolding is UpdateHolding of want in form f, as Form.Update is Update in it.
+func (f Form) UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
 	}
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held })
+	return f.writeDocument(txn, frag, f.Tree(want), func() *Node { return held })
 }
 
 // UpdateDocument is UpdateHolding of want, a tree its holder has already validated, without
 // validating it again: it writes want into frag, judged against held, the document the write
-// starts from (refuseUncreatable). The zero ValidDocument is Update's error for a nil document.
+// starts from (refuseUncreatable). The zero ValidDocument is Update's error for a nil document. It
+// writes want in this build's own form: Form.UpdateDocument writes it in another.
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+	return Form{}.UpdateDocument(txn, frag, want, held)
+}
+
+// UpdateDocument is UpdateDocument of want in form f, as Form.Update is Update in it. f's tree of
+// a valid tree is valid, since every attribute it leaves out is one a node may go without.
+func (f Form) UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held })
+	return f.writeDocument(txn, frag, f.Tree(want.doc), func() *Node { return held })
 }
 
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
@@ -65,14 +85,14 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 
 // writeDocument refuses a write that makes an element this build may not create yet, or sets or
 // changes a `minutes` value to one this build may not write, judged against held, the document the
-// write starts from (refuseUncreatable), and then writes want's children into frag. It is what
-// every writer here does once the tree it writes is validated.
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+// write starts from (refuseUncreatable), and then writes want's children into frag in form f. It
+// is what every writer here does once the tree it writes is validated and in f's form.
+func (f Form) writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
 	var buffers writeBuffers
-	return updateChildren(txn, frag, want.Children, &buffers)
+	return f.updateChildren(txn, frag, want.Children, &buffers)
 }
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
@@ -130,7 +150,7 @@ func (child normalizedChild) isText() bool {
 	return len(child.text) > 0
 }
 
-func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node, buffers *writeBuffers) error {
+func (f Form) updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node, buffers *writeBuffers) error {
 	var childBuffer [8]normalizedChild
 	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
@@ -179,12 +199,12 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 
 		switch {
 		case leftMatches:
-			if err := updateElement(txn, leftElement, leftP.element, buffers); err != nil {
+			if err := f.updateElement(txn, leftElement, leftP.element, buffers); err != nil {
 				return err
 			}
 			left++
 		case rightMatches:
-			if err := updateElement(txn, rightElement, rightP.element, buffers); err != nil {
+			if err := f.updateElement(txn, rightElement, rightP.element, buffers); err != nil {
 				return err
 			}
 			right++
@@ -205,7 +225,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			}
 			frag.Delete(txn, left, run)
 			updateWork.Add(uint64(run))
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
+			if err := f.insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
 				return err
 			}
 			left += run
@@ -225,7 +245,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		frag.Delete(txn, left, deleteCount)
 		updateWork.Add(uint64(deleteCount))
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
+	return f.insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
 }
 
 // sameKind reports whether updateChildren can keep ychild for pchild: a text for a text, or an
@@ -241,12 +261,12 @@ func sameKind(ychild any, pchild normalizedChild) bool {
 	}
 }
 
-func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
+func (f Form) updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
 	current := element.GetAttributeValues()
-	for _, attr := range buffers.attributes(want) {
+	for _, attr := range f.liveEntries(want, buffers) {
 		value, exists := current[attr.name]
 		delete(current, attr.name)
 		if attr.value == nil {
@@ -260,7 +280,7 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node,
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		element.DeleteAttribute(txn, key)
 	}
-	return updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
+	return f.updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
 }
 
 func sameYjsAttribute(value, current any) bool {
@@ -297,7 +317,7 @@ var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 // finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
 // call costs its distance from that marker as well as its children. A single child is inserted
 // alone, without a batch.
-func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, buffers *writeBuffers) error {
+func (f Form) insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, buffers *writeBuffers) error {
 	if len(children) == 0 {
 		return nil
 	}
@@ -320,7 +340,7 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			}
 			continue
 		}
-		element, err := createTypeFromElementNode(txn, child.element, buffers)
+		element, err := f.createTypeFromElementNode(txn, child.element, buffers)
 		if err != nil {
 			return err
 		}
@@ -353,18 +373,18 @@ func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlTe
 	return text, nil
 }
 
-func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *writeBuffers) (*crdt.YXmlElement, error) {
+func (f Form) createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *writeBuffers) (*crdt.YXmlElement, error) {
 	if node.Type == "text" {
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	for _, attr := range buffers.attributes(node) {
+	for _, attr := range f.liveEntries(node, buffers) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	var childBuffer [8]normalizedChild
-	if err := insertPChildren(txn, &element.YXmlFragment, 0, appendPNodeContent(childBuffer[:0], node.Children), buffers); err != nil {
+	if err := f.insertPChildren(txn, &element.YXmlFragment, 0, appendPNodeContent(childBuffer[:0], node.Children), buffers); err != nil {
 		return nil, err
 	}
 	return element, nil

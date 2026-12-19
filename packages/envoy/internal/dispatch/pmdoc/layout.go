@@ -324,15 +324,20 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
 //     that character as the reference where it would be the rendering's first character and as
 //     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
-//     writes in its new place.
+//     writes in its new place;
+//   - G10 no kept front-matter block moves into the first place or out of it: the renderer writes
+//     front matter as front matter in the first place and as a code block anywhere else
+//     (spelledTree), so such a block's kept bytes are not what a whole render writes in its new
+//     place.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
-//     whether any block stands before it only where they start with a U+FEFF of its text (G9):
-//     every read back of the markdown written stops at the line feed that ends the separator
-//     before the block reading (each inline run's lines start no earlier than its block, and a
-//     line's start is found by scanning back to a line feed), so it reads the separator's line
-//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
+//     whether any block stands before it only where they start with a U+FEFF of its text (G9) or
+//     it is front matter (G10): every read back of the markdown written stops at the line feed
+//     that ends the separator before the block reading (each inline run's lines start no earlier
+//     than its block, and a line's start is found by scanning back to a line feed), so it reads the
+//     separator's line feed whatever block stands before it, changed, inserted, or the one a
+//     deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start; a definition before the block began before its separator,
 //     so the comparison fails whatever offset it carries, and no rendered block holds a definition
@@ -427,6 +432,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		read:     read,
 		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
 		next:     next,
+		blocks:   blocks,
+		notes:    footnoteContext{defined: labels},
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {
@@ -504,16 +511,17 @@ func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
 // (definedFootnoteLabels over asWritten), at each one's index in the new document. It checks first
 // what the old layout alone tells and the first block, so a change that declines reads no more:
 // ok false where a changed or deleted block holds a footnote definition or charged span cells (G4,
-// G6), or where an old block other than the first comes first and is a rule (G3).
+// G6), where an old block other than the first comes first and is a rule (G3), or where a kept
+// front-matter block moves into the first place or out of it (G10).
 func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
 	var defining []*Node
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
-			if index == 0 && old != 0 {
-				first, err := read(0)
-				if err != nil || first == nil || first.Type == "hr" {
+			if (index == 0) != (old == 0) {
+				moved, err := read(index)
+				if err != nil || moved == nil || moved.Type == "frontmatter" || index == 0 && moved.Type == "hr" {
 					return footnoteLabelSet{}, false
 				}
 			}
@@ -548,7 +556,8 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 
 // splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
 // taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
-// far, and the list markers of the new blocks so far.
+// far, the list markers of the new blocks so far, and how many blocks the new document holds and
+// the footnotes a block spelled in place reads around it (blockSpeller.check).
 type splicer struct {
 	l        *Layout
 	markdown string
@@ -557,6 +566,8 @@ type splicer struct {
 	r        *renderer
 	next     *Layout
 	markers  listMarkers
+	blocks   int
+	notes    footnoteContext
 }
 
 // separate writes the separator before the next new block, where a block stands before it.
@@ -615,7 +626,11 @@ func (s *splicer) keep(from, to int) bool {
 
 // render reads and renders the new document's next block, which changes old block old, or stands
 // for no old block where old is -1 (G3, G4, G5, G6, G7, G8). The renderer records the offsets of
-// the blocks it identifies as it writes them.
+// the blocks it identifies as it writes them. A block holding a ladder node (holdsCandidate) is
+// spelled in place as the whole render spells it, each rung a function of the block alone: it is
+// written, read back on its own and stepped down until it reads back (blockSpeller); one whose
+// reading runs past its bytes, that takes its last rung or that is taken out declines, and the
+// document is rendered whole.
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -626,8 +641,15 @@ func (s *splicer) render(old int) bool {
 	if holdsFootnoteDefinition(node) {
 		return false
 	}
-	written := asWritten(node)
-	class := markerClass(written)
+	var spelled *blockSpeller
+	tree := node
+	if holdsCandidate(node) {
+		if spelled = newBlockSpeller(node, index == 0); spelled.removed {
+			return false
+		}
+		tree = spelled.tree
+	}
+	class := markerClass(asWritten(tree))
 	other := s.markers.next(class)
 	if old >= 0 {
 		flags := s.l.flags[old]
@@ -639,10 +661,38 @@ func (s *splicer) render(old int) bool {
 		}
 	}
 	r := s.r
-	r.otherListMarker = other
-	spans := r.spanBudget
-	r.breakLineHTML = htmlOnBreakLines(node, written)
-	r.block(written, "")
+	start, offsets, spans := r.b.Len(), len(r.blockOffsets), r.spanBudget
+	for {
+		r.otherListMarker = other
+		r.topBlock, r.rungs = index, nil
+		if spelled != nil {
+			r.rungs = &spellRungs{}
+			spelled.addRungs(r.rungs, index, false)
+		}
+		written := asWritten(tree)
+		r.breakLineHTML = htmlOnBreakLines(tree, written)
+		r.block(written, "")
+		if r.err != nil || spelled == nil || spelled.done {
+			break
+		}
+		verdict, err := spelled.check(string(r.b.Bytes()[start:]), index == 0, index == s.blocks-1, s.notes)
+		if err != nil {
+			return false
+		}
+		if !spelled.step(verdict) {
+			if !spelled.readsBack || spelled.removed {
+				return false
+			}
+			break
+		}
+		if spelled.removed || markerClass(asWritten(spelled.tree)) != class {
+			return false
+		}
+		tree = spelled.tree
+		r.b.Truncate(start)
+		r.blockOffsets, r.spanBudget = r.blockOffsets[:offsets], spans
+	}
+	r.rungs = nil
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}

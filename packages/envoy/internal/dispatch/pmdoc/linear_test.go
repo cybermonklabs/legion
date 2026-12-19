@@ -809,7 +809,7 @@ func alternatingShape() countedShape {
 				var buffers writeBuffers
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					paragraph, err := createTypeFromElementNode(txn, want.Children[index], &buffers)
+					paragraph, err := Form{}.createTypeFromElementNode(txn, want.Children[index], &buffers)
 					if err != nil {
 						return err
 					}

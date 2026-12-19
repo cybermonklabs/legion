@@ -114,14 +114,18 @@ type liveWrite struct {
 	// tree and markdown are the document as this transaction's latest operation left it,
 	// rendered once for the version its transaction may write - by applyLive, or by a margin
 	// write (applyMargin) that found none kept - and offsets each identified block's byte range
-	// in markdown from that same render. A later margin write, which leaves the fragment they
-	// describe as it was, reuses them rather than rendering again. They go with the fork when an
-	// operation that changed it fails (applyLive), so while tree is set markdown is also the
-	// rendering of the fork as the transaction's next operation finds it: that operation takes it
-	// as its rendering before it applies, known without rendering the fork again (applyLive).
+	// in markdown from that same render. losses are what markdown stores otherwise than the
+	// operation's write wrote the tree, where markdown is that write's spelling
+	// (renderedTree.losses), so a version that takes the rendering logs none of them again. A later
+	// margin write, which leaves the fragment they describe as it was, reuses them rather than
+	// rendering again. They go with the fork when an operation that changed it fails (applyLive),
+	// so while tree is set markdown is also the rendering of the fork as the transaction's next
+	// operation finds it: that operation takes it as its rendering before it applies, known without
+	// rendering the fork again (applyLive).
 	tree     *pmdoc.Node
 	markdown string
 	offsets  []pmdoc.BlockOffset
+	losses   []pmdoc.Loss
 	// forkMarkdown is the fork's rendering as the transaction's read of the document left it,
 	// known without rendering it: the room's rendering of the very state that read copied
 	// (warmFork says when that is exact), nil when nothing vouches for it - a cold fork's, and a
@@ -193,8 +197,83 @@ type liveWrite struct {
 	// survival.
 	lost        []int
 	lostVerdict bool
-	done        chan struct{}
-	finished    bool
+	// spelled is what the operation running now spelled of the tree its callback writes
+	// (spellWrite), nil before it spells one: the tree as written, the spelling the fork takes,
+	// whose rendering the operation records, and the path its losses are logged under. The
+	// operation's record moves the losses to the ledger (recordLiveOperation), and an operation
+	// that does not reach it drops them (liveOperation.abandon).
+	spelled  *stagedSpelling
+	done     chan struct{}
+	finished bool
+}
+
+// stagedSpelling is one operation's spelling of the tree it writes (liveWrite.spelled).
+type stagedSpelling struct {
+	written  *pmdoc.Node
+	spelling pmdoc.DocumentSpelling
+	path     string
+}
+
+// changed reports whether the spelling wrote a tree other than the one written: a shape no markdown
+// spells, or a fallback the byte bound took, each of which is a loss.
+func (s *stagedSpelling) changed() bool {
+	return s != nil && len(s.spelling.Losses) > 0
+}
+
+// rendering is the spelling's rendering as a written rendering (writtenRendering) takes it, or nil
+// where the spelling rendered nothing (pmdoc.DocumentSpelling.Rendered).
+func (s *stagedSpelling) rendering() *renderedTree {
+	if s == nil || !s.spelling.Rendered {
+		return nil
+	}
+	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: s.spelling.Losses}
+}
+
+// The paths a write's losses are logged under (logLosses).
+const (
+	pathSeed             = "seed"
+	pathReplace          = "replace"
+	pathEdit             = "edit"
+	pathSuggestion       = "suggestion"
+	pathAskBlock         = "ask-block"
+	pathDecisionsStep    = "decisions-step"
+	pathRebuild          = "rebuild"
+	pathSettlementRepair = "settlement-repair"
+	pathSettlement       = "settlement"
+	pathSnapshot         = "snapshot"
+	pathNamedVersion     = "named-version"
+)
+
+// spellWrite is tree as the write running in ctx on artifactID puts it in the document, in form
+// (pmdoc.Form.Spell): each shape of the five writers that write their text as it stands that no
+// markdown spells written as its nearest spelling's tree, within the bytes form's room gives, or
+// the tree as written where form is unspelled. Every write of a live tree spells what it writes
+// here, inside its own callback and before it computes its answer, so the update the operation
+// captures, the answer and the store hold one tree (TestEveryWriteOfALiveTreeSpellsIt). The
+// spelling is staged on the transaction's live write of the document, path naming the write in
+// the line its losses are logged with once its transaction commits (Ledger.logLosses); a write that
+// runs in no live write stages nothing, and its caller takes the losses itself.
+func spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	spelling, err := form.Spell(tree)
+	if err != nil {
+		return pmdoc.DocumentSpelling{}, renderTreeError(err)
+	}
+	if spelling.Rendered {
+		countDocumentRender(spelling.Markdown)
+	}
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.spelled = &stagedSpelling{written: form.Tree(tree), spelling: spelling, path: path}
+	}
+	return spelling, nil
+}
+
+// spellerOf is spellWrite as a rewrite of a live write's fork takes it (rewriteLive's spell): the
+// tree that rewrite puts in the document.
+func spellerOf(ctx context.Context, artifactID string, form pmdoc.Form, path string) func(*pmdoc.Node) (*pmdoc.Node, error) {
+	return func(tree *pmdoc.Node) (*pmdoc.Node, error) {
+		spelling, err := spellWrite(ctx, artifactID, form, path, tree)
+		return spelling.Tree, err
+	}
 }
 
 // forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
@@ -814,19 +893,19 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 	return foldAppended(base, w.flushed.appended(w.versions))
 }
 
-// rendering is the write's rendering of fork - its tree, markdown and offsets - and whether it has
-// one: exactly when it holds a rendering and fork is the write's own fork. The fork goes with its
-// rendering whenever an operation that changed it fails (abandon, releaseFork), and an operation
-// that changes the fork records the rendering of what it left or abandons both (applyLive,
-// applyMargin), so while the rendering is set it describes the fork as it stands, and a margin
-// write (applyMargin) or a read joined to the write's transaction takes it in place of reading and
-// rendering the fork again. The tree is the write's own, which the transaction's next operation
-// and its version still use, so a caller only reads it.
+// rendering is the write's rendering of fork - its tree, markdown, offsets and losses - and
+// whether it has one: exactly when it holds a rendering and fork is the write's own fork. The fork
+// goes with its rendering whenever an operation that changed it fails (abandon, releaseFork), and
+// an operation that changes the fork records the rendering of what it left or abandons both
+// (applyLive, applyMargin), so while the rendering is set it describes the fork as it stands, and a
+// margin write (applyMargin) or a read joined to the write's transaction takes it in place of
+// reading and rendering the fork again. The tree is the write's own, which the transaction's next
+// operation and its version still use, so a caller only reads it.
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	if w.tree == nil || w.fork != fork {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, losses: w.losses}, true
 }
 
 // releaseFork drops write's fork and the renderings taken from it - the operation's and the one
@@ -839,7 +918,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 // after the edit that built them had answered, beside the document's room.
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.losses, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil, nil
 }
 
 // joinRead joins a read of artifactID to the calling transaction, as joinLiveWrite joins a write.

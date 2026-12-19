@@ -212,7 +212,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 
 	t.Run("an ordinary live writer has no rebuild permission", func(t *testing.T) {
 		err := joinedWrite(service, func(ctx context.Context) error {
-			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+			return service.applyLive(ctx, issue.spec, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), _ pmdoc.Form) error {
 				next, err := pmdoc.ParseForWrite(seed+"\n"+body, current.Node())
 				if err != nil {
 					return err

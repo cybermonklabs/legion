@@ -104,6 +104,14 @@ type settlement struct {
 	snapshotCursor int64
 	// published are the events this settlement appended, published once its transaction commits.
 	published []model.Event
+	// repaired are the losses of each spelling repair this settlement wrote into the room
+	// (repairSpellings), capped the spelling the version stores of the read it versions with no
+	// repair because the repair's update would pass the decode cap (cappedSpelling), and deferred
+	// says a read after its last repair round still held a loss, so it versions nothing and leaves
+	// the document owing a settlement.
+	repaired []pmdoc.Loss
+	capped   *pmdoc.DocumentSpelling
+	deferred bool
 }
 
 // savedNothing reports whether this settlement wrote nothing that a later move of an approval
@@ -744,6 +752,14 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
 		}
 		st.versioned = versionRead.tree
+	}
+	// The read the version is rendered from writes each shape of the five writers that write
+	// their text as it stands, and that no markdown spells, in its nearest spelling: the room is
+	// brought to the tree that spelling reads back as before the version is rendered from it, and
+	// read again (repairSpellings).
+	versionRead, err := st.repairSpellings(ctx, versionRead)
+	if err != nil {
+		return settleDone, st.abandon(err)
 	}
 	// The version's authors, taken once the room's updates it holds are stored, and the head it
 	// records (doc_update_version), through which every one of them is stored. The head counts

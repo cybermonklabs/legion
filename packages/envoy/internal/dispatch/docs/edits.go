@@ -1607,8 +1607,9 @@ const editReadBackBound = 2000
 // back inside the block it landed in, whose content changed (removedDocumentBlocks). A batch that
 // left the document as it was reads back as nothing.
 //
-// written and markdown are the tree and exact rendering the edit stores.
-// The response cuts changed blocks out of that rendering, with no second render.
+// written and markdown are the tree and exact rendering the edit stores, the write's spelling's own
+// where it made one (finishBatch). The response cuts changed blocks out of that rendering, with no
+// second render.
 //
 // The blocks are the document's own, its root's children: a change inside a list or a table reads
 // back as the list or the table the edit left, which is the markdown a caller would read the
@@ -3230,15 +3231,15 @@ func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, remo
 
 // writtenOver is the text op, a replace, writes over r, the match its find made in the textblock
 // at spelling spelled, as KeptOnSpace weighs it (pmdoc.TextblockAt.WrittenBy): the with read and
-// marked as applyReplace writes it on the inline path (readReplacementWith, inlineReplacement,
-// markInlineReplacement), so its first and last characters carry the marks the write gives them,
-// their own and those of each span they land inside, weighed in the order the renderer writes
-// them. byMarker says the find's list marker selected the item r opens. A with of blocks is written
-// outside the textblock, which its write splits where it removes r and the whitespace beside r that
-// it drops in a textblock carrying an id (blockReplacementRemoves): no part of a span meets it, and
-// each part ends or starts where that split leaves it (pmdoc.BlocksOver). A with the write refuses
-// writes nothing: it is weighed as text that carries no mark, which is refused wherever any text
-// is.
+// marked as applyReplace writes it on the inline path (readReplacementWith, inlineReplacement or
+// spelledReplacement, markInlineReplacement), so its first and last characters carry the marks the
+// write gives them, their own and those of each span they land inside, weighed in the order the
+// renderer writes them. byMarker says the find's list marker selected the item r opens. A with of
+// blocks is written outside the textblock, which its write splits where it removes r and the
+// whitespace beside r that it drops in a textblock carrying an id (blockReplacementRemoves): no
+// part of a span meets it, and each part ends or starts where that split leaves it
+// (pmdoc.BlocksOver). A with the write refuses writes nothing: it is weighed as text that carries
+// no mark, which is refused wherever any text is.
 //
 // The parse spends a budget of its own, as readReplacementWith's does: the batch's budget is
 // charged by the parse whose tree the document keeps, and this one only weighs the find.
@@ -3254,7 +3255,12 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		}
 		return pmdoc.BlocksOver(removed)
 	}
-	with, err := inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget())
+	var with *pmdoc.Node
+	if read.definitions {
+		with, err = spelledReplacement(read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
+	} else {
+		with, err = inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget())
+	}
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -3707,8 +3713,9 @@ func unreadableReason(with string, unreadable error) string {
 // The `with` goes one of two ways, and the arm stands apart from the operation switch because the
 // two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
 // written as blocks over the match (blockReplacement), and one of a single paragraph continues the
-// textblock the match sits in (inlineReplacement). Which way it goes is readReplacementWith's,
-// whose reading the block guard takes too (rewrittenTypedBlock).
+// textblock the match sits in (inlineReplacement, or spelledReplacement where the `with` holds a
+// link reference definition). Which way it goes is readReplacementWith's, whose reading the block
+// guard takes too (rewrittenTypedBlock).
 func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
@@ -3735,7 +3742,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
 	// rules the fit applies (blockReplacement), where one paragraph of text continues the
-	// textblock the match sits in (inlineReplacement).
+	// textblock the match sits in (inlineReplacement, spelledReplacement).
 	blocks := false
 	level := 0
 	var tick *bool
@@ -3750,7 +3757,8 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 			return nil, err
 		}
 		blocks, level, tick = read.blocks, read.level, read.tick
-		if blocks {
+		switch {
+		case blocks:
 			// The blocks split the textblock at r, and the write drops the whitespace the split
 			// leaves beside r, so a link whose text beyond r is that whitespace alone goes whole:
 			// it must be spelled as it is wherever the find spells it.
@@ -3761,10 +3769,14 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 				return nil, err
 			}
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
-			if with, err = parseFragmentInput(read.markdown, opensDocument(tree.node, r.From), budget, tree.node); err != nil {
-				return nil, invalidMarkdownOp("with", err)
-			}
-		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget); err != nil {
+			with, err = parseFragmentInput(read.markdown, opensDocument(tree.node, r.From), budget, tree.node)
+			err = invalidMarkdownOp("with", err)
+		case read.definitions:
+			with, err = spelledReplacement(read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), budget, tree.node)
+		default:
+			with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -3897,6 +3909,10 @@ type replacementWith struct {
 	// parse read HTML that opens a block, which goes to the inline path.
 	blocks bool
 	parsed *pmdoc.Node
+	// definitions says a `with` that names no blocks holds a link reference definition, which
+	// that parse read and the inline path's would not (holdsLinkDefinition): the replace writes
+	// it as that parse reads it (spelledReplacement).
+	definitions bool
 }
 
 // readReplacementWith reads op's `with` as the replace writes it over r, the match a find made in
@@ -3930,6 +3946,13 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		}
 	}
 	read.markdown = replacement
+	// The inline path's parse reads no link reference definition, where the parse below takes
+	// each out of the text and writes its address into every link and image that names it, as
+	// every write of a document's markdown does. A `with` of one paragraph, or of none, that
+	// holds a definition is therefore written as that parse reads it (spelledReplacement): the
+	// inline path's parse would refuse a definition a blank line parts from the paragraph as a
+	// second paragraph, and write one on the paragraph's own lines as the paragraph's text.
+	//
 	// `with` is read as markdown written into a document, as an insert's markdown is, so front
 	// matter opens the document's start alone. A fragment of one paragraph, and the empty one an
 	// empty `with` parses to, go to the inline path, which parses the text again: that path
@@ -3953,6 +3976,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		// Which way the `with` goes is its blocks' types and nothing else.
 		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
 		read.parsed = parsed
+		read.definitions = !read.blocks && holdsLinkDefinition(replacement, parsed.Children[0])
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
 		_, refusal := uploadedInput(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
@@ -3963,10 +3987,12 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 // inlineReplacement parses replace's `with` as one textblock's inline content, which is what a
 // `with` of one paragraph writes: it continues the text around the match, so its edge whitespace
 // is kept (continueText) and a leading list or heading marker is text, never a new block. A `with`
-// that names blocks of its own is written by blockReplacement instead. Its ErrSchema refusal
-// names the `with` as HTML that opens a block, which is true of the text it can be given and of
-// no other: its caller must reach it only for a `with` the block parser (pmdoc.ParseFragmentHolding)
-// refused with pmdoc.ErrBlockHTML, or read as one paragraph or as nothing, which is what
+// that names blocks of its own is written by blockReplacement instead, and one that holds a link
+// reference definition by spelledReplacement, since this parse reads no definition. Its ErrSchema
+// refusal names the `with` as HTML that opens a block, which is true of the text it can be given
+// and of no other: its caller must reach it only for a `with` the block parser
+// (pmdoc.ParseFragmentHolding) refused with pmdoc.ErrBlockHTML, or read as one paragraph or as
+// nothing and took no link reference definition out of (holdsLinkDefinition), which is what
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
 // HTML. The elements it makes are spent from budget, the batch's.
@@ -3994,6 +4020,51 @@ func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudg
 	paragraph := &pmdoc.Node{Type: "paragraph", Children: inline}
 	continueText(paragraph, markdown, edges)
 	return pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}), nil
+}
+
+// holdsLinkDefinition reports whether markdown, a `with` the write parse read as paragraph - one
+// paragraph of inline content, or the empty paragraph of a `with` it read as nothing - holds a
+// link reference definition, which that parse took out of it (pmdoc.ParseFragmentHolding). pmdoc
+// does not say which text it took one out of, so this reads markdown as inlineReplacement does
+// (pmdoc.ParseInline), with a parse that reads no definition: one on the paragraph's own lines
+// is that paragraph's text to it, and one a blank line parts from the paragraph is a second
+// paragraph, which it refuses. The two parses read a paragraph's inline content alike (pmdoc's
+// inlineMarkdown), so it reads what paragraph holds exactly where markdown holds no definition.
+// A definition's label closes with `]:`, so markdown without those two characters holds none
+// and is not parsed again. The parse spends a budget of its own, as the one that read paragraph
+// did.
+func holdsLinkDefinition(markdown string, paragraph *pmdoc.Node) bool {
+	if !strings.Contains(markdown, "]:") {
+		return false
+	}
+	inline, err := pmdoc.ParseInline(markdown, pmdoc.NewWriteBudget())
+	if err != nil {
+		return errors.Is(err, pmdoc.ErrSchema)
+	}
+	return !slices.EqualFunc(inline, paragraph.Children, (*pmdoc.Node).Equal)
+}
+
+// spelledReplacement is inlineReplacement for a `with` that holds a link reference definition
+// (holdsLinkDefinition). It writes the paragraph the write parse makes of the `with`, as an
+// accepted suggestion's text is written (inlineAware): each link and image that names a
+// definition is spelled inline and the definition is left out, as an insert or an upload of the
+// same text stores them, the whitespace at the `with`'s own edges is kept, and its anchor marks
+// are stripped. That parse is the one the batch pays for, and what it charges budget includes
+// the bytes each spelling adds (pmdoc.WriteBudget), so a batch spells no more than one write may
+// hold. A `with` of definitions alone renders to no text and is refused, as whitespace alone is:
+// only an empty `with` deletes the match.
+func spelledReplacement(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	with, err := inlineAware(markdown, edges, opensDocument, budget, live)
+	if err != nil {
+		return nil, invalidMarkdownOp("with", err)
+	}
+	if pmdoc.EmptyDocument(with) {
+		return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
+			"with %q holds link reference definitions and no text, and a definition is not stored: its address is written into each link that names it, so there would be nothing to put in the match's place; write the new text, or pass an empty with to delete the matched text",
+			markdown,
+		)}
+	}
+	return with, nil
 }
 
 // blockReplacement writes the blocks a `with` names over the match, fitted by the rules
@@ -4356,10 +4427,11 @@ func hasHardBreak(with *pmdoc.Node) bool {
 	return false
 }
 
-// inlineAware parses a suggestion's replacement as blocks written into live, the document the
-// accept started from (parseFragmentInput), keeping the edge whitespace of a replacement that
+// inlineAware parses a replacement - an accepted suggestion's, or a replace's `with` that holds a
+// link reference definition (spelledReplacement) - as blocks written into live, the document its
+// write started from (parseFragmentInput), keeping the edge whitespace of a replacement that
 // stays inline. opensDocument says whether the replacement lands where the document begins; its
-// tables are padded on budget, the accept's.
+// tables are padded on budget, its write's.
 func inlineAware(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	tree, err := parseFragmentInput(markdown, opensDocument, budget, live)
 	if err != nil {

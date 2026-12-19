@@ -1762,8 +1762,10 @@ document websocket, as the dashboard's editor does
 - Editor i edits spec i mod D of the first D seeded specs in key order (`--editor-docs`), as the
   person `person-<i>`: the request carries `X-Dispatch-User: person-<i>`, the stack's header
   identity, which the document websocket takes as a person (`docs.Service.requestActor`).
-- It connects to `/ws/doc/{artifact_id}?schema_version=<pmdoc.SchemaVersion()>`, on Hocuspocus
-  framing (each frame starts with the document's name). As `@hocuspocus/provider` does, it sends
+- It connects to
+  `/ws/doc/{artifact_id}?schema_version=<pmdoc.SchemaVersion()>&schema_creatable=<pmdoc.SchemaCreatable()>`
+  (`schemapage.Query`), on Hocuspocus framing (each frame starts with the document's name). A
+  page that sends no `schema_creatable` is read-only. As `@hocuspocus/provider` does, it sends
   the token frame (the dashboard's token is its schema version), then sync step 1. It answers the
   room's sync step 1 and applies every update the room relays. It is synced once the room's sync
   step 2 has arrived.

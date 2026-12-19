@@ -452,6 +452,36 @@ func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 	}
 }
 
+// The read back a run's writing is held to (readsBackUnder, inlineSignature) holds a linked
+// image's link and link title: a writing that drops the link, drops its
+// title, moves the title onto the image or names another address reads back as another run, under
+// no reader, so the writer keeps none of them; the run's own writing reads back under every reader.
+func TestTheReadBackFailsARenderingThatLosesALinkedImagesLink(t *testing.T) {
+	t.Parallel()
+	nodes := []*Node{
+		{Type: "text", Text: "see "},
+		{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Null[string](), Link: Some("https://u.com"), LinkTitle: Some("lt")}}},
+	}
+	signature := inlineSignature(nodes)
+	readers := func(written string) int {
+		return readsBackUnder([]byte(written), "", nil, signature)
+	}
+	const kept = `see [![x](i.png)](https://u.com "lt")`
+	if got := readers(kept); got != readBackReaderCount {
+		t.Fatalf("%q reads back under %d readers, want all %d", kept, got, readBackReaderCount)
+	}
+	for name, written := range map[string]string{
+		"the link removed":                    "see ![x](i.png)",
+		"the link title removed":              "see [![x](i.png)](https://u.com)",
+		"the link title moved onto the image": `see [![x](i.png "lt")](https://u.com)`,
+		"another address":                     `see [![x](i.png)](https://v.com "lt")`,
+	} {
+		if got := readers(written); got != 0 {
+			t.Errorf("%s: %q reads back under %d readers, want none", name, written, got)
+		}
+	}
+}
+
 // The parser reads an image's alt text as the plain text of its label, so a bracket, a backslash,
 // emphasis, a code span, a reference or a tag in the alt text changed it or ended the image, and a
 // line ending ends a heading or a table row, or starts a line that opens a block. An alt text that
@@ -671,8 +701,9 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 }
 
 // A `]` inside link text closes the link's label early: `[a]b](url)` reads back as plain text
-// with the link gone, and text like `[x]: /u` makes the line a link reference definition the
-// Proof schema refuses. The image case already escapes `]` in alt text for the same reason.
+// with the link gone, and text like `[x]: /u` makes the line a link reference definition that
+// Parse refuses and the write parse drops. The image case already escapes `]` in alt text for the
+// same reason.
 func TestRenderEscapesBracketsInLinkText(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{

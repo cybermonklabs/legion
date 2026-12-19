@@ -49,16 +49,40 @@ function withoutAttributes(schema: BlockSchema, type: string, names: string[]): 
   };
 }
 
+/** The manifest with the image node's attribute versions replaced by `attributes`, or with none
+ *  where `attributes` is undefined. */
+function withImageAttributes(
+  schema: BlockSchema,
+  attributes: Record<string, BlockElementVersions> | undefined
+): BlockSchema {
+  return {
+    ...schema,
+    nodes: (schema.nodes ?? []).map((node) => {
+      if (node.name !== "image") return node;
+      const { attribute_versions: _held, ...plain } = node;
+      return attributes === undefined ? plain : { ...plain, attribute_versions: attributes };
+    }),
+  };
+}
+
+/** The image node's attribute versions in `schema`, or undefined where it gives none. */
+function imageAttributes(schema: BlockSchema): Record<string, BlockElementVersions> | undefined {
+  return schema.nodes?.find(({ name }) => name === "image")?.attribute_versions;
+}
+
 /** The versions an element of the manifest declares: read from `since` and created from
  *  `creatable_since`, each 1 where the manifest names none, as `schemaCreatable` reads them. */
 function versionsOf(element: BlockElementVersions): { creatable: number; since: number } {
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-// R is the newest `since` among elements this page may create, not the manifest's
-// version. Skills and docs make version 16 the page's creatable version. Size is read from 16
-// but created from 19; the task's issue, plan_role, ci_repo and branches are created from V+1.
-test("the compiled manifest stages task size and branch-scoped checks while creating skills and docs", () => {
+// R is the newest `since` among elements this page may create, not the manifest's version. The
+// image's `link` and `linkTitle` are read and created from V while the image node keeps the
+// versions it had, so R is V: a page built before them presents an earlier version, below the R
+// of every process of this build, which admits it read-only. Without them, skills and docs make
+// version 16 the page's creatable version. Size is read from 16; size, the task's issue,
+// plan_role, ci_repo and branches are created from V+1.
+test("the compiled manifest creates the image's link and link title and skills and docs, and stages task size and branch-scoped checks", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -71,7 +95,19 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(18);
+  expect(version).toBe(19);
+  const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
+  if (image === undefined) {
+    throw new Error("the compiled manifest declares the image node");
+  }
+  expect(versionsOf(image)).toEqual({ creatable: 1, since: 1 });
+  expect(image.attribute_versions).toEqual({
+    link: { creatable_since: version, since: version },
+    linkTitle: { creatable_since: version, since: version },
+  });
+  expect(schemaCreatable(compiledBlockSchema)).toBe(version);
+  const withoutImage = withImageAttributes(compiledBlockSchema, undefined);
+
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -143,7 +179,7 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
   const withoutStagedElements = (schema: BlockSchema): BlockSchema =>
     withoutTaskIssue(withoutBranches(withoutCIRepo(withoutPlanRole(schema))));
   const taskMetadata: [string, BlockAttributeKind, number][] = [
-    ["size", "minutes", 19],
+    ["size", "minutes", version + 1],
     ["skills", "string[]", 16],
     ["docs", "string[]", 16],
   ];
@@ -160,15 +196,16 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
     since: 17,
     creatable_since: version + 1,
   });
-  // At versions 17 and 18, size cannot be created and does not raise R without skills and docs.
-  for (const reads of [17, 18]) {
-    const schema = { ...compiledBlockSchema, version: reads };
+  // From 17 to V, size cannot be created, and does not raise R without skills, docs and the
+  // image's link.
+  for (let reads = 17; reads <= version; reads += 1) {
+    const schema = { ...withoutImage, version: reads };
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
-  // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
-  // removing size too exposes ci_repo at 14.
+  // At V+1, size becomes creatable. Without the image's link, the newer branches and the issue it
+  // raises R to 16; removing size too exposes ci_repo at 14.
   const nextWithoutBranchesAndTaskFields = withoutAttributes(
-    withoutBranches(raisedByOne(compiledBlockSchema)),
+    withoutBranches(raisedByOne(withoutImage)),
     "plan_task",
     ["skills", "docs", "issue"]
   );
@@ -211,22 +248,24 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
   // Version 15 creates the decision group, whose first reader is version 12.
   expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
-  // Skills and docs set R at 16; size and the other staged elements count for nothing.
-  // Without task metadata, the decision group still sets R at 12; removing that group exposes
-  // the previously created task attributes.
-  expect(schemaCreatable(compiledBlockSchema)).toBe(16);
-  expect(schemaCreatable(withoutStagedElements(compiledBlockSchema))).toBe(16);
-  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(12);
-  expect(schemaCreatable(withoutDecisionGroup(withoutTaskMetadata(compiledBlockSchema)))).toBe(
+  // Without the image's link, skills and docs set R at 16; size and the other staged elements
+  // count for nothing. Without task metadata, the decision group still sets R at 12; removing that
+  // group exposes the previously created task attributes.
+  expect(schemaCreatable(withoutImage)).toBe(16);
+  expect(schemaCreatable(withoutStagedElements(withoutImage))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutImage))).toBe(12);
+  expect(schemaCreatable(withoutDecisionGroup(withoutTaskMetadata(withoutImage)))).toBe(
     versionsOf(merges).since
   );
 
-  // At V+1, `branches` sets R to V, with or without task metadata; without `branches`, the task's
-  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their original reader order.
-  const next = raisedByOne(compiledBlockSchema);
-  expect(schemaCreatable(next)).toBe(version);
-  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(version);
+  // At V+1 the image's link still sets R at V. Without it, `branches` sets R at 18, with or
+  // without task metadata; without `branches`, the task's issue sets R at 17; without both, task
+  // metadata sets R at 16. Removing those exposes ci_repo, then plan_role, then the decision
+  // group, in their original reader order.
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
+  const next = raisedByOne(withoutImage);
+  expect(schemaCreatable(next)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(18);
   expect(schemaCreatable(withoutBranches(next))).toBe(17);
   expect(schemaCreatable(withoutTaskIssue(withoutBranches(next)))).toBe(16);
   expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(next))))).toBe(14);
@@ -236,6 +275,32 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
   expect(schemaCreatable(withoutTaskMetadata(withoutStagedElements(next)))).toBe(12);
 });
 
+// The browser's R is Go's for the same manifest: pmdoc's manifest_test.go holds
+// `pmdoc.SchemaCreatable` to these three manifests and these numbers. The shipped one creates up
+// to its version, since it creates the image's link; the one whose image gives no attribute
+// versions, and the one whose image's link and link title are read at its version and created
+// only from the next, each create up to the `since` of plan_task's skills and docs.
+test("the creatable version of each manifest pmdoc holds SchemaCreatable to is Go's", () => {
+  const version = compiledBlockSchema.version;
+  const skills = compiledBlockSchema.types.find(({ name }) => name === "plan_task")?.attributes
+    .skills;
+  const held = imageAttributes(compiledBlockSchema);
+  if (skills === undefined || held === undefined) {
+    throw new Error("the compiled manifest declares plan_task's skills and the image's attributes");
+  }
+  const staged = Object.fromEntries(
+    Object.keys(held).map((name) => [name, { creatable_since: version + 1, since: version }])
+  );
+  expect(Object.keys(staged).sort()).toEqual(["link", "linkTitle"]);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(version);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(
+    versionsOf(skills).since
+  );
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(
+    versionsOf(skills).since
+  );
+});
+
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);
   expect(schemaCreatable(withFutureBlock(false))).toBe(
@@ -243,7 +308,7 @@ test("an element the page creates counts toward its creatable version, one it on
   );
 });
 
-test("nodes, marks, attributes and enum choices each count toward the creatable version", () => {
+test("nodes, node attributes, marks, attributes and enum choices each count toward the creatable version", () => {
   const version = compiledBlockSchema.version + 1;
   const raised = schemaCreatable(raisedByOne(compiledBlockSchema));
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
@@ -269,6 +334,27 @@ test("nodes, marks, attributes and enum choices each count toward the creatable 
       version,
     })
   ).toBe(version);
+  const held = imageAttributes(compiledBlockSchema) ?? {};
+  expect(
+    schemaCreatable(
+      raisedByOne(
+        withImageAttributes(compiledBlockSchema, {
+          ...held,
+          width: { creatable_since: version, since: version },
+        })
+      )
+    )
+  ).toBe(version);
+  expect(
+    schemaCreatable(
+      raisedByOne(
+        withImageAttributes(compiledBlockSchema, {
+          ...held,
+          width: { creatable_since: version + 1, since: version },
+        })
+      )
+    )
+  ).toBe(raised);
   expect(
     schemaCreatable({
       ...compiledBlockSchema,

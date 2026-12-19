@@ -13,10 +13,11 @@ import (
 // A version captured from the live room is written from the room's tree, and a browser peer can
 // leave a carriage return that no line feed follows in that tree: in a text, a code span, a code
 // block or inline HTML. pmdoc's readers of stored text read a raw lone CR as a line ending, so no
-// such version stores one. A CR in a text is kept as a character reference, which every reader
-// decodes to the CR the room holds; a CR in code or in raw HTML, where no reference is read, is
-// stored as a line feed. SnapshotVersion and NamedVersion each write such a version, and each
-// reader of stored text reads it as the text want spells it reads, block ids aside.
+// such version stores one. A CR in a text or in a code block's language is kept as a character
+// reference, which every reader of a document decodes to the CR the room holds; a CR in code or in
+// raw HTML, where no reference is read, is stored as a line feed. SnapshotVersion and NamedVersion
+// each write such a version, and each reader of stored text reads it as the text want spells it
+// reads, block ids aside.
 func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -36,11 +37,11 @@ func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 		{"a code block's language", "```go\nbody\n```\n", func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[0].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("g\ro")}
 			return tree
-		}, "```g\no\nbody\n```\n"},
+		}, "```g&#13;o\nbody\n```\n"},
 		{"an empty code block's language", "```go\n```\n", func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[0].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("g\ro")}
 			return tree
-		}, "```g\no\n```\n"},
+		}, "```g&#13;o\n```\n"},
 		{"a list item's code block language", "- x\n\n  ```go\n  body\n  ```\n", func(tree *pmdoc.Node) *pmdoc.Node {
 			for _, node := range tree.Children[0].Children[0].Children {
 				if node.Type == "code_block" {
@@ -48,7 +49,7 @@ func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 				}
 			}
 			return tree
-		}, "- x\n\n  ```g\n  o\n  body\n  ```\n"},
+		}, "- x\n\n  ```g&#13;o\n  body\n  ```\n"},
 		{"inline HTML", "x <!-- a b --> y\n", func(tree *pmdoc.Node) *pmdoc.Node {
 			for _, node := range tree.Children[0].Children {
 				if node.Type == "html" {

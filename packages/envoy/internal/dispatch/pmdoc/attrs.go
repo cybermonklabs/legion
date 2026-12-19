@@ -83,9 +83,11 @@ type CodeBlockAttrs struct {
 	Language Attr[string] `attr:"language"`
 }
 type ImageAttrs struct {
-	Src   Attr[string] `attr:"src"`
-	Alt   Attr[string] `attr:"alt"`
-	Title Attr[string] `attr:"title"`
+	Src       Attr[string] `attr:"src"`
+	Alt       Attr[string] `attr:"alt"`
+	Title     Attr[string] `attr:"title"`
+	Link      Attr[string] `attr:"link"`
+	LinkTitle Attr[string] `attr:"linkTitle"`
 }
 type HardbreakAttrs struct {
 	IsInline Attr[bool] `attr:"isInline"`
@@ -208,7 +210,8 @@ func coreAttrsWeight(value any) int64 {
 	case CodeBlockAttrs:
 		return int64(unsafe.Sizeof(core)) + int64(len(core.Language.Value()))
 	case ImageAttrs:
-		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value()))
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value())+
+			len(core.Link.Value())+len(core.LinkTitle.Value()))
 	case HardbreakAttrs:
 		return int64(unsafe.Sizeof(core))
 	case HTMLAttrs:
@@ -336,7 +339,8 @@ func (a CodeBlockAttrs) equal(other CoreAttrs) bool {
 }
 func (a ImageAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[ImageAttrs](other)
-	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title)
+	return ok && equalAttr(a.Src, b.Src) && equalAttr(a.Alt, b.Alt) && equalAttr(a.Title, b.Title) &&
+		equalAttr(a.Link, b.Link) && equalAttr(a.LinkTitle, b.LinkTitle)
 }
 func (a HardbreakAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[HardbreakAttrs](other)
@@ -651,10 +655,18 @@ func codeBlockFields(a CodeBlockAttrs, v attrVisit) (CodeBlockAttrs, attrVisit) 
 	return a, v
 }
 
+// imageFields declares an image's attributes. link and linkTitle are a linked image's, the address
+// and title of a link around the whole image (linkedImage), declared as the browser editor's
+// schema declares them (default "", packages/proof-editor/src/editor/schema/linked-image.ts): the
+// live document holds "" for an image with none, which a live read gives back as null. The display
+// wire writes either wherever the tree holds it, since a parse sets them only on a linked image
+// and never to "", so an image with no link carries neither key there.
 func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
 	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
 	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])
 	visitAttr(&v, def("title", "", true).live(""), &a.Title, valueAs[string])
+	visitAttr(&v, def("link", "", false).live(""), &a.Link, valueAs[string])
+	visitAttr(&v, def("linkTitle", "", false).live(""), &a.LinkTitle, valueAs[string])
 	return a, v
 }
 

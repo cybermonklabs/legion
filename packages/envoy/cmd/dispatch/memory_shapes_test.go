@@ -134,13 +134,15 @@ type admittedBuild struct {
 }
 
 // heaviestAdmittedBuilds are the shapes that cost the most memory per element - italic spans,
-// delimiter runs, table cells, headings, list items, hard breaks, inline HTML, images, footnote
-// references, and the empty list items, quotes and footnote definitions the Proof tree gives an
-// empty paragraph each - whose heaviest documents heaviestAdmittedShapes answers. Images and
-// footnote references weighed one element each, and the heaviest document of them held 304 and
-// 376 MiB to store. Empty callouts are not among them: an upload of the most the limit admits is
-// refused 500 by the search index of its version, whose block ids make a vector past PostgreSQL's
-// 1 MiB (LEGION-505).
+// delimiter runs, table cells, headings, list items, hard breaks, inline HTML, images, linked
+// images, footnote references, and the empty list items, quotes and footnote definitions the Proof
+// tree gives an empty paragraph each - whose heaviest documents heaviestAdmittedShapes answers.
+// Images and footnote references weighed one element each, and the heaviest document of them held
+// 304 and 376 MiB to store. A linked image keeps its link and link title as attributes of the
+// image's element, which every image element of the live document holds, "" where the image has
+// none. Empty callouts are not among them: an upload of the most the limit admits is refused 500
+// by the search index of its version, whose block ids make a vector past PostgreSQL's 1 MiB
+// (LEGION-505).
 func heaviestAdmittedBuilds() []admittedBuild {
 	repeated := func(unit string) func(int) string {
 		return func(units int) string { return strings.Repeat(unit, units) }
@@ -160,6 +162,7 @@ func heaviestAdmittedBuilds() []admittedBuild {
 		{"HTML spans", 13105, repeated("<b>a</b>")},
 		{"autolinks", 21843, repeated("<https://a.example> ")},
 		{"images", 21842, repeated("![](u)")},
+		{"linked images", 16382, repeated("[![](u)](v)")},
 		{"footnote references", 32760, func(units int) string { return strings.Repeat("[^a]", units) + "\n\n[^a]: note" }},
 		{"empty list items", 10921, repeated("-\n")},
 		{"empty quotes", 10921, repeated(">\n\n")},

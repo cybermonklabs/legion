@@ -70,7 +70,7 @@ function attrs(doc: Node) {
 }
 
 function pendingAttrs({ address, name }: PendingPicture) {
-  return { src: address, alt: name, title: "" };
+  return { src: address, alt: name, title: "", link: "", linkTitle: "" };
 }
 
 function host(handle: ProofEditorHandle) {
@@ -455,6 +455,8 @@ test("P16: a copied pending image and the moved original both settle in both edi
             src: STORED,
             alt: picture.name,
             title: "",
+            link: "",
+            linkTitle: "",
           });
         }
         expect(images(view.state.doc)).toHaveLength(2);

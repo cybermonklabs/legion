@@ -973,6 +973,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage:all_files",
         "//packages/envoy/internal/dispatch/duty:all_files",
         "//packages/envoy/internal/dispatch/embed:all_files",
         "//packages/envoy/internal/dispatch/embed/embedtest:all_files",

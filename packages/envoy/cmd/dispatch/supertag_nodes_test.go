@@ -311,9 +311,10 @@ const (
 
 // TestThePlanTaskSizeCreatableMoveInstallsFromTheStore migrates the release before, whose store
 // creates plan_task's size from 16 as 20261210181500 wrote it, then applies the migration that
-// moves its creatable_since to 19, and compares the block schema with blocks.json, which reads
-// size from 16 and creates it from 19. The store of the release before is the control: it builds a
-// schema that creates size from 16, and without the migration schemaDrift reports plan_task/size.
+// moves its creatable_since to 19 and every migration after it, and compares the block schema with
+// blocks.json, which reads size from 16 and creates it from a later version. The store of the
+// release before is the control: it builds a schema that creates size from 16, and without the
+// migration schemaDrift reports plan_task/size.
 func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -342,6 +343,51 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskSizeCreatableMigration, err)
 	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+const (
+	linkedImagesTypeMigration = 20261218120000
+	// The newest migration of the release before, the build of 18: the store the test starts from,
+	// whose type nodes 20261211221433 and 20261212000635 left at version 18, with plan_role,
+	// check's ci_repo and branches and plan_task's size and issue created from 19.
+	releaseBeforeLinkedImages = 20261217112821
+)
+
+// TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
+// before, whose store holds every block type at version 18, then applies
+// 20261218120000_graph_supertags_linked_images and the migrations after it, and compares the block
+// schema with blocks.json: every block type at 19, and plan_role, check's ci_repo and branches and
+// plan_task's size and issue created from 20. The store of the release before is the control: it
+// builds a schema that creates plan_role from 19, and without the migration schemaDrift reports it
+// and requireEveryBlockTypeCarriesVersion names each type left at 18.
+func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 18)
+	before, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema of the release before from its nodes: %v", err)
+	}
+	if role := slices.IndexFunc(before.Types, func(typ pmdoc.BlockTypeSchema) bool {
+		return typ.Name == "plan_role" && typ.CreatableSince == 19
+	}); role < 0 {
+		t.Fatalf("the store of the release before holds no plan_role created from 19: %+v", before.Types)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 19)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }

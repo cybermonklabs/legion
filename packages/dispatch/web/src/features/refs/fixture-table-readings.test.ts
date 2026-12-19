@@ -173,7 +173,9 @@ test("every document of the table reads in a DOM as the table says it reads", ()
  * Every paragraph of `root`, as its inline leaves and its uncollapsed text. Only the document's
  * own leaves are read: after a paragraph whose last child is a leaf node a live editor appends an
  * `<img class="ProseMirror-separator">` of its own, which is chrome and no leaf of the document,
- * so the e2e reader skips it and so does this one.
+ * so the e2e reader skips it and so does this one. A linked picture's own link - the anchor the
+ * image node draws around itself from its `link` attribute, holding that picture alone - is no
+ * mark on it, so it is not read as one.
  */
 function leafRows(root: Element): LeafRow[] {
   return [...root.querySelectorAll("p")].map((paragraph) => ({
@@ -183,13 +185,23 @@ function leafRows(root: Element): LeafRow[] {
       ),
     ].map((leaf) => {
       const marks: string[] = [];
+      const ownLink =
+        leaf.tagName === "IMG" &&
+        leaf.hasAttribute("data-link") &&
+        leaf.parentElement?.tagName === "A" &&
+        leaf.parentElement.childElementCount === 1
+          ? leaf.parentElement
+          : null;
       for (
         let ancestor = leaf.parentElement;
         ancestor !== null && ancestor !== paragraph;
         ancestor = ancestor.parentElement
       ) {
         const tag = ancestor.tagName.toLowerCase();
-        if (tag === "strong" || tag === "em" || tag === "del" || tag === "a") {
+        if (
+          ancestor !== ownLink &&
+          (tag === "strong" || tag === "em" || tag === "del" || tag === "a")
+        ) {
           marks.push(tag);
         }
       }

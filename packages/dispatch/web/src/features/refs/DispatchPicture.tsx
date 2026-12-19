@@ -5,7 +5,12 @@ import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
-import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
+import {
+  type DispatchReferenceRoute,
+  parseNodeReference,
+  referencedArtifact,
+  shortForm,
+} from "./routes";
 
 /** A picture's placeholder in a rendered body, holding the `DispatchPicture` a portal renders
  *  into it: the link the engine's serializer wrote, or the element a surface put in its place
@@ -14,6 +19,9 @@ export interface PictureAnchor {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
+  /** Whether a link of its author's holds the picture: the serializer put the placeholder inside
+   *  the anchor of a linked picture (`pictureSerializer`), whose click is the link's. */
+  readonly linked: boolean;
   readonly route: DispatchReferenceRoute;
 }
 
@@ -40,6 +48,7 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
       anchor,
       caption: anchor.getAttribute("data-picture-caption") ?? "",
       key: `picture:${reference}:${index}`,
+      linked: anchor.parentElement?.closest("a") != null,
       route,
     });
     index += 1;
@@ -47,24 +56,27 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   return pictures;
 }
 
-/** The block variant's `<img>`. A plain click opens it at full size; the listener is the
- *  element's own, so it runs before anything listening above the placeholder link (the browser's
- *  navigation, the body's link handling) and keeps the click from them. A modified click is the
- *  link's, which opens the artifact's page. The layer it opened closes when the picture leaves
- *  the page (a body re-rendered or gone, another page). */
+/** The block variant's `<img>`. A plain click opens it at full size, unless a link holds it
+ *  (`linked`), whose click is the link's; the listener is the element's own, so it runs before
+ *  anything listening above the placeholder link (the browser's navigation, the body's link
+ *  handling) and keeps the click from them. A modified click is the link's, which opens the
+ *  artifact's page. The layer it opened closes when the picture leaves the page (a body
+ *  re-rendered or gone, another page). */
 function BlockPicture({
   caption,
+  linked,
   onError,
   src,
 }: {
   caption: string;
+  linked: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const element = picture.current;
-    if (element === null) return;
+    if (element === null || linked) return;
     let lightbox: HTMLDialogElement | undefined;
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
@@ -77,7 +89,7 @@ function BlockPicture({
       element.removeEventListener("click", open);
       lightbox?.close();
     };
-  }, [caption, src]);
+  }, [caption, linked, src]);
   return (
     <img
       alt={caption}
@@ -101,13 +113,19 @@ function BlockPicture({
  * picture the browser can draw - a document or another file referenced with the picture syntax,
  * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
+ *
+ * A picture a link of its author's holds (`linked`; none by default) is that link's: a click on it
+ * opens no full-size layer, and where no picture can be drawn it reads as its reference's short
+ * form in a `<span>`, as the document editor's picture does (`features/doc/picture-view.ts`).
  */
 export function DispatchPicture({
   caption,
+  linked = false,
   route,
   variant,
 }: {
   caption: string;
+  linked?: boolean;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
@@ -125,6 +143,9 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
+    if (linked) {
+      return <span>{shortForm(route)}</span>;
+    }
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the
     // artifact's own name, with the caption standing until that name resolves. A picture names
@@ -143,6 +164,6 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture caption={caption} linked={linked} onError={() => setFailedSrc(src)} src={src} />
   );
 }

@@ -2,6 +2,7 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  linkedImageAnchor,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
@@ -41,7 +42,14 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * artifact's slug, for `collectPictureAnchors` to hand to a `DispatchPicture`
  * (`useRenderedMarkdown`). One that names something other than an artifact is a reference like
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
- * another address that is neither pending nor a reference, is serialized as Proof serializes it.
+ * another address that is neither pending nor a reference, is serialized as Proof serializes it,
+ * which puts a linked picture inside its link's anchor.
+ *
+ * A Dispatch picture whose node holds a link (`[![shot.png](dispatch://…@v1)](https://u.com)`)
+ * goes inside the anchor Proof draws around a linked picture, as an empty `<span>` placeholder
+ * marked the same way, so no anchor holds another; the `DispatchPicture` in it is then the link's
+ * (`PictureAnchor.linked`). A link whose address no text link would draw has no anchor, and the
+ * picture is serialized as an unlinked one.
  */
 function pictureSerializer(schema: Schema): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -60,6 +68,16 @@ function pictureSerializer(schema: Schema): DOMSerializer {
           return image(node);
         }
         const { named, route } = picture;
+        const placeholder = {
+          "data-dispatch-picture": buildDispatchReference(route),
+          "data-picture-caption": picture.caption,
+        };
+        // Proof draws a linked picture inside its link's anchor (`linkedImageAnchor`, which holds
+        // a text link's protections), and a link no text link would draw as the picture alone.
+        const anchor = linkedImageAnchor(node);
+        if (anchor !== undefined) {
+          return ["a", anchor, ["span", placeholder]];
+        }
         // The gate every sink of a typed reference goes through (`appHref`): a picture whose
         // reference names no artifact, and one whose route opens no page of this dashboard,
         // keeps the address its author wrote rather than a path that opens nothing.
@@ -67,14 +85,7 @@ function pictureSerializer(schema: Schema): DOMSerializer {
         if (href === undefined) {
           return ["a", { href: picture.source }];
         }
-        return [
-          "a",
-          {
-            "data-dispatch-picture": buildDispatchReference(route),
-            "data-picture-caption": picture.caption,
-            href,
-          },
-        ];
+        return ["a", { ...placeholder, href }];
       },
     },
     base.marks

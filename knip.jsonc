@@ -264,6 +264,7 @@
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
         "leaf-marks-corpus.ts",
+        "linked-image-corpus.ts",
         "reference-corpus.ts",
         "url-corpus.ts"
       ]

@@ -1822,7 +1822,7 @@ func TestExchangeKeepsCarriageReturnText(t *testing.T) {
 
 // A character reference can put a carriage return in a link or image title, in an image alt and
 // in a destination, where a backslash can stand right before it. Each of those places has a writer
-// of its own (titleSuffix, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
+// of its own (writeTitle, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
 // forms (its fast path, its written form and its fallback), each with a case of its own. Each case
 // is one writer's: the document's rendering reads back through ParseForWrite, which reads a raw
 // carriage return as a line feed (LineFeeds), and through an exchange with the carriage return in
@@ -1843,7 +1843,7 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		rendered string
 	}{
 		{
-			name:   "a link title (titleSuffix)",
+			name:   "a link title (writeTitle)",
 			inline: linked("u", Some("a\rb")),
 			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
 		},

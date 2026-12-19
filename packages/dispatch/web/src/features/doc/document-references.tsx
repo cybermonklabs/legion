@@ -439,6 +439,15 @@ function dispatchHrefOf(anchor: Element): string | null {
  * `data-dispatch-href`, and both open it in the dashboard. A past version's container takes the
  * same handler as the live editor's, so a reference in a version a reader is reading opens what
  * it names.
+ *
+ * A picture inside a link - the schema's drawing of a linked image, or a Dispatch picture's view
+ * inside its link (`picture-view.ts`) - is that link's. A plain click on it opens a `dispatch://`
+ * link though the press selected the picture first (ProseMirror's node selection, which no drag
+ * that ends on text makes), and goes nowhere for any other link: in the live document it only
+ * selects the picture, and in a past version proof-sdk's `markdownLinkClickPlugin`, which hears the
+ * click before this, has opened a web link in a new tab. A Ctrl- or Cmd-click opens a
+ * `dispatch://` link's page in a new tab, as that plugin opens a web link on the same gesture: the
+ * anchor's sanitized `href` is empty, so the plugin skips it and the browser would open this page.
  */
 export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
@@ -446,19 +455,37 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
   const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      // Leave modified clicks and clicks that end a text selection to the browser or editor.
-      if (!isPlainClick(event.nativeEvent)) return;
-      const selection = window.getSelection();
-      if (selection !== null && !selection.isCollapsed) {
+      if (event.button !== 0) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
       if (anchor === null || !opensInThisTab(anchor)) return;
+      const picture = anchor.querySelector("img, [data-dispatch-doc-picture]") !== null;
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
       const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
+      // Leave modified clicks and clicks that end a text selection to the browser or editor, but
+      // for a Ctrl- or Cmd-click on a picture inside a `dispatch://` link, and a plain click on a
+      // picture, which selected it as it was pressed.
+      if (!isPlainClick(event.nativeEvent)) {
+        if (picture && route !== undefined && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          const href = referenceHref(route);
+          if (href !== undefined) {
+            window.open(href, "_blank", "noopener,noreferrer");
+          }
+        }
+        return;
+      }
+      const selection = window.getSelection();
+      if (!picture && selection !== null && !selection.isCollapsed) {
+        return;
+      }
       if (route === undefined) {
+        if (picture) {
+          event.preventDefault();
+        }
         return;
       }
       event.preventDefault();

@@ -102,6 +102,7 @@ go_library(
         "settlement_ask_facts.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_spelling.go",
         "settlement_version.go",
         "shadow.go",
         "socket_admission.go",
@@ -164,9 +165,9 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
-# of the package runs each once.
+# The full-size memory, render-reuse, decisions rebuild, upload, settlement and decode-cap tests that
+# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
+# plain run of the package runs each once.
 # keep
 _NORACE_TESTS = [
     "TestABlocksReadInstallsAndReusesTheResidentEntry",
@@ -181,6 +182,16 @@ _NORACE_TESTS = [
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
+
+# The writers' round trip on every write path, and the settlement repair and the edit at the decode
+# cap, which build near-cap histories: plain builds too, in docs_spelling_norace_test, so their
+# minutes do not share docs_norace_test's deadline.
+# keep
+_SPELLING_NORACE_TESTS = [
+    "TestASettlementRepairIsCheckedOnTheUpdateItApplies",
+    "TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
+    "TestTheRenderersWritersRoundTripOnEveryWritePath",
 ]
 
 go_test(
@@ -293,6 +304,7 @@ go_test(
         "document_copy_test.go",
         "dropped_refusal_test.go",
         "dropped_update_answer_test.go",
+        "edit_decode_cap_test.go",
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
@@ -354,6 +366,7 @@ go_test(
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "mutation_test.go",
+        "near_cap_history_test.go",
         "newer_content_test.go",
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
@@ -448,6 +461,7 @@ go_test(
         "room_sync_lanes_test.go",
         "room_sync_test.go",
         "roomstate_lifecycle_test.go",
+        "round_trip_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
@@ -463,6 +477,7 @@ go_test(
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
+        "settlement_spelling_test.go",
         "settlement_stages_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
@@ -520,10 +535,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The third group of test_groups.bzl, and every test no group names, less the tests
-    # docs_norace_test runs. The block-path test runs in docs_block_path_test, since it runs go.
+    # docs_norace_test and docs_spelling_norace_test run. The block-path test runs in
+    # docs_block_path_test, since it runs go.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + BLOCK_PATH),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + _SPELLING_NORACE_TESTS + BLOCK_PATH),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -566,6 +582,7 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -724,6 +741,23 @@ go_test_part(
     tags = ["cpu:4"],
 )
 
+# The tests of _SPELLING_NORACE_TESTS, which docs_test skips, so this target is their one run. Run
+# one at a time on a 2-CPU issue pod, they took 164 s, 55 s and 49 s.
+# keep
+go_test_part(
+    name = "docs_spelling_norace_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_SPELLING_NORACE_TESTS),
+        "-test.v",
+    ],
+    deadline = 900,
+    # Its own tags, as docs_norace_test's: a plain build that starts the Postgres server docs_test's
+    # services name.
+    tags = ["cpu:2"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.
@@ -735,6 +769,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage:all_files",
     ],
     visibility = ["//visibility:public"],
 )

@@ -911,13 +911,12 @@ func openMark(mark Mark) string {
 	}
 }
 
-func closeMark(mark Mark, escapePipes bool) string {
-	if mark.Type == "link" {
-		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
-	}
+// closeMark is how a mark other than a link closes: with the delimiter it opened with. A link
+// closes with its destination and title (renderer.closeInlineMark, writeTitle).
+func closeMark(mark Mark) string {
 	return openMark(mark)
 }
+
 func withoutSameMark(marks []Mark, mark Mark) []Mark {
 	out := make([]Mark, 0, len(marks))
 	for _, other := range marks {

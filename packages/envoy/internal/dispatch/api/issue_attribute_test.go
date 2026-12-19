@@ -89,8 +89,8 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 }
 
 // A later unrelated schema raise must defer unactivated issue writers, in stored nodes as well as
-// the file: this build's raise to 18, whose migration 20261211221433 moves issue's creatable_since
-// to 19. Install reads those real nodes, and actual document writes must keep refusing it.
+// the file: this build's raise to 19, whose migration 20261218120000 moves issue's creatable_since
+// to 20. Install reads those real nodes, and actual document writes must keep refusing it.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
@@ -105,13 +105,13 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if schema.Version != 18 {
+	if schema.Version != 19 {
 		t.Fatalf("stored schema version = %d", schema.Version)
 	}
 	if err := pmdoc.Install(schema); err != nil {
 		t.Fatal(err)
 	}
-	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 19 {
+	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 20 {
 		t.Fatalf("store installation activated issue: %+v, %t", versions, ok)
 	}
 	var own pmdoc.BlockSchema
@@ -119,8 +119,8 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// This process serves the real stored schema, which reads version 18 but creates issue only at
-	// 19, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
+	// This process serves the real stored schema, which reads version 19 but creates issue only at
+	// 20, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
 	// GET /api/v1/schema/blocks serves it too: UseManifestForTest would keep serving the capped one
 	// Install left.
 	pmdoctest.UseBlockSchema(t, schema)
@@ -130,7 +130,7 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)
 	}
-	if served.Version != 18 {
+	if served.Version != 19 {
 		t.Fatalf("served version = %d", served.Version)
 	}
 	for _, typ := range served.Types {
@@ -138,7 +138,7 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 			continue
 		}
 		attribute, ok := typ.Attributes.Lookup("issue")
-		if !ok || attribute.Kind != pmdoc.BlockAttributeIssue || attribute.Since != 17 || attribute.CreatableSince != 19 {
+		if !ok || attribute.Kind != pmdoc.BlockAttributeIssue || attribute.Since != 17 || attribute.CreatableSince != 20 {
 			t.Fatalf("unrelated raise lost staging: %+v, %t", attribute, ok)
 		}
 	}

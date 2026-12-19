@@ -23,6 +23,7 @@ import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkPlugins } from "./dispatch-marks";
 import { blockIdSchemas } from "./editor/schema/block-ids";
+import { linkedImageSchemas } from "./editor/schema/linked-image";
 import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 
 /** The mark Go puts over the words a search matched in a snippet's tree
@@ -84,6 +85,10 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
     // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
     ...linkSchema,
     ...commonmarkSchema,
+    // After commonmark's, whose image and link schemas these two replace in place, so `link` keeps
+    // rank 0: the image gains `link` and `linkTitle`, the link around a whole image
+    // (./editor/schema/linked-image.ts).
+    ...linkedImageSchemas,
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,

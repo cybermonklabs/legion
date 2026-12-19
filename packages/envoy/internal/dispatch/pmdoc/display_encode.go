@@ -16,7 +16,9 @@ package pmdoc
 // A field not marked for omission is written whole: a link's href has no
 // editor default, and a table cell's alignment is written null for a column
 // aligned nowhere, since a browser built before the editor's "none" default
-// fills an absent alignment with "left".
+// fills an absent alignment with "left". An image's link and link title are
+// written whole too: the display read sets them only on a linked image, so an
+// image with no link carries neither key (imageFields).
 //
 // The encoding writes every attribute a typed block holds.
 // Its defaults are its own schema's, which the store can install over the built one while the

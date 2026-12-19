@@ -363,6 +363,8 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
             src: insertions[0].picture.address,
             alt: file.name,
             title: "",
+            link: "",
+            linkTitle: "",
           });
           calls.push(insertions);
         },

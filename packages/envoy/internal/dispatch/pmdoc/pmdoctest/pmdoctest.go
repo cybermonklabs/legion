@@ -25,6 +25,18 @@ const (
 	MarkdownAnswersSchemaCreatable = 8
 )
 
+// BeforeLinkedImagesSchemaVersion and BeforeLinkedImagesSchemaCreatable are the schema numbers of
+// the release before the image's link and link title, built from pmdoc/schema/blocks.json version
+// 18: what each of its processes registers, and what each of its pages presents on a document
+// socket, as schema_version and schema_creatable, with the version alone as its token
+// (packages/proof-editor/src/transport.ts). Such an editor knows no image link and drops it from
+// its copy of a document, and the numbers are what a process of a later build tells it apart by
+// (docs' schemaFleet). They are a past build's, so they do not move when this build's version does.
+const (
+	BeforeLinkedImagesSchemaVersion   = 18
+	BeforeLinkedImagesSchemaCreatable = 16
+)
+
 // UseBlockSchema makes schema the block schema for the rest of t, as if the server had been built
 // with it (pmdoc.SetBlockSchemaForTest). It fails t when schema is not a valid schema. The schema
 // in use before is restored by a t.Cleanup, so a test calls this before it builds any server or

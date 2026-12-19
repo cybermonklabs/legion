@@ -498,16 +498,15 @@ func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 
 // The run of blocks an answer falls back to marks each match the whole hit's tree marks too. A
 // display read that refuses one of a text's blocks reads each top-level block on its own
-// (displayBlockByBlock): below, the fenced block whose language holds a character reference,
-// `&amp;`, which the browser editor's parser decodes. So the whole hit reads `![zqai][r]` without
-// its definition, as text that marks zqai. The cut, from the definition `[r]: /p.png` on, reads an
-// image whose alt text is zqai, which marks nothing, and so does the run of blocks that holds the
-// cut, which holds no refused block and is read whole: the snippet is the whole source, whose tree
-// marks zqai.
+// (displayBlockByBlock): below, a table one of whose rows is wider than its header. So the whole
+// hit reads `![zqai][r]` without its definition, as text that marks zqai. The cut, from the
+// definition `[r]: /p.png` on, reads an image whose alt text is zqai, which marks nothing, and so
+// does the run of blocks that holds the cut, which holds no refused block and is read whole: the
+// snippet is the whole source, whose tree marks zqai.
 func TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
-	source := "Before" + short + "\n\n[r]: /p.png\n\n![zqai][r]" + short + "\n\n```&amp;\nx\n```"
+	source := "Before" + short + "\n\n[r]: /p.png\n\n![zqai][r]" + short + "\n\n| H |\n| - |\n| a | EXTRA |"
 	headline := "r]: /p.png\n\n![" + marked + "][r]" + short[:strings.Index(short, " w21")]
 	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest).Markdown
 	if want := strings.Replace(source, "![zqai]", "!["+marked+"]", 1); got != want {

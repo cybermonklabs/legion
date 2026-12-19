@@ -134,6 +134,7 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { linkedImagePastePlugin, linkedImageSchemas } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -245,7 +246,7 @@ export type {
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
-export { DOMSerializer, type ProseMirrorNode } from "./display";
+export { DOMSerializer, linkedImageAnchor, type ProseMirrorNode } from "./display";
 export type {
   BlockMark,
   BlockWidget,
@@ -844,6 +845,10 @@ async function theConstruction(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmarkPreset)
+    // After the commonmark preset, whose image and link schemas these two replace in place, so
+    // `link` keeps rank 0: the image gains `link` and `linkTitle`, the link around a whole image
+    // (./editor/schema/linked-image.ts).
+    .use(linkedImageSchemas)
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
     .use(gfmPreset)
@@ -890,6 +895,8 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    // A pasted or dropped picture holds no link mark: its link is its own `link` attribute.
+    .use(linkedImagePastePlugin)
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])

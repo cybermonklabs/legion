@@ -1635,6 +1635,34 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
+		{name: "settlement's spelling repair", exercises: []string{"settlement.repairSpellings", "settlement.repairSpelling", "Service.applySuppressed", "Service.applyCaptured"}, run: func(t *testing.T) classifiedRow {
+			fixture := identifiedFixture(t, classifiedProse)
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
+			room.load(t)
+			from, _ := room.marks(t)
+			// A browser leaves an HTML value `~~~` alone in the third block, which no markdown
+			// spells: settlement writes its nearest spelling, the value as text, into the room.
+			editLiveTree(t, room.service, room.artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].Children = []*pmdoc.Node{htmlNode("~~~")}
+				return tree
+			})
+			settleCurrentGeneration(t, room.service, room.artifactID)
+			waitForLandedAppends(t, room.service, room.artifactID)
+			room.stream.take(t)
+			stored := len(room.stream.entries)
+			// The browser's edit and settlement's repair each rewrite the third block in place.
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}, {{ID: ids[2], Kind: "changed"}}}, both: func(t *testing.T) {
+				if repairs := room.stream.entriesFrom(from, originRepair); len(repairs) != 1 {
+					t.Errorf("the settlement made %d repairs, want one: its spelling repair", len(repairs))
+				}
+				waitForLandedAppends(t, room.service, room.artifactID)
+				room.stream.take(t)
+				if len(room.stream.entries) != stored {
+					t.Errorf("the room logged %d more commits once storeRepair had stored the repair, want none", len(room.stream.entries)-stored)
+				}
+			}}
+		}},
 		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.

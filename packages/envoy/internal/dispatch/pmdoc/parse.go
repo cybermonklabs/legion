@@ -27,13 +27,31 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
 // a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). written marks the
 // reader of markdown a caller writes (writtenReader), whose typed blocks' attributes are read as a
-// write takes them (typedDirective.written).
+// write takes them (typedDirective.written). options is what the reader reads beyond Parse
+// (parseOptions).
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
 	stored  bool
 	written bool
+	options parseOptions
 }
+
+// parseOptions configures the parse of a document's markdown beyond what Parse reads:
+// inlineReferenceLinks is the document write parse, which spells resolved reference-style links
+// inline and drops their definitions rather than refusing a definition block (writtenReader);
+// decodeLanguages is every read of a document's markdown, which reads a code block's language as
+// the browser editor does, its escapes and character references decoded, where Parse and the
+// readers of a body refuse it (blockRefusal): the write parses, a rendering's read-back
+// (renderingReader), a stored version's (storedVersionReader), and the display read's
+// DisplayLatest and DisplayVersion, so a language the renderer spells (spelledLanguage) reads
+// back.
+type parseOptions struct {
+	inlineReferenceLinks bool
+	decodeLanguages      bool
+}
+
+var documentReadOptions = parseOptions{decodeLanguages: true}
 
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
@@ -55,12 +73,18 @@ var blockReader = markdownReader{md: goldmark.New(
 
 // writtenReader is blockReader marked as the reader of markdown a caller writes
 // (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
-// ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in `minutes` values alone: where this build creates the attribute a write takes the plain count,
-// and refuses digits followed by one `m` (parseStoredTypedAttributeValue), which a stored
-// document's parse reads; where it does not create it yet, a write takes the grammar of the
-// version-16 build that stored that form (parseUncreatedMinutesAttribute) (typedDirectiveRefusal).
-var writtenReader = markdownReader{md: blockReader.md, written: true}
+// ParseWrittenAsReplacement), and every read of a stored document with blockReader or
+// renderingReader. A write reads `minutes` values as this build takes them: where this build
+// creates the attribute a write takes the plain count, and refuses digits followed by one `m`
+// (parseStoredTypedAttributeValue), which a stored document's parse reads; where it does not
+// create it yet, a write takes the grammar of the version-16 build that stored that form
+// (parseUncreatedMinutesAttribute) (typedDirectiveRefusal). It also spells a reference-style link
+// inline and reads a code block's language decoded (parseOptions).
+var writtenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true}}
+
+// renderingReader is blockReader reading a code block's language decoded, as the read-back of a
+// rendering (ParseRendering, RenderingOutline) reads a document's markdown.
+var renderingReader = markdownReader{md: blockReader.md, options: documentReadOptions}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -110,7 +134,8 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 }
 
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
-// tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
+// tree's: its padding spends a budget of its own (readBackBudget), not a caller write's. A code
+// block's language is read decoded (renderingReader).
 func ParseRendering(markdown string) (*Node, error) {
 	return parseRenderingWithBlockIDs(markdown, mintBlockID)
 }
@@ -118,7 +143,12 @@ func ParseRendering(markdown string) (*Node, error) {
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
 // under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	doc, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	ensureBlockIDs(doc, mint)
+	return doc, nil
 }
 
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
@@ -127,7 +157,7 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // from it without installing it for the whole process. mint must not be nil, and it must keep
 // returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	return parseRenderingWithBlockIDs(markdown, mint)
 }
 
 // ParseWithSourceStarts parses markdown as Parse does, but for a U+FEFF it starts with, and also
@@ -207,7 +237,7 @@ type OutlineTypedBlock struct {
 // outline.
 func RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+	_, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
 		outline = outlineOf(root, source, rest, offsets)
 	})
 	if err != nil {
@@ -1238,7 +1268,13 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *ast.ListItem:
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
+		// A document's read decodes the language's escapes and character references, as the
+		// browser editor's parser does (decodeMarkdownText); Parse and a body's readers refuse a
+		// language they would change (blockRefusal) before the conversion reaches here.
 		language := string(current.Language(source))
+		if languagesDecoded(current) {
+			language = decodeMarkdownText(current.Language(source))
+		}
 		value := Null[string]()
 		if language != "" {
 			value = Some(language)
@@ -1525,6 +1561,39 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+// linkedImage reads link as a linked image, a README badge, where it is a link around one whole
+// image: its label holds that image and nothing else, and its destination, decoded as a text link's
+// href is, is not empty. The image takes that destination as its `link` and the link's title, where
+// it has one, as its `linkTitle`, and carries no link mark, as the browser editor's reader reads the
+// same markdown (remarkLinkedImages, packages/proof-editor/src/editor/schema/linked-image.ts). It
+// answers nil for every other link, which keeps the base's reading, the image without the link and
+// the link on the text around it: text or white space beside the image (`[a ![x](i.png) b](u)`,
+// `[ ![x](i.png) ](u)`), a mark between the link and the image (`[**![x](i.png)**](u)`), an
+// autolink beside it (`[![x](i.png)<https://u.test>](u)`, which that reader's nested-link hoist
+// splits only after it reads this rule) and an empty destination (`[![x](i.png)]()`). A mark around
+// the link (`**[![x](i.png)](u)**`) keeps the link, and the image drops the mark as it drops every
+// mark. The rule reads goldmark's link before its children are converted, so it holds in every
+// parse, a write's or not; a linked image inside another image's label reaches that label's alt as
+// its own alt alone, as every image there does. Only a linked image holds the two keys, so the tree
+// of every image no link holds whole is the one the base stored.
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := link.FirstChild().(*ast.Image)
+	if !whole || link.ChildCount() != 1 || href == "" {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	core := attrsOf[ImageAttrs](node.Attrs.Core)
+	core.Link = Some(href)
+	if title, titled := titleOrNil(link.Title).Get(); titled {
+		core.LinkTitle = Some(title)
+	}
+	node.Attrs.Core = core
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1626,6 +1695,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// A destination's escapes and character references are decoded, as the browser editor's
 			// parser decodes them (escapeLinkDestination writes it back).
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err
@@ -1653,9 +1730,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *extensionast.TaskCheckBox:
 			continue
 		case *ast.Image:
-			// An image is read without the marks around it, a link among them: the browser
-			// editor's store (y-prosemirror) keeps a mark on text alone, so the editor stores a
-			// linked image without its link as well (LEGION-365).
+			// An image is read without the marks around it, as the browser editor reads it: its store
+			// (y-prosemirror) keeps a mark on text alone, so the editor drops every mark on an image,
+			// a link's among them. A link around one whole image is no mark: linkedImage reads it as
+			// the image's own `link` and `linkTitle` before its label reaches here.
 			image, err := parseImage(current, source, footnotes)
 			if err != nil {
 				return nil, nil, err

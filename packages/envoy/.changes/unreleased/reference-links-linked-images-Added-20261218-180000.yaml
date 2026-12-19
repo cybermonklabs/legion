@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A document write keeps a reference-style link: an upload, a replacement or an edit that holds
+  `[text][ref]` with its definition `[ref]: https://…` is stored with each use spelled inline and
+  the definition dropped, where it was refused with 400 `INVALID_MARKDOWN`. Comment, message and
+  ask bodies keep their reading.
+  A linked image, such as a README badge (`[![alt](src)](https://… "title")`), keeps its link and
+  link title through the documents API, the live document and the browser editor, and every view
+  draws the link with a text link's protections. Block schema version 19 declares the image's
+  `link` and `linkTitle`, so an editor built before them is admitted read-only. `plan_role`,
+  `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size`, which this release's
+  other entries create from version 19, are created from version 20 (migration
+  `20261218120000_graph_supertags_linked_images`).
+time: 2026-12-18T18:00:00Z
+custom:
+  Issue: reference-links-linked-images

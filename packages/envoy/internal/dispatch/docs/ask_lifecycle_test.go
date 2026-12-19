@@ -719,9 +719,9 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 // whose pages read an ask's state from its block (anotherBuildServes), so the document service
 // then keeps the server-owned attributes of each ask block in step with its asks row
 // (rollWindowAskAttributes) and writes an issue's close and reopen into its asks' blocks
-// (WriteIssueAskStates). A test's editor presents no schema_creatable, so its creatable version
-// is 1, at most the lowest version the fleet reads, and its document socket stays writable beside
-// the release before (schemaFleet.admits).
+// (WriteIssueAskStates). A test's editor that writes while both serve presents that release's
+// creatable version, at most the lowest version the fleet reads, so its document socket stays
+// writable beside the release before (schemaFleet.admits); a page of this build is read-only there.
 func serveTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `

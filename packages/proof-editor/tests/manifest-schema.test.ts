@@ -27,6 +27,11 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   const wantMarks = names(manifest.marks);
   expect(names(manifest.nodes)).toHaveLength(21);
   expect(wantMarks).toHaveLength(11);
+  // The manifest gives the image's link and link title versions of their own, a field of the
+  // image's node entry (attribute_versions) that the editor reads past: it builds each node from
+  // the entry's name, and the image's attributes from its own schema (linked-image.ts).
+  const image = manifest.nodes?.find(({ name }) => name === "image");
+  expect(Object.keys(image?.attribute_versions ?? {}).sort()).toEqual(["link", "linkTitle"]);
 
   await withMarksEditor(
     "Before",
@@ -255,9 +260,9 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 
 /** The version from which an editor creates a task's size: the version that creates check's
  *  branches, above this manifest's. */
-const sizeCreatableSince = 19;
+const sizeCreatableSince = 20;
 
-test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
+test("task skills and docs are created at 16, size is read from 16 and created from 20, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
   if (task === undefined) throw new Error("the manifest declares no plan_task");
   for (const name of ["skills", "docs"]) {

@@ -86,6 +86,28 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 	}
 }
 
+// A stored document can hold a code language written in character references, which only the
+// document readers decode: the wording of a decision block beside such a code block is read
+// (AskBlockWording), and so is the weigh of a rewrite of its options (LostOptionWords).
+func TestAskBlockWordingReadsADocumentHoldingAnEncodedCodeLanguage(t *testing.T) {
+	t.Parallel()
+	markdown := "```a&#10;b\nx\n```\n\n" +
+		"::::ask{#flip urgency=\"med\" multiple=\"false\"}\n" +
+		"Should the audit run first?\n\n" +
+		"- Ship: Release it\n- Hold: Wait for review\n" +
+		"::::\n"
+	question, options, err := AskBlockWording(markdown, "flip")
+	if err != nil {
+		t.Fatalf("AskBlockWording: %v", err)
+	}
+	if question != "Should the audit run first?" || len(options) != 2 || options[0].Label != "Ship" {
+		t.Fatalf("the block's wording is %q, %+v, want its question and its two options", question, options)
+	}
+	if err := LostOptionWords(markdown, "flip", options); err != nil {
+		t.Fatalf("LostOptionWords of the block's own options: %v", err)
+	}
+}
+
 // Every other edit's question is plain text, as it always was: the same markdown sent without
 // QuestionMarkdown is written as the words it spells, and the block holds no picture.
 func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {

@@ -79,8 +79,9 @@ func VersionSource(markdown string) ([]SourceBlock, error) {
 }
 
 // storedVersionReader is blockReader marked as the reader of a stored version's own bytes
-// (markdownReader.stored, parseStoredDirectiveOpen). VersionSource alone reads with it.
-var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
+// (markdownReader.stored, parseStoredDirectiveOpen), reading a code block's language decoded as
+// every read of a document's markdown does (parseOptions). VersionSource alone reads with it.
+var storedVersionReader = markdownReader{md: blockReader.md, stored: true, options: documentReadOptions}
 
 // typedSpan is one typed block of a parse's goldmark tree: its name, the attributes its opening
 // line holds, and its range in the source parsed (TypedSource).

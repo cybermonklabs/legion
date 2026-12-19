@@ -387,16 +387,17 @@ func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 // encodeDocumentTree writes tree into a fresh document and returns the first durable update for
 // callers that create or rebuild a document outside a live room.
 func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil, nil)
+	return encodeDocumentTreeHolding(pmdoc.Form{}, tree, nil, nil)
 }
 
 // encodeDocumentTreeHolding is encodeDocumentTree for a tree whose content the document holds
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
-// its marks map under their keys, in the order of the keys. A rebuild from the latest saved
-// version puts back what that version holds, an element this build may not create yet among it,
-// and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
-// holds. held and margin nil are encodeDocumentTree.
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+// its marks map under their keys, in the order of the keys, written in form, the form the seed is
+// stored in (formRetry, seedInForm). A rebuild from the latest saved version puts back what that
+// version holds, an element this build may not create yet among it, and the shared automatic
+// rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held and margin nil and
+// this build's own form are encodeDocumentTree.
+func encodeDocumentTreeHolding(form pmdoc.Form, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -404,7 +405,7 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 		for _, key := range slices.Sorted(maps.Keys(margin)) {
 			marks.Set(transaction, key, margin[key])
 		}
-		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
+		return form.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
 		return nil, err
 	}
@@ -454,19 +455,22 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 	return tree, nil
 }
 
-// rewriteLive rewrites doc's tree in one transaction tagged with origin. edit is handed the tree as
-// it stands, read inside that transaction, which holds the document's lock, and reports whether it
-// changed the tree; only a changed tree is written. A repair computed on a tree read before the
-// transaction and written back would revert whatever another writer wrote after that read
-// (LEGION-479). It returns the tree as the transaction left it; whether the transaction changed the
-// document is the update ygo emits for it, or its absence.
-func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+// rewriteLive rewrites doc's tree in one transaction tagged with origin, in form (pmdoc.Form). edit
+// is handed the tree as it stands, read inside that transaction, which holds the document's lock,
+// and reports whether it changed the tree; only a changed tree is written, spelled first where
+// spell is given (spellWrite: a live write's rewrite of its fork). A rewrite with no spell writes
+// back the tree it read changed only by edit - settlement's reconciled typed-block attributes
+// (repairLive) and the block-id stamp (stampBlockIDs) - and so moves no text of the tree's writers.
+// A repair computed on a tree read before the transaction and written back would revert whatever
+// another writer wrote after that read (LEGION-479). It returns the tree as the transaction left
+// it; whether the transaction changed the document is the update ygo emits for it, or its absence.
+func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, form, spell, edit, pmdoc.Form.Update)
 }
 
-// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed the
-// transaction, doc's fragment and the tree edit changed.
-func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
+// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed form, the
+// transaction, doc's fragment and the tree edit changed, in form and spelled.
+func rewriteLiveWith(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool, write func(pmdoc.Form, *crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -477,7 +481,13 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 		if !edit(live) {
 			return nil
 		}
-		return write(transaction, fragment, live)
+		live = form.Tree(live)
+		if spell != nil {
+			if live, readErr = spell(live); readErr != nil {
+				return readErr
+			}
+		}
+		return write(form, transaction, fragment, live)
 	}, origin)
 	if err != nil {
 		return nil, err
@@ -485,14 +495,14 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 	return live, nil
 }
 
-// writeJudged writes tree into fragment judged against tree itself (pmdoc.UpdateHolding), so it
-// refuses no element and no `minutes` value tree holds. Its caller holds tree to this: each element
-// and `minutes` value in it is one the document the write replaces holds already, or one judged
-// against that document (refuseUncreatable), and since then only block ids and marks changed.
-// Judged against the document as it stands instead, a sized block given a fresh id would read as
-// a block whose size the write sets, and be refused.
-func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
-	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
+// writeJudged writes tree into fragment in form, judged against tree itself
+// (pmdoc.Form.UpdateHolding), so it refuses no element and no `minutes` value tree holds. Its
+// caller holds tree to this: each element and `minutes` value in it is one the document the write
+// replaces holds already, or one judged against that document (refuseUncreatable), and since then
+// only block ids and marks changed. Judged against the document as it stands instead, a sized
+// block given a fresh id would read as a block whose size the write sets, and be refused.
+func writeJudged(form pmdoc.Form, transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+	return form.UpdateHolding(transaction, fragment, tree, tree)
 }
 
 func renderTree(tree *pmdoc.Node) (string, error) {

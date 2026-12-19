@@ -355,6 +355,38 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	}
 }
 
+// misreadPaths calls visit with each block under want, a block as written, that collectMisreads
+// names, paired as it pairs them: by the block's path of child indexes from want, beside path, and
+// with the block it reads back as, or nil for one that pairs with nothing. Spell steps the nodes
+// under each down their ladders (blockSpeller.culprits).
+func misreadPaths(want, got *Node, path []int, visit func(path []int, got *Node)) {
+	own := selfDifference(want, got, skip{})
+	switch {
+	case own.kind != "":
+		visit(path, got)
+		return
+	case own.attribute != "":
+		visit(path, got)
+	}
+	if isTextblock(want.Type) {
+		if own.text != "" && own.attribute == "" {
+			visit(path, got)
+		}
+		return
+	}
+	written := writtenChildren(want)
+	at := func(index int) []int {
+		return append(slices.Clone(path), slices.Index(want.Children, written[index]))
+	}
+	pairs, unpaired := pairChildren(want.Type, written, got.Children, skip{})
+	for _, pair := range pairs {
+		misreadPaths(written[pair[0]], got.Children[pair[1]], at(pair[0]), visit)
+	}
+	for index := range unpaired {
+		visit(at(index), nil)
+	}
+}
+
 // pairChildren pairs written, a parent's children as written, with back's: one to one when both
 // hold as many, so a pair that reads back otherwise is looked into, and otherwise as alignChildren
 // pairs them, with the children it cannot pair.

@@ -229,6 +229,65 @@ type Ledger struct {
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
+	// losses are what the writes this transaction stored lose of the five writers that write their
+	// text as it stands: each live write's operation moves its spelling's losses here as it records
+	// the write (recordLiveOperation), a seed and a rebuild theirs as they write, a version of a room
+	// what it stores otherwise than written (stageVersionLosses), and the commit logs each once it
+	// has committed (logLosses). A transaction that rolls back logs nothing.
+	losses []stagedLoss
+}
+
+// stagedLoss is one loss a write stored (pmdoc.Loss), with its document and the path of the write
+// (spellWrite).
+type stagedLoss struct {
+	artifactID, path string
+	loss             pmdoc.Loss
+}
+
+// stageLosses records losses of a write of artifactID, path naming the write, for the commit to log.
+func (l *Ledger) stageLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	for _, loss := range losses {
+		l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+	}
+}
+
+// stageVersionLosses records, for the commit to log, each of losses, what a version of artifactID
+// stores otherwise than its tree is written (renderedTree.versionLosses), that no loss this
+// transaction staged before names: the room's shapes no write of the transaction spelled, which a
+// version of the room holds until a settlement repairs it, and the fallbacks that bring its
+// rendering within the byte bound, path naming the version's write. A loss a write staged names the
+// same node of the same rendering, whatever its cause.
+func (l *Ledger) stageVersionLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	staged := len(l.losses)
+	for _, loss := range losses {
+		if !slices.ContainsFunc(l.losses[:staged], func(earlier stagedLoss) bool {
+			return earlier.artifactID == artifactID && earlier.loss.BlockID == loss.BlockID && earlier.loss.Writer == loss.Writer && earlier.loss.Shape == loss.Shape
+		}) {
+			l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+		}
+	}
+}
+
+// logLosses logs each loss the committed transaction stored, one line each (logLoss).
+func (l *Ledger) logLosses() {
+	losses := l.losses
+	l.losses = nil
+	for _, staged := range losses {
+		logLoss(l.logger(), staged.artifactID, staged.path, staged.loss)
+	}
+}
+
+// logLoss is the line a stored loss is logged with, once the write that stored it has committed:
+// the document, the write's path, the loss's writer, shape and block, and its cause.
+func logLoss(logger *slog.Logger, artifactID, path string, loss pmdoc.Loss) {
+	logTo(logger).Warn("dispatch: a write stored a tree that no markdown spells, in its nearest spelling",
+		"artifact", artifactID, "path", path, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID, "cause", loss.Cause)
 }
 
 // logger is the logger of the service this ledger belongs to as that service holds it
@@ -1254,6 +1313,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	l.logLosses()
 	l.publish()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
@@ -1539,6 +1599,8 @@ func (l *Ledger) Discard() {
 	}
 	l.versions = nil
 	l.flushes = nil
+	// What a transaction that did not commit lost was never stored, so it is never logged.
+	l.losses = nil
 	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
 	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
 	// the queries it last served (liveWrite.releaseFork says why that matters), and this ledger
@@ -1824,7 +1886,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, losses: write.losses}
 	}
 	return l.seeds[artifactID].rendered
 }

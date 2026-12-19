@@ -40,13 +40,18 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// read is the settlement's private copy of the document (readSettlementTree), and nothing but
 	// planRepairs changes it in place, which records each change it makes (changedTree).
 	// versioned is another tree once a stamp replaced the read or a write read the document again.
-	// So the version takes the rendering of the read when it is that tree, unchanged.
+	// So the version takes the rendering of the read when it is that tree, unchanged; where the
+	// settlement skipped its spelling repair at the decode cap, it takes the read's spelling within
+	// the byte bound instead (capped).
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
-	reused := st.versioned == st.read && !st.reconciliation.changedTree()
+	reused := st.versioned == st.read && !st.reconciliation.changedTree() && st.capped == nil
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
-	if !reused {
+	switch {
+	case st.capped != nil:
+		markdown, offsets, err = st.capped.Markdown, st.capped.Offsets, nil
+	case !reused:
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
 	if err != nil {
@@ -97,7 +102,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	// A settlement that deferred after its spelling repairs (repairSpellings) versions nothing: its
+	// read still holds a loss the room does not, and the settlement it arms after its commit
+	// versions the room once a read of it holds none.
+	versioning := contentChanged && !st.latest.holds(markdown) && !st.deferred
 	// A retired document (RetireDocument) takes no new version: no list holds it and no reader
 	// looks for text in it. Whether it is retired is the read beside the owner's lock this
 	// settlement took (lockArtifactOwner, artifactOwner.Retired), the lock the retirement takes
@@ -147,12 +155,17 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
-	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
+	switch {
+	case st.deferred:
+		// The document still owes the settlement this one leaves to the next.
+	case st.issueClosed && kept == nil && st.savedNothing(versioning):
 		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
-		return settleDone, st.abandon(err)
+	default:
+		if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
 		return settleDone, st.abandon(err)
@@ -290,6 +303,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.events.Publish(event)
 	}
 	st.reconciliation.logCopiedBlocks(s.logger, room)
+	// One line for each loss the commit stored: each spelling repair's, and, where it wrote a
+	// version, what the spelling of a read it versioned with no repair stores otherwise than
+	// written (repairSpellings).
+	for _, loss := range st.repaired {
+		logLoss(s.logger, room, pathSettlementRepair, loss)
+	}
+	if versioning && st.capped != nil {
+		for _, loss := range st.capped.Losses {
+			logLoss(s.logger, room, pathSettlement, loss)
+		}
+	}
+	if st.deferred {
+		s.scheduleSettle(room)
+	}
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which
 	// its pending row (reconcileAskBlocks, owedCopiesOf) also leaves to the resumption should this
 	// process stop first.

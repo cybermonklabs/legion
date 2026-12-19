@@ -98,7 +98,8 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	// An anchor mark writes no tree, so it is the same write in every form (formRetry).
+	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), _ pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -359,7 +360,7 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 // recorded (suggestionKind).
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -407,17 +408,27 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// (pmdoc.UpdateDocument). next is validated first, and a tree Validate refuses is refused
 		// with Validate's own error, so the one schema refusal the write itself makes is that
 		// judgement's (pmdoc's refuseUncreatable): an element, or a `minutes` value set or changed,
-		// this build cannot write. refused, where given, words that refusal for the caller.
+		// this build cannot write. refused, where given, words that refusal for the caller. What
+		// the write puts in the document is next in its spelling (spellWrite).
 		write := func(next *pmdoc.Node, refused func(error) error) error {
 			valid, err := pmdoc.ValidateDocument(next, "Update")
 			if err != nil {
 				return err
 			}
-			written := editBatch{tree: next, operations: 1}
+			spelling, err := spellWrite(ctx, artifactID, form, pathSuggestion, next)
+			if err != nil {
+				return err
+			}
+			if spelling.Tree != next {
+				if valid, err = pmdoc.ValidateDocument(spelling.Tree, "Update"); err != nil {
+					return err
+				}
+			}
+			written := editBatch{tree: spelling.Tree, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
+					updateErr = form.UpdateDocument(txn, fragment, valid, tree)
 				})
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
 					return refused(updateErr)
