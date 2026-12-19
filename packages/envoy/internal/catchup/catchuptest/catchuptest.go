@@ -51,9 +51,9 @@ const UnboundedSoftLimit = 1 << 50
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
-//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream; its
-//     head keys and h.sync reach ENVOY_NOTIFICATIONS through the source of epoch 1 (HeadSource),
-//     which Create attaches once the bucket's stream exists.
+//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
+//     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
+//     the source of epoch 1 (HeadSource), which Create attaches once the bucket's stream exists.
 //   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
 //   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
 //     age limit.
@@ -113,9 +113,10 @@ func Stores() []topology.Store {
 				Duplicates:        2 * time.Minute,
 				Storage:           natsgo.FileStorage,
 				Replicas:          3,
+				Metadata:          map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
 			},
 			Owner:  "test fixture",
-			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream",
+			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream, and the stream's identity",
 		},
 		topology.CatchupRequestsFixedSettings(2),
 		{

@@ -441,7 +441,7 @@ input:
 - of `catchup`, each naming its path, as `catchup.replicas`: an image not pinned by digest, fewer
   than 2 `replicas`, an identity's `seedSecretName` that is not a DNS subdomain or `seedSecretKey`
   that is no Secret's key, a `contextCap` below 2, a `clockSkew` that is not a Go duration of at
-  least `0s` or a `readBound`, `maxQueueAge` or `responseThreshold` that is not one of at least
+  least `0s` and below `1h` or a `readBound`, `maxQueueAge` or `responseThreshold` that is not one of at least
   `1s`, a `pageBytes`, `notificationsSoftLimit` or `writerBytes` below 1, a `readingAge` that is not a Go duration above 0, a `landingWait` below `1ms` or not a Go duration, and a sender limit refused as the listener's is;
 - no `users` without a session listener, and a user refused as
   [The hub's users](docs/nats-hub.md#the-hubs-users) lists, a user whose machine id gives the

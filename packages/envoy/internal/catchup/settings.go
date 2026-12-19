@@ -65,9 +65,11 @@ const (
 const (
 	defaultHealthPort = 8080
 	// minContextCap is the parent design's "at least two simultaneous contexts".
-	minContextCap      = 2
-	defaultClockSkew   = 5 * time.Minute
-	minClockSkew       = 0
+	minContextCap    = 2
+	defaultClockSkew = 5 * time.Minute
+	minClockSkew     = 0
+	// maxClockSkew bounds S: the host's answer over a missing head relies on S below one hour.
+	maxClockSkew       = time.Hour
 	defaultReadBound   = 5 * time.Minute
 	minReadBound       = time.Second
 	defaultMaxQueueAge = 5 * time.Minute
@@ -102,7 +104,7 @@ func Settings() []serviceboot.Setting {
 		{Name: StoreCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the storage identity, which reads and writes the stores and publishes the frames"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number, at least %d", minContextCap), Required: "always", Description: "the most contexts one session holds at once"},
-		{Name: ClockSkewSetting, Type: "duration", Default: defaultClockSkew.String(), RuleText: duration(minClockSkew), Description: "S, the bound on each replica's clock against the NATS servers'"},
+		{Name: ClockSkewSetting, Type: "duration", Default: defaultClockSkew.String(), RuleText: fmt.Sprintf("%s and below %s", duration(minClockSkew), maxClockSkew), Description: "S, the bound on each replica's clock against the NATS servers'"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, ClockSkewSetting, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
@@ -315,6 +317,9 @@ func (v Values) check() error {
 		if d.value < d.minimum {
 			return fmt.Errorf("invalid %s %s: want at least %s", d.name, d.value, d.minimum)
 		}
+	}
+	if v.ClockSkew >= maxClockSkew {
+		return fmt.Errorf("invalid %s %s: want below %s", ClockSkewSetting, v.ClockSkew, maxClockSkew)
 	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,

@@ -34,7 +34,7 @@ var malformed = map[string][]string{
 	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
 	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
 	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4"},
-	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s"},
+	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s", "1h"},
 	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
 	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
 	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
@@ -138,6 +138,24 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	}
 	if values.MaxQueueAge != 5*time.Minute || values.ClockSkew != 5*time.Minute || values.ReadBound != 5*time.Minute || values.ResponseThreshold != 30*time.Minute {
 		t.Errorf("the defaults read as Q %s, S %s, D %s, R %s; want 5m, 5m, 5m and 30m", values.MaxQueueAge, values.ClockSkew, values.ReadBound, values.ResponseThreshold)
+	}
+}
+
+// The start refuses an S of one hour by S's own rule, naming S and not R: beside an R of three
+// hours and Q and D at their 5-minute defaults, Q + 2S + D + 1 minute is 2h11m, below R, so no
+// other rule refuses it. An S a second below the hour is taken.
+func TestTheTableRefusesAClockSkewOfOneHourByName(t *testing.T) {
+	environ := validSettings(t)
+	environ[catchup.ClockSkewSetting] = "1h"
+	environ[catchup.ResponseThresholdSetting] = "3h"
+	code, logged := start(t, environ)
+	if code != 2 || !strings.Contains(logged, catchup.ClockSkewSetting) || strings.Contains(logged, catchup.ResponseThresholdSetting) {
+		t.Errorf("the start with S 1h and R 3h exited %d, logging %q; want 2 and a line naming %s and not %s", code, logged, catchup.ClockSkewSetting, catchup.ResponseThresholdSetting)
+	}
+
+	environ[catchup.ClockSkewSetting] = "59m59s"
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ClockSkew != time.Hour-time.Second {
+		t.Errorf("the settings with S 59m59s and R 3h read as %+v (%v), want S 59m59s", values, err)
 	}
 }
 

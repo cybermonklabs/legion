@@ -81,6 +81,20 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 }
 
+// The rig's stream of envoy_context_records carries a stream identity in its metadata, as its
+// ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS carry theirs.
+func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	catchuptest.CreateStores(t, cluster)
+	status, err := (&bus.Client{Conn: cluster.Connect(t, 0, cluster.Operator)}).StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
+	if err != nil {
+		t.Fatalf("read the status of %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	if !native.ValidStreamID(status.ID) {
+		t.Fatalf("%s carries the stream identity %q, which is no valid stream identity", catchuptest.ContextRecordsStream, status.ID)
+	}
+}
+
 // The service refuses to start under a queue durable whose AckWait is longer than 10 seconds,
 // naming the durable and its AckWait, and is then unhealthy: /healthz and /readyz each answer 503.
 // Every other test starts it under the declared durable, whose AckWait is the 10 seconds at the

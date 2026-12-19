@@ -215,6 +215,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 		{"a clock skew that is no duration", func(a *A) { withCatchup(a).ClockSkew = str("five minutes") }, "catchup.clockSkew",
 			[]string{`catchup.clockSkew "five minutes" must be a Go duration`, "at least 0s"}},
 		{"a negative clock skew", func(a *A) { withCatchup(a).ClockSkew = str("-1s") }, "catchup.clockSkew", []string{`catchup.clockSkew "-1s"`}},
+		{"a clock skew of one hour", func(a *A) { withCatchup(a).ClockSkew = str("1h") }, "catchup.clockSkew",
+			[]string{`catchup.clockSkew "1h" must be a Go duration`, "at least 0s and below 1h0m0s"}},
 		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
 			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
