@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // text_trees, the stored display trees (texttrees), is partitioned by range of display-tree version
@@ -36,23 +38,19 @@ const (
 	// detach or FINALIZE in another process holds for at most textTreeDetachTimeout. The boot tries
 	// again after it (cmd/dispatch).
 	textTreeEnsureLockTimeout = 500 * time.Millisecond
-	// textTreeDetachTimeout is the statement_timeout of the retention's DETACH ... CONCURRENTLY and
-	// FINALIZE. Each holds SHARE UPDATE EXCLUSIVE on text_trees while it waits - the first step behind
-	// an anti-wraparound autovacuum of the partition, the last behind a transaction that read the
-	// partition by name, FINALIZE behind every older snapshot in the database - which holds back an
-	// ensure's ATTACH, so this bound is what keeps the boot's minute of retries clear. A detach that
-	// reaches it leaves the partition pending for the next pass's FINALIZE.
+	// textTreeDetachTimeout is both the statement_timeout and the lock_timeout of the retention's
+	// and the repairs' DETACH ... CONCURRENTLY and FINALIZE (withDetachTimeouts). Each holds SHARE
+	// UPDATE EXCLUSIVE on text_trees while it waits - the first step behind an anti-wraparound
+	// autovacuum of the partition, the last behind a transaction that read the partition by name,
+	// FINALIZE behind every older snapshot in the database, and FINALIZE ACCESS EXCLUSIVE on the
+	// pending partition too - which holds back an ensure's ATTACH and its make under the partition
+	// key; those time out at textTreeEnsureLockTimeout and are tried again, by the boot for a minute.
+	// No read or store waits on them: the read of the partitions opens no partition
+	// (TextTreePartitions). So the lock timeout is as long as the statement timeout, and set
+	// explicitly so a pool's own lock_timeout cannot cut a wait shorter: a shorter one made a detach
+	// beside a reader of a few seconds fail and leave the partition pending. A detach or FINALIZE that
+	// reaches it leaves the partition pending, which the next pass or boot attempt finishes.
 	textTreeDetachTimeout = 15 * time.Second
-	// textTreeDetachLockTimeout is the lock_timeout of the DETACH ... CONCURRENTLY and FINALIZE,
-	// beside textTreeDetachTimeout: it bounds each of their waits - behind another detach's or
-	// FINALIZE's SHARE UPDATE EXCLUSIVE on text_trees, behind a reader of the partition, and, for
-	// FINALIZE, for every older snapshot in the database (checked on PostgreSQL 18.6: lock_timeout
-	// ends that wait with 55P03) - so neither holds its own SHARE UPDATE EXCLUSIVE on text_trees,
-	// which holds back an ensure's ATTACH, for long. 2 s is longer than deadlock_timeout (1 s), so
-	// Postgres still cancels a routine autovacuum in the way, as it did in the acceptance run's detach
-	// (1.0 s). A detach or FINALIZE that reaches it leaves the partition pending, which the next pass
-	// or boot attempt finishes.
-	textTreeDetachLockTimeout = 2 * time.Second
 	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
 	// drops. A table attached again meanwhile is read by this release's generic plans, which queue
 	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
@@ -125,9 +123,13 @@ func parseTextTreePartitionBound(bound string) (from, to int, err error) {
 
 // TextTreePartitions reads the partitions of text_trees and their bounds from the catalog, the
 // legacy partition first and then by version. Before migration 20261217203931 text_trees has none.
+// It writes each bound with pg_get_expr(relpartbound, 0): a bound refers to no column, so its text is
+// the same as with the partition's oid, and pg_get_expr opens no relation for it. With the oid it
+// opens each partition in ACCESS SHARE, and so waited behind a repair's FINALIZE, which holds ACCESS
+// EXCLUSIVE on the pending partition for as long as it waits for older snapshots.
 func TextTreePartitions(ctx context.Context, q Queryer) ([]TextTreePartition, error) {
 	rows, err := q.Query(ctx, `
-		select c.relname::text, pg_get_expr(c.relpartbound, c.oid), i.inhdetachpending
+		select c.relname::text, pg_get_expr(c.relpartbound, 0), i.inhdetachpending
 		  from pg_inherits i join pg_class c on c.oid = i.inhrelid
 		 where i.inhparent = 'public.text_trees'::regclass`)
 	if err != nil {
@@ -393,33 +395,46 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 // withTextTreePartitionKeyHeld runs fn on one connection of pool while that connection holds
 // textTreePartitionLockKey at session level, taken with pg_try_advisory_lock: one repair at a time
 // across processes. Where another session holds the key it runs nothing and answers
-// ErrTextTreePartitionRepairBusy. The key is released after fn on the same connection; a connection
-// whose release fails is closed, which releases it, rather than given back to the pool holding it.
+// ErrTextTreePartitionRepairBusy.
+//
+// The key and the connection are given back in a defer, so an early return or a panic in fn never
+// hands the pool a connection that still holds the key: duty.FreeSessionLock unlocks, and returns
+// the connection only once Postgres answers that it was freed, and otherwise closes it, which ends
+// the session and the key with it. A try that fails closes its connection instead of releasing it:
+// Postgres may have granted the key before the statement failed, and an unlock could not tell that
+// session from one that never took it, as Store.inMigrationLockTx says of the migration key.
 func withTextTreePartitionKeyHeld(ctx context.Context, pool *Pool, fn func(conn *pgxpool.Conn) error) error {
+	return holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, fn)
+}
+
+// textTreePartitionKeyTry takes textTreePartitionLockKey at session level if no session holds it.
+const textTreePartitionKeyTry = "select pg_try_advisory_lock($1)"
+
+// holdTextTreePartitionKey is withTextTreePartitionKeyHeld with the statement that tries the key,
+// try, which answers pg_try_advisory_lock's boolean.
+func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn func(conn *pgxpool.Conn) error) (err error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
 	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, textTreePartitionLockKey).Scan(&held); err != nil {
+	if err := conn.QueryRow(ctx, try, textTreePartitionLockKey).Scan(&held); err != nil {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = conn.Conn().Close(closeCtx)
+		conn.Release()
 		return fmt.Errorf("take the partition key: %w", err)
 	}
 	if !held {
+		conn.Release()
 		return ErrTextTreePartitionRepairBusy
 	}
-	runErr := fn(conn)
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	var released bool
-	if err := conn.QueryRow(releaseCtx, `select pg_advisory_unlock($1)`, textTreePartitionLockKey).Scan(&released); err != nil || !released {
-		_ = conn.Conn().Close(releaseCtx)
-		if err == nil {
-			err = errors.New("the session did not hold it")
+	defer func() {
+		if freeErr := duty.FreeSessionLock(conn, keyUnlock, textTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
+			err = errors.Join(err, fmt.Errorf("release the partition key: %w", freeErr))
 		}
-		return errors.Join(runErr, fmt.Errorf("release the partition key: %w", err))
-	}
-	return runErr
+	}()
+	return fn(conn)
 }
 
 // attachTextTreePartition attaches the table name to text_trees for the versions from from (MINVALUE
@@ -609,7 +624,7 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 }
 
 // withDetachTimeouts runs statement, a DETACH ... CONCURRENTLY or FINALIZE, on conn under a
-// statement_timeout of textTreeDetachTimeout and a lock_timeout of textTreeDetachLockTimeout. Both
+// statement_timeout and a lock_timeout of textTreeDetachTimeout each (its comment says why). Both
 // refuse to run in a transaction block, so the bounds are session SETs: it runs the two SETs, the
 // statement and the two RESETs as separate statements, never one multi-statement string, which is
 // an implicit transaction block. RESET gives back the pool's own bounds, startup parameters of its
@@ -618,7 +633,7 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 func withDetachTimeouts(ctx context.Context, conn *pgxpool.Conn, statement string) error {
 	for _, set := range []string{
 		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachTimeout.Milliseconds()),
-		fmt.Sprintf(`set lock_timeout = %d`, textTreeDetachLockTimeout.Milliseconds()),
+		fmt.Sprintf(`set lock_timeout = %d`, textTreeDetachTimeout.Milliseconds()),
 	} {
 		if _, err := conn.Exec(ctx, set); err != nil {
 			return err
@@ -694,7 +709,7 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 //     and dropped.
 //
 // Every DROP is guarded (guardedDropTextTreePartition), and every detach and FINALIZE is bounded at
-// textTreeDetachTimeout and textTreeDetachLockTimeout. A detach or FINALIZE that fails ends the pass
+// textTreeDetachTimeout, its statement and lock timeouts. A detach or FINALIZE that fails ends the pass
 // with its error, the partition left pending for the next pass. Two passes do not run at once:
 // retention runs inside the display tree fill's pass, under its lease.
 func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dropped, skipped []string, err error) {

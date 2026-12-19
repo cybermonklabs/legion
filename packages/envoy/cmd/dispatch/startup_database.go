@@ -270,8 +270,8 @@ func (startup *startupState) openDatabase() {
 // textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees
 // for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout, or while another
 // process holds the partition key for its own repair of a detach-pending partition. What it can meet
-// is a retention's detach or FINALIZE in another process, each bounded at a 15 s statement timeout
-// and a 2 s lock timeout per wait, or another boot's repair, so a minute outlasts any one of them.
+// is a retention's detach or FINALIZE in another process, each bounded at 15 s (its statement and
+// lock timeouts), or another boot's repair, so a minute outlasts any one of them.
 const textTreePartitionBootWindow = time.Minute
 
 // textTreePartitionBootPause is the pause between two of the boot's tries.

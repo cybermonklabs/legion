@@ -429,6 +429,174 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 	}
 }
 
+// waitForFinalizeWaiting waits until another backend runs a DETACH ... FINALIZE that waits on a lock
+// while it holds ACCESS EXCLUSIVE on the partition name.
+func waitForFinalizeWaiting(t *testing.T, store *Store, name string) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "a FINALIZE to wait, holding "+name, func() (bool, bool) {
+		var waiting bool
+		if err := store.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a
+			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+			  and a.query ilike '%detach partition%finalize%'
+			  and exists(select from pg_locks l where l.pid = a.pid and l.locktype = 'relation' and l.granted
+			             and l.relation = to_regclass('public.' || $1) and l.mode = 'AccessExclusiveLock'))`, name).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+}
+
+// A store on the request path while a repair's FINALIZE waits for an older snapshot - holding
+// ACCESS EXCLUSIVE on the pending partition the whole time - returns at once: its read of the
+// partitions opens none of them. At a version only the pending partition covers it answers with an
+// error naming it; at a version an attached partition covers it stores. The control is the same
+// two stores with no repair running.
+func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	ensure(t, store, 13)
+	leaveDetachPending(t, store, "text_trees_v12")
+	stores := func(label string) (pendingTook, coveredTook time.Duration) {
+		t.Helper()
+		pool := otherProcessPool(t, store, 2)
+		began := time.Now()
+		err := InsertTextTrees(ctx, pool, 12, func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256(convert_to($1, 'UTF8')), 0, 12, '\x7b7d')`, label)
+			return err
+		})
+		pendingTook = time.Since(began)
+		if err == nil || !strings.Contains(err.Error(), "text_trees_v12") {
+			t.Errorf("%s: a store at version 12 answered %v, want an error naming the pending text_trees_v12", label, err)
+		}
+		began = time.Now()
+		if err := InsertTextTrees(ctx, pool, 13, func(ctx context.Context) error {
+			_, err := pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256(convert_to($1, 'UTF8')), 0, 13, '\x7b7d')`, label)
+			return err
+		}); err != nil {
+			t.Errorf("%s: a store at version 13 answered %v, want it stored", label, err)
+		}
+		return pendingTook, time.Since(began)
+	}
+	controlPending, controlCovered := stores("no repair running")
+
+	old := connectForTest(t, ctx, store)
+	snapshot, err := old.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
+	if _, err := snapshot.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatal(err)
+	}
+	repaired := make(chan error, 1)
+	repair := otherProcessPool(t, store, 1)
+	go func() { repaired <- EnsureTextTreePartition(ctx, repair, 12) }()
+	waitForFinalizeWaiting(t, store, "text_trees_v12")
+
+	pendingTook, coveredTook := stores("beside a repair")
+	if pendingTook > time.Second || coveredTook > time.Second {
+		t.Errorf("beside a repair whose FINALIZE waits, the store at the pending version took %s and the one at a covered version %s, against %s and %s with no repair running: they waited on the FINALIZE",
+			pendingTook, coveredTook, controlPending, controlCovered)
+	}
+	if err := snapshot.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-repaired; err != nil {
+		t.Errorf("the repair once the old snapshot ended answered %v, want it done", err)
+	}
+}
+
+// A try of the partition key that fails after Postgres may have granted it - here the statement
+// takes the key and answers two columns where one is read - leaves no connection of the pool
+// holding the key: the connection is closed, not released. The control is a successful hold, during
+// which another session sees the key held.
+func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	pool := otherProcessPool(t, store, 1)
+	keyHolders := func() int {
+		t.Helper()
+		var holders int
+		if err := store.Pool.QueryRow(ctx, `select count(*)::int from pg_locks
+			where locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())
+			  and ((classid::bigint << 32) | objid::bigint) = $1`, textTreePartitionLockKey).Scan(&holders); err != nil {
+			t.Fatal(err)
+		}
+		return holders
+	}
+	if err := holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error {
+		if held := keyHolders(); held != 1 {
+			t.Errorf("control: while a hold runs, %d sessions hold the partition key, want 1", held)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("control: hold the partition key: %v", err)
+	}
+
+	err := holdTextTreePartitionKey(ctx, pool, `select pg_try_advisory_lock($1), 1`, func(*pgxpool.Conn) error {
+		t.Error("the hold ran its work although its try failed")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("a try that answers two columns where one is read succeeded, want its error")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for keyHolders() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("10 s after a failed try of the partition key, %d sessions still hold it: the pool kept the connection", keyHolders())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A hold whose work panics gives the key back before the panic goes on: the pool keeps no
+// connection that holds it, and the next hold on the same one-connection pool takes it at once
+// rather than waiting for a connection the panic kept.
+func TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	pool := otherProcessPool(t, store, 1)
+	keyHolders := func() int {
+		t.Helper()
+		var holders int
+		if err := store.Pool.QueryRow(ctx, `select count(*)::int from pg_locks
+			where locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())
+			  and ((classid::bigint << 32) | objid::bigint) = $1`, textTreePartitionLockKey).Scan(&holders); err != nil {
+			t.Fatal(err)
+		}
+		return holders
+	}
+	recovered := func() (value any) {
+		defer func() { value = recover() }()
+		_ = holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error {
+			if held := keyHolders(); held != 1 {
+				t.Errorf("control: while the hold runs, %d sessions hold the partition key, want 1", held)
+			}
+			panic("the work of a hold panics")
+		})
+		return nil
+	}()
+	if recovered == nil {
+		t.Fatal("the hold's panic did not reach its caller")
+	}
+	if held := keyHolders(); held != 0 {
+		t.Errorf("after a hold whose work panicked, %d sessions hold the partition key, want none", held)
+	}
+	next, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := holdTextTreePartitionKey(next, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error { return nil }); err != nil {
+		t.Errorf("the next hold on the same one-connection pool answered %v, want it to take the key", err)
+	}
+}
+
 // Eight processes repairing one pending partition at once - eight boots, say - finish its detach
 // once: the session-level partition key lets one of them run FINALIZE and the attach, and each of
 // the others either finds it attached or skips the repair for its next attempt. None fails on a
@@ -474,9 +642,10 @@ func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 }
 
 // A FINALIZE of a pending partition waits for every snapshot older than it in the database while it
-// holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. Each of its waits
-// is bounded at 2 s (textTreeDetachLockTimeout), which ends it with 55P03, so an ensure that tries
-// again meanwhile succeeds once it ends: what keeps the boot's 60 s window clear.
+// holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. It is bounded at
+// 15 s (textTreeDetachTimeout, its statement and its lock timeout alike), which ends it with 55P03 or
+// 57014, whichever Postgres reaches first, so an ensure that tries again meanwhile succeeds once it
+// ends: within the boot's 60 s window.
 func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -547,11 +716,11 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	if !finalizeEnded {
 		finalizeErr = <-finalized
 	}
-	if !isSQLState(finalizeErr, "55P03") {
-		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout 55P03", finalizeErr)
+	if !isSQLState(finalizeErr, "55P03") && !isSQLState(finalizeErr, "57014") {
+		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock or statement timeout (55P03 or 57014)", finalizeErr)
 	}
-	if finalizeTook < textTreeDetachLockTimeout || finalizeTook > textTreeDetachLockTimeout+10*time.Second {
-		t.Errorf("the FINALIZE ended after %s, want about its lock timeout %s", finalizeTook, textTreeDetachLockTimeout)
+	if finalizeTook < textTreeDetachTimeout || finalizeTook > textTreeDetachTimeout+10*time.Second {
+		t.Errorf("the FINALIZE ended after %s, want about its bound %s", finalizeTook, textTreeDetachTimeout)
 	}
 	if p := partitionNamed(t, store, "text_trees_v14"); p.DetachPending {
 		t.Errorf("text_trees_v14 is %+v, want it attached", p)
@@ -728,7 +897,50 @@ func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 	}
 }
 
-// The detach's 15 s statement_timeout and 2 s lock_timeout are session SETs on one connection, which
+// A concurrent detach beside a reader that holds text_trees for 4 s waits the reader out and
+// detaches: its lock timeout is as long as its statement timeout, since no read or store waits on
+// it. The reader's transaction stays on the test goroutine; the detach runs on a goroutine of its own.
+func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 9)
+	reader := connectForTest(t, ctx, store)
+	reading, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reading.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("hold a reader's lock on text_trees: %v", err)
+	}
+	const held = 4 * time.Second
+	type detachResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan detachResult, 1)
+	began := time.Now()
+	go func() {
+		err := detachTextTreePartition(ctx, store.Pool, "text_trees_v9", detachConcurrently)
+		result <- detachResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if err := reading.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	detached := <-result
+	if detached.err != nil {
+		t.Fatalf("the detach beside a %s reader answered %v, want it to wait the reader out", held, detached.err)
+	}
+	if detached.took < held {
+		t.Errorf("the detach returned after %s, before the reader ended at %s", detached.took, held)
+	}
+	if names := partitionNames(readPartitions(t, store)); slices.Contains(names, "text_trees_v9") {
+		t.Errorf("text_trees_v9 is still a partition of text_trees after the detach: %v", names)
+	}
+}
+
+// The detach's 15 s statement_timeout and lock_timeout are session SETs on one connection, which
 // the pass resets: every connection of the display tree fill's pool reads the pool's own minute and
 // no lock_timeout after a pass that detached.
 func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
