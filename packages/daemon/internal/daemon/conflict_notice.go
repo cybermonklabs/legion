@@ -19,8 +19,8 @@ import (
 // conflictRoleMessage runs a conflict notice through the notice core (deliverHeld), since the
 // conflict can still require the owner's attention after that role resumes. A row whose conflict
 // the workflow no longer owes finishes without a publish before the core raises it; once raised, it
-// is held, never published, and reaches the controller at the end of Envoy's keep. Its end records
-// whether a session of the owner took it (workflow.ConflictNoticeEnded).
+// is held, never published, and is written on its issue with one alert at the core's bound. Its end
+// records whether a session of the owner took it (workflow.ConflictNoticeEnded).
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")

@@ -51,6 +51,14 @@ const (
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
 )
 
+// architectHoldingItsRole is the issue's architect, ready on a session of its own in the issue's
+// pod: the role a silence's notice is addressed to. The notice core publishes a notice only to a
+// role that holds its session or that Legion can start; to an architect with no claim at all it
+// writes the notice on its issue page instead, so a case that reads the publish holds one.
+func architectHoldingItsRole() podUpdateRole {
+	return readyWorker(claim.RoleArchitect)
+}
+
 // silentWorker is the worker these tests are about: a registered worker of the issue's pod, on
 // this daemon's contract, that has retired a confirmed task of the issue's one run — which is
 // every phase worker that has been given its phase's work and taken it — and was given the work
@@ -211,7 +219,10 @@ func (r *podUpdateRig) silenceNotices() []record.Notice {
 //
 // It runs six passes, as the idle rig's drain does, which is more than a silence's two rows
 // need: RunOnce lists what is due once, so a row that another row's finish makes claimable runs
-// on the next pass rather than that one.
+// on the next pass rather than that one. A notice goes through the notice core, which holds a
+// publish its holder answered until Envoy's receipt that a session took it, so the drain then
+// applies that receipt for each notice the core holds (sessionsTakeHeldNotices), which ends its
+// row.
 func (r *podUpdateRig) drain() *outboxPublisher {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
@@ -222,6 +233,7 @@ func (r *podUpdateRig) drain() *outboxPublisher {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 	}
+	sessionsTakeHeldNotices(r.t, runner, r.clock.Now())
 	return publisher
 }
 
@@ -411,7 +423,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 // the daemon's log beside the notice.
 func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	t.Parallel()
-	rig := aSilentPhaseWorker(t)
+	rig := aSilentPhaseWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	last := rig.clock.Now().UTC()
 	rig.goesQuiet(worker)
@@ -540,7 +552,7 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	t.Parallel()
 	t.Run("the silence the daemon repaired", func(t *testing.T) {
-		rig := aSilentPhaseWorker(t)
+		rig := aSilentPhaseWorker(t, architectHoldingItsRole())
 		worker := claim.RoleImplementer
 		first := rig.clock.Now().UTC()
 		rig.goesQuiet(worker)
@@ -875,7 +887,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // duplicate applies nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	conn := rig.workers[worker]
@@ -976,7 +988,7 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 // that is hanging now.
 func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	first := rig.reportsBackgroundWork(worker, "async-job")

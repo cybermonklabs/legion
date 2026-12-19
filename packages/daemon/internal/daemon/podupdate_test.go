@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -394,7 +395,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
-	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
+	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, dispatchProject: "LEGION", notices: rig.listener, supervisor: sup, log: log,
+		now: clock.Now, alerts: noTopicAlerts(t, log)}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -647,7 +649,10 @@ func (r *podUpdateRig) runLane() {
 }
 
 // runAsk runs one update-ask row through the rig's lane until it finishes, and deletes it then.
-// The rows the outbox holds are read into asks first, so a row this deletes is still counted.
+// The rows the outbox holds are read into asks first, so a row this deletes is still counted. The
+// notice core holds an ask the rig's listener delivered until Envoy's receipt that a session took
+// it, so a run that waits after such a delivery applies that receipt (takeDeliveredAsk) and runs
+// the row again, which finishes it.
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
@@ -655,6 +660,7 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)
 		if errors.Is(err, wait.ErrWaiting) {
+			r.takeDeliveredAsk(row)
 			return false
 		}
 		if err != nil {
@@ -664,6 +670,29 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	})
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where id = $1", row.ID); err != nil {
 		r.t.Fatalf("finish update ask %d: %v", row.ID, err)
+	}
+}
+
+// takeDeliveredAsk applies Envoy's receipt that a session took row's ask where the rig's listener
+// delivered a publish of it, as the notice-report consumer applies one (noticeReports): the receipt
+// the holder's session sends once it acknowledged the frame. A row the listener delivered nothing
+// of is left as it is.
+func (r *podUpdateRig) takeDeliveredAsk(row record.OutboxRow) {
+	r.t.Helper()
+	_, delivered := r.listener.snapshot()
+	for _, p := range delivered {
+		if id, ok := record.NoticeRowOfKey(p.key); !ok || id != row.ID {
+			continue
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix), Key: p.key,
+			At: r.clock.Now().UTC(), Report: fmt.Sprintf("taken-%s-%d", p.topic, row.ID)}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: r.lane}.Apply(ctx, tx, report)
+			return err
+		}); err != nil {
+			r.t.Fatalf("apply Envoy's receipt of update ask %d: %v", row.ID, err)
+		}
+		return
 	}
 }
 
@@ -2122,7 +2151,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
-	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
+	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION", notices: next.listener, supervisor: sup, log: r.log,
+		now: r.clock.Now, alerts: noTopicAlerts(r.t, r.log)}
 	next.s = s
 	return next
 }

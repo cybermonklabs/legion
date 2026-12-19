@@ -106,7 +106,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	if issue == nil || pr == nil {
 		// The core raised the message, and the record no longer holds what composes it: it is held,
-		// never published, until the core sends it to the controller at the end of Envoy's keep.
+		// never published, until the core writes it on its issue with one alert at its bound.
 		return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role, phase: payload.Phase,
 			what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), attributes: attributes, end: end, stale: left})
 	}

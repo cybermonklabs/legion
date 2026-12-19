@@ -201,16 +201,16 @@ type heldMessage struct {
 // deliverHeld runs m through the notice core (runRoleNotice), the delivery a merge-queue removal, a
 // merge-forward message and a conflict notice share once each has read what ends its row before
 // the core raises it. The core publishes m's message to the role's topic and asks Envoy to keep it
-// for the role's next session, starts a released role, and sends the message to the controller when
-// the role cannot take it (a failed or retired claim among them) or no session took it within
-// Envoy's keep.
+// for the role's next session, starts a released role, and writes the message on its issue with one
+// alert when the role cannot take it (a failed or retired claim among them) or no session took it
+// by the core's bound.
 //
 // What holds a publish (heldMessageHold) and a start (heldStartHold) leaves it owed for the row's
 // next attempt. The delivery credits the launch read at the publish if the listener named that
 // launch's session, or if it named no holder, kept nothing and m.creditUnnamedHolder is set. m.end
 // runs once the core holds the message no more: delivered where a session of the role took it, and
-// undelivered where the core sent it to the controller or into the outage item, which also
-// releases the review hold the row took (releaseReviewHold).
+// undelivered where the core wrote it on its issue, which also releases the review hold the row
+// took (releaseReviewHold).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	var told uint64
 	return r.runRoleNotice(ctx, row, roleNotice{token: m.token, role: m.role, what: m.what, message: m.message, fields: m.attributes,

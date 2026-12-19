@@ -280,6 +280,32 @@ func sessionsTakeHeldNotices(t *testing.T, runner *outbox, at time.Time) {
 	}
 }
 
+// sessionsTakeDelivered applies Envoy's receipt that a session took each publish in delivered, as
+// the notice-report consumer applies one (noticeReports), keyed as the publish was and at the role
+// its topic names, and runs the outbox once more: the receipt a holder's session sends once it
+// acknowledged the frame. Unlike sessionsTakeHeldNotices it leaves every notice the listener did
+// not deliver as it stands, so a rig whose held notice never reached a session keeps it held.
+func sessionsTakeDelivered(t *testing.T, runner *outbox, delivered []outboxPublish, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	for _, p := range delivered {
+		if _, ok := record.NoticeRowOfKey(p.key); !ok {
+			continue
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix), Key: p.key,
+			At: at, Report: fmt.Sprintf("taken-%s-%s", p.topic, p.key)}
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: runner}.Apply(ctx, tx, report)
+			return err
+		}); err != nil {
+			t.Fatalf("apply Envoy's receipt of %s on %s: %v", p.key, p.topic, err)
+		}
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the receipts: %v", err)
+	}
+}
+
 // noticeBound is the notice core's bound at each target: Envoy's keep and its longest expiry lag
 // (noticeLimits), past which the core moves a notice on where no report came.
 const noticeBound = noticeKeep + noticeLag

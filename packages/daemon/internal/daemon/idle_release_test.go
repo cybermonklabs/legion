@@ -336,11 +336,13 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 
 	// The drain runs a minute after whatever the release queued, so every row of it is due. The
 	// Dispatch takes the role-holder publications the claims' writes queue, as a deployment's does,
-	// and none of the release's rows calls Dispatch.
+	// and the messages the notice core writes a notice no session took on its issue as; none of the
+	// release's rows calls Dispatch otherwise. The alert route has no topic, so such a notice's one
+	// alert is its alert line.
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now: func() time.Time { return time.Now().Add(time.Minute) }, alerts: noTopicAlerts(t, quietLogger()),
 	}
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of
