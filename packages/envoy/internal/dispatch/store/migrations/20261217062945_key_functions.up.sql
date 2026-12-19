@@ -19,9 +19,20 @@
 -- - dispatch_keys_of_write_suggestion() sets project_key to the source's project
 --   (dispatch_project_of_suggestion_source) and target_project_key to the suggested item's
 --   (dispatch_project_of_item), null for an item that holds no project. Before it reads either, and
---   after its issue locks, it takes the suggested item's name lock shared (dispatch_share_item_name)
+--   before its issue locks, it takes the suggested item's name lock shared (dispatch_share_item_name)
 --   and the session-key lock shared on the session of each conversation file its source and its
---   target resolve through (dispatch_share_item_session_keys; plan ledger H96).
+--   target resolve through (dispatch_share_item_session_keys; plan ledger H96). The name lock comes
+--   first so that a suggestion naming an issue whose insert is still open waits for that insert,
+--   then takes the committed issue for key share and holds it, so a move that follows waits for the
+--   suggestion and re-keys its committed row. Taken after the issue lock, the name lock would let
+--   the suggestion find no issue to lock, wait, read the committed project and hold nothing, so a
+--   move committing before it would leave it on the old key. The order closes no cycle: the
+--   exclusive takers of a name lock (slice 4k's re-reads after an issue's insert, a project's insert,
+--   and a document's insert, rename or removal) hold no committed issue row the suggestion locks: an
+--   issue's insert holds only its own uncommitted row, which the suggestion's for key share cannot
+--   see; a project's insert holds a project row; a document's holds an artifact row; and a move
+--   changes no ref_key, so it takes no name lock. Only an issue's delete that cascaded to its
+--   documents would hold an issue row while it took a name lock, and no statement deletes an issue.
 -- - dispatch_keys_of_word_question() keeps a row with a project keyed by that column and owns a row
 --   of none: by `person:<person>`, its one party, or by `deployment`, with no party, where person is
 --   null.
@@ -297,15 +308,15 @@ create function public.dispatch_keys_of_write_suggestion() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
+  perform public.dispatch_share_item_name(new.suggested_kind, new.suggested_id);
+  perform public.dispatch_share_item_session_keys(array['document', 'ask', new.suggested_kind],
+    array[new.source_artifact_id::text, new.source_ask_id::text, new.suggested_id]);
   perform 1 from public.issues i
   where i.key in (new.source_issue_key, new.suggested_issue_key,
       (select k.issue_key from public.asks k where k.id = new.source_ask_id),
       case when new.suggested_kind = 'issue' then new.suggested_id end)
   order by i.key
   for key share;
-  perform public.dispatch_share_item_name(new.suggested_kind, new.suggested_id);
-  perform public.dispatch_share_item_session_keys(array['document', 'ask', new.suggested_kind],
-    array[new.source_artifact_id::text, new.source_ask_id::text, new.suggested_id]);
   new.project_key := public.dispatch_project_of_suggestion_source(
     new.source_issue_key, new.source_artifact_id, new.source_ask_id);
   new.target_project_key := public.dispatch_project_of_item(new.suggested_kind, new.suggested_id);
