@@ -38,10 +38,9 @@
 # holds query syntax (a quote, a parenthesis, a comma, an operator), before any query, a target
 # pattern, a label of no target or no package (read from Bazel's own report), a label of another
 # class, one that is no test, a held inner, a graph audit or a rig executable (a binary of a rig
-# collector, whatever its kind); a label query that fails naming no label keeps the reasons found
-# before it; a labels value that starts with - is refused by name, passed as ci.yaml passes it
-# (--labels=<value>); it refuses labels on any other route; an empty or blank labels writes, on
-# every route, the same files as no labels at all.
+# collector, whatever its kind); a query that fails keeps the reasons found before it; it refuses
+# labels on any other route; an empty or blank labels writes, on every route, the same files as no
+# labels at all.
 # The slow tag alone keeps a test off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
