@@ -98,7 +98,8 @@ theorem KeepsPQ.engineEnter {ti : Nat} {T : Task} (h : KeepsPQ a x ex) (hT : Tas
       unfold putTask
       exact List.set_eq_of_length_le (by omega)
     have hg : x.s.tasks.getD ti default = default := getD_default_of_le (by omega)
-    have hs : stepAt (default : Task) (default : Task).«at» = (default, false) := by unfold stepAt; simp
+    have hs : stepAt (default : Task) (default : Task).«at» = (default, false) := by
+      unfold stepAt; exact ite_eq_left (by decide)
     have hE : Workflow.engineEnter (Workflow.arrived { x with s.tasks := putTask x.s.tasks ti T }) ti =
         Workflow.arrived { x with s.tasks := putTask x.s.tasks ti T } := by
       ok_unfold [Workflow.engineEnter]
@@ -126,6 +127,9 @@ theorem KeepsPQ.engineRejectedAttestation {t : Task} {row : Row} {other : Nat} (
     KeepsPQP a ex (Workflow.engineRejectedAttestation x t row other) := by
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' kq_step
+  all_goals first
+    | exact KeepsPQ.engineRejectionReturnsWork ‹_›
+    | skip
 
 theorem KeepsPQ.engineFinishPass (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.engineFinishPass x) ex := by
   ok_unfold [Workflow.engineFinishPass]
@@ -149,17 +153,23 @@ theorem KeepsPQ.engineMergeAttested {ti : Nat} (h : KeepsPQ a x ex) :
   ok_unfold [Workflow.engineMergeAttested]
   repeat' kq_step
 
+/-- A rejoined task stands at its first attesting step, on its line. -/
+theorem phaseAt_rejoined (t : Task) :
+    phaseAt (SettleAttest.Rejoined t) = (stepAt t (firstAttesting t)).1.phase := rfl
+
 /-- The rejoin of an attester whose own work is on main writes its task running at its first attesting step, which
 is no merge (`phase_firstAttesting`), or the wait for its attestation. -/
 theorem KeepsPQ.engineRejoinAttester {ti : Nat} (h : KeepsPQ a x ex) :
     KeepsPQ a (Workflow.engineRejoinAttester x ti) ex := by
-  have hph := phase_firstAttesting (h.lineFacts ti)
+  have hph : phaseAt (SettleAttest.Rejoined (x.s.tasks.getD ti default)) ≠ Merging := by
+    rw [phaseAt_rejoined]; exact phase_firstAttesting (h.lineFacts ti)
   ok_unfold [Workflow.engineRejoinAttester]
   repeat' kq_step
   all_goals first
-    | exact KeepsPQ.put h rfl rfl rfl
-        (TaskPN.notPassed (h.pn.task ti) rfl (by unfold SettleAttest.Rejoined; decide)) fun _ _ => nmd_phase hph
-    | exact TaskPN.notPassed (h.pn.task ti) rfl (by unfold SettleAttest.Rejoined; decide)
+    | exact KeepsPQ.put h rfl rfl rfl (TaskPN.rejoined (h.pn.task ti)) fun _ _ => nmd_phase hph
+    | exact nmd_phase hph
+    | (intros; exact nmd_phase hph)
+    | skip
 
 end
 
@@ -186,8 +196,8 @@ macro_rules
         | first | fail "no bind" $[| $binds]*
         | first | fail "no move" $[| $directs]*
         | split)
-      all_goals (try dsimp only [ForInStep.value, KeepsPQO] at *)
-      all_goals (repeat' (first | assumption | kq_step))))
+      all_goals (try dsimp only [ForInStep.value, KeepsPQO])
+      all_goals (repeat' kq_step)))
 
 section
 variable {a x : Stepping} {ex : List String}
@@ -199,6 +209,7 @@ theorem optKq_gate_bind {ti : Nat} {k : Bool × Stepping → Option Stepping} (h
   PassedNoMerge.opt_bind (J := fun p : Bool × Stepping => KeepsPQ a p.2 ex)
     (PassedNoMerge.opt_some (KeepsPQ.engineMergeAttested (ti := ti) h)) hk
 
+set_option maxHeartbeats 2000000 in
 /-- The engine's move on: its head recorded, its gate, and the move past its line (`doneState`) or to its next place,
 entered (`KeepsPQ.engineEnter`). -/
 theorem KeepsPQ.engineMoveOn {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
@@ -212,9 +223,8 @@ theorem KeepsPQ.engineMoveOn {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     | with_reducible apply PassedNoMerge.opt_pure
     | refine optKq_gate_bind ?_ fun _ _ => ?_
     | split)
-  all_goals (try dsimp only [ForInStep.value, KeepsPQO] at *)
-  all_goals (repeat' (first | assumption | kq_step))
-  all_goals first | rfl | skip
+  all_goals (try dsimp only [ForInStep.value, KeepsPQO])
+  all_goals (repeat' kq_step)
 
 theorem KeepsPQ.engineReturnAttested {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     PassedNoMerge.Opt (KeepsPQO a ex) (Workflow.engineReturnAttested x ti row) := by
@@ -250,6 +260,7 @@ theorem KeepsPQ.engineSettleReview {ti : Nat} {row : Row} {before : Round} {said
   unfold Workflow.engineSettleReview
   dsimp only
   opt_kq [KeepsPQ.engineReturnWork, KeepsPQ.engineMoveOn]
+  all_goals assumption
 
 /-- A row of no merger's role is read as the walk reads every row. -/
 theorem rowHeld_of_role {row : Row} (h : row.role ≠ Merger) : RowHeld a x row := fun _ hr => absurd hr h
@@ -270,10 +281,75 @@ theorem mergerKept_of_keeps {a X : Stepping} (h : KeepsPQ a X []) : MergerKept X
   rw [h.pr] at hp
   exact h.done hp u hu List.not_mem_nil hd
 
+/-! ### The walk of an event's output (`KeepsPQR`), as `kp_step` walks `KeepsPNR` -/
+
+section
+variable {a : Stepping}
+open PullKeptStep
+
+theorem kqR_ite {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : KeepsPQR a x)
+    (hy : KeepsPQR a y) : KeepsPQR a (if c then x else y) := by
+  split
+  · exact hx
+  · exact hy
+
+theorem kqR_bind {m : Id Stepping} {k : Stepping → Id (State × List Effect)} (hm : KeepsPQ a m [])
+    (hk : ∀ y, KeepsPQ a y [] → KeepsPQR a (k y)) : KeepsPQR a (m >>= k : Id (State × List Effect)) := hk _ hm
+
+theorem kqR_bind_fst {β : Type} {m : Id (Stepping × β)} {k : Stepping × β → Id (State × List Effect)}
+    (hm : KeepsPQ a (Id.run m).1 []) (hk : ∀ y : Stepping × β, KeepsPQ a y.1 [] → KeepsPQR a (k y)) :
+    KeepsPQR a (m >>= k : Id (State × List Effect)) := hk _ hm
+
+theorem kqR_run {x : Id (State × List Effect)} (h : KeepsPQR a x) : KeepsPQR a (Id.run x) := h
+
+theorem kqR_pure {p : State × List Effect} (h : KeepsPQR a p) :
+    KeepsPQR a (Pure.pure p : Id (State × List Effect)) := h
+
+end
+
+open Lean Elab Tactic Meta in
+/-- One step of the walk of an event's output (`KeepsPQR`) by the head of the output, as `kp_step` walks `KeepsPNR`;
+else one step of `kq_step`. -/
+elab "kqR_step" : tactic => withMainContext do
+  let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
+  unless tgt.getAppFn.constName? == some ``Workflow.PullKeptStep.KeepsPQR do
+    evalTactic (← `(tactic| kq_step))
+    return
+  let x := tgt.appArg!.consumeMData
+  if x.isLet then
+    evalTactic (← `(tactic| dsimp only))
+    return
+  let env ← getEnv
+  let hd := x.getAppFn.constName?
+  if hd == some ``ite then
+    evalTactic (← `(tactic| first | apply kqR_ite | split))
+  else if hd == some ``dite || (hd.map (isMatcherCore env)).getD false then
+    evalTactic (← `(tactic| split))
+  else if hd == some ``Bind.bind then
+    evalTactic (← `(tactic| first | apply kqR_bind | apply kqR_bind_fst))
+  else if hd == some ``Id.run then
+    evalTactic (← `(tactic| apply kqR_run))
+  else if hd == some ``Pure.pure then
+    evalTactic (← `(tactic| apply kqR_pure))
+  else if hd == some ``Prod.mk then
+    evalTactic (← `(tactic| first | apply PullKeptStep.kqR_mk | apply PullKeptStep.kqR_state))
+  else
+    evalTactic (← `(tactic| dsimp only))
+
 namespace PullKeptEngine
 
 open PullKeptStep
 
+/-- Closes `row.role ≠ Merger` of a reviewer's row the review handler writes: `rowAt`'s role, through a decision written
+(`{ _ with decision }`) and a review recorded (`recordReview`). -/
+local macro "role_ne" : tactic => `(tactic| first
+  | (rw [rowAt_role_eq]; decide)
+  | (dsimp only; rw [rowAt_role_eq]; decide)
+  | (rw [recordReview_role]; dsimp only; rw [rowAt_role_eq]; decide)
+  | (dsimp only; rw [recordReview_role]; dsimp only; rw [rowAt_role_eq]; decide)
+  | (dsimp only; rw [recordReview_role]; rw [rowAt_role_eq]; decide))
+
+set_option maxHeartbeats 4000000 in
 /-- **The review handler keeps `MergerKept`**: it writes the reviewer's row (no merger's), the linked pull requests and
 its notices, and settles the round through the engine's moves. -/
 theorem reviewHandler_mergerKept (s : State) (at_ : Core.Time) (v : ReviewFact) (hK : PullKept s)
@@ -282,16 +358,22 @@ theorem reviewHandler_mergerKept (s : State) (at_ : Core.Time) (v : ReviewFact) 
     KeepsPQ.refl _ hN hK.roles hK.sorted hK.merger []
   have hR : KeepsPQR { s, effects := [], «at» := at_ } (Workflow.reviewHandler s at_ v) := by
     ok_unfold [Workflow.reviewHandler]
-    repeat' split
+    repeat' kqR_step
     all_goals first
-      | exact kqR_mk h0
+      | exact h0
+      | exact KeepsPN.refl _ hN
       | (rename_i hs
-         exact kqR_mk (KeepsPQ.engineSettleReview (by repeat' kq_step)
-           (rowHeld_of_role (by simp only [rowAt_role_eq, recordReview_role]; decide)) _ hs))
-      | (apply kqR_mk; repeat' kq_step)
+         refine KeepsPQ.engineSettleReview ?h (rowHeld_of_role ?r) _ hs
+         case r => role_ne
+         case h =>
+           repeat' kq_step
+           all_goals first | exact h0 | exact KeepsPN.refl _ hN | role_ne)
+      | (repeat' kq_step
+         all_goals first | exact h0 | exact KeepsPN.refl _ hN)
   obtain ⟨E, t, hX⟩ := hR
   exact mergerKept_of_keeps hX
 
+set_option maxHeartbeats 1000000 in
 /-- **The round's settle keeps `MergerKept`**: it settles the round of the reviewer's row through the engine's moves. -/
 theorem roundSettle_mergerKept (s : State) (at_ : Core.Time) (task : String) (before : Round) (said : String)
     (answered : Bool) (hK : PullKept s) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -304,8 +386,7 @@ theorem roundSettle_mergerKept (s : State) (at_ : Core.Time) (task : String) (be
   all_goals first
     | exact hK.merger
     | (rename_i hs
-       exact mergerKept_of_keeps (KeepsPQ.engineSettleReview h0
-         (rowHeld_of_role (by simp only [rowAt_role_eq]; decide)) _ hs))
+       exact mergerKept_of_keeps (KeepsPQ.engineSettleReview h0 (rowHeld_of_role (by role_ne)) _ hs))
 
 end PullKeptEngine
 

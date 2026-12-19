@@ -418,7 +418,10 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     rcases h with h | ⟨task, place, role, reviews, rfl⟩
     · exact completed_of_sub hK.sorted (sub_of_mem fun x hx => h.1.subset hx) hc
     · exact completed_putFresh hK.sorted rfl hc
-  | replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 =>
+  | replan s tasks rows planRoles h1 h2 h3 h4 h5 =>
+    have h7 : ∀ w ∈ rows, w ∈ s.rows := by assumption
+    have h8 : ∀ t ∈ s.tasks, ¬ Unstarted t → ∀ t' ∈ tasks, t'.id = t.id → t'.line ≠ t.line →
+        t.«at» ≤ Int64.ofNat t.line.length := by assumption
     rintro u hu ⟨hr, hph, hc⟩
     have hc' : (rowAt s.rows u.id u.«at» Merger).completed ≠ 0 := completed_of_sub hK.sorted (sub_of_mem h7) hc
     rcases Classical.em (∃ t ∈ s.tasks, t.id = u.id ∧ ¬ Unstarted t) with ⟨t, ht, htid, hnu⟩ | hex

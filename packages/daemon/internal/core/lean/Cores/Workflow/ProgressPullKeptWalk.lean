@@ -486,6 +486,10 @@ theorem KeepsPQ.removeAgentWait {i : Nat} (h : KeepsPQ a x ex) : KeepsPQ a (remo
 
 theorem rows_removeAgentWait {i : Nat} : (removeAgentWait x i).s.rows = x.s.rows := rfl
 
+theorem rows_engineTell {e : Effect} : (Workflow.engineTell x e).s.rows = x.s.rows := rfl
+
+theorem tasks_engineTell {e : Effect} : (Workflow.engineTell x e).s.tasks = x.s.tasks := rfl
+
 theorem KeepsPQ.mootAgentWait {i : Nat} {by_ : Core.Withdrawal} (h : KeepsPQ a x ex) :
     KeepsPQ a (mootAgentWait x i by_) ex := by
   unfold Workflow.mootAgentWait
@@ -564,7 +568,7 @@ end
 macro "pq_eq" : tactic => `(tactic| first
   | rfl
   | (simp only [tasks_ite, tasks_emit, tasks_owe, tasks_mootOwed, tasks_closeOwed, tasks_forgetRunningAgent,
-      tasks_rememberRunningAgent, tasks_tellEnded, tasks_mootAgentTask, ite_self]; done))
+      tasks_rememberRunningAgent, tasks_tellEnded, tasks_mootAgentTask, tasks_engineTell, ite_self]; done))
 
 theorem withoutDeferred_task (row : Row) : (withoutDeferred row).task = row.task := by
   unfold withoutDeferred; dsimp only [Id.run]; split <;> rfl
@@ -586,7 +590,8 @@ macro "pq_field" : tactic => `(tactic| first
 macro "pq_rows" : tactic => `(tactic| first
   | rfl
   | (simp only [rows_ite, rows_emit, rows_owe, rows_mootOwed, rows_closeOwed, rows_forgetRunningAgent,
-      rows_rememberRunningAgent, rows_tellEnded, rows_mootAgentTask, rows_removeAgentWait, ite_self]; done))
+      rows_rememberRunningAgent, rows_tellEnded, rows_mootAgentTask, rows_removeAgentWait,
+      rows_engineTell, ite_self]; done))
 
 /-- A task of the walk written with its wait ended, read in a stepping of the same rows: not `MergerDone` where the
 walk reads it. -/
@@ -594,6 +599,14 @@ theorem nmd_putWait {a x y : Stepping} {ex : List String} {i : Nat} (h : KeepsPQ
     (hp : a.s.pullRequest.state = "") (hid : (x.s.tasks.getD i default).id ∉ ex) (hr : y.s.rows = x.s.rows) :
     ¬ MergerDone y.s { x.s.tasks.getD i default with wait := "" } :=
   nmd_congr (h.nmd_getD i hp hid) hr rfl rfl rfl rfl
+
+/-- A row the copy read of a stepping is read so of one of the same rows and tasks. -/
+theorem rowHeld_congr {a x y : Stepping} {row : Row} (h : RowHeld a x row) (hr : y.s.rows = x.s.rows)
+    (ht : y.s.tasks = x.s.tasks) : RowHeld a y row := by
+  intro hp hrr hc
+  rcases h hp hrr hc with h | h
+  · left; rw [hr]; exact h
+  · right; rw [ht]; exact h
 
 /-- Closes a side goal of `KeepsPQ.put` (`¬ MergerDone` of the written task, its id not in the exception list) or of
 `KeepsPQ.row` (no task the walk reads stands running at the merge whose row the write completes). Each alternative
@@ -603,7 +616,11 @@ macro "pq_side" : tactic => `(tactic| first
   | (refine nmd_state ?_; dsimp only; decide)
   | (refine nmd_state ?_; exact C5Reach.doneState_ne _ _)
   | (apply rowHeld_side
-     case hrow => first | assumption | (apply rowHeld_of_found; assumption)
+     case hrow =>
+       first
+         | assumption
+         | (apply rowHeld_of_found; assumption)
+         | (apply rowHeld_congr (by assumption) <;> first | pq_rows | pq_eq)
      all_goals first | pq_rows | pq_eq | pq_field | assumption)
   | (apply rowHeld_side (hrow := rowHeld_rowOf _ _ _ _ _)
      all_goals first | pq_rows | pq_eq | pq_field | assumption)
