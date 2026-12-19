@@ -10,10 +10,12 @@
 // it publishes into (refuseUndecodable). The block-id stamp, the sweep of
 // unrecorded marks and settlement's repairs of the typed blocks it reconciles
 // ask the same question of the document before they write, and leave one they
-// would carry past it as it was (leavesPastDecodeCap, growth.go); the deletion
-// of a check's broken ci_check or ci_repo adds no struct, and is still written.
-// A browser's update, and one landing between such a count and its write, is
-// the peer update hook's to bound.
+// would carry past it as it was (leavesPastDecodeCap, growth.go). A settlement
+// repair that only deletes attributes adds no struct and is still written: the
+// deletion of a check's broken ci_check or ci_repo, and of the stored attributes
+// of an invalid ask block with no ask row that is no copy. A browser's update,
+// and one landing between such a count and its write, is the peer update hook's
+// to bound.
 package docs
 
 import (

@@ -422,6 +422,229 @@ func TestSettlementVersionsADocumentAtTheDecodeCapAsTheRoomHoldsIt(t *testing.T)
 	}
 }
 
+// settleFailures is how many settle failures in a row artifactID's room has counted, and why it
+// failed, nil while it stands.
+func settleFailures(service *Service, artifactID string) (int, error) {
+	state := service.room(artifactID)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.settleFailures, state.failed
+}
+
+// A browser pastes a copy of an ask block, its id with it. Below the decode cap the block-id stamp
+// gives the copy an id of its own before settlement reads the document. At the cap the stamp is
+// refused, and settlement reads the copy under its first holder's id: it leaves the copy out of
+// what it reconciles (collectAskBlocksForSettlement), since a repair keyed by that id would land on
+// the first holder, and goes on. Either way three settlements count no settle failure, the room
+// does not fail, and the paste is versioned; at the cap the room is left byte for byte as it was,
+// the first holder with it.
+func TestSettlementCountsNoFailureForARepeatedAskBlockIDAtTheDecodeCap(t *testing.T) {
+	// Not parallel: the row at the cap holds a million-struct document in its room and a
+	// browser's copy of it.
+	for _, row := range []struct {
+		name  string
+		atCap bool
+	}{{"below the cap", false}, {"at the cap", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			_, logger := testLogger(slog.LevelInfo)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nContext.\n")
+			service.settleRoom(artifactID, 0)
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			pasted, err := pmdoc.Parse(":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it again?\n:::\n")
+			if err != nil {
+				t.Fatalf("parse the pasted block: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children = append(tree.Children, pasted.Children...)
+				return tree
+			})
+			holders := 0
+			pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+				if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == "ask-block" {
+					holders++
+				}
+				return true
+			})
+			if holders != 2 {
+				t.Fatalf("the room holds %d ask blocks with the id ask-block, want 2", holders)
+			}
+			var room *crdt.Doc
+			var before []byte
+			if row.atCap {
+				room = pushToTheCap(t, service, artifactID)
+				before = crdt.EncodeStateAsUpdateV1(room, nil)
+			}
+			versions := latestVersionNumber(t, service, artifactID)
+
+			for range maxSettleFailures {
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			if failures, failed := settleFailures(service, artifactID); failures != 0 || failed != nil {
+				t.Fatalf("three settlements counted %d settle failures and failed the room with %v, want none", failures, failed)
+			}
+			if latest := latestVersionNumber(t, service, artifactID); latest <= versions {
+				t.Fatalf("latest version = %d, want past %d: no settlement versioned the paste", latest, versions)
+			}
+			if !strings.Contains(latestVersionMarkdown(t, service, artifactID), "Ship it again?") {
+				t.Fatal("the latest version holds no pasted block")
+			}
+			if row.atCap {
+				requireLeftAsItWas(t, service, artifactID, room, before)
+				requireStoredHistoryDecodes(t, service, artifactID)
+			}
+		})
+	}
+}
+
+// An ask block settlement cannot read, with no ask row and no copy of an ask, keeps none of the
+// attributes a version can store, and settlement takes them off (withoutStoredAskAttributes). That
+// write only deletes, which adds no struct, so settlement makes it at the decode cap
+// (repairDeleting) while it withholds the block's invalid flag, a new attribute: the stored state
+// comes off, and the room's struct total does not grow.
+func TestSettlementTakesAnUnreadableAskBlocksStoredStateOffAtTheDecodeCap(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\nContext.\n")
+	// A browser takes the first option's label off before any settlement reads the block, as
+	// TestEditingBesideAnUnreadableAskBlockAddsNoAsk does, so no ask row is ever opened for it, and
+	// the parse refuses it.
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == "ttl" {
+				node.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
+				return false
+			}
+			return true
+		})
+		return tree
+	})
+	stateOf := func() (any, bool) {
+		var state any
+		held := false
+		pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+			if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == "ttl" {
+				state, held = node.Attrs.Block["state"]
+			}
+			return true
+		})
+		return state, held
+	}
+	if state, held := stateOf(); !held {
+		t.Fatalf("the unreadable block holds no stored state (%v), want the seeded one", state)
+	}
+	if _, err := readAskBlockStrictlyOn(t, service, artifactID, "ttl"); err == nil {
+		t.Fatal("the edited block reads, want it unreadable")
+	}
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	room := pushToTheCap(t, service, artifactID)
+
+	settleAnswered(t, service, artifactID)
+	if count := asksOn(t, service, artifactID); count != 0 {
+		t.Fatalf("the document holds %d asks, want none: the block must have no ask row", count)
+	}
+	if state, held := stateOf(); held {
+		t.Fatalf("the unreadable block still holds state %v at the decode cap, want it taken off", state)
+	}
+	if structs := countRoomStructs(room); structs > maxUpdateItems {
+		t.Fatalf("settlement carried the room to %d structs, past the %d cap", structs, maxUpdateItems)
+	}
+	requireStoredHistoryDecodes(t, service, artifactID)
+	if lines := withheldRepairLines(logs); !strings.Contains(lines, "room="+artifactID+" ") {
+		t.Fatalf("settlement logged, of withholding repairs:\n%s\nwant the block's invalid flag withheld", lines)
+	}
+}
+
+// readAskBlockStrictlyOn is why the ask block carrying blockID in artifactID's room is unreadable
+// as settlement reads it (readAskBlockStrictly), nil when it reads.
+func readAskBlockStrictlyOn(t *testing.T, service *Service, artifactID, blockID string) (*pmdoc.Node, error) {
+	t.Helper()
+	var block *pmdoc.Node
+	pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == blockID {
+			block = node
+		}
+		return block == nil
+	})
+	if block == nil {
+		t.Fatalf("the room holds no ask block %s", blockID)
+	}
+	return block, readAskBlockStrictly(block)
+}
+
+// A browser rewords a decided ask. At the decode cap settlement withholds the repair that writes
+// the decided wording back, and the version it writes of the browser's edit is the room's
+// document: its stored token is the token of the room's tree (renderStampOf), not of the tree
+// the withheld repair changed (pastDecodeCap, commitRepairs).
+func TestSettlementVersionsTheRoomsTokenWhenItWithholdsADecidedWordingAtTheDecodeCap(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nContext.\n")
+	service.settleRoom(artifactID, 0)
+	resolveAskOnItsNode(t, service, blockAskOn(t, service, artifactID, "ask-block").ID,
+		model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	reworded := 0
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "text" && node.Text == "Ship it?" {
+				node.Text = "Ship it now?"
+				reworded++
+			}
+			return true
+		})
+		return tree
+	})
+	if reworded != 1 {
+		t.Fatalf("the browser reworded %d texts, want the decided ask's question", reworded)
+	}
+	pushToTheCap(t, service, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
+
+	settleAnswered(t, service, artifactID)
+	if lines := withheldRepairLines(logs); !strings.Contains(lines, "room="+artifactID+" ") {
+		t.Fatalf("settlement logged, of withholding repairs:\n%s\nwant the decided wording withheld", lines)
+	}
+	if !strings.Contains(fmt.Sprint(logs), "wrote a decided ask's wording back") {
+		t.Fatalf("settlement planned no repair of the decided wording:\n%s", logs)
+	}
+	latest := latestVersionNumber(t, service, artifactID)
+	if latest != versions+1 {
+		t.Fatalf("latest version = %d, want %d: the settlement wrote no version of the edit", latest, versions+1)
+	}
+	live := liveTree(t, service, artifactID)
+	want, err := nodeToken(live)
+	if err != nil {
+		t.Fatalf("token of the room's tree: %v", err)
+	}
+	var stored *string
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select document_token from artifact_versions where artifact_id = $1 and number = $2`, artifactID, latest).Scan(&stored); err != nil {
+		t.Fatalf("read the version's token: %v", err)
+	}
+	if stored == nil || *stored != want {
+		t.Fatalf("the version stores the token %v, want the room's %s", stored, want)
+	}
+	markdown, err := renderTree(live)
+	if err != nil {
+		t.Fatalf("render the room: %v", err)
+	}
+	if version := latestVersionMarkdown(t, service, artifactID); version != markdown || !strings.Contains(version, "Ship it now?") {
+		t.Fatalf("the version reads\n%s\nwant the room's rendering, the browser's wording in it\n%s", version, markdown)
+	}
+}
+
 // An issue's close writes each withdrawn ask's state into its block, and its reopen writes each
 // ask's state back (WriteIssueAskStates). On a document at the decode cap either write would carry
 // it past, so the close or the reopen goes on without the document: it succeeds, the room is left

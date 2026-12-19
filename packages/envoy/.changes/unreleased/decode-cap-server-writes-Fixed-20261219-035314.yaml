@@ -8,8 +8,11 @@ body: |-
   decision's server attributes) leave a document they would carry past the cap as it was: the
   stamp and the sweep write nothing and log it once a room, the backfill reports the document
   skipped, and settlement writes none of those repairs, logs that it withheld them, counts no
-  failure and goes on, while the ask keeps its answer or resolution. The deletion of a check's
-  broken ci_check or ci_repo adds no struct and is still written. The answer, resolve and decline
+  failure and goes on, while the ask keeps its answer or resolution. A repair that only deletes
+  attributes adds no struct and is still written: the deletion of a check's broken ci_check or
+  ci_repo, and of the stored attributes of an invalid ask block with no ask row that is no copy.
+  An ask block whose id is missing or repeated where the stamp could not run is left out until it
+  has one, rather than failing the settlement. The answer, resolve and decline
   routes answer 200 and leave the block as it was where writing it would pass the cap, and an
   issue's close or reopen goes on without such a document, whose blocks stay as they were. An API
   write is now weighed against the room it will be published into rather than its own decoded

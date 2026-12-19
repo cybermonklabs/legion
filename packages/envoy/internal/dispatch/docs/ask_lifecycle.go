@@ -803,7 +803,7 @@ func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
 
 // readableAskBlocks is every ask block of tree settlement reads (parseAskBlock), each id's first
 // holder alone: a write addressed by id lands on the first block carrying it (repairLive), and a
-// later block repeating it is no ask until settlement stamps it an id of its own. Unlike
+// later block repeating it is no ask until settlement stamps it an id of its own. As in
 // collectAskBlocksForSettlement, a repeated id leaves the rest of the document readable, so a
 // browser's paste does not stop an issue from closing.
 //

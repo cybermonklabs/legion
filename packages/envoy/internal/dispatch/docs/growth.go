@@ -58,10 +58,13 @@ import (
 // within the cap (Service.leavesPastDecodeCap), and leaves one it would carry past as it was
 // (LEGION-545): settlement writes none of its repairs that can add a struct, so each ask keeps its
 // answer or resolution, the store each decision's attributes, and the settlement counts no
-// failure, while the deletion of a check's broken ci_check or ci_repo adds no struct and is still
-// written; the stamp and the sweep write nothing, settlement carries on without them, and the
-// backfill reports the document skipped. The stamp and the sweep log it once a room rather than
-// on every pass (errPastDecodeCap, logPastDecodeCap), and settlement logs each pass that withholds
+// failure, while a repair that only deletes attributes adds no struct and is still written - the
+// deletion of a check's broken ci_check or ci_repo, and of the stored attributes of an invalid ask
+// block with no ask row that is no copy; an ask block whose id is missing or repeated is left out
+// of the reconciliation until the stamp gives it one; the stamp and the sweep write nothing,
+// settlement carries on without them, and the backfill reports the document skipped. The stamp
+// and the sweep log it once a room rather than on every pass (errPastDecodeCap,
+// logPastDecodeCap), and settlement logs each pass that withholds
 // repairs. An issue's close, reopen or repair of its ask blocks writes through applyLive, whose
 // refusal it takes the same way: it goes on without that document, logged once a room
 // (writeDocumentAskStates).
@@ -408,7 +411,9 @@ func undecodableRefusal() error {
 }
 
 // pastDecodeCapRefusal is refuseUndecodable's refusal: ErrDocumentTooLarge, with its message,
-// and errPastDecodeCap to errors.Is, so KeepAskBlockInStep can tell it apart.
+// and errPastDecodeCap to errors.Is, so a writer of the server's own state into a block can tell
+// it apart and leave the block as it was: an ask route's (KeepAskBlockInStep) and an issue's
+// close, reopen or repair of its ask blocks (writeDocumentAskStates).
 type pastDecodeCapRefusal struct{ error }
 
 func (r pastDecodeCapRefusal) Unwrap() error { return r.error }
@@ -581,12 +586,12 @@ func (s *Service) structsAfter(doc *crdt.Doc, write serverWrite) uint64 {
 // API write is this error too (pastDecodeCapRefusal).
 var errPastDecodeCap = fmt.Errorf("the write would leave the document's live state holding more than the %d items ygo decodes in one update", maxUpdateItems)
 
-// logPastDecodeCap logs that write, a server write, left room's document alone because the write
-// would carry it past the decode cap (errPastDecodeCap). A document at the cap stays there, short
-// of a rebuild or a deletion ygo folds into fewer structs, and the sweep and settlement's stamp
-// would otherwise log it on every settlement's pass: each write logs it once while the room's
-// state lasts (roomState.pastDecodeCap), and again only once a release or a restart has dropped
-// that state.
+// logPastDecodeCap logs that write, a write of the server's own - the stamp, the sweep, or an
+// applyLive write of an ask's state into its block that the cap refused - left room's document
+// alone because the write would carry it past the decode cap (errPastDecodeCap). A document at the
+// cap stays there, short of a rebuild or a deletion ygo folds into fewer structs, and these writes
+// would otherwise log it on every pass: each write logs it once while the room's state lasts
+// (roomState.pastDecodeCap), and again only once a release or a restart has dropped that state.
 func (s *Service) logPastDecodeCap(room, write string) {
 	state := s.lockState(room)
 	_, logged := state.pastDecodeCap[write]

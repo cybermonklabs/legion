@@ -460,9 +460,11 @@ func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set 
 	return true
 }
 
-// repairDeleting is repair for a set that only deletes attributes, the deletion of a check's
-// broken ci_check or ci_repo (reconcileCICheckBlocks), which adds no struct to the document it is
-// written into: a deletion marks the attribute's one item deleted and writes none (addedStructs).
+// repairDeleting is repair for a set that only deletes attributes - the deletion of a check's
+// broken ci_check or ci_repo (reconcileCICheckBlocks), and of the stored attributes of an invalid
+// ask block that has no ask row and is no copy (withoutStoredAskAttributes, reconcileAskBlocks) -
+// which adds no struct to the document it is written into: a deletion marks the attribute's one
+// item deleted and writes none (addedStructs).
 func (r *settlementReconciliation) repairDeleting(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool) bool {
 	if !r.repair(node, blockID, set) {
 		return false
@@ -534,11 +536,12 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 // and the room's block is left as it was, so the next settlement of a document with room for it
 // plans it again. The tree reconciled keeps what the dropped repairs changed in it, so the
 // settlement versions the document as the room holds it, read again (pastDecodeCap,
-// commitRepairs). The deletion of a check's broken ci_check or ci_repo adds no struct
-// (repairDeleting), and is written as the settlement planned it. A document at the cap is answered
-// the way a full document is rather than as a failed write: three failures in a row fail the room
-// (maxSettleFailures). The warning of repairs withheld goes to logger, the settling service's
-// (logTo).
+// commitRepairs). A repair that only deletes attributes adds no struct (repairDeleting): the
+// deletion of a check's broken ci_check or ci_repo, and of the stored attributes of an invalid ask
+// block that has no ask row and is no copy (withoutStoredAskAttributes). It is written as the
+// settlement planned it. A document at the cap is answered the way a full document is rather
+// than as a failed write: three failures in a row fail the room (maxSettleFailures). The warning
+// of repairs withheld goes to logger, the settling service's (logTo).
 func (r *settlementReconciliation) withholdRepairsPastDecodeCap(logger *slog.Logger, artifactID string, leavesPastDecodeCap func(serverWrite) bool) {
 	adds, bounded := r.addedStructs()
 	if bounded && adds == 0 {
@@ -948,10 +951,9 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
-	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
-	if err != nil {
-		return settlementReconciliation{}, err
-	}
+	// A block with no id, or repeating an earlier ask block's, is left out until the block-id stamp
+	// gives it an id of its own: a repair keyed by its id would land on the id's first holder.
+	blocks, invalidBlocks, _ := collectAskBlocksForSettlement(tree)
 	// Settlement reads an ask as askReadability does (readAskBlockStrictly): one that parses but
 	// breaks its content rule (pmdoc.AskContentError) is flagged as one the parse refuses is, and
 	// its row left as it was. A decided ask flagged so keeps its decided row and skips
@@ -1055,15 +1057,20 @@ func (s *Service) reconcileAskBlocks(
 		if twoBuilds {
 			continue
 		}
-		unread := withoutStoredAskAttributes
+		unread, deletes := withoutStoredAskAttributes, true
 		// kept for one release: stored-ask-state
 		switch source, copied := sources[invalid.id]; {
 		case indexed:
-			unread = keptAskState(shown(ask), "")
+			unread, deletes = keptAskState(shown(ask), ""), false
 		case copied:
-			unread = keptAskState(shown(source.ask), source.document)
+			unread, deletes = keptAskState(shown(source.ask), source.document), false
 		}
-		reconciled.repair(invalid.node, invalid.id, unread)
+		if deletes {
+			// It only takes attributes off, which adds no struct, so it is made at the decode cap.
+			reconciled.repairDeleting(invalid.node, invalid.id, unread)
+		} else {
+			reconciled.repair(invalid.node, invalid.id, unread)
+		}
 	}
 	// Every ask block of the tree, readable or not, names the ask it is a copy of, or none, for
 	// claimCopies once the version's blocks are indexed: a copy flagged for a reading is still a
@@ -1494,21 +1501,30 @@ func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	}
 }
 
-func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBlock, error) {
-	blocks := []askBlock{}
-	invalidBlocks := []invalidAskBlock{}
+// collectAskBlocksForSettlement is tree's ask blocks in document order: the ones the parse reads
+// (parseAskBlock) and the ones it refuses, each with its reason. A block with no id, or whose id
+// an earlier ask block holds, is in neither: every repair and event settlement plans is keyed by
+// a block id and lands on the id's first holder (repairLive), so such a block is left out of what
+// settlement reconciles, its `invalid` flag among it, until the block-id stamp gives it an id of
+// its own (stampBlockIDs). Settlement reads one only where the decode cap refused that stamp. Each
+// id an earlier ask block holds comes back in repeated, in document order, a second block with
+// no id as "".
+func collectAskBlocksForSettlement(tree *pmdoc.Node) (blocks []askBlock, invalidBlocks []invalidAskBlock, repeated []string) {
+	blocks, invalidBlocks = []askBlock{}, []invalidAskBlock{}
 	seen := map[string]struct{}{}
-	var collectErr error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
 		if _, duplicate := seen[id]; duplicate {
-			collectErr = fmt.Errorf("duplicate ask block id %q", id)
-			return false
+			repeated = append(repeated, id)
+			return true
 		}
 		seen[id] = struct{}{}
+		if id == "" {
+			return true
+		}
 		block, err := parseAskBlock(node)
 		if err != nil {
 			invalidBlocks = append(invalidBlocks, invalidAskBlock{node: node, id: id, reason: err})
@@ -1517,16 +1533,12 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 		blocks = append(blocks, block)
 		return true
 	})
-	if collectErr != nil {
-		return nil, nil, collectErr
-	}
-	return blocks, invalidBlocks, nil
+	return blocks, invalidBlocks, repeated
 }
 
 // askReadability visits each ask block in document order with the reason it cannot be read, nil
 // when it can (readAskBlockStrictly). An ask repeating an earlier ask's id is unreadable as a
-// duplicate, so every ask gets an answer where collectAskBlocksForSettlement stops at the first
-// repeat.
+// duplicate, so every ask gets an answer where collectAskBlocksForSettlement leaves a repeat out.
 func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
