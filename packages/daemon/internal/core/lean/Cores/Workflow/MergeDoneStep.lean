@@ -58,11 +58,11 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
 /-- Re-entry clears the wait before entering the review and restores only a row afterwards. -/
 theorem KeepsMain.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
     (hti : ti < x.s.tasks.length) : KeepsMain a (reenterReview x ti) := by
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   split
   · have hT : TaskMain a.s ti { x.s.tasks.getD ti default with wait := "" } :=
-      TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by decide)
+      TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by change "" ≠ WaitAttestation; decide)
     refine KeepsMain.mk (KeepsMain.enter (KeepsMain.put h rfl hT) ?_) rfl
     exact KeepsMain.enter_at h hti rfl hT
   · exact h

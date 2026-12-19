@@ -5941,6 +5941,11 @@
       "test": "TestLean_Faults_OnMainWaitingPasses_facts"
     },
     {
+      "name": "Workflow.Faults.OnMainWaitingPasses.current_join_control",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_current_join_control"
+    },
+    {
       "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
       "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
       "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"

@@ -815,10 +815,14 @@ func TestLean_Faults_OnMainStaleJoinSkips_refutes_fields(t *testing.T) {
 
 var saOnMainWaitingPasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainWaitingPasses",
 	"Workflow.Faults.OnMainWaitingPasses.facts", "Workflow.Faults.OnMainWaitingPasses.controls",
+	"Workflow.Faults.OnMainWaitingPasses.current_join_control",
 	"Workflow.Faults.OnMainWaitingPasses.plant_stalls", "Workflow.Faults.OnMainWaitingPasses.refutes_guard")
 
 func TestLean_Faults_OnMainWaitingPasses_facts(t *testing.T) {
 	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.facts")
+}
+func TestLean_Faults_OnMainWaitingPasses_current_join_control(t *testing.T) {
+	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.current_join_control")
 }
 func TestLean_Faults_OnMainWaitingPasses_controls(t *testing.T) {
 	saOnMainWaitingPasses.Check(t, "Workflow.Faults.OnMainWaitingPasses.controls")
