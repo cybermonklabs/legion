@@ -186,16 +186,19 @@ func runfilePlugin() (string, error) {
 	path := testcheckout.Runfile(pluginRunfile)
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("the envoy-infra plugin of the live tests: %w\nUnder Bazel the test target's data holds "+
-			"//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live, "+
-			"and the test never builds the plugin itself", err)
+		return "", fmt.Errorf("the envoy-infra plugin of the live tests: %w\n%s", err, pluginTarget)
 	}
 	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return "", fmt.Errorf("the envoy-infra plugin of the live tests, %s, is not an executable file (mode %s)",
-			path, info.Mode())
+		return "", fmt.Errorf("the envoy-infra plugin of the live tests, %s, is not an executable file (mode %s)\n%s",
+			path, info.Mode(), pluginTarget)
 	}
 	return path, nil
 }
+
+// pluginTarget says where a live test target's plugin comes from, for each refusal of its runfile.
+const pluginTarget = "Under Bazel the test target's data holds " +
+	"//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live, " +
+	"and the test never builds the plugin itself"
 
 // buildPlugin builds the plugin into a temporary directory, from the test's working directory,
 // its package's directory under go test. It returns the directory even when the build fails, so

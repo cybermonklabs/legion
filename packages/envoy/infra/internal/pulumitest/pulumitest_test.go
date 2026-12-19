@@ -20,21 +20,25 @@ func TestNewHomeRefusesATarballOfAnotherVersion(t *testing.T) {
 
 // Under Bazel the live tests run the plugin their target's data holds and never build one, so a
 // target that lost the binary fails them rather than builds it: runfilePlugin refuses a missing
-// runfile, naming the target that supplies it, and a runfile that is no executable file.
+// runfile and a runfile that is no executable file, and each refusal names the target that
+// supplies it.
 func TestRunfilePluginRefusesAMissingOrUnrunnableBinary(t *testing.T) {
+	const target = "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live"
 	path := fakeRunfiles(t)
 
 	_, err := runfilePlugin()
-	require.ErrorContains(t, err, "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live")
+	require.ErrorContains(t, err, target)
 
 	require.NoError(t, os.MkdirAll(path, 0o755))
 	_, err = runfilePlugin()
 	require.ErrorContains(t, err, path+", is not an executable file")
+	require.ErrorContains(t, err, target)
 
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.WriteFile(path, []byte("not a plugin"), 0o600))
 	_, err = runfilePlugin()
 	require.ErrorContains(t, err, path+", is not an executable file")
+	require.ErrorContains(t, err, target)
 }
 
 // The control: an executable file at the runfile path is the plugin the tests run.
