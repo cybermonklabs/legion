@@ -2101,8 +2101,9 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // statement while Postgres holds nothing of it. The keyword statement is held at its start
 // (statementTrace.holdStart) until message_blocks, which its page read names, is held
 // (holdKeywordStatements), and then waits on that lock, which is how the test sees in Postgres
-// that the hedge started it. The meaning answer is then let go. The bound is an hour, so no bound
-// ends either statement however long a loaded machine takes over these steps.
+// that the hedge started it. The meaning answer is then let go. The bound is an hour from before
+// the first search, so no bound ends either statement, the first search's or the keyword read its
+// hedge may leave running, however long a loaded machine takes over these steps.
 //
 // The control row is the same search on a server that leaves the losing keyword read running
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
@@ -2119,24 +2120,25 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 		t.Run(row.name, func(t *testing.T) {
 			w := newHedgeWorld(t, 100*time.Millisecond)
 			meaning, keyword := hedgeStatements()
+			endSearchStatementsAt(t, w.served, time.Hour)
 			logged := captureLog(t)
-			// The first search can outrun the hedge and so start a keyword read. That read runs to
-			// its end, which the trace shows, before the holds below are set: a cancelled read can
-			// end before any statement of it is traced, and a keyword statement of it started after
-			// the holds would be the one they hold and read in place of the hedge's of the search
-			// under test.
+			// The first search can run past the hedge and so start a keyword read. That read is left
+			// running, and the test waits for the trace to show its keyword statement ended before it
+			// sets the holds below: a cancelled read can end before any statement of it is traced, and
+			// a keyword statement of it started after the holds would be the one they hold and read in
+			// place of the hedge's of the search under test. Past its keyword statement the read sends
+			// only its rollback, which neither hold catches.
 			w.served.keepLosingKeywordRead = true
 			healthyMark := len(w.trace.recorded())
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
 			if searchFallbackOn(t, logged, 0) == searchFallbackKeywordCancelled {
-				testwait.Until(t, "the keyword read the first search's hedge started to end", func() ([]statementTraceEvent, bool) {
+				testwait.Until(t, "the keyword statement of the read the first search's hedge started to end", func() ([]statementTraceEvent, bool) {
 					events := w.trace.recorded()[healthyMark:]
 					return events, statementTraceAt(events, keyword, true) >= 0
 				})
 			}
 			w.served.keepLosingKeywordRead = row.keep
-			endSearchStatementsAt(t, w.served, time.Hour)
 
 			answerHeld := w.trace.holdRollbackAfter(t, meaning)
 			startHeld := w.trace.holdStart(t, keyword)
