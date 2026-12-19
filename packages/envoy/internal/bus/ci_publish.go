@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciPublishBound bounds a CI publish with every send of it: the webhook route answers GitHub only
-// once it returns, and GitHub waits 10 s for a delivery's answer, so the publish and its sends
-// again must end well inside that, before the route's other work.
+// ciPublishBound bounds a CI publish with every send of it, and a read of a message the CI events
+// stream stores (StoredCI): the webhook route answers GitHub only once it returns, and GitHub waits
+// 10 s for a delivery's answer, so the publish and its sends again must end well inside that,
+// before the route's other work.
 const ciPublishBound = 2 * time.Second
 
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or
@@ -36,6 +37,19 @@ const ciPublishBound = 2 * time.Second
 // the stream. A duplicate is no error: it comes back Duplicate. topology.CIEventsStream discards its
 // oldest messages at its byte limit, so a full stream refuses nothing.
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	return c.publishCI(ctx, item, item.SourceEventID)
+}
+
+// RepublishCI publishes item again as PublishCI does, with PublishCI's answers, under the message
+// id contracts.CIRepublishMsgID(item.SourceEventID, planted) in place of item.SourceEventID: the
+// webhook route's publish of a delivery whose PublishCI the stream answered as a duplicate of the
+// copy at sequence planted, a copy that is not the route's own (internal/webhook's publishCILane).
+func (c *Client) RepublishCI(ctx context.Context, item contracts.Envelope, planted uint64) (StoredAck, error) {
+	return c.publishCI(ctx, item, contracts.CIRepublishMsgID(item.SourceEventID, planted))
+}
+
+// publishCI is PublishCI's publish of item under message id msgID.
+func (c *Client) publishCI(ctx context.Context, item contracts.Envelope, msgID string) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
@@ -46,7 +60,21 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{topology.CIEventsStream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, header)
+}
+
+// StoredCI reads the message topology.CIEventsStream holds at sequence seq, with that stream's
+// stored-message get ($JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS, which natsgrant.WebhookListener
+// holds): its subject, the time the stream stored it, its body and every header it was stored
+// with. One ciPublishBound, within ctx, bounds it. Its errors are NextStoredMessage's: errors.Is
+// matches nats.ErrMsgNotFound where the stream holds no message at seq, ErrPublishDenied where the
+// connection's user may not make the read, and the connection's loss and ctx's end answer as there.
+func (c *Client) StoredCI(ctx context.Context, seq uint64) (StoredMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, ciPublishBound)
+	defer cancel()
+	return c.storedMessageOf(ctx, topology.CIEventsStream, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
 }
 
 // APIRequester sends one JetStream API request at a time over a client's connection, as

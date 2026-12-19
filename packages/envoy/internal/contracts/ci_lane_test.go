@@ -234,3 +234,79 @@ func TestTheCILaneCarriesWorkflowJobAndWorkflowRunAlone(t *testing.T) {
 		}
 	}
 }
+
+// The webhook listener's republish id is the envelope's source_event_id, ".republish." and the
+// stream sequence of the copy it found in its place, in decimal, and its parser reads both back.
+func TestTheRepublishIDNamesTheSourceEventAndThePlantedCopysSequence(t *testing.T) {
+	t.Parallel()
+	msgID := CIRepublishMsgID(ciTestDelivery, 4021)
+	if want := ciTestDelivery + ".republish.4021"; msgID != want {
+		t.Errorf("CIRepublishMsgID = %q, want %q", msgID, want)
+	}
+	if id, seq, ok := ParseCIRepublishMsgID(msgID); !ok || id != ciTestDelivery || seq != 4021 {
+		t.Errorf("ParseCIRepublishMsgID(%q) = %q, %d, %t, want %q, 4021, true", msgID, id, seq, ok, ciTestDelivery)
+	}
+}
+
+// A republish message id, <id>.republish.<seq> with seq a positive decimal integer and nothing after
+// it, names its delivery's id, read at its last ".republish.", and nothing else does: no seq, seq 0,
+// a leading zero, a sign, trailing text or an empty id. These are the cases of the Dispatch CI
+// intake's reader (internal/dispatch/cievents), which reads every republish id with this parser.
+// Mutant: any suffix accepted (fails on the trailing text and the leading zero).
+func TestARepublishMessageIDNamesItsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		msgID, id string
+		seq       uint64
+	}{
+		{"delivery-1.republish.7", "delivery-1", 7},
+		{"repair:check_run:octo-org/octo-repo:5:9.republish.12", "repair:check_run:octo-org/octo-repo:5:9", 12},
+		{"a.b.republish.3", "a.b", 3},
+		{"delivery-1.republish.7.republish.8", "delivery-1.republish.7", 8},
+		{"delivery-1.republish.18446744073709551615", "delivery-1", 18446744073709551615},
+	} {
+		if id, seq, ok := ParseCIRepublishMsgID(row.msgID); !ok || id != row.id || seq != row.seq {
+			t.Errorf("ParseCIRepublishMsgID(%q) = %q, %d, %t, want %q, %d, true", row.msgID, id, seq, ok, row.id, row.seq)
+		}
+	}
+	for _, msgID := range []string{
+		"delivery-1", "delivery-1.republish.", "delivery-1.republish.0", "delivery-1.republish.07",
+		"delivery-1.republish.+7", "delivery-1.republish.-7", "delivery-1.republish.7x", "delivery-1.republish.7.",
+		".republish.7", "delivery-1.republished.7", "", "delivery-1.republish.18446744073709551616",
+	} {
+		if id, seq, ok := ParseCIRepublishMsgID(msgID); ok {
+			t.Errorf("ParseCIRepublishMsgID(%q) = %q, %d, true, want it refused", msgID, id, seq)
+		}
+	}
+}
+
+// A reader applies a CI-lane message only where its Nats-Msg-Id is the envelope's source_event_id,
+// or that id's republish under a stream sequence the listener could have written: a decimal number
+// above zero, with no sign, no leading zero and nothing after it. A message stored with no
+// Nats-Msg-Id, as a direct get asked for with no headers or a stream snapshot's chunk is, fails,
+// and so does every id when the envelope names no source event.
+func TestAReaderTakesTheSourceEventIDOrItsRepublishAsTheMessageID(t *testing.T) {
+	t.Parallel()
+	const other = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	for _, row := range []struct {
+		msgID, sourceEventID string
+		want                 bool
+	}{
+		{ciTestDelivery, ciTestDelivery, true},
+		{CIRepublishMsgID(ciTestDelivery, 1), ciTestDelivery, true},
+		{ciTestDelivery + ".republish.7.republish.8", ciTestDelivery + ".republish.7", true},
+		{"", ciTestDelivery, false},
+		{other, ciTestDelivery, false},
+		{CIRepublishMsgID(other, 7), ciTestDelivery, false},
+		{ciTestDelivery + ".republish.0", ciTestDelivery, false},
+		{ciTestDelivery + ".republish.07", ciTestDelivery, false},
+		{ciTestDelivery + ".republish.7.republish.8", ciTestDelivery, false},
+		{ciTestDelivery + "x", ciTestDelivery, false},
+		{"", "", false},
+		{".republish.7", "", false},
+	} {
+		if got := CIMsgIDMatches(row.msgID, row.sourceEventID); got != row.want {
+			t.Errorf("CIMsgIDMatches(%q, %q) = %t, want %t", row.msgID, row.sourceEventID, got, row.want)
+		}
+	}
+}

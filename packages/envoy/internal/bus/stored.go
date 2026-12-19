@@ -23,15 +23,17 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 // WithRequestWait (confirmedWait). It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
-// StoredMessage is one message the notification stream holds: its stream sequence, the concrete
-// subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
-// published under (empty for one published under none). Keep holds the requested keep time
-// and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
+// StoredMessage is one message a stream holds: its stream sequence, the concrete subject it was
+// published on, when the stream stored it, its body, every header it was stored with (Header, nil
+// for none), and the Nats-Msg-Id it was published under (empty for one published under none). Keep
+// holds the requested keep time and the send's dedupe key (KeepOf). Readers use the default window
+// when Keep is zero.
 type StoredMessage struct {
 	Sequence uint64
 	Subject  string
 	Time     time.Time
 	Data     []byte
+	Header   nats.Header
 	MsgID    string
 	Keep     Keep
 }
@@ -120,7 +122,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, Stream, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		// Retention can remove the last matching message after the info read.
 		return 0, nil
@@ -294,8 +296,14 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 }
 
 // storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
-// and FirstStoredMessageSince.
+// and FirstStoredMessageSince, of the notification stream.
 func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
+	return c.storedMessageOf(ctx, Stream, request)
+}
+
+// storedMessageOf reads the full message request names of stream with STREAM.MSG.GET: the
+// notification stream's (storedMessage) and the CI events stream's (StoredCI).
+func (c *Client) storedMessageOf(ctx context.Context, stream string, request any) (StoredMessage, error) {
 	type fullMessage struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -303,7 +311,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, request)
+	message, err := requestStoredMessage[fullMessage](ctx, c, stream, request)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -313,12 +321,14 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		Time:     message.Time,
 		Data:     message.Data,
 	}
-	// A header that does not decode leaves the message id empty, as a message published under
-	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
-	// the only reader is cmd/listener's walk, which names the message by that key in an exception
-	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
+	// A header that does not decode leaves the headers and the message id empty, as a message
+	// published under none has them. The id of a takeover's copy names the key of the frame it was
+	// taken from, and the only reader is cmd/listener's walk, which names the message by that key in
+	// an exception about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or
+	// dead letter by it.
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+			stored.Header = header
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 			stored.Keep = KeepOf(header)
 		}
@@ -326,14 +336,14 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	return stored, nil
 }
 
-// requestStoredMessage decodes the fields the caller needs from a stored-message reply.
+// requestStoredMessage decodes the fields the caller needs from a stored-message reply of stream.
 // It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
-func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
+func requestStoredMessage[T any](ctx context.Context, c *Client, stream string, request any) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
+	reply, err := c.requestConfirmed(ctx, jsAPI("STREAM.MSG.GET", stream), body)
 	if err != nil {
 		return nil, err
 	}
@@ -342,13 +352,13 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 		Error   *nats.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", stream, err)
 	}
 	if response.Error != nil {
 		return nil, response.Error
 	}
 	if response.Message == nil {
-		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", stream)
 	}
 	return response.Message, nil
 }

@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_LANE=on`, a user that may not publish on the CI lane can no longer make the
+  webhook listener lose a `workflow_job` or `workflow_run` delivery by planting its GUID first.
+  `ENVOY_CI_EVENTS`'s 2-minute duplicate window also counts the copies the server stores from a
+  direct get or a pull delivery, which keep the `Nats-Msg-Id` their requester wrote; the listener
+  answered its own publish of the delivery as a duplicate, GitHub 200, and stored nothing. Now, at
+  a duplicate answer that is no resend's, the listener reads the copy it names with
+  `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`. Its own earlier copy (no direct-get header, the GUID as
+  its `Nats-Msg-Id`, GitHub's body byte for byte as its payload) is a duplicate as before. Any other
+  copy is logged at `WARN` and the envelope is stored again under `<GUID>.republish.<that copy's
+  sequence>`, counted `republished`; a reader takes that id as the envelope's own
+  (`contracts.CIMsgIDMatches`) and dedupes by its key. After three such copies the delivery is
+  answered `503` and counted `maybe_stored`, and a read of the copy that fails is answered `503` and
+  counted `failed`. The webhook listener's grants (`natsgrant.WebhookListener`,
+  `WebhookListenerHostPermissions`) gain that stored-message get of `ENVOY_CI_EVENTS` alone, which
+  changes the rendered user of every hub with a `githubWebhook` user: move the hub's and the auth
+  service's pins before the listener's.
+time: 2026-12-19T15:50:27Z
+custom:
+  Issue: INFRA-3663

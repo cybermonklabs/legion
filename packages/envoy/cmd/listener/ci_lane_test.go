@@ -191,12 +191,16 @@ func ciEventsRow(t *testing.T) topology.Store {
 }
 
 // ciLaneHub is a three-member hub whose members take the topology table's byte limits, with a
-// client of its own that may do anything: what each listener test reads the hub through.
+// client of its own that may do anything: what each listener test reads the hub through. A hub
+// admitted through the auth callout (startCalloutCILaneHub) also holds the platform tokens its
+// service admits: the webhook listener's and an edge listener's (ciLaneEdgeMachine).
 type ciLaneHub struct {
-	cluster *testnats.Cluster
-	url     string
-	conn    *natsgo.Conn
-	js      natsgo.JetStreamContext
+	cluster      *testnats.Cluster
+	url          string
+	conn         *natsgo.Conn
+	js           natsgo.JetStreamContext
+	webhookToken string
+	edgeToken    string
 }
 
 // startCILaneHub starts a hub with no authorization, whose every client may do anything.
@@ -247,11 +251,19 @@ func unsignedServiceToken(account string) string {
 		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}) + ".unsigned"
 }
 
+// ciLaneEdgeMachine is the machine id of the edge listener a hub admitted through the auth callout
+// lists beside the webhook listener, serving the project PRIV, and ciLaneEdgeAccount its account.
+const (
+	ciLaneEdgeMachine = "ci-lane-edge"
+	ciLaneEdgeAccount = "system:serviceaccount:envoy:ci-lane-edge-listener"
+)
+
 // startCalloutCILaneHub starts a three-member hub admitted through the auth callout, whose members
 // take the table's byte limits, with an admin static user the test reads it through, its buckets
 // provisioned, and an auth service in this process that admits the webhook listener of machineID
-// with the grant the deployed service answers that kind with (natsgrant.WebhookListener). It
-// returns the hub and the environment that makes a listener present that service's token.
+// with the grant the deployed service answers that kind with (natsgrant.WebhookListener), and the
+// edge listener ciLaneEdgeMachine with natsgrant.Edge. It returns the hub and the environment that
+// makes a listener present the webhook listener's token.
 func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -280,7 +292,8 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 		return path
 	}
 	const account = "system:serviceaccount:envoy:ci-lane-webhook-listener"
-	services, err := config.ParseNATSServices(string(config.NATSWebhookListener)+"/"+machineID+"/*="+account, boot.Settings{})
+	services, err := config.ParseNATSServices(string(config.NATSWebhookListener)+"/"+machineID+"/*="+account+" "+
+		string(config.NATSEdgeListener)+"/"+ciLaneEdgeMachine+"/PRIV="+ciLaneEdgeAccount, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,8 +329,9 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	if err := service.Ready(testwait.Context(t)); err != nil {
 		t.Fatalf("the auth service is not ready: %v", err)
 	}
-	token := write("token", unsignedServiceToken(account))
-	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js},
+	webhookToken := unsignedServiceToken(account)
+	token := write("token", webhookToken)
+	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js, webhookToken: webhookToken, edgeToken: unsignedServiceToken(ciLaneEdgeAccount)},
 		[]string{bus.ServiceTokenFileEnvVar + "=" + token, bus.AllowRemoteEnvVar + "=1"}
 }
 

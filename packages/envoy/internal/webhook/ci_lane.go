@@ -2,12 +2,15 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,9 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// CILane publishes a CI-lane envelope on the hub's CI events stream: *bus.Client's PublishCI.
+// CILane publishes a CI-lane envelope on the hub's CI events stream, publishes it again under its
+// republish id, and reads the copy that stream holds at a sequence: *bus.Client's PublishCI,
+// RepublishCI and StoredCI.
 type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
+	RepublishCI(ctx context.Context, item contracts.Envelope, planted uint64) (bus.StoredAck, error)
+	StoredCI(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 }
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
@@ -50,16 +57,37 @@ func githubHandlerOptions(opts []GitHubOption) githubOptions {
 
 // The results the CI lane's counter counts a CI-lane delivery under: stored by this
 // delivery's publish; a duplicate, which the stream answered by its Nats-Msg-Id dedupe as a copy it
-// holds; stored as a marker, the body being past the hub's max payload; and the result
-// failureOutcome gives a delivery the lane did not store, with `_` for a space: refused (answered
-// 422), in_process (answered 503, an earlier publish of the delivery stores the one copy), or
+// holds, and which is the route's own; republished, the stream having answered a publish as a
+// duplicate of a copy that is not the route's own, and stored under the delivery's republish id;
+// stored as a marker, the body being past the hub's max payload; and the result failureOutcome
+// gives a delivery the lane did not store, with `_` for a space: refused (answered 422), in_process
+// (answered 503, an earlier publish of the delivery stores the one copy), maybe_stored (answered
+// 503, each of ciLaneChecks copies a duplicate acknowledgement named was not the route's own), or
 // failed (answered 503, a publish the stream did not confirm, which after a lost acknowledgement,
 // bus.ErrUnacknowledged, it may still hold).
 const (
-	ciLaneStored    = "stored"
-	ciLaneDuplicate = "duplicate"
-	ciLaneMarker    = "marker"
+	ciLaneStored      = "stored"
+	ciLaneDuplicate   = "duplicate"
+	ciLaneRepublished = "republished"
+	ciLaneMarker      = "marker"
 )
+
+// ciLaneChecks is how many copies a delivery's duplicate acknowledgements may name before the
+// route gives up on it: the first publish's, and each republish's while the stream answers it as a
+// duplicate again. Each check is one read of the stream, and each republish one publish, within
+// the time GitHub waits for the delivery's answer.
+const ciLaneChecks = 3
+
+// errCILaneUnsettled fails a delivery whose publish under its GUID, and each republish after it,
+// the stream answered as a duplicate of a copy that is not the route's own, ciLaneChecks times: a
+// user planted each id ahead of the route. The route answers it 503 and logs it `maybe stored`,
+// which no alarm counts (failureOutcome), and GitHub's redelivery sends it again.
+var errCILaneUnsettled = errors.New("the CI events stream answered each publish of the delivery as a duplicate of a copy that is not this route's own")
+
+// ciLaneDirectGetHeaders are the headers the server sets on a copy it stores from a direct get's
+// answer or a stream's republish, naming the stream, the subject, the sequence and the time of the
+// message copied. No publish of the route carries one.
+var ciLaneDirectGetHeaders = []string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp}
 
 // ciLaneRefusal is a bus.ErrRefused of the CI lane's own, so the route logs and answers it as any
 // refused publish (failureOutcome).
@@ -97,6 +125,17 @@ func githubDeliveryGUID(delivery string) bool {
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
+//
+// The stream's duplicate window also counts the copies the server stores from a direct get or a
+// pull delivery, which keep the headers their requester wrote, so a user that may not publish on
+// the lane can plant a delivery's GUID there, read from the GitHub lane's copy, before this
+// publish. So a duplicate acknowledgement that does not answer the bus's own resend (Resent) is
+// checked: the route reads the copy it names (ciLaneForeignCopy). Its own copy, an earlier attempt
+// of the delivery whose answer was lost, is a duplicate as before. Any other is logged at WARN, and
+// the envelope is published again under its republish id (contracts.CIRepublishMsgID), which
+// readers take as the envelope's own and dedupe by its key; a republish answered as a duplicate is
+// checked the same way, ciLaneChecks checks in all, after which the delivery fails maybe stored
+// (errCILaneUnsettled). A read that fails is a failed publish, answered 503.
 func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
@@ -127,10 +166,72 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		failed(err)
 		return false
 	}
-	if ack.Duplicate && !ack.Resent {
-		result = ciLaneDuplicate
+	msgID := item.SourceEventID
+	for checks := 1; ack.Duplicate && !ack.Resent; checks++ {
+		var why string
+		stored, err := o.ciLane.StoredCI(ctx, ack.Sequence)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			why = "the stream holds no message at that sequence"
+		case err != nil:
+			failed(fmt.Errorf("read the copy at sequence %d of a duplicate acknowledgement: %w", ack.Sequence, err))
+			return false
+		default:
+			why = ciLaneForeignCopy(stored, item, msgID)
+		}
+		if why == "" {
+			if result != ciLaneRepublished {
+				result = ciLaneDuplicate
+			}
+			break
+		}
+		if checks == ciLaneChecks {
+			failed(fmt.Errorf("%w: the copy at sequence %d under %q, the last of %d checked: %s", errCILaneUnsettled, ack.Sequence, msgID, ciLaneChecks, why))
+			return false
+		}
+		planted := ack.Sequence
+		msgID = contracts.CIRepublishMsgID(item.SourceEventID, planted)
+		log.Printf("WARN github ci lane republished delivery=%q subject=%s planted_sequence=%d msg_id=%q: the copy the publish was answered a duplicate of is not this route's own: %s",
+			delivery, item.Topic, planted, msgID, why)
+		if ack, err = o.ciLane.RepublishCI(ctx, item, planted); err != nil {
+			failed(err)
+			return false
+		}
+		result = ciLaneRepublished
 	}
 	count(result)
 	log.Printf("github ci lane %s delivery=%q subject=%s sequence=%d", result, delivery, item.Topic, ack.Sequence)
 	return true
+}
+
+// ciLaneForeignCopy says why stored, the copy the CI events stream answered a publish of item under
+// msgID as a duplicate of, is not the route's own, or answers "" where it is. The route's own copy,
+// an earlier attempt of the delivery whose answer was lost, carries no direct-get header and msgID
+// as its Nats-Msg-Id, is stored on item's topic, and holds an envelope of item's source event whose
+// payload is item's byte for byte. That envelope's event id, trace id and time are the earlier
+// attempt's own, so they are not compared. A copy a user planted with the same payload under the
+// same id carries the same fact, which readers apply once.
+func ciLaneForeignCopy(stored bus.StoredMessage, item contracts.Envelope, msgID string) string {
+	for _, name := range ciLaneDirectGetHeaders {
+		if stored.Header.Get(name) != "" {
+			return "it carries " + name + ", which the server sets on a copy of a direct get or a republish"
+		}
+	}
+	if stored.MsgID != msgID {
+		return fmt.Sprintf("its Nats-Msg-Id is %q", stored.MsgID)
+	}
+	if stored.Subject != item.Topic {
+		return "it is stored on " + stored.Subject
+	}
+	var held contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &held); err != nil {
+		return "its body is no envelope"
+	}
+	if held.SourceEventID != item.SourceEventID {
+		return fmt.Sprintf("its envelope's source_event_id is %q", held.SourceEventID)
+	}
+	if held.Payload != item.Payload {
+		return "its envelope's payload is not the delivery's"
+	}
+	return ""
 }

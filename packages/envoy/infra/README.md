@@ -6484,15 +6484,18 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
 publish deny, and with the calls the listener makes on the `ENVOY_CI_EVENTS` stream last in its
-publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
-`$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS`, then, for each durable the topology table declares on
+publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, create,
+`$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS`, and stored-message get,
+`$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`, then, for each durable the topology table declares on
 that stream ([Topology](#envoy-infra-topology)), ClickHouse's `clickhouse-ci`, its info and
 create, as the topology service's grant names them. The listener's start reads the stream's info
 and creates the stream when it is absent, and reads and creates each declared durable, so the CI
-lane has a stream before the provisioning Job applies the table. The set holds no update of the
-stream, so the listener changes nothing of a stream the provisioning Job made, and no
-stored-message get of it. A durable's update goes on its create subject, so the set cannot refuse
-it; the listener sends none. A CI publish that
+lane has a stream before the provisioning Job applies the table. Its webhook route reads, by its
+sequence, the copy a duplicate acknowledgement of a CI-lane publish names, to tell its own earlier
+copy from one another user planted under the delivery's GUID; the get reads one message of that
+stream and of no other, and changes nothing. The set holds no update of the stream, so the listener
+changes nothing of a stream the provisioning Job made. A durable's update goes on its create
+subject, so the set cannot refuse it; the listener sends none. A CI publish that
 no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set
 adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
 `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.

@@ -3,6 +3,8 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // CITopicPrefix begins every subject of the CI lane, notifications.ci.<owner>.<repo>.<kind>. The
@@ -27,6 +29,59 @@ func IsCILaneEvent(event string) bool {
 // of the two made one subject token as the GitHub lane makes them (SanitizeSubjectSegment).
 func GithubCISubject(owner, repo, kind string) string {
 	return CITopicPrefix + SanitizeSubjectSegment(owner) + "." + SanitizeSubjectSegment(repo) + "." + kind
+}
+
+// ciRepublishInfix joins a CI-lane envelope's source_event_id and a stream sequence in the
+// message id of the webhook listener's republish (CIRepublishMsgID).
+const ciRepublishInfix = ".republish."
+
+// CIRepublishMsgID is the Nats-Msg-Id the webhook listener publishes a CI-lane envelope under again
+// when the CI events stream answered its publish under sourceEventID, the envelope's
+// source_event_id, as a duplicate of a copy that is not the listener's own, the copy at stream
+// sequence seq: <sourceEventID>.republish.<seq>, seq written in decimal. The stream also counts, in
+// its duplicate window, the copies the server stores from a direct get or a pull delivery, which
+// keep the headers their requester wrote, so a user can plant a delivery's id there before the
+// listener publishes it; the republish stores the envelope under an id that copy does not hold. A
+// republish the stream answers as a duplicate again is published under the envelope's own
+// source_event_id and the new copy's sequence, never under an id of a republish.
+// ParseCIRepublishMsgID is its inverse.
+func CIRepublishMsgID(sourceEventID string, seq uint64) string {
+	return sourceEventID + ciRepublishInfix + strconv.FormatUint(seq, 10)
+}
+
+// ParseCIRepublishMsgID is CIRepublishMsgID's inverse: it reads msgID as
+// <source_event_id>.republish.<seq> and answers the source_event_id and the sequence, splitting
+// msgID at its last ".republish.". It refuses (ok false) a msgID with no ".republish.", nothing
+// before it, or after it anything but a stream sequence as CIRepublishMsgID writes one: a decimal
+// number above zero, with no sign, no leading zero and nothing after it.
+func ParseCIRepublishMsgID(msgID string) (sourceEventID string, seq uint64, ok bool) {
+	at := strings.LastIndex(msgID, ciRepublishInfix)
+	if at <= 0 {
+		return "", 0, false
+	}
+	written := msgID[at+len(ciRepublishInfix):]
+	seq, err := strconv.ParseUint(written, 10, 64)
+	if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != written {
+		return "", 0, false
+	}
+	return msgID[:at], seq, true
+}
+
+// CIMsgIDMatches reports whether msgID, the Nats-Msg-Id header of a message stored on the CI lane,
+// names the envelope the message carries, whose source_event_id is sourceEventID: a reader applies
+// a message only where it does. It holds where sourceEventID is not empty and msgID is
+// sourceEventID, the id every lane publish carries, or a republish id ParseCIRepublishMsgID reads as
+// sourceEventID's. A message stored with no Nats-Msg-Id fails it, as the copy of a direct get asked
+// for with no headers, a stream snapshot's chunk and a JetStream API answer are each stored.
+func CIMsgIDMatches(msgID, sourceEventID string) bool {
+	if sourceEventID == "" {
+		return false
+	}
+	if msgID == sourceEventID {
+		return true
+	}
+	of, _, ok := ParseCIRepublishMsgID(msgID)
+	return ok && of == sourceEventID
 }
 
 // GithubCIEnvelope is the CI-lane envelope of one delivery of input.Event, a CI-lane event

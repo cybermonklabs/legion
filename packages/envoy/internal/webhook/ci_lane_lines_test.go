@@ -19,13 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// answeringLane answers every publish and republish with ack and err, and every read of a copy
+// with stored and readErr.
 type answeringLane struct {
-	ack bus.StoredAck
-	err error
+	ack     bus.StoredAck
+	err     error
+	stored  bus.StoredMessage
+	readErr error
 }
 
 func (l answeringLane) PublishCI(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 	return l.ack, l.err
+}
+
+func (l answeringLane) RepublishCI(context.Context, contracts.Envelope, uint64) (bus.StoredAck, error) {
+	return l.ack, l.err
+}
+
+func (l answeringLane) StoredCI(context.Context, uint64) (bus.StoredMessage, error) {
+	return l.stored, l.readErr
 }
 
 // countedAsARefusedPublish reports whether line is one the listener's webhook-publish-refused-filter
@@ -126,6 +138,61 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 				}
 			})
 		}
+	}
+}
+
+// A CI-lane delivery whose every publish the stream answers as a duplicate of a copy that is not the
+// route's own logs a WARN line for each copy but the last and `github publish maybe stored: …`,
+// which no alarm counts, at each attempt, and is answered 503 and counted maybe_stored. A read of
+// the copy a duplicate acknowledgement names that fails logs the line the publish-failure alarm
+// counts, `github publish failed: …`, at the delivery's first failure, and is answered 503 and
+// counted failed.
+func TestACILaneDuplicateTheRouteCannotSettleLogsItsLine(t *testing.T) {
+	logged := captureDatedLog(t)
+	planted := bus.StoredMessage{Sequence: 7, Subject: "notifications.ci.octo-org.octo-repo.workflow_job", Data: []byte("plant")}
+	for _, row := range []struct {
+		name            string
+		lane            answeringLane
+		counted, result string
+		countedLines    int
+		warned          int
+	}{
+		{"every copy planted", answeringLane{ack: bus.StoredAck{Sequence: 7, Duplicate: true}, stored: planted}, "maybe stored", "maybe_stored", 0, 2 * (ciLaneChecks - 1)},
+		{"a read of the copy that fails", answeringLane{ack: bus.StoredAck{Sequence: 7, Duplicate: true}, readErr: errors.New("nats: timeout")}, "failed", "failed", 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged.Reset()
+			registry := metrics.New()
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+				WithCILane(row.lane, registry.NewCounter(ciLaneCounter, "test")))
+			delivery := uuid.NewString()
+			for attempt := range 2 {
+				rec := postToLane(t, handler, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed"))
+				if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != "service unavailable" {
+					t.Fatalf("attempt %d answered %d %q, want 503 %q", attempt, rec.Code, rec.Body.String(), "service unavailable")
+				}
+			}
+			lines := loggedLines(logged)
+			var counted, named, warned int
+			for _, line := range lines {
+				if countedAsAFailedPublish(line) {
+					counted++
+				}
+				if strings.Contains(line, "github publish "+row.counted+": ") {
+					named++
+				}
+				if strings.Contains(line, "WARN github ci lane republished delivery=") {
+					warned++
+				}
+			}
+			if counted != row.countedLines || named != 2 || warned != row.warned {
+				t.Fatalf("logged %d lines the publish-failure filter counts (want %d), %d naming `github publish %s` (want 2) and %d WARN lines (want %d):\n%s",
+					counted, row.countedLines, named, row.counted, warned, row.warned, strings.Join(lines, "\n"))
+			}
+			if got := ciLaneRegistryCount(registry, contracts.GithubWorkflowJob, "completed", row.result); got != 2 {
+				t.Fatalf("counted %d deliveries as %s, want 2:\n%s", got, row.result, registry.Text(ciLaneCounter))
+			}
+		})
 	}
 }
 

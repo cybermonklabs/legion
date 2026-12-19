@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -17,18 +18,18 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// The webhook listener's two grants end their publish list with the CI events stream's info and
-// create, after Listener's and ListenerHost's lists, since the webhook listener creates that
-// stream when it is absent. No entry admits the stream's update, which would let the listener
-// change a stream the topology table owns, nor its stored-message get, delete or purge. The
-// control is a grant of every stream call, which admits each of them.
+// The webhook listener's two grants end their publish list with the CI events stream's info,
+// create and stored-message get, after Listener's and ListenerHost's lists: the webhook listener
+// creates that stream when it is absent, and reads the copy a duplicate acknowledgement of its
+// publish names. No entry admits the stream's update, which would let the listener change a
+// stream the topology table owns, nor its delete or purge. The control is a grant of every stream
+// call, which admits each of them.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	added := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.MSG.GET." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
-		"$JS.API.STREAM.MSG.GET." + stream,
 		"$JS.API.STREAM.DELETE." + stream,
 		"$JS.API.STREAM.PURGE." + stream,
 	}
@@ -37,15 +38,52 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
 	} {
 		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
+		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(added), "%s publish adds nothing to its listener set's", name)
 		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
-		require.Equal(t, created, grant.Publish[len(base.Publish):len(base.Publish)+len(created)], "%s publish after its listener set's", name)
+		require.Equal(t, added, grant.Publish[len(base.Publish):len(base.Publish)+len(added)], "%s publish after its listener set's", name)
 		for _, subject := range forbidden {
 			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
 		}
 	}
 	for _, subject := range forbidden {
 		require.True(t, ciEventsAdmits([]string{"$JS.API.STREAM.>"}, subject), "the control does not admit %s", subject)
+	}
+}
+
+// The webhook listener's grants read a stored message (STREAM.MSG.GET) of the CI events stream and
+// of no stream their listener set does not read one of already: the topology table's every store,
+// the notification stream, each bucket the listener opens, and names no store holds, one that
+// begins with the CI events stream's name among them. The control is the listener set with an
+// entry that reads every stream's, which reads each of them.
+func TestTheWebhookListenersGrantsReadAStoredMessageOfTheCIEventsStreamAlone(t *testing.T) {
+	t.Parallel()
+	streams := []string{bus.Stream, "EXAMPLE", topology.CIEventsStream + "_OTHER"}
+	for _, store := range topology.Declared() {
+		streams = append(streams, store.Name())
+	}
+	for _, bucket := range bus.ListenerBuckets() {
+		streams = append(streams, "KV_"+bucket)
+	}
+	reads := func(publish []string, stream string) bool {
+		return ciEventsAdmits(publish, "$JS.API.STREAM.MSG.GET."+stream)
+	}
+	for name, pair := range map[string][2]Permissions{
+		"WebhookListener":     {Listener("example-hub"), WebhookListener("example-hub")},
+		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
+	} {
+		base, grant := pair[0], pair[1]
+		require.True(t, reads(grant.Publish, topology.CIEventsStream), "%s reads no stored message of %s", name, topology.CIEventsStream)
+		require.False(t, reads(base.Publish, topology.CIEventsStream), "%s's listener set already reads a stored message of %s, so this walk proves nothing of the grant", name, topology.CIEventsStream)
+		for _, stream := range streams {
+			if stream == topology.CIEventsStream {
+				continue
+			}
+			require.Equal(t, reads(base.Publish, stream), reads(grant.Publish, stream), "%s reads a stored message of %s where its listener set reads %t", name, stream, reads(base.Publish, stream))
+		}
+	}
+	control := append(slices.Clone(Listener("example-hub").Publish), "$JS.API.STREAM.MSG.GET.*")
+	for _, stream := range streams {
+		require.True(t, reads(control, stream), "the control does not read a stored message of %s", stream)
 	}
 }
 

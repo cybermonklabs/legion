@@ -155,8 +155,9 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
-  create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
+  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, read and
+  create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`, and read
+  one stored message of that stream by its sequence. Every other
   set denies GitHub's lane, and every other set
   but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
   listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
@@ -950,6 +951,15 @@ a hub with none keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
+The release in which the webhook route checks a duplicate acknowledgement of its CI-lane publish
+adds that stream's stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`, to
+`WebhookListenerHostPermissions`, which changes the rendered user of every hub with a
+`githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). Move the hub's pin, and the auth
+service's for a `webhook-listener` entry, before the listener's: a listener of that release whose
+user lacks the get answers each CI-lane delivery the stream calls a duplicate 503, and Dispatch's
+redelivery sweep has GitHub send it again once the get is granted.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
