@@ -986,16 +986,33 @@ export function startPendingSync({
     }
     await Promise.all(covered.map((entry) => entry.written));
 
+    // The covered rows go in one delete of the client's rows up to the highest of them, but never
+    // up to a row an edit the SyncStep2 did not answer holds: the store writes a row above a
+    // number another tab took (`PendingEdits.record`), so a covered row can stand above an edit
+    // recorded after it. A covered row above such a one goes by its own number. An edit whose
+    // write is still out holds the number it took, and a write the store moves goes above it.
     let seq = 0;
+    let uncovered = Number.POSITIVE_INFINITY;
     const acknowledged: number[] = [];
     for (const [ordinal, persistedSeq] of persistedSeqByOrdinal) {
       if (ordinal <= through) {
         seq = Math.max(seq, persistedSeq);
         acknowledged.push(ordinal);
+      } else {
+        uncovered = Math.min(uncovered, persistedSeq);
       }
     }
     if (seq > 0) {
-      await edits.clearThrough(seq);
+      const range = Math.min(seq, uncovered - 1);
+      if (range > 0) {
+        await edits.clearThrough(range);
+      }
+      for (const ordinal of acknowledged) {
+        const own = persistedSeqByOrdinal.get(ordinal);
+        if (own !== undefined && own > range) {
+          await edits.clear(own);
+        }
+      }
       for (const ordinal of acknowledged) {
         persistedSeqByOrdinal.delete(ordinal);
       }

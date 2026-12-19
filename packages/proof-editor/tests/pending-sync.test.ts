@@ -61,7 +61,7 @@ import {
   typeParagraph,
   updateFrame,
 } from "./pending-fixture";
-import { deleteStoredRowsOf, storedRowsOf, v36Reach } from "./pending-raw";
+import { deleteStoredRowsOf, putNewFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -1176,6 +1176,44 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
 
     expect(logged).not.toHaveBeenCalled();
     expect(await rowsOf(artifact)).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// The store writes a row above a number another tab took under this client
+// (`PendingEdits.record`), so an edit's row can stand above the row of an edit recorded after it.
+// A SyncStep2 acknowledgement that answers the first edit alone clears that row by its own number,
+// and leaves the later edit's row, which it did not answer, to that edit's own acknowledgement.
+test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, below a covered row written above a taken number", async () => {
+  const logged = quietConsoleError();
+  const { artifact, doc, sync, type } = await scripted();
+  try {
+    // Another tab takes this client's next number, which the store this sync opened does not know.
+    await putNewFormRow({
+      artifactId: artifact,
+      at: 1,
+      clientId: doc.clientID,
+      seq: 1,
+      update: Uint8Array.of(0, 0),
+    });
+    sync.socketOpened();
+    type("first");
+    sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+    const second = type(" second");
+    await sync.saved();
+    // The first edit met the taken number and went above the second's row.
+    expect(await rowsOf(artifact)).toEqual(
+      [1, 2, 3].map((seq) => newFormKey(artifact, doc.clientID, seq))
+    );
+
+    await sync.frameReceived(syncStatusFrame(true));
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+
+    sync.frameWritten(updateFrame(second));
+    await sync.frameReceived(syncStatusFrame(true));
+    expect(await rowsOf(artifact)).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
   } finally {
     logged.mockRestore();
   }
