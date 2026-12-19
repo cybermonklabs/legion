@@ -13,7 +13,9 @@ body: |-
   `POST /api/v2/issues/{key}/comments`), is answered as a comment on an issue that does not exist,
   and is not stored. An ask on a file of an agent's conversation, which no project owns, is
   answered the same way to a caller who may not read that conversation, by the rule search already
-  holds such an ask to. Before this, such a person could read the ask by its id, answer, resolve or
+  holds such an ask to. An ask's id written short (its first 8 or more hex digits) finds no ask the
+  caller may not see, so it too answers as a short id no ask has, and never names a hidden ask in a
+  `409 ID_AMBIGUOUS`. Before this, such a person could read the ask by its id, answer, resolve or
   reword it, reply in its thread, follow or snooze it, mark its thread read or dismissed, and start
   a Rewrite or a Define of it. The Inbox lists (`GET /api/v1/me/replies`, `GET /api/v2/me/threads`)
   and `GET /api/v2/me/marks` still show a person who once wrote in a private ask's thread that

@@ -821,8 +821,9 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // stored. A document named by its id whose project caller, the request's credential, does not read
 // now (unreadAsMissing) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
 // withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// ask (readAskSeen) is 404 NOT_FOUND, the answer of an ask_id no ask has, by the rule
-// withinSeenTarget states, before its record is read: no model is called and nothing is stored.
+// ask (readAskSeen, which a caller that sees every row needs no statement for) is 404 NOT_FOUND,
+// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
+// read: no model is called and nothing is stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -839,12 +840,14 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if err != nil {
 			return defineSubject{}, err
 		}
-		found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
-		if err != nil {
-			return defineSubject{}, err
-		}
-		if !found || !sees {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+		if !viewerSeesEveryRow(viewer) {
+			found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
+			if err != nil {
+				return defineSubject{}, err
+			}
+			if !found || !sees {
+				return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+			}
 		}
 		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
 		var subject reviewer.Subject
