@@ -653,12 +653,7 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 		t.Fatalf("the late renewal: %v", err)
 	}
 
-	if token, remaining, err := duty.HoldToken(ctx, database.Pool, holdName); err != nil || remaining > 0 || token != opts.Token {
-		t.Fatalf("HoldToken after a renewal landed past the lapse = %q with %s left, error %v; want %q with none left", token, remaining, err, opts.Token)
-	}
-	standby := opts
-	standby.Clock = nil
-	mustTakeHold(t, second.Pool, uuid.New(), standby)
+	requireNameFree(t, database.Pool, second.Pool, opts, "a renewal landed past the lapse")
 }
 
 // A renewal whose transaction began before the lapse, and whose statement reads the row only after
@@ -703,12 +698,7 @@ func TestARenewalWhoseTransactionBeganBeforeALapseLeavesTheNameFree(t *testing.T
 	if tag.RowsAffected() != 0 {
 		t.Fatalf("the renewal begun before the lapse renewed %d rows, want none", tag.RowsAffected())
 	}
-	if token, remaining, err := duty.HoldToken(ctx, database.Pool, holdName); err != nil || remaining > 0 || token != opts.Token {
-		t.Fatalf("HoldToken after the renewal = %q with %s left, error %v; want %q with none left", token, remaining, err, opts.Token)
-	}
-	standby := opts
-	standby.Clock = nil
-	mustTakeHold(t, second.Pool, uuid.New(), standby)
+	requireNameFree(t, database.Pool, second.Pool, opts, "the renewal begun before the lapse")
 }
 
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
@@ -871,4 +861,17 @@ func TestHoldRefusesOptionsNoRenewalCouldBeConfirmedUnder(t *testing.T) {
 			t.Errorf("TryHold with %+v = hold %v, error %v; want a refusal", opts, hold, err)
 		}
 	}
+}
+
+// requireNameFree fails the test unless the hold opts took is free after what: its row records the
+// token opts took with and has no time left (HoldToken), and a holder of its own, on other, takes it
+// at once on the database's clock.
+func requireNameFree(t *testing.T, pool, other duty.Holds, opts duty.HoldOptions, what string) {
+	t.Helper()
+	if token, remaining, err := duty.HoldToken(context.Background(), pool, holdName); err != nil || remaining > 0 || token != opts.Token {
+		t.Fatalf("HoldToken after %s = %q with %s left, error %v; want %q with none left", what, token, remaining, err, opts.Token)
+	}
+	standby := opts
+	standby.Clock = nil
+	mustTakeHold(t, other, uuid.New(), standby)
 }

@@ -211,7 +211,6 @@ func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *bus.Client
 	}, options...)
 	awaitBoundDurable(t, publisher)
 	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
-	keepHoldRowLive(t, pool, started.holder.intake.holder)
 	startIntakeProcessWith(t, pool, natsURL, nil, started.standby.on)
 	started.standby.standBy(t, "the standby, while the holder held the durable", 0)
 	return started
@@ -402,8 +401,8 @@ func passStopOn(t *testing.T, stopClock, holdClock, callClock *clocktest.Fake, s
 // holder = $2 and expires_at > clock_timestamp()`), so a renewal that landed read the row before its
 // expiry. The row checks that too, against the expiry the row had as the move began, read with the
 // database's clock before the move: it fails when the renewal's now() came at or after it, a lapsed
-// row renewed, which a standby could have taken in between. It then keeps the row live again
-// (keepHoldRowLive), as the renewals after it would, since nothing moves the clock to them.
+// row renewed, which a standby could have taken in between. The renewal stamped the row a day ahead,
+// as the holder's takes and renewals do (startHolderAndStandby), so it stays live after it.
 func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()
 	var since, expiry time.Time
@@ -431,7 +430,6 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 		t.Fatalf("the hold's renewal landed at %s on the database's clock, not before the expiry %s the row had as the move began: it revived a lapsed row rather than renewing a live one",
 			expires.Add(-holdRowDay).Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}
-	keepHoldRowLive(t, r.pool, r.holder.intake.holder)
 }
 
 // standbyTakesOverOnceReleased moves the holder's hold clock to each tick the finalizer of its
