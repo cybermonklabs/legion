@@ -238,9 +238,10 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
-	// Every end and every keep comes before any carry: a carry may load the subject again (a read
-	// of attestations that starts runs, an end of a step), and that load must find each obligation
-	// SaveAt wrote with its kept effect, a later effect's included.
+	// Every settled row goes and every kept effect is stored before the first carrier runs. Save
+	// has already written each obligation the step opened, and a carrier may apply to subject again
+	// in tx (ApplyIn): that apply's load must find each such obligation with its kept detail,
+	// though an effect later in this step keeps it, and a row that apply settles must stay gone.
 	for i, f := range effects {
 		view := views[i]
 		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
@@ -258,8 +259,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		}
 	}
 	for i, f := range effects {
-		view := views[i]
-		if view.Carry {
+		if view := views[i]; view.Carry {
 			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
 				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
 			}
