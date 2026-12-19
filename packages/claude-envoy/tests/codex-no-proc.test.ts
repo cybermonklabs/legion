@@ -17,7 +17,9 @@ import {
   SESSION_START_HOOK_TIMEOUT_MS,
   sharedAppServer,
   sharedAppServerLater,
+  sharedCodexEndedFile,
   sharedCodexRecordFile,
+  writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { shellWord } from "../src/send-arguments"
 import { processReads, processStarted, processStartedLater } from "../src/session-identity"
@@ -60,6 +62,8 @@ const hanging = join(root, "ps-hangs")
 const hookHanging = join(root, "ps-hangs-hook")
 /** Answers `-o lstart=` with `answering`'s start and never answers `-o args=`. */
 const startOnly = join(root, "ps-start-only")
+/** Takes 0.7 s on each call, then answers as `answering` does. */
+const slow = join(root, "ps-slow")
 
 // After `root`'s own beforeAll, which makes the directory.
 beforeAll(() => {
@@ -72,6 +76,10 @@ beforeAll(() => {
   standInPs(
     "ps-start-only",
     'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; *) exec sleep 60 ;; esac',
+  )
+  standInPs(
+    "ps-slow",
+    'sleep 0.7\ncase "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
   )
 })
 
@@ -328,5 +336,34 @@ describe("the SessionStart hook with no /proc and a ps that answers the start bu
     )
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
     expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(false)
+  })
+})
+
+describe("the SessionEnd hook with no /proc and a ps that takes 0.7 s a call", () => {
+  test("marks the end of a shared app server's thread", async () => {
+    const data = join(root, "end-slow-ps")
+    const session = "s-end-slow-ps"
+    // The thread's record, as SessionStart wrote it in the shared app server this process stands
+    // for, under the start the stand-in ps gives.
+    const file = sharedCodexRecordFile(data, process.pid, session)
+    await writeSharedCodexRecord(file, {
+      codex_executable: null,
+      codex_home: join(data, "home", ".codex"),
+      codex_started: "ps:Sat Nov 21 22:00:00 2026",
+      cwd: root,
+      generation: "load-1",
+      session_id: session,
+      source: "startup",
+      transcript_path: join(root, "t.jsonl"),
+    })
+    const { exitCode, stderr } = await runCodexHook(
+      "session-end",
+      { session_id: session },
+      slow,
+      data,
+    )
+    expect(exitCode).toBe(0)
+    expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(true)
+    expect(stderr).toBe("")
   })
 })
