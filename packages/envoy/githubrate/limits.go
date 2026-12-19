@@ -50,8 +50,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 
 // NamesSecondaryLimit is whether body holds GitHub's wording of a secondary limit, in any case:
 // "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism". ClassifyLimit and
-// Dispatch's GraphQL envelope reader both take it from here, so neither calls an answer secondary
-// that the other does not.
+// Dispatch's GraphQL envelope reader both read that wording through this one check.
 func NamesSecondaryLimit(body []byte) bool {
 	return containsFold(body, secondaryRateLimitPhrase) || containsFold(body, secondaryRateLimitHyphen) ||
 		containsFold(body, abuseDetectionPhrase)

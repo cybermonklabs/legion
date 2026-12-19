@@ -264,8 +264,8 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// The answers below are limits by githubrate.ClassifyLimit, which the counter reads as
-		// secondary too, so a reading of its own here would record them under another scope.
+		// The three answers below are limits githubrate.ClassifyLimit reads as secondary, as the
+		// counter does, so a reading of its own here would record them under another scope.
 		name:      "a 403 naming an abuse detection mechanism, with requests left",
 		status:    http.StatusForbidden,
 		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
@@ -307,6 +307,23 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		body:    `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`,
 		limited: true,
 		wait:    time.Minute,
+	}, {
+		// The envelope reader takes GitHub's wording through githubrate.NamesSecondaryLimit, so each
+		// phrase of it counts where the classifier reads nothing, at 200, and above a RATE_LIMITED
+		// entry at 403.
+		name:      "a 200 whose errors entry names an abuse detection mechanism",
+		status:    http.StatusOK,
+		body:      `{"data":null,"errors":[{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}]}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
+	}, {
+		name:      "a 403 with a RATE_LIMITED entry and the hyphenated secondary wording",
+		status:    http.StatusForbidden,
+		body:      `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"},{"message":"You have exceeded a secondary rate-limit"}]}`,
+		limited:   true,
+		secondary: true,
+		wait:      time.Minute,
 	}}
 	for _, want := range cases {
 		t.Run(want.name, func(t *testing.T) {

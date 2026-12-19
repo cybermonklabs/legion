@@ -263,7 +263,7 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 //
 // githubrate.ClassifyLimit reads the answer first: it covers the two statuses GitHub answers a
 // REST-style limit with, 403 and 429, and reads no limit at every other status, 200 among them.
-// What it cannot see is a limit GitHub spells in the envelope of a 200 alone -- the RATE_LIMITED
+// What it cannot see is a limit GitHub spells in the envelope alone -- the RATE_LIMITED
 // entry, or the secondary wording with no header beside it -- so the error is built here for an
 // answer it read as no limit that the query's own signals say is one. A header alone counts only at
 // 200, the status GitHub answers the query itself with: at any other status GitHub is refusing
