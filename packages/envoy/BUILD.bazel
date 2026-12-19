@@ -1417,11 +1417,15 @@ step_test(
         "@go_module_proxy_go_licenses//:proxy",
     ],
     deadline = 1200,
+<<<<<<< 2fc408ec1ef1899759a0f0862720dd97c1fe9f4f
     env = {
         "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
         "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
         "ENVOY_INFRA_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)",
     },
+=======
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
+>>>>>>> e9b9c38c6a4322c2507b138008cffc8305eef9a9
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "ci-shared-image",
