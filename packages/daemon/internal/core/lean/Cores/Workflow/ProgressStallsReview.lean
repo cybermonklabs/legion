@@ -109,7 +109,7 @@ def rvRun : OpenRun :=
 def rvImplReport : Report :=
   { (default : Report) with
     key := "impl-2", claim := "LEG-9/impl", role := Implementer, task := "a", generation := 2, serving := 2, entry := 2,
-    commit := "a1", summary := "again", body := "{\"impl\":2}", write := WriteWritten, record := "rec-impl",
+    commit := "a1", summary := "again", body := "{\"impl\":2}", record := "rec-impl",
     version := 1, session := "s-impl" }
 
 /-- Fact 2: the start of `a`'s run, its delivery (effect 1, fact 1's owe), `a`'s implementer's report at `a1`; then the

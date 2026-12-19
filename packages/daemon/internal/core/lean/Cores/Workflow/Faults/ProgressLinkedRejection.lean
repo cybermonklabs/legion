@@ -439,7 +439,7 @@ def b1 : State :=
 def reviewerReport : Report :=
   { (default : Report) with
     key := "rev-1", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", write := WriteWritten, record := "rec-rev",
+    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
 /-- The reviewer's report, the first fact's one event. -/
