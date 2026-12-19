@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -300,11 +301,11 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 // head where GitHub lists a GitHub Actions run of the check's name whose suite holds no run in the
 // listener's record, as for a pull request opened after its head's push runs ran, a writer's read
 // asks the CI reconcile for a whole read of that head (pull_request_heads.ci_read_whole_sha), and
-// the check reads unread meanwhile; so does a head with no record, and the merge gate's read. A
-// read-only caller's read asks none, while a writer's read of the same head does. A head whose
-// record holds a run of every listed suite asks none, though one suite's facts are missing (the
-// settler asks for those), and neither does a merged pull request's final head nor a head whose
-// record overflowed.
+// the check reads unread meanwhile; so does a head with no record. The merge gate's read at a head
+// lists no check run, so it asks none. A read-only caller's read asks none, while a writer's read
+// of the same head does. A head whose record holds a run of every listed suite asks none, though
+// one suite's facts are missing (the settler asks for those), and neither does a merged pull
+// request's final head nor a head whose record overflowed.
 func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	t.Parallel()
 	fake := newCheckRunsFake()
@@ -334,15 +335,15 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
 			}, asks: true},
 		{name: "a writer's read of a head with no record", state: "open", asks: true},
-		{name: "the merge gate's read", state: "open",
+		{name: "the merge gate's read at a head", state: "open",
 			recorded: func(head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
-				if _, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
+				if _, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number, mergebot.SnapshotChecks{Head: head}); err != nil {
 					t.Fatalf("the gate's answer of %s at %s: %v", key, head, err)
 				}
-			}, asks: true},
+			}},
 		{name: "a read-only caller's read", state: "open",
 			recorded: func(head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
