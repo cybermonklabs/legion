@@ -266,10 +266,15 @@ func windowReadEnds(ctx context.Context, err error) bool {
 var windowCodeOwnersFiles = [3]string{"a", "b", "c"}
 
 const (
-	// windowCodeOwnersBaseBytes bounds one branch's part of readCodeOwnersFiles' answer: the bound
-	// the client reads a GraphQL answer within where its call names none, which bounded a read of
-	// one branch, so a branch whose answer fits alone fits in any batch.
-	windowCodeOwnersBaseBytes = 1 << 20
+	// windowCodeOwnersTextBytes bounds one file's text as GitHub's JSON answer spells it: GitHub
+	// cuts a blob's text at 512,000 bytes (isTruncated), each byte is spelled in at most six (a
+	// character escaped as \u003c is six bytes for one), and the string has its two quotes.
+	windowCodeOwnersTextBytes = 6*512_000 + 2
+	// windowCodeOwnersBaseBytes bounds one branch's part of readCodeOwnersFiles' answer: GitHub
+	// answers the text of each of windowCodeOwnersPaths that holds a file, whichever of them is
+	// the file it reads, and each entry's fields and a NOT_FOUND entry for each path the commit
+	// does not hold, which take under 4 KiB.
+	windowCodeOwnersBaseBytes = int64(len(windowCodeOwnersPaths))*windowCodeOwnersTextBytes + 4<<10
 	// windowCodeOwnersEnvelopeBytes bounds the answer around its branches: the data, repository,
 	// rateLimit and errors members.
 	windowCodeOwnersEnvelopeBytes = 4 << 10
@@ -285,8 +290,10 @@ type windowBlob struct {
 	IsBinary    bool    `json:"isBinary"`
 }
 
-// windowTreeEntry is what a commit holds at a path, as GitHub answers its file(path:) field.
+// windowTreeEntry is what a commit holds at a path, as GitHub answers its file(path:) field: Type
+// is the git object's type, "blob" for a file, "tree" for a directory and "commit" for a submodule.
 type windowTreeEntry struct {
+	Type   string      `json:"type"`
 	Object *windowBlob `json:"object"`
 }
 
@@ -340,12 +347,13 @@ type windowBaseRead struct {
 // branch. It answers each branch's read in bases' order. A commit GitHub answers null, which is how
 // a refused object and a branch that no longer exists read too, or answers with another id than
 // the head asked for, is no read, never a branch with no CODEOWNERS file; so is a path GitHub
-// answers neither present nor absent, and a file it answers truncated, binary or with a text that
-// is not its bytes. An error is the whole query's: no branch of it was read.
+// answers neither present nor absent, an entry it answers with no type, a file entry it answers
+// with no blob, and a file it answers truncated, binary or with a text that is not its bytes. An
+// error is the whole query's: no branch of it was read.
 func (r *WindowReconcile) readCodeOwnersFiles(ctx context.Context, repo windowRepo, bases []windowBase, cost *windowPassCost) ([]windowBaseRead, error) {
 	var files strings.Builder
 	for j, path := range windowCodeOwnersPaths {
-		fmt.Fprintf(&files, " %s:file(path:%s){object{__typename ...on Blob{byteSize text isTruncated isBinary}}}", windowCodeOwnersFiles[j], strconv.Quote(path))
+		fmt.Fprintf(&files, " %s:file(path:%s){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}}", windowCodeOwnersFiles[j], strconv.Quote(path))
 	}
 	var declared, fields strings.Builder
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
@@ -394,9 +402,11 @@ func (r *WindowReconcile) readCodeOwnersFiles(ctx context.Context, repo windowRe
 
 // codeOwners is the CODEOWNERS file c holds as GitHub reads one: the first of
 // windowCodeOwnersPaths that holds a file, past each path absent (absent, by alias, the branch's
-// alias c is read under) or holding a directory or a submodule; Path "" where none does. It is no
-// read (Unread) where GitHub answered a path neither present nor absent, or the first file
-// truncated, binary, or with a text that is not its bytes.
+// alias c is read under) or holding an entry whose type is no blob, a directory or a submodule;
+// Path "" where none does. It is no read (Unread) where GitHub answered a path neither present nor
+// absent, an entry with no type, or, for the first file, no blob, or one truncated, binary, or with
+// a text that is not its bytes: a path it cannot tell is no file stops the read, since the file
+// GitHub reads may be that one.
 func (c *windowCodeOwnersCommit) codeOwners(alias string, absent map[string]bool) WindowCodeOwners {
 	for j, entry := range [3]*windowTreeEntry{c.A, c.B, c.C} {
 		path := windowCodeOwnersPaths[j]
@@ -405,8 +415,12 @@ func (c *windowCodeOwnersCommit) codeOwners(alias string, absent map[string]bool
 			continue
 		case entry == nil:
 			return WindowCodeOwners{Unread: fmt.Sprintf("GitHub answered neither %s nor its absence at %s", path, c.Oid)}
-		case entry.Object == nil || entry.Object.Typename != "Blob":
+		case entry.Type == "":
+			return WindowCodeOwners{Unread: fmt.Sprintf("GitHub answered no type of %s at %s", path, c.Oid)}
+		case entry.Type != "blob":
 			continue
+		case entry.Object == nil || entry.Object.Typename != "Blob":
+			return WindowCodeOwners{Unread: fmt.Sprintf("GitHub answered no blob of the file %s at %s", path, c.Oid)}
 		}
 		blob := entry.Object
 		if blob.ByteSize == nil || blob.IsTruncated || blob.IsBinary || blob.Text == nil || int64(len(*blob.Text)) != *blob.ByteSize {

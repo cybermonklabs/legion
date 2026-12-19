@@ -32,9 +32,12 @@ import (
 // "base" (codeOwners) and at each other commit it holds (codeOwnersAt), a branch's head by its ref
 // (branches, null for a branch it does not name), each pull request's files, and each pull request
 // itself, at the head moved names where it names one. It answers a read of CODEOWNERS files as
-// GitHub does, each file under the commit it is read in, a path the commit does not hold null with
-// a NOT_FOUND entry beside the data, unless silentAbsence leaves that entry out, and each commit
-// with its own id, unless oid names another ("-" for none). It counts the reads of the CODEOWNERS
+// GitHub does, each entry with its type under the commit it is read in, a path the commit does not
+// hold null with a NOT_FOUND entry beside the data, unless silentAbsence leaves that entry out, and
+// each commit with its own id, unless oid names another ("-" for none). A file's text in place of
+// its contents answers an odd entry: "<tree>" a directory, "<submodule>" a submodule, "<null
+// object>" a file with no blob, "<no type>" a file with no type, "<no text>" and "<truncated>" a
+// blob with no text or a cut one. It counts the reads of the CODEOWNERS
 // files, with the heads each asks for (codeOwnersAsked, one entry a read), and of each pull
 // request's files, and fails a read of a team's members, which the window never makes, and a read
 // of the CODEOWNERS files at a commit it does not hold.
@@ -143,7 +146,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 				}
 				for alias, path := range paths {
 					blob := func(text any, size int, truncated bool) map[string]any {
-						return map[string]any{"object": map[string]any{"__typename": "Blob", "byteSize": size, "text": text, "isTruncated": truncated, "isBinary": false}}
+						return map[string]any{"type": "blob", "object": map[string]any{"__typename": "Blob", "byteSize": size, "text": text, "isTruncated": truncated, "isBinary": false}}
 					}
 					switch text, found := files[path]; {
 					case !found:
@@ -152,7 +155,15 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 							errs = append(errs, map[string]any{"type": "NOT_FOUND", "path": []any{"repository", name, alias}, "message": "Could not resolve file for path '" + path + "'."})
 						}
 					case text == "<tree>":
-						answer[alias] = map[string]any{"object": map[string]any{"__typename": "Tree"}}
+						answer[alias] = map[string]any{"type": "tree", "object": map[string]any{"__typename": "Tree"}}
+					case text == "<submodule>":
+						answer[alias] = map[string]any{"type": "commit", "object": nil}
+					case text == "<null object>":
+						answer[alias] = map[string]any{"type": "blob", "object": nil}
+					case text == "<no type>":
+						entry := blob("README.md @typeless\n", len("README.md @typeless\n"), false)
+						delete(entry, "type")
+						answer[alias] = entry
 					case text == "<no text>":
 						answer[alias] = blob(nil, 0, false)
 					case text == "<truncated>":
@@ -372,6 +383,12 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 		{"no CODEOWNERS file", &codeOwnersGitHub{}, nil, nil, owned},
 		{"a directory at the first path, a file at the second", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<tree>", "CODEOWNERS": "README.md @root\n"}},
 			map[int][]mergewindow.CodeOwnerSet{8: {{Path: "README.md", Owners: []string{"@root"}, Members: []string{"root"}}}}, nil, owned},
+		{"a submodule at the first path, a file at the second", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<submodule>", "CODEOWNERS": "README.md @root\n"}},
+			map[int][]mergewindow.CodeOwnerSet{8: {{Path: "README.md", Owners: []string{"@root"}, Members: []string{"root"}}}}, nil, owned},
+		{"a file at the first path GitHub answers with no object, a file at the second", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<null object>", "CODEOWNERS": "README.md @root\n"}},
+			nil, map[int]bool{7: true, 8: true}, owned},
+		{"an entry GitHub answers with no type", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": "<no type>"}},
+			nil, map[int]bool{7: true, 8: true}, owned},
 		{"GitHub answers no commit at the base", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, noCommit: true},
 			nil, map[int]bool{7: true, 8: true}, owned},
 		{"GitHub answers another commit than the base's head", &codeOwnersGitHub{codeOwners: map[string]string{".github/CODEOWNERS": legion}, oid: "other"},
@@ -622,6 +639,20 @@ func TestWindowReconcileReadsBaseBranchesWhoseFilesTogetherPassOneMebibyte(t *te
 	}
 }
 
+// GitHub answers the text of each of the three paths a branch holds a file at, whichever of them
+// it reads, so a pass reads a branch whose first file is small and readable within a bound that
+// holds all three texts, each as GitHub's JSON spells it: here the two lower paths of main hold
+// 200,000 characters of '<' each, which a JSON answer spells as \u003c, about 2.4 MB together.
+func TestWindowReconcileReadsABranchWhoseLowerFilesAreLarge(t *testing.T) {
+	t.Parallel()
+	large := "# " + strings.Repeat("<", 200_000) + "\n"
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n", "CODEOWNERS": large, "docs/CODEOWNERS": large},
+		files:      map[int][]any{7: {file("skills/y/SKILL.md", "")}, 8: {file("README.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	requireOwners(t, "#7 on main", codeOwnersPass(t, r)[7], mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, ownedBy("skills/y/SKILL.md", "alice"), false)
+}
+
 // stackedPull is #number as the window's snapshot of acme/widgets holds it.
 func stackedPull(t *testing.T, r *WindowReconcile, number int) mergewindow.PullRequest {
 	t.Helper()
@@ -682,7 +713,7 @@ func TestWindowCodeOwnersReadIsTheQueryGitHubAnswered(t *testing.T) {
 		[]windowBase{{ref: "main", head: held}, {ref: "main"}}, &windowPassCost{})
 	want := []windowBaseRead{
 		{head: held, owners: WindowCodeOwners{Path: ".github/CODEOWNERS", Content: "**/AGENTS.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"}},
-		{head: "7dfa9dc79c3d6f952c86acbef43356b8e907344c", owners: WindowCodeOwners{Path: ".github/CODEOWNERS",
+		{head: "bf4425b4ff86f7543edae36a2d0a1f8d8e92c103", owners: WindowCodeOwners{Path: ".github/CODEOWNERS",
 			Content: "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"}},
 	}
 	if err != nil || !reflect.DeepEqual(reads, want) {

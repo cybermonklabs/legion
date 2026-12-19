@@ -1,8 +1,8 @@
 {
-  "about": "GitHub's answer to the merge window reconcile's read of cybermonklabs/legion's CODEOWNERS files on two base branches in one query (readCodeOwnersFiles), captured on 2026-12-19 at 19:22Z through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. The first branch is read at the head of main the queue capture names (window_queue.json), as the window reads the default branch at the head its queue read answered; the second at refs/heads/main, as it reads every other base branch, which GitHub answers at main's head when the capture was made. GitHub answers each branch's commit, with the file at each of the three paths in that same commit: null with a NOT_FOUND entry beside the data where the commit holds none.",
+  "about": "GitHub's answer to the merge window reconcile's read of cybermonklabs/legion's CODEOWNERS files on two base branches in one query (readCodeOwnersFiles), captured on 2026-12-19 at 20:04Z through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. The first branch is read at the head of main the queue capture names (window_queue.json), as the window reads the default branch at the head its queue read answered; the second at refs/heads/main, as it reads every other base branch, which GitHub answers at main's head when the capture was made. GitHub answers each branch's commit, with the entry at each of the three paths in that same commit, its type and its blob: null with a NOT_FOUND entry beside the data where the commit holds none.",
   "command": ["gh", "api", "graphql", "--input", "-"],
   "request": {
-    "query": "query($owner:String!,$name:String!,$r0:String!,$r1:String!){repository(owner:$owner,name:$name){r0:object(expression:$r0){...on Commit{oid a:file(path:\".github/CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}} b:file(path:\"CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}} c:file(path:\"docs/CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}}}} r1:object(expression:$r1){...on Commit{oid a:file(path:\".github/CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}} b:file(path:\"CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}} c:file(path:\"docs/CODEOWNERS\"){object{__typename ...on Blob{byteSize text isTruncated isBinary}}}}}}rateLimit{cost}}",
+    "query": "query($owner:String!,$name:String!,$r0:String!,$r1:String!){repository(owner:$owner,name:$name){r0:object(expression:$r0){...on Commit{oid a:file(path:\".github/CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}} b:file(path:\"CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}} c:file(path:\"docs/CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}}}} r1:object(expression:$r1){...on Commit{oid a:file(path:\".github/CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}} b:file(path:\"CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}} c:file(path:\"docs/CODEOWNERS\"){type object{__typename ...on Blob{byteSize text isTruncated isBinary}}}}}}rateLimit{cost}}",
     "variables": {
       "owner": "cybermonklabs",
       "name": "legion",
@@ -16,6 +16,7 @@
         "r0": {
           "oid": "e8097696e1daa75e160a322e9dff41c36190dbf5",
           "a": {
+            "type": "blob",
             "object": {
               "__typename": "Blob",
               "byteSize": 82,
@@ -28,8 +29,9 @@
           "c": null
         },
         "r1": {
-          "oid": "7dfa9dc79c3d6f952c86acbef43356b8e907344c",
+          "oid": "bf4425b4ff86f7543edae36a2d0a1f8d8e92c103",
           "a": {
+            "type": "blob",
             "object": {
               "__typename": "Blob",
               "byteSize": 110,
@@ -50,25 +52,25 @@
       {
         "type": "NOT_FOUND",
         "path": ["repository", "r0", "b"],
-        "locations": [{"line": 1, "column": 241}],
+        "locations": [{"line": 1, "column": 246}],
         "message": "Could not resolve file for path 'CODEOWNERS'."
       },
       {
         "type": "NOT_FOUND",
         "path": ["repository", "r0", "c"],
-        "locations": [{"line": 1, "column": 334}],
+        "locations": [{"line": 1, "column": 344}],
         "message": "Could not resolve file for path 'docs/CODEOWNERS'."
       },
       {
         "type": "NOT_FOUND",
         "path": ["repository", "r1", "b"],
-        "locations": [{"line": 1, "column": 578}],
+        "locations": [{"line": 1, "column": 598}],
         "message": "Could not resolve file for path 'CODEOWNERS'."
       },
       {
         "type": "NOT_FOUND",
         "path": ["repository", "r1", "c"],
-        "locations": [{"line": 1, "column": 671}],
+        "locations": [{"line": 1, "column": 696}],
         "message": "Could not resolve file for path 'docs/CODEOWNERS'."
       }
     ]
