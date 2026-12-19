@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,17 +68,23 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 	return &contracts.Envelope{Payload: string(raw)}
 }
 
-// Each projection write of decision 14 that the intake commits for a webhook is observed once,
-// under the envelope's kind and the write, from the time the stream stored the message - 2 s before
-// the intake handles it here - to the write's commit, so each sample is at least 2 s. Each row
-// routes one envelope and finds exactly the samples it names added: a deploy run's run, its jobs
-// and the production deploys it recorded, then, once a pull request is attributed to it, the same
-// run's issue.deployed; a merged pull request's head and delivery row; an edit of it, which forgets
-// its attribution inputs and writes its head; a merged pull request outside the population, whose
+// Each projection write that the intake commits for a webhook is observed once, under the
+// envelope's kind and the write, from the time the stream stored the message - 2 s before the
+// intake handles it here - to the write's commit, so each sample is at least 2 s. Each row routes
+// one envelope and finds exactly the samples it names added: a deploy run's run, its jobs and the
+// production deploys it recorded, then, once a pull request is attributed to it, the same run's
+// issue.deployed; a merged pull request's head and delivery row; an edit of it, which forgets its
+// attribution inputs and writes its head; a merged pull request outside the population, whose
 // delivery row is deleted; an unmerged pull request's head, then a push deleting its branch, which
 // leaves the head unread; a review's window facts. A review of a repository the window does not
 // take, a workflow of a repository the settings do not deliver and a message the intake has no
-// store time for add none. A merged pull request GitHub cannot be read for adds its head alone, a
+// store time for add none. Then: the merge of a pull request whose final head has CI runs, which
+// writes its head and keeps the runs; a settlement of its checks, which marks its check states owed
+// and keeps the run its record gained; the same settlement again, which marks alone; a CI-results
+// run's read; a merge group event the merge-group cancel records once for each of its two workflows
+// of the repository, two samples; a run of one of those workflows on a merge queue branch; a GitHub
+// authority event's apply. The same CI-results run, merge group delivery, run and authority
+// delivery again add none. A merged pull request GitHub cannot be read for adds its head alone, a
 // comment adds nothing, and a deploy run whose production deploys' write fails adds no deploy.
 func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	t.Parallel()
@@ -147,6 +155,16 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	outside := maps.Clone(merged)
 	outside["number"], outside["url"] = "44", "https://github.com/acme/widgets/pull/44"
 
+	wantAdded := func(name string, envelope *contracts.Envelope, stored bool, want map[projectionSample]float64) {
+		t.Helper()
+		added, err := routeAdding(t, intake, registry, &settings, envelope, stored, deliveries.Now())
+		if err != nil {
+			t.Fatalf("%s: route = %v", name, err)
+		}
+		if !maps.Equal(added, want) && (len(added) != 0 || len(want) != 0) {
+			t.Fatalf("%s added the samples %v, want %v", name, added, want)
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		before  func()
@@ -203,25 +221,69 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 		if row.before != nil {
 			row.before()
 		}
-		added, err := routeAdding(t, intake, registry, &settings, row.payload, row.stored, deliveries.Now())
-		if err != nil {
-			t.Fatalf("%s: route = %v", row.name, err)
-		}
-		if !maps.Equal(added, row.want) && (len(added) != 0 || len(row.want) != 0) {
-			t.Fatalf("%s added the samples %v, want %v", row.name, added, row.want)
-		}
+		wantAdded(row.name, encodedEnvelope(t, row.payload), row.stored, row.want)
 	}
 
 	intake.windowRepos = nil
+	toolsHead := sha("c")
+	toolsRecord := cistore.Key("acme", "tools", "9", toolsHead)
+	unit := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/tools/runs/9001", Status: "completed",
+		Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z", AppID: keptAppID}
+	lint := unit
+	lint.Name, lint.CheckRunID, lint.URL, lint.ObservedAt = "lint", 9002, "https://github.com/acme/tools/runs/9002", "2026-12-01T09:01:00Z"
+	records := windowKeyedCI{toolsRecord: {Checks: map[string]cistore.Check{"unit": unit}}}
+	intake.mergedHeadRecords = records
+	intake.ciResults.github = newCIResultsGitHub(t).client
+	intake.cancels = []cancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}, {Repo: "acme/widgets", Workflow: "e2e.yaml"}}
+	seedAuthorityGeneration(t, ctx, pool)
+	settlement := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": marksRepo, "number": "9", "sha": toolsHead})
+	ciResultsRun := &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")}
+	queueRun := workflowEnvelope(t, "projection-run", cancelRunFields("acme/widgets", ".github/workflows/ci.yaml",
+		"gh-readonly-queue/main/pr-7-"+strings.Repeat("ab", 20), "merge_group", "in_progress", 601, time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)))
+	group := mergeGroupFields("acme/widgets", "checks_requested", "h1")
+	// These rows route whole envelopes: the merge-group cancel and the authority apply read the
+	// envelope's dedupe key, delivery GUID and source beside its payload.
+	for _, row := range []struct {
+		name     string
+		before   func()
+		envelope *contracts.Envelope
+		want     map[projectionSample]float64
+	}{
+		{"the merge of a pull request whose final head has CI runs", nil, encodedEnvelope(t, map[string]string{
+			"kind": "pr", "action": "closed", "repo": marksRepo, "number": "9", "author": "stranger", "state": "closed",
+			"merged": "true", "head_sha": toolsHead, "head_ref": "topic", "base_ref": "main", "updated_at": "2026-12-01T10:00:00Z",
+		}), map[projectionSample]float64{{"pr", projectionHead}: 1, {"pr", projectionMergedHeadCI}: 1}},
+		{"a settlement of its checks, whose record gained a run", func() {
+			records[toolsRecord] = cistore.State{Checks: map[string]cistore.Check{"unit": unit, "lint": lint}}
+		}, settlement, map[projectionSample]float64{{"checks", projectionCheckStatesOwed}: 1, {"checks", projectionMergedHeadCI}: 1}},
+		{"the same settlement again, whose fold changes no row", nil, settlement, map[projectionSample]float64{{"checks", projectionCheckStatesOwed}: 1}},
+		{"a completed CI-results run", nil, ciResultsRun, map[projectionSample]float64{{"workflow", projectionCIResultsRun}: 1}},
+		{"the same CI-results run again, whose read is recorded already", nil, ciResultsRun, nil},
+		{"a merge group event, recorded for each of the cancel's two workflows of its repository", nil,
+			mergeGroupEnvelope(t, "projection-group", group), map[projectionSample]float64{{"merge_group", projectionMergeGroupCancel}: 2}},
+		{"the same merge group delivery again", nil, mergeGroupEnvelope(t, "projection-group", group), nil},
+		{"a run of one of the cancel's workflows on a merge queue branch", nil, queueRun,
+			map[projectionSample]float64{{"workflow", projectionMergeGroupCancel}: 1}},
+		{"the same run again, no newer than its row", nil, queueRun, nil},
+		{"a GitHub authority event", nil, authorityTestEnvelope(t, "projection-authority", "privatized"),
+			map[projectionSample]float64{{otherProjectionEvent, projectionGitHubAuthority}: 1}},
+		{"the same authority delivery again", nil, authorityTestEnvelope(t, "projection-authority", "privatized"), nil},
+	} {
+		if row.before != nil {
+			row.before()
+		}
+		wantAdded(row.name, row.envelope, true, row.want)
+	}
+
 	// A merged pull request whose read of GitHub fails writes its head and no delivery row: the
 	// head's sample alone, and the route's error.
 	failed := maps.Clone(merged)
 	failed["number"] = "43"
-	if added, err := routeAdding(t, intake, registry, &settings, failed, true, deliveries.Now()); err == nil || !maps.Equal(added, map[projectionSample]float64{{"pr", projectionHead}: 1}) {
+	if added, err := routeAdding(t, intake, registry, &settings, encodedEnvelope(t, failed), true, deliveries.Now()); err == nil || !maps.Equal(added, map[projectionSample]float64{{"pr", projectionHead}: 1}) {
 		t.Fatalf("a merged pull request GitHub could not be read for added %v and answered %v, want the head's sample alone and an error", added, err)
 	}
 	// A kind the intake records nothing of, whose handling writes the freshness stamp alone.
-	if added, err := routeAdding(t, intake, registry, &settings, map[string]string{"kind": "comment", "repo": "acme/widgets", "number": "7"}, true, deliveries.Now()); err != nil || len(added) != 0 {
+	if added, err := routeAdding(t, intake, registry, &settings, encodedEnvelope(t, map[string]string{"kind": "comment", "repo": "acme/widgets", "number": "7"}), true, deliveries.Now()); err != nil || len(added) != 0 {
 		t.Fatalf("a comment added %v and answered %v, want nothing", added, err)
 	}
 	// A deploy run whose production deploys' write fails commits its run and its jobs and no deploy.
@@ -234,24 +296,25 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	}
 	failing := maps.Clone(deploy)
 	failing["run_id"] = "902"
-	if added, err := routeAdding(t, intake, registry, &settings, failing, true, deliveries.Now()); err != nil ||
+	if added, err := routeAdding(t, intake, registry, &settings, encodedEnvelope(t, failing), true, deliveries.Now()); err != nil ||
 		!maps.Equal(added, map[projectionSample]float64{{"workflow", projectionRun}: 1, {"workflow", projectionRunJobs}: 1}) {
 		t.Fatalf("a deploy run whose production deploys could not be written added %v and answered %v, want its run and its jobs alone", added, err)
 	}
 }
 
-// routeAdding routes payload through intake, stored 2 s before now when stored is set, and answers
+// routeAdding routes envelope through intake, stored 2 s before now when stored is set, and answers
 // the samples of WebhookProjectionMetric it added and the route's error. It fails t for a sample of
-// under 2 s, and for a head or deployed_events sample - which end at the commit time the write
-// gives events.Broker.Publish, on the broker's still clock - of other than exactly 2 s.
-func routeAdding(t *testing.T, intake *Intake, registry *metrics.Registry, settings *DeliverySettings, payload map[string]string, stored bool, now time.Time) (map[projectionSample]float64, error) {
+// under 2 s, and for a head, deployed_events or github_authority sample - which end at the commit
+// time the write gives events.Broker.Publish, on the broker's still clock - of other than exactly
+// 2 s.
+func routeAdding(t *testing.T, intake *Intake, registry *metrics.Registry, settings *DeliverySettings, envelope *contracts.Envelope, stored bool, now time.Time) (map[projectionSample]float64, error) {
 	t.Helper()
 	beforeCounts, beforeSums := projectionSeries(t, registry)
 	ctx := t.Context()
 	if stored {
 		ctx = withMessageStored(ctx, now.Add(-2*time.Second))
 	}
-	_, err := intake.route(ctx, settings, encodedEnvelope(t, payload))
+	_, err := intake.route(ctx, settings, envelope)
 	counts, sums := projectionSeries(t, registry)
 	added := map[projectionSample]float64{}
 	for sample, count := range counts {
@@ -261,7 +324,7 @@ func routeAdding(t *testing.T, intake *Intake, registry *metrics.Registry, setti
 		}
 		added[sample] = rise
 		took := sums[sample] - beforeSums[sample]
-		exact := sample.projection == projectionHead || sample.projection == projectionDeployedEvents
+		exact := sample.projection == projectionHead || sample.projection == projectionDeployedEvents || sample.projection == projectionGitHubAuthority
 		if took < 2*rise || exact && took != 2*rise {
 			t.Errorf("%+v observed %v samples summing %v s, want each at least the 2 s since the message was stored, and exactly 2 s for a write timed by its Publish time", sample, rise, took)
 		}

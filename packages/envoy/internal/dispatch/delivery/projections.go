@@ -15,9 +15,11 @@ import (
 const WebhookProjectionMetric = "envoy_dispatch_webhook_projection_seconds"
 
 // The projection label of each write of the intake a webhook's sample is observed for: each one a
-// write that committed something of the message's projection. The freshness stamp every handled
-// message writes (RecordEventAt) and the architecture import a push is handed to (PushImports) are
-// no projection of the webhook, and have none.
+// write that committed something of the message's projection, but for the check states' mark
+// (check_states_owe_pull_request), whose statement answers nothing of what it marked, so each of
+// its commits is a sample. The freshness stamp every handled message writes (RecordEventAt) and
+// the architecture import a push is handed to (PushImports) are no projection of the webhook, and
+// have none.
 const (
 	projectionHead              = "head"
 	projectionAttributionForget = "attribution_forget"
@@ -29,6 +31,11 @@ const (
 	projectionProductionDeploys = "production_deploys"
 	projectionWindowFacts       = "window_facts"
 	projectionClosedHeadsUnread = "closed_heads_unread"
+	projectionCheckStatesOwed   = "check_states_owed"
+	projectionMergedHeadCI      = "merged_head_ci"
+	projectionCIResultsRun      = "ci_results_run"
+	projectionMergeGroupCancel  = "merge_group_cancel"
+	projectionGitHubAuthority   = "github_authority"
 )
 
 // projectionEvents is every envelope kind WebhookProjectionMetric's event label names; any other

@@ -462,6 +462,7 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 	case read.Outcome == CIRunPending:
 		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
 	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
+		projectionCommitted(ctx, projectionCIResultsRun, time.Now())
 		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
 			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
 	}
@@ -931,6 +932,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
+	projectionCommitted(ctx, projectionCheckStatesOwed, time.Now())
 	return in.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 

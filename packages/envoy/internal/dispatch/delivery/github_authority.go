@@ -123,8 +123,10 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
 	}
+	committedAt := in.events.Now()
+	projectionCommitted(ctx, projectionGitHubAuthority, committedAt)
 	if len(invalidated) > 0 {
-		in.events.Publish(in.events.Now(), invalidated...)
+		in.events.Publish(committedAt, invalidated...)
 	}
 	return true, ended, nil
 }
