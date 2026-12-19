@@ -32,6 +32,12 @@ PINNED = {
     "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce": (2, [
         "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
     ]),
+    "TestARestoredDumpServesTheSameReads": (2, [
+        "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
+    ]),
+    "TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector": (2, [
+        "# In group 2 (api_group2_test): its check and the restore test's name the same unit.",
+    ]),
 }
 
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the

@@ -47,7 +47,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. Dispatch starts if it cannot reach NATS, but refuses to start if NATS confirms that the notification stream is missing. Set `DISPATCH_NATS_DISABLED=1` to run without NATS. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
+| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. With an embedder configured, the server maintains existing embeddings automatically; `GET /api/v2/search-coverage` reports progress. |
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -907,7 +907,7 @@ The [lease pool](/legion/dispatch/reference/limits/) also reserves connections f
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for the work it runs once across the servers, the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of documents' display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
@@ -923,12 +923,12 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+Each Dispatch server process has a ceiling of 132 connections, including 40 lease connections and one direct HNSW freeze work connection.
 The HNSW freeze uses one lease reservation and one direct work connection.
 That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
-A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
-A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 132 = 528 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 132 = 792 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 

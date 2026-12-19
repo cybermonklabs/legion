@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Load-test preparation failures retain bounded, sanitized server diagnostics and the raw debt identities before Postgres stops, without replacing the original failure status.
+  A preparation-only mode pins the staged input index, runs no measured replay steps and reports successful preparation as diagnostic non-reproduction rather than a comparison pass.
+time: 2026-12-11T08:03:37Z
+custom:
+    Issue: INFRA-7301

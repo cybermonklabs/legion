@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// The route and api-version AzureClient posts to, held here alone because INFRA-399's live probe
-// may move them: Microsoft's Get Embeddings reference documents this route as the one that
-// carries input_type and dimensions, appended to the configured endpoint (for an AI Foundry
+// The route and api-version AzureClient posts to, held here alone because a live probe of the
+// deployment may move them: Microsoft's Get Embeddings reference documents this route as the one
+// that carries input_type and dimensions, appended to the configured endpoint (for an AI Foundry
 // resource, https://<resource>.services.ai.azure.com/models).
 const (
 	azureEmbeddingsRoute = "/embeddings"
@@ -29,7 +29,7 @@ const (
 
 const (
 	// azureMaxBatchTexts is Cohere Embed v4's own batch limit, the same 96 texts Bedrock
-	// accepts; INFRA-399's probe confirms or corrects it for the Azure deployment.
+	// accepts; a live probe of the Azure deployment confirms or corrects it.
 	azureMaxBatchTexts = 96
 	// azureMaxBatchBytes is Limits().MaxBatchBytes: the most bytes of text (BoundedBytes) one
 	// background call carries, so it finishes well inside azureRequestTimeout. A Cohere token is
@@ -41,8 +41,8 @@ const (
 	// azureRequestTimeout bounds one Embed call, sign-in included, for every caller: a live
 	// search's query embedding and the embedding queue's background calls alike. The queue also
 	// ends each of its own calls at the same 60 s through the call's context (embedqueue's
-	// callBound), whatever the place, and renews its claim on the rows a call carries first when
-	// the call could otherwise outlive it, so a hung background call never outlives that claim.
+	// callBound), whatever the place, so a hung background call ends within that bound and the
+	// queue's store checks its hold before it writes the call's vectors.
 	azureRequestTimeout = 60 * time.Second
 	// azureErrorBodyLimit bounds how much of a failed response is read for its error code.
 	azureErrorBodyLimit = 64 << 10

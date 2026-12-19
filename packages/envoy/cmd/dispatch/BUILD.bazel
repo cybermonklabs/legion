@@ -182,7 +182,6 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -191,6 +190,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
@@ -323,6 +323,7 @@ go_test(
         # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
@@ -378,6 +379,7 @@ go_test(
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -428,6 +430,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
@@ -435,6 +438,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -783,14 +787,16 @@ filegroup(
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
 # binaries, as sources (bazel/go:srcs.bzl): the server the checkout builds and the merge bot's
 # staging proof build with the declared go in their tree (source_tree_git), and the two-build
-# scenarios with the host go in the checkout; the broker the two-build forward repair builds; and
-# the merge window worker and checker the staging proof builds beside the server.
+# scenarios with the host go in the checkout; the broker the two-build forward repair builds; the
+# seed the two-build upkeep scenarios build (twobuild_upkeep_test.go); and the merge window worker
+# and checker the staging proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         ":dispatch",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dispatch-seed",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-window",
     ],

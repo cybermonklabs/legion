@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch embedder takes work under one renewable hold instead of claiming individual rows.
+  Waiting text and retries use a separate queue.
+  Once the old enqueue triggers are dropped, changing an item's text writes at most one new copy of its vector row.
+time: 2026-12-02T12:47:42Z
+custom:
+    Issue: INFRA-7301

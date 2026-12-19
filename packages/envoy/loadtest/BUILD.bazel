@@ -6,6 +6,17 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
+# The rows that read the replay reader's PostgreSQL (DISPATCH_TEST_DATABASE_URL), which
+# loadtest_postgres_test runs with the server its services start.
+# keep
+POSTGRES = [
+    "TestPGStatementsExitStatuses",
+    "TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue",
+    "TestTheLoadSignalCountsTransactionsNotConnections",
+    "TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts",
+    "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -57,7 +68,9 @@ go_library(
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
+        "replay_burst.go",
         "replay_check.go",
+        "replay_compare.go",
         "replay_dump.go",
         "replay_edit.go",
         "replay_fetch.go",
@@ -67,6 +80,7 @@ go_library(
         "replay_reconstruct.go",
         "replay_record.go",
         "replay_run.go",
+        "replay_sample.go",
         "replay_seed.go",
         "replay_seed_asks.go",
         "replay_seed_ids.go",
@@ -90,8 +104,10 @@ go_library(
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "upkeepapplied.go",
         "util.go",
         "vmsample.go",
+        "windowstatement.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -115,6 +131,8 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -199,7 +217,9 @@ go_test(
         "replay_anchor_test.go",
         "replay_body_bundle_test.go",
         "replay_bundle_test.go",
+        "replay_burst_test.go",
         "replay_check_test.go",
+        "replay_compare_test.go",
         "replay_determinism_test.go",
         "replay_due_date_test.go",
         "replay_edit_bundle_test.go",
@@ -211,6 +231,7 @@ go_test(
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_record_test.go",
+        "replay_sample_test.go",
         "replay_seed_plan_test.go",
         "replay_seed_test.go",
         "restart_test.go",
@@ -226,12 +247,14 @@ go_test(
         "stepcheck_test.go",
         "stubembed_test.go",
         "tables_test.go",
+        "upkeepapplied_test.go",
         "vmsample_test.go",
+        "windowstatement_test.go",
         "xactsampler_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + POSTGRES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
@@ -240,7 +263,8 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
+    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server,
+    # and the rows of POSTGRES run in loadtest_postgres_test.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -259,9 +283,16 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/shellword",
@@ -275,6 +306,7 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -302,6 +334,30 @@ go_test_part(
     tags = ["exclusive"],
 )
 
+# The rows of POSTGRES, with the PostgreSQL its services start. Its env is its own: it declares the
+# loadgen TestPGStatementsExitStatuses runs (cmdtest's ENVOY_TEST_BINARIES), so no test runs the
+# host go, and the server's LEGION_TEST_PG_DSN would meet loadtest_test's empty one.
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    data = [":loadtest"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "loadgen",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :loadtest)",
+            }],
+        }),
+    },
+    services = ["postgres"],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
@@ -322,13 +378,20 @@ filegroup(
     ],
 )
 
-# Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
-# safety (fakes go and PostgreSQL metadata; no stack).
+# Job test-x86_64: one run at a time for run-step.sh and run-series.sh, the comparison Job's slot
+# runner, jobs/compare-replay.sh, and native Postgres root safety (fakes go and PostgreSQL
+# metadata; no stack).
 # keep
 harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
+        "jobs/compare-prepare.test.sh",
+        "jobs/compare-replay.sh",
+        "jobs/prepare-debt.sql",
+        "jobs/prepare-diagnostics.sh",
+        "jobs/prepare-log.jq",
+        "jobs/prepare-metadata.jq",
         "restart-step.sh",
         "run-series.sh",
         "run-step.sh",

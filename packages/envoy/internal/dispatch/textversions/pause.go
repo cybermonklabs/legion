@@ -1,15 +1,82 @@
 package textversions
 
-import "github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+import (
+	"context"
+	"log/slog"
+	"time"
 
-// The lines the keyword fill's pause (filler.pause, sessionanswers.Pause) logs: one as it begins,
-// one as it ends. Each names the threshold it holds to by its attributes, slow_read
-// (sessionanswers.SlowRead) and slow_within (sessionanswers.SlowWithin), so its text stays the same
-// when they change.
-const (
-	pausedMessage    = "dispatch: the keyword fill paused: an answers read took longer than slow_read within the last slow_within, or has run longer than that"
-	continuesMessage = "dispatch: the keyword fill continues: no answers read has taken or run longer than slow_read for slow_within"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// keywordPauseLines is the keyword fill's own words for the pause (sessionanswers.Pause).
-var keywordPauseLines = sessionanswers.PauseLines{Paused: pausedMessage, Continues: continuesMessage}
+// DefaultPauseBackends is the transaction count at which the keyword fill pauses: the smallest
+// count that at most 1 % of the one-second readings of the load-test calibration reached, so the
+// fill steps aside only in seconds busier than 99 in 100 of `main`'s load. The calibration
+// replayed production's write mix on `main` (rate 0.05, seed 1, GOMAXPROCS 2) in three steps,
+// 7,020 readings: p50 0, p95 1, p99 1, max 3; 1 or more in 5.84 % of the seconds and 2 or more
+// in 0.56 %.
+const DefaultPauseBackends = 2
+
+const (
+	pauseAskEvery = time.Second
+
+	pausedMessage    = "dispatch: the keyword fill paused: database load reached the bound"
+	continuesMessage = "dispatch: the keyword fill continues: database load fell below the bound"
+	signalError      = "dispatch: the keyword fill could not read database load"
+)
+
+// LoadSignal reads the number of other client backends in a transaction on the same database.
+type LoadSignal interface {
+	Read(ctx context.Context) (int, error)
+}
+
+// pauser checks database load before each batch and each second while paused. Only the fill's
+// goroutine uses it. A batch already in flight is not interrupted.
+type pauser struct {
+	signal LoadSignal
+	bound  int
+	clock  clock.Clock
+	logger *slog.Logger
+
+	nextRead time.Time
+	backends int
+}
+
+// waitUntilBelowBound returns once the signal is below the bound or ctx ends.
+func (p *pauser) waitUntilBelowBound(ctx context.Context) error {
+	var pausedAt time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := p.clock.Now()
+		if !now.Before(p.nextRead) {
+			backends, err := p.signal.Read(ctx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			p.nextRead = now.Add(pauseAskEvery)
+			if err != nil {
+				backends = p.bound
+				p.nextRead = p.clock.Now().Add(pauseAskEvery)
+				p.logger.LogAttrs(ctx, slog.LevelWarn, signalError, slog.Any("error", err))
+			}
+			p.backends = backends
+		}
+		if p.backends < p.bound {
+			if !pausedAt.IsZero() {
+				p.logger.LogAttrs(ctx, slog.LevelInfo, continuesMessage,
+					slog.Int("backends", p.backends), slog.Int("bound", p.bound),
+					slog.Int64("paused_ms", p.clock.Now().Sub(pausedAt).Milliseconds()))
+			}
+			return nil
+		}
+		if pausedAt.IsZero() {
+			pausedAt = p.clock.Now()
+			p.logger.LogAttrs(ctx, slog.LevelInfo, pausedMessage,
+				slog.Int("backends", p.backends), slog.Int("bound", p.bound))
+		}
+		if err := p.clock.Sleep(ctx, p.nextRead.Sub(p.clock.Now())); err != nil {
+			return err
+		}
+	}
+}

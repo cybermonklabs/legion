@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,10 +83,10 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 		t.Fatalf("subsequent old-build write: event %d after publication %d: %v", after, publication.ID, err)
 	}
 	testwait.Until(t, "the previous keyword fill to pass the publication and process the next known event", func() (int64, bool) {
-		var cursor int64
-		if err := builds.database.Pool.QueryRow(t.Context(), `select event_id from search_text_versions_fill`).Scan(&cursor); err != nil {
-			t.Fatal(err)
-		}
+		// This tree's fill, which the same-build lane runs as the previous build, starts its batches
+		// only once its process serves and the database's load is below its bound, so its cursor row
+		// can still be absent here (textversionstest.Cursor reads that as 0).
+		cursor := textversionstest.Cursor(t, builds.database)
 		return cursor, cursor >= after
 	})
 	t.Logf("previous build %s read references.published %d and its keyword fill reached the next known event %d", builds.build.commit, publication.ID, after)

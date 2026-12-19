@@ -1877,6 +1877,11 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
+At 132 connections per app pod, three app pods can use 396 of the default tier's 497 usable connections; four would need 528 and are refused.
+Production runs two replicas on an instance whose `max_connections` is 800: a roll holds four app
+pods (the two replicas, the surge pod and one still terminating), which need 4 × 132 = 528
+connections.
+The default is one app replica; size the database for all pods that can still hold connections during a roll.
 On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
 the instance share its `max_connections`, and the component cannot set the tier there: the
 program that owns the instance sizes it for all of them, each Dispatch's app pods during its own

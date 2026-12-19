@@ -1,0 +1,284 @@
+package textversions
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	reader, readerPassword := createLoginRole(t, database, "signal_reader", "")
+	writer, writerPassword := createLoginRole(t, database, "signal_writer", "")
+	asReader := storeAs(t, database, reader, readerPassword)
+	asWriter := storeAs(t, database, writer, writerPassword)
+
+	observer, err := asReader.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(observer.Release)
+	assertSignal := func(want int, when string) {
+		t.Helper()
+		got, _, err := ReadLoadSignal(ctx, observer)
+		if err != nil || got != want {
+			t.Fatalf("load signal %s = %d, %v; want %d", when, got, err, want)
+		}
+	}
+
+	// An idle client connection has no transaction. The reader's own backend is running the
+	// read, and the open transaction in the second database belongs to a different database.
+	idle, err := asReader.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(idle.Release)
+	other, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close(context.Background()) })
+	holdSignalTransaction(t, other)
+	assertSignal(0, "with an idle connection, the reader, and a transaction in another database")
+
+	idleInTransaction := holdSignalTransaction(t, idle)
+	assertSignal(1, "with a connection idle in a transaction")
+
+	// Force a parallel query whose worker spends enough time in its transaction to measure.
+	// Only its leader is a client backend; both have a granted virtual transaction ID lock.
+	if _, err := database.Pool.Exec(ctx, `create table fill_signal_work as select i from generate_series(1, 10000) i`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `grant select on fill_signal_work to `+reader); err != nil {
+		t.Fatal(err)
+	}
+	active, err := asReader.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(active.Release)
+	for _, stmt := range []string{
+		`set min_parallel_table_scan_size = 0`,
+		`set parallel_setup_cost = 0`,
+		`set parallel_tuple_cost = 0`,
+		`set max_parallel_workers_per_gather = 1`,
+	} {
+		if _, err := active.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pid := active.Conn().PgConn().PID()
+	stopParallel := startSignalStatement(t, active, `select sum(length(pg_sleep(1)::text)) from fill_signal_work`)
+	testwait.Eventually(t, "a parallel worker of the active client to hold a virtual transaction ID lock", func() bool {
+		var locked bool
+		if err := observer.QueryRow(ctx, `
+			select exists (
+			  select from pg_stat_activity a join pg_locks l using (pid)
+			   where a.leader_pid = $1 and a.datname = current_database()
+			     and a.backend_type = 'parallel worker' and l.locktype = 'virtualxid' and l.granted
+			)`, pid).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		return locked
+	})
+	assertSignal(2, "with one statement running and one connection idle in a transaction, excluding the parallel worker")
+	stopParallel()
+	holdsTransaction := func(pid uint32) bool {
+		var locked bool
+		if err := observer.QueryRow(ctx, `
+			select exists (select from pg_locks where pid = $1 and locktype = 'virtualxid' and granted)
+		`, pid).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		return locked
+	}
+	testwait.Eventually(t, "the canceled parallel query's transaction to end on the server", func() bool {
+		return !holdsTransaction(pid)
+	})
+
+	foreign, err := asWriter.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(foreign.Release)
+	holdSignalTransaction(t, foreign)
+	var hidden bool
+	if err := observer.QueryRow(ctx, `
+		select not pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
+		       and backend_type is null and usesysid is not null
+		  from pg_stat_activity where pid = $1`, foreign.Conn().PgConn().PID()).Scan(&hidden); err != nil || !hidden {
+		t.Fatalf("the reader must see the writer's login but not its backend type: hidden = %t, error = %v", hidden, err)
+	}
+	assertSignal(2, "with another login idle in a transaction, as seen without pg_read_all_stats")
+
+	foreignActive, err := asWriter.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(foreignActive.Release)
+	foreignPID := foreignActive.Conn().PgConn().PID()
+	startSignalStatement(t, foreignActive, `select pg_sleep(3600)`)
+	testwait.Eventually(t, "the other login's running statement to hold a virtual transaction ID lock", func() bool {
+		return holdsTransaction(foreignPID)
+	})
+	assertSignal(3, "with another login's running statement and idle transaction")
+	if err := idleInTransaction.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertSignal(2, "after the same-login idle transaction ends")
+}
+
+// startSignalStatement runs a statement until the test cancels it.
+func startSignalStatement(t *testing.T, conn *pgxpool.Conn, stmt string) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Exec(ctx, stmt)
+		done <- err
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if err := testwait.Receive(t, "the running statement to return on cancellation", done); !errors.Is(err, context.Canceled) {
+			t.Errorf("the running statement returned %v; want context.Canceled", err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+type signalTxBeginner interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+func holdSignalTransaction(t *testing.T, conn signalTxBeginner) pgx.Tx {
+	t.Helper()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := tx.Rollback(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back load transaction: %v", err)
+		}
+	})
+	return tx
+}
+
+func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
+	// Not parallel: this test measures whether the fill resumes within two real seconds.
+	const bound = 2
+	for _, oldSignal := range []bool{false, true} {
+		name := "database load pauses the fill"
+		if oldSignal {
+			name = "control: local pool wait misses the load"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			database := storetest.Open(t)
+			textversionstest.SeedIssue(t, database)
+			event := commitComment(t, database, events.NewBroker(), textversionstest.Issue)
+			fillDB := storetest.SecondProcess(t, database)
+			other, err := pgxpool.NewWithConfig(ctx, database.Pool.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(other.Close)
+			var load [bound + 1]pgx.Tx
+			for i := range load {
+				load[i] = holdSignalTransaction(t, other)
+			}
+
+			readHigh := make(chan struct{}, 2)
+			fill := startFillWith(t, fillDB, nil, true, func(cfg *Config) {
+				cfg.PauseBackends = bound
+				if oldSignal {
+					cfg.LoadSignal = &localWaitSignal{pool: fillDB.Pool, high: bound}
+					return
+				}
+				read := cfg.LoadSignal
+				cfg.LoadSignal = loadSignalFunc(func(ctx context.Context) (int, error) {
+					count, err := read.Read(ctx)
+					if err == nil && count >= bound {
+						select {
+						case readHigh <- struct{}{}:
+						default:
+						}
+					}
+					return count, err
+				})
+			})
+			if oldSignal {
+				textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
+				if fill.Logged(t, pausedMessage) {
+					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", fill.Log())
+				}
+				return // All load transactions were open when the fill committed its batch.
+			}
+
+			fill.AwaitLine(t, pausedMessage)
+			for range 2 {
+				testwait.Receive(t, "the fill to read database load above its bound", readHigh)
+			}
+			var tookBatch bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from search_text_versions_fill)`).Scan(&tookBatch); err != nil || tookBatch {
+				t.Fatalf("the fill took a batch while another pool held %d transactions: took batch = %t, error = %v\n%s", len(load), tookBatch, err, fill.Log())
+			}
+			for _, tx := range load {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the fill to commit its batch after the other pool's transactions ended", func() bool {
+				var written bool
+				if err := database.Pool.QueryRow(ctx, `select exists (select from search_text_versions where event_id = $1)`, event.id).Scan(&written); err != nil {
+					t.Fatal(err)
+				}
+				return written
+			})
+			if !fill.Logged(t, continuesMessage) {
+				t.Fatalf("the fill wrote a batch without logging its resumption:\n%s", fill.Log())
+			}
+		})
+	}
+}
+
+// localWaitSignal measures the old signal: cumulative successful acquire wait growth over a
+// ten-second window. It reports the pauser's integer bound when that growth reaches 500 ms.
+type localWaitSignal struct {
+	pool    interface{ Stat() *pgxpool.Stat }
+	high    int
+	samples []struct {
+		at    time.Time
+		total time.Duration
+	}
+}
+
+func (s *localWaitSignal) Read(context.Context) (int, error) {
+	now := time.Now()
+	cutoff := now.Add(-10 * time.Second)
+	for len(s.samples) > 0 && s.samples[0].at.Before(cutoff) {
+		s.samples = s.samples[1:]
+	}
+	total := s.pool.Stat().EmptyAcquireWaitTime()
+	s.samples = append(s.samples, struct {
+		at    time.Time
+		total time.Duration
+	}{now, total})
+	if total-s.samples[0].total >= 500*time.Millisecond {
+		return s.high, nil
+	}
+	return 0, nil
+}
