@@ -41,9 +41,7 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 		batch.Queue(s.sql, s.args...)
 	}
 	batch.Queue(currentXid)
-	for _, query := range batch.QueuedQueries {
-		query.Arguments = storableArgs(query.Arguments)
-	}
+	storableBatch(&batch)
 	results := conn.SendBatch(ctx, &batch)
 	read := readOpening(results, project != "", len(first))
 	ended := results.Close()

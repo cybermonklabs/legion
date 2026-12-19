@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -89,11 +90,11 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	readOnly := options.AccessMode == pgx.ReadOnly
 	counted := !readOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
-	var sent writes
+	var wrote bool
 	err := TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, readOnly: readOnly, sent: &sent})
+		return fn(ctx, &typedTx{raw: raw, readOnly: readOnly, wrote: &wrote})
 	})
-	if err == nil && counted && !sent.write {
+	if err == nil && counted && !wrote {
 		p.noteWroteNothing(ClassOf(ctx))
 	}
 	return err
@@ -102,21 +103,16 @@ func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx 
 // declaresWrite reports whether statements, a transaction's declared first statements, hold a
 // Write.
 func declaresWrite(statements []Statement) bool {
-	for _, s := range statements {
-		if s.kind == KindWrite {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(statements, func(s Statement) bool { return s.kind == KindWrite })
 }
 
 // noteWroteNothing counts a write transaction of class that committed with no write statement,
-// and logs it once for each calling stack of the pool (refusalSites.first): a write transaction
+// and logs it once for each calling stack of the pool (refusalSites.unseen): a write transaction
 // takes an id and a commit record whether it writes or not, so its work belongs in a read-only one.
 func (p *Pool) noteWroteNothing(class Class) {
 	counter, name := p.counts.of(class)
 	counter.wroteNothing.Add(1)
-	if p.wroteNothing.first(1) {
+	if p.wroteNothing.unseen() {
 		p.logger().Warn("legion: a write transaction committed with no write statement; open it read-only",
 			"class", name, "stack", string(debug.Stack()))
 	}
@@ -146,25 +142,24 @@ func FromRaw(tx pgx.Tx, class Class) Tx {
 	if !ok || own == nil {
 		return &typedTx{unrecognized: true}
 	}
-	return &typedTx{raw: tx, readOnly: own.readOnly, sent: &writes{}}
+	return &typedTx{raw: tx, readOnly: own.readOnly, wrote: new(bool)}
 }
 
 // typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
 // FromRaw was given that this layer did not open, which refuses every statement and savepoint.
-// sent is shared with its savepoints.
+// wrote, shared with its savepoints, records whether the transaction sent a Write, a Batch holding
+// a Write, or a Copy.
 type typedTx struct {
 	raw          pgx.Tx
 	readOnly     bool
 	unrecognized bool
-	sent         *writes
+	wrote        *bool
 }
-
-// writes records whether a transaction sent a Write, a Batch holding a Write or a Copy.
-type writes struct{ write bool }
 
 // admit is the one rule a statement, a batch and a copy pass before anything of them is sent. A
 // Write or a Copy it admits, a Batch that holds a Write among them, is recorded as sent.
 func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error {
+	writes := kind == KindWrite || kind == KindCopy
 	switch {
 	case t.unrecognized:
 		return ErrUnrecognizedRawTx
@@ -172,10 +167,12 @@ func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error 
 		return refused
 	case fact && !factCounted(t.raw):
 		return errFactLockClass
-	case t.readOnly && (kind == KindWrite || kind == KindCopy):
+	case t.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	}
-	t.sent.write = t.sent.write || kind == KindWrite || kind == KindCopy
+	if writes {
+		*t.wrote = true
+	}
 	return nil
 }
 
@@ -228,7 +225,7 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 		scope = nil
 	}
 	return inSavepoint(ctx, scope, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly, sent: t.sent})
+		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly, wrote: t.wrote})
 	})
 }
 

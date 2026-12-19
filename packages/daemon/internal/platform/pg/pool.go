@@ -54,15 +54,15 @@ type refusalSites struct {
 // depth share one line.
 const refusalDepth = 32
 
-// first reports whether the calling stack, from skip frames above first's caller on, is one sites
-// has not recorded, and records it: first(1) in a diagnostic keys the diagnostic's caller's stack.
-// The stack, read into a fixed array, is itself the key: a function that only passes a call on to
-// the pool — TransactRaw, a Store method, intake's ApplyFact or any function of the daemon's own —
-// stands in the stacks of all its callers without making them one, so no caller's line silences
-// another's. A stack already seen costs the read of its program counters and a map lookup.
-func (sites *refusalSites) first(skip int) bool {
+// unseen reports whether the calling stack of its caller's caller is one sites has not recorded,
+// and records it. The stack, read into a fixed array, is itself the key: a function that only
+// passes a call on to the pool — TransactRaw, a Store method, intake's ApplyFact or any function
+// of the daemon's own — stands in the stacks of all its callers without making them one, so no
+// caller's line silences another's. A stack already seen costs the read of its program counters
+// and a map lookup.
+func (sites *refusalSites) unseen() bool {
 	var stack [refusalDepth]uintptr
-	runtime.Callers(skip+2, stack[:])
+	runtime.Callers(3, stack[:])
 	sites.Lock()
 	defer sites.Unlock()
 	if _, seen := sites.seen[stack]; seen {
@@ -72,10 +72,11 @@ func (sites *refusalSites) first(skip int) bool {
 	return true
 }
 
-// logRefusal logs a refusal once per distinct calling stack (refusalSites.first), with that stack,
-// which is what names the path to repair. The stack is formatted only on a stack's first refusal.
+// logRefusal logs a refusal once per distinct calling stack (refusalSites.unseen), with that
+// stack, which is what names the path to repair. The stack is formatted only on a stack's first
+// refusal.
 func (p *Pool) logRefusal() {
-	if !p.refused.first(1) {
+	if !p.refused.unseen() {
 		return
 	}
 	p.logger().Error("legion: second pooled connection requested while one is held",
@@ -170,6 +171,13 @@ func storableArgs(args []any) []any {
 		return args
 	}
 	return storable
+}
+
+// storableBatch applies the argument rule (storableArgs) to each query b queues, before b is sent.
+func storableBatch(b *pgx.Batch) {
+	for _, query := range b.QueuedQueries {
+		query.Arguments = storableArgs(query.Arguments)
+	}
 }
 
 // storableNamed is named with the argument rule on its string values, in a copy, and whether the
@@ -522,9 +530,7 @@ func (t *storeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func (t *storeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	for _, query := range b.QueuedQueries {
-		query.Arguments = storableArgs(query.Arguments)
-	}
+	storableBatch(b)
 	return t.Tx.SendBatch(ctx, b)
 }
 

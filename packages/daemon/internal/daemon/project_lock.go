@@ -109,11 +109,8 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	log.Info("legion daemon took its project's hold", "project", project, "host", lock.Host(), "pid", lock.PID(), "serverPid", lock.ServerPID())
 	hold := &projectHold{
 		lock: lock, project: project, log: log,
-		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exitProcess, holdStep: o.holdStep,
+		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exit(), holdStep: o.holdStep,
 		done: make(chan struct{}),
-	}
-	if hold.exit == nil {
-		hold.exit = func(code int, _ string) { os.Exit(code) }
 	}
 	var checking context.Context
 	checking, hold.cancel = context.WithCancel(ctx)
@@ -127,15 +124,20 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 // (overrides.exitProcess, else os.Exit), so the daemon runs no drain, stamps no boot and makes no
 // other write, as on a lost hold (projectHold.check). The pool calls it once.
 func deposed(project string, o overrides, log *slog.Logger) func(*pg.DeposedError) {
-	exit := o.exitProcess
-	if exit == nil {
-		exit = func(code int, _ string) { os.Exit(code) }
-	}
+	exit := o.exit()
 	return func(e *pg.DeposedError) {
 		log.Error("legion daemon was deposed: another boot of its project took a newer leader epoch",
 			"project", project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
 		exit(1, "")
 	}
+}
+
+// exit is the process's exit (overrides.exitProcess), os.Exit where the overrides set none.
+func (o overrides) exit() func(code int, holder string) {
+	if o.exitProcess != nil {
+		return o.exitProcess
+	}
+	return func(code int, _ string) { os.Exit(code) }
 }
 
 // watch checks the hold every h.every until ctx ends or a check finds another daemon holding the
