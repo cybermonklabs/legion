@@ -130,13 +130,14 @@ func (m *Memory) Keep(attempt Attempt) {
 func (m *Memory) live(record memoryRecord, now time.Time) bool {
 	age := now.Sub(record.at)
 	if record.delivered {
-		return deliveredStops(age, DeliveredAge)
+		return deliveredStops(age)
 	}
 	return attemptHolds(age, record.kept, m.takeoverAfter)
 }
 
 // sweepLocked drops every record past the longest age it can hold for, at most once per
-// sweepEvery: an attempt Keep may still keep is kept until AttemptedAge.
+// sweepEvery: an attempt Keep may still keep is kept until AttemptedAge. The cutoff is exclusive,
+// as the hold rules are and as KV's sweep is: a record exactly that old is dropped.
 func (m *Memory) sweepLocked(now time.Time) {
 	if now.Sub(m.lastSweep) < sweepEvery {
 		return
@@ -144,7 +145,7 @@ func (m *Memory) sweepLocked(now time.Time) {
 	m.lastSweep = now
 	attemptLimit := max(AttemptedAge, m.takeoverAfter)
 	for pair, record := range m.records {
-		if record.delivered && !m.live(record, now) || !record.delivered && now.Sub(record.at) > attemptLimit {
+		if record.delivered && !m.live(record, now) || !record.delivered && now.Sub(record.at) >= attemptLimit {
 			delete(m.records, pair)
 		}
 	}

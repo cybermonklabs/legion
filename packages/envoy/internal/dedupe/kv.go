@@ -197,7 +197,7 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	}
 	switch {
 	case record.State == stateDelivered:
-		return Delivered, 0, deliveredStops(age, DeliveredAge)
+		return Delivered, 0, deliveredStops(age)
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
 		return InFlight, 0, l.holds(pair, entry.Revision())
 	}

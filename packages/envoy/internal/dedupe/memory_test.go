@@ -170,6 +170,21 @@ func TestMemory_AWriteSweepsRecordsPastTheirAge(t *testing.T) {
 	}
 }
 
+// A sweep drops an attempt exactly as old as the longest age it can hold its pair for, as KV's
+// sweep drops what it holds (sweepLocked): the cutoff is the hold rule's, exclusive
+// (attemptHolds), so an attempt that no longer holds its pair does not outlive the sweep that
+// finds it at that age.
+func TestMemory_ASweepDropsAnAttemptExactlyAsOldAsItsLongestHold(t *testing.T) {
+	clock := newTestClock()
+	m := newTestMemory(clock)
+	m.Keep(mustAttempt(t, m, "key-1", "ses-A", Proceed))
+	clock.Advance(max(AttemptedAge, testTakeoverAfter))
+	mustAttempt(t, m, "key-2", "ses-A", Proceed)
+	if _, ok := m.records[Key{DedupeKey: "key-1", SessionID: "ses-A"}]; ok {
+		t.Fatal("the sweep kept an attempt exactly as old as the longest age it can hold for")
+	}
+}
+
 func TestMemory_ConcurrentAccess(t *testing.T) {
 	m := NewMemory(testTakeoverAfter)
 	var wg sync.WaitGroup
