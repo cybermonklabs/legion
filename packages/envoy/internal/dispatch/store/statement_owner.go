@@ -311,8 +311,8 @@ func ownerOfFunction(fn string) statementOwner {
 }
 
 // moduleOfPackage is the module of the function's package pkg. In a built binary Go names every
-// function of the main package main.<name>, and only the Dispatch server installs this timer, so
-// main is cmd/dispatch.
+// function of the main package main.<name>, and only the Dispatch server turns this timer on
+// (ObservingStatements), so main is cmd/dispatch.
 func moduleOfPackage(pkg string) string {
 	if mod, ok := strings.CutPrefix(pkg, dispatchPkgPrefix); ok {
 		return mod

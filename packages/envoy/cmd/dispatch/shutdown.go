@@ -195,7 +195,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	lines.Close(min(accessDrainBound, time.Until(exitDeadline)))
+	lines.Close(max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	if final != nil {
 		final(complete)
 	}
