@@ -1,10 +1,11 @@
 // Package claimseed holds the claims of a table of production's shape that the tests of
 // internal/store and internal/daemon seed, as SQL: visible claims of the shape of INFRA's
-// legion_infra.claims (Visible), the rounds of dead rows its claim writes leave (Round), and a
-// bulk of over claims of another project (Over), whose count makes the heap as large as a test
-// needs. A claim no live read names is over: queued, of an issue that left the workflow done
-// (claims.over, which the store's triggers keep). It imports no package of the module:
-// internal/store's own tests import it, and internal/store cannot be its import.
+// legion_infra.claims (Visible, and VisibleRetired for a schema before claims_over), the rounds of
+// dead rows its claim writes leave (Round), and a bulk of over claims of another project (Over),
+// whose count makes the heap as large as a test needs. A claim no live read names is over: queued,
+// of an issue that left the workflow done (claims.over, which the store's triggers keep). It
+// imports no package of the module: internal/store's own tests import it, and internal/store
+// cannot be its import.
 package claimseed
 
 import (
@@ -41,9 +42,18 @@ end $$`
 // migration rewrote it. Issue 0, which the dead rows of Round stand on, is done too. Then claims is
 // analyzed, as that migration's last statement did. It first takes every table out of autovacuum's
 // reach (WithoutAutovacuum).
-const Visible = WithoutAutovacuum + ";\n" + `insert into claims (` + ClaimColumns + `)
+var Visible = visible("queued")
+
+// VisibleRetired is Visible on a schema before 20261218160511_claims_over, where a claim no live
+// read names is stored retired: each claim of a done issue is retired. claims_over turns each into
+// a queued claim that is over, the claim Visible writes.
+var VisibleRetired = visible("retired")
+
+// visible is Visible's statement with the claims of the done issues stored in state closed.
+func visible(closed string) string {
+	return WithoutAutovacuum + ";\n" + `insert into claims (` + ClaimColumns + `)
 select format('legion-infra-infra-%s-%s', i, role), 'infra', 'INFRA-' || root, 'INFRA-' || i, role, 1, 'ses-' || n, '',
-	case when not live or i % 2 = 0 then 'queued'
+	case when not live then '` + closed + `' when i % 2 = 0 then 'queued'
 		else (array['idle', 'idle', 'idle', 'working', 'launching'])[n % 5 + 1] end,
 	repeat(md5(n::text), 28), 0, 0, 0, 0
 from generate_series(0, 18641) as n,
@@ -64,6 +74,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 values ('INFRA-0', 'INFRA-0', 'INFRA', 'the dead rows', 'done', 1, 'done', '00000000', 0);
 analyze claims;
 analyze issues`
+}
 
 const (
 	// Rounds is the rounds the dead rows are written in (Round).
@@ -82,15 +93,16 @@ const (
 // digest of their tokens, so the copies stand apart among the bulk; then a write of each claim
 // whose token falls in round r's bucket, which moves its live version off its page. So the live
 // versions spread over the heap, which a vacuum then cannot truncate. DeleteDead then deletes the
-// copies and the bulk.
+// copies and the bulk. It runs over VisibleRetired, on a schema before claims_over: a live claim is
+// one not retired, and the bulk is retired, so no live read names it.
 func Round(r, bulk int) string {
 	var parts []string
 	if r < Copies {
 		parts = append(parts, fmt.Sprintf(`select format('%%s~%%s', token, %d), project, tree, issue, role, session, state, failure
-		from claims where not over and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
+		from claims where not retired and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
 	}
 	if bulk > 0 {
-		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'queued', repeat(md5(n::text), 56)
+		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'retired', repeat(md5(n::text), 56)
 		from generate_series(%d, %d, %d) as n`, r+1, bulk, Rounds))
 	}
 	insert := ""

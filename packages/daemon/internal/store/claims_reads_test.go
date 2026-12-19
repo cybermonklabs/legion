@@ -78,9 +78,10 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 }
 
 // migrateClaimsAtHead builds the head's schema from beforeClaimsReadIndexes' schema or the merge
-// base's: it applies claims_reads and the shown-claims indexes where missing, then
-// claims_without_deduplication, claims_over and every migration after it, and the online indexes
-// (Store.BuildClaimIndexes), which read the mark over claims_over makes.
+// base's: it applies claims_reads and the shown-claims indexes where missing, then every embedded
+// migration the database has not recorded, in version order — claims_without_deduplication,
+// claims_over and, from the merge base, the claim words' migrations before it — and the online
+// indexes (Store.BuildClaimIndexes), which read the mark over claims_over makes.
 func migrateClaimsAtHead(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, shownClaimsVersion)
@@ -89,10 +90,8 @@ func migrateClaimsAtHead(t *testing.T, st *Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion || migration.Version >= claimsOverVersion {
-			if _, err := st.apply(context.Background(), migration); err != nil {
-				t.Fatalf("apply %s: %v", migration.Name, err)
-			}
+		if _, err := st.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
 	if err := st.BuildClaimIndexes(context.Background()); err != nil {
