@@ -4432,6 +4432,103 @@ test("a reader's scroll in the frame that moved a reply into view keeps the open
   }
 });
 
+// The page cannot resize the window, and a scroll of the reading column the watch could not tell
+// from the page's may be the reader's: either, in the frame that moved a reply into view, may be
+// what moved it.
+test.each([
+  {
+    act: "reader's resize of the window",
+    made: () => window.dispatchEvent(new Event("resize")),
+    named: { reader_resize: { at_ms: 214 } },
+  },
+  {
+    act: "scroll of the reading column the watch could not tell from the page's",
+    made: (pane: HTMLElement) => {
+      pane.scrollTop += 50;
+      pane.dispatchEvent(new Event("scroll"));
+    },
+    named: { ambiguous_scroll: { at_ms: 214, limit: "first_scroll" } },
+  },
+])(
+  "a $act in the frame that moved a reply into view keeps the open missing, and its missed paint names it",
+  async ({ made, named }) => {
+    const intersections = drivenIntersections();
+    try {
+      await withNativeInboxOpen(
+        async ({ timings, press, pane, result, content, screen, frame, to }) => {
+          readingColumn(pane);
+          const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+          await mutationsDelivered();
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+          frame(216);
+          to(230);
+          screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+          intersections.cross(reply, false, 225);
+          formatShorter();
+          await mutationsDelivered();
+          to(314);
+          made(pane);
+          frame(316);
+          to(322);
+          intersections.cross(reply, true, 320);
+          to(340);
+          screen.emit([elementPaint(words, 330, 318)]);
+          frame(348);
+          to(1_348);
+          expect(screen.mark).toHaveBeenCalledTimes(1);
+          const mark = screen.mark.mock.calls[0]?.[1];
+          expect(mark).toMatchObject({
+            missed_paint: { ...named, unpainted: ["reply"] },
+            render_source: "frame_bound",
+          });
+          expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+          expect(mark).not.toHaveProperty("moved_into_view");
+        }
+      );
+    } finally {
+      intersections.restore();
+    }
+  }
+);
+
+// The watch observes an element for the rest of its open: an entering-view record from before
+// the reply was put in again and painted out of view says nothing of where that paint left it.
+test("a reply's entering-view record from before its latest paint out of view gives no credit", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(230);
+      screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+      intersections.cross(reply, false, 225);
+      formatShorter();
+      await mutationsDelivered();
+      frame(316);
+      to(322);
+      intersections.cross(reply, true, 320);
+      to(324);
+      result.append(reply);
+      await mutationsDelivered();
+      to(340);
+      screen.emit([elementPaint(words, 330, 318), paintedOutOfView(reply, 336)]);
+      frame(348);
+      to(1_348);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { unpainted: ["reply"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("moved_into_view");
+    });
+  } finally {
+    intersections.restore();
+  }
+});
+
 /** A tagged picture in the result at `box`, loaded where `loaded` says. */
 function picture(result: HTMLElement, box: () => DOMRect, loaded: () => boolean): HTMLElement {
   const image = document.createElement("img");
