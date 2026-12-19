@@ -391,7 +391,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 }
 
 // aRegistrationWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
 // ends at its bound, its info answers not found, and the registration retires it and reserves a
 // fresh candidate. The holds are released once that reservation is written, so the held candidate
 // is applied after all, beside the fresh one. The registration answers the fresh candidate; the
@@ -650,6 +650,15 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
 	requireDelivered(t, got, s.seqs[forcedAcked:], "the consumer restarted at a full cap")
+	// The deregistration records the consumer's ack floor as the server reports it, and the
+	// registration after it starts at the sequence after that floor (Delete, Ensure). The read
+	// above acks each message without waiting for the server (deliveredAfter), and on a cluster the
+	// server can answer the delete's read of the floor before it has applied those acks: the
+	// registration then starts below them and hands them over again, which a session's
+	// at-least-once delivery allows and the exact check below does not. An R1 cluster did that in
+	// #9300's merge group (run 50194000659), handing 25 to 30 over again. So the row deregisters
+	// once the server holds nothing awaiting an ack, as pendingSession waits for its own acks.
+	waitForAckPending(t, r.consumers, s.id, 0)
 
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := r.consumers.Delete(ctx, s.id, nil)

@@ -7,14 +7,11 @@
 # No unverified byte enters by either path: both are checked against the one `digest` of the row,
 # the same literal, and a refusal names the source that served the bytes.
 #
-# Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
-# nats-server (each version's rows), shellcheck, actionlint, squawk, jq and docker-compose-2.12.2
-# rows are their own pins.
-# Their installers, and for the rows a test reads as a declared input the Bazel repository rule
-# that fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row
-# to), read the row and hold no version of their own.
-# The pyyaml row is its own pin as well; ci_tools_archive is its one reader.
+# Each row's `version` agrees with the pin that decides which version a job installs.
+# A row that none of the files below pins, and that is no `-aarch64` row, is its own pin: its
+# installers, and for the rows a test reads as a declared input the Bazel repository rule that
+# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
+# read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -51,7 +48,9 @@
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
 # the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
-# commit. What a tool row cannot do is go ahead of its pin the way an image row can, because a
+# commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
+# it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
+# the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
 # reason.
@@ -112,6 +111,9 @@
 # installs that read them, for the tests that run those tools as declared inputs; for a jj row it
 # holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
+# natscli, prometheus-nats-exporter and shfmt take a copy for the same reason: their releases are
+# GitHub release assets and nothing else. Their reader is .github/scripts/fetch-ci-tool.sh, which
+# the scripts and tests that run them outside .github/actions fetch them with.
 # PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
 # its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
 #
@@ -600,8 +602,10 @@ tools:
   # helm, which .github/actions/install-helm installs on the test-x86_64 legs of ci.yaml, where
   # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
   # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
-  # it answers the version the script's `HELM=` line names, and builds helm with `go run`
-  # otherwise, so this row's version is that line's.
+  # it answers the version the script's `HELM=` line names, and fetches this row with
+  # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. Under Bazel
+  # the helm it and the natslive tests of packages/envoy/infra/gcp run is the declared one below;
+  # the fetch serves a run outside Bazel.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
   # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
@@ -626,8 +630,10 @@ tools:
   # helm for an arm64 machine: the release of the row above, built for arm64, which
   # bazel/ci_tools.bzl's ci_tools_archive reads for the repository helm_linux_arm64 that
   # MODULE.bazel names it to, so a test that renders with helm on an arm64 leg reads a declared
-  # helm. The digest is the one get.helm.sh publishes in the .sha256sum file beside this tarball,
-  # and the tarball holds the binary at linux-arm64/helm.
+  # helm, as //packages/envoy/infra/gcp:gcp_natslive_test does; a run of those tests outside Bazel
+  # fetches this row with .github/scripts/fetch-ci-tool.sh. The digest is the one
+  # get.helm.sh publishes in the .sha256sum file beside this tarball, and the tarball holds the
+  # binary at linux-arm64/helm.
   - name: helm-aarch64
     version: 3.20.2
     digest: 5ea2d6bc2cda3f8edf985e028809f5a9278f404fb8ab24044de9b7cb9b79a691
@@ -784,23 +790,23 @@ tools:
     mirror_member: ""
 
   # nats-server, the NATS server the real-hub topology test runs
-  # (packages/envoy/internal/topology/realhub): the upstream release, not the version linked into
-  # Go tests. bazel/ci_tools.bzl's ci_tools_archive reads this row, which MODULE.bazel names to it
-  # for the repository nats_server_linux_amd64. The tarball holds the binary at
-  # nats-server-v2.15.3-linux-amd64/nats-server, and the digest is the one the release's own
-  # SHA256SUMS gives for it.
+  # (packages/envoy/internal/topology/realhub): the upstream release of the version linked into Go
+  # tests and run by the clustered hub. bazel/ci_tools.bzl's ci_tools_archive reads this row, which
+  # MODULE.bazel names to it for the repository nats_server_linux_amd64. The tarball holds the
+  # binary at nats-server-v2.15.4-linux-amd64/nats-server, and the digest is the one the release's
+  # own SHA256SUMS gives for it.
   - name: nats-server
-    version: 2.15.3
-    digest: 32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797
-    digest_of: the release tarball nats-server-v2.15.3-linux-amd64.tar.gz, whole
+    version: 2.15.4
+    digest: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
+    digest_of: the release tarball nats-server-v2.15.4-linux-amd64.tar.gz, whole
     primary_source: github-release
-    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
     mirror_member: ""
 
   # nats-server for an arm64 machine: the release of the row above, built for arm64, which
@@ -808,62 +814,26 @@ tools:
   # MODULE.bazel names it to; the real-hub test's BUILD.bazel picks one of the two repositories by
   # the target platform. The digest is the one the release's own SHA256SUMS gives for this tarball.
   - name: nats-server-aarch64
-    version: 2.15.3
-    digest: 4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d
-    digest_of: the release tarball nats-server-v2.15.3-linux-arm64.tar.gz, whole
+    version: 2.15.4
+    digest: 8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93
+    digest_of: the release tarball nats-server-v2.15.4-linux-arm64.tar.gz, whole
     primary_source: github-release
-    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz
-    mirror_member: ""
-
-  # nats-server 2.15.1, the release the VM hub runs (testnats.VMHubImage's nats:2.15.1-alpine
-  # row of .github/ci-images.yaml), as a release binary a test runs as a declared input in place
-  # of that image. bazel/ci_tools.bzl's ci_tools_archive reads this row and the -aarch64 row below
-  # for the repositories nats_server_2_15_1_linux_amd64 and nats_server_2_15_1_linux_arm64, which
-  # MODULE.bazel names to it. A row of its own name, because a second row named nats-server would
-  # be a second row of one name: the version is in the name, and the row is its own pin. The
-  # digest is the one the release's own SHA256SUMS gives for this tarball.
-  - name: nats-server-2.15.1
-    version: 2.15.1
-    digest: bf5edc7b1ce98e885c368cb43a886eb148dc5d0551d99f3cf6141fb5e1954c70
-    digest_of: the release tarball nats-server-v2.15.1-linux-amd64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-amd64.tar.gz
-    mirror_member: ""
-
-  # nats-server 2.15.1 for an arm64 machine: the release of the row above, built for arm64. The
-  # digest is the one the release's own SHA256SUMS gives for this tarball.
-  - name: nats-server-2.15.1-aarch64
-    version: 2.15.1
-    digest: e2fbab4cad7d3c76e3052eb959570393c9d73ba756b70bf8e9eea61e9ae6d49c
-    digest_of: the release tarball nats-server-v2.15.1-linux-arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-arm64.tar.gz
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
     mirror_member: ""
 
   # nats-server 2.10.29, the older server the nats:2.10 row of .github/ci-images.yaml gives the
   # refusal tests and the consumer cap's pre-2.15 cases, as a release binary a test runs as a
   # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
-  # Its own pin, as the 2.15.1 rows are. The digest is the one the release's own SHA256SUMS gives
-  # for this tarball.
+  # A row of its own name, because a second row named nats-server would be a second row of one
+  # name: the version is in the name, and the row is its own pin. The digest is the one the
+  # release's own SHA256SUMS gives for this tarball.
   - name: nats-server-2.10.29
     version: 2.10.29
     digest: e314da74a83a1d3876db8814c27eb990fe729640fd6452025b441bcede8390da
@@ -1112,6 +1082,109 @@ tools:
     mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
     mirror_member: ""
 
+  # natscli, the `nats` command packages/daemon/internal/notify/testdata/publish/capture.sh sends its
+  # JetStream API requests with, through .github/scripts/fetch-ci-tool.sh, which takes the binary out
+  # of the zip at nats-0.5.2-linux-amd64/nats. The digest is the one the release's own SHA256SUMS
+  # gives for this zip.
+  - name: natscli
+    version: 0.5.2
+    digest: 9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2
+    digest_of: the release archive nats-0.5.2-linux-amd64.zip, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip
+    mirror_member: ""
+
+  # natscli for an arm64 machine: the release of the row above, built for arm64. The digest is the
+  # one the release's own SHA256SUMS gives for this zip.
+  - name: natscli-aarch64
+    version: 0.5.2
+    digest: 7ecb342d66e67eb236d634cd8e9741ab69c53063dc0020e7e4cde05669533404
+    digest_of: the release archive nats-0.5.2-linux-arm64.zip, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-arm64.zip
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-arm64.zip
+    mirror_member: ""
+
+  # prometheus-nats-exporter, which the natslive tests of packages/envoy/infra/gcp run at the
+  # release chart 2.15.1 runs by default (its values.yaml's promExporter.image.tag, 0.20.2),
+  # through .github/scripts/fetch-ci-tool.sh. The tarball holds the binary at its root, and the
+  # digest is the one the release's own checksums.txt gives for it.
+  - name: prometheus-nats-exporter
+    version: 0.20.2
+    digest: 209c87410e74eb6e9f7705735f5518a8b0459dda77acfe9db8c15021b08383af
+    digest_of: the release tarball prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz
+    mirror_member: ""
+
+  # prometheus-nats-exporter for an arm64 machine: the release of the row above, built for arm64.
+  # The digest is the one the release's own checksums.txt gives for this tarball.
+  - name: prometheus-nats-exporter-aarch64
+    version: 0.20.2
+    digest: 6858c1324550a2a4775204915b9bc036ee1000b802655389cce57e4950f9463a
+    digest_of: the release tarball prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with
+  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh. The release ships bare binaries
+  # and no checksum file; the digest is the one GitHub records for this release asset, and a
+  # download of it on 2026-12-16 read the same.
+  - name: shfmt
+    version: 3.14.1
+    digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
+    digest_of: the release binary shfmt_v3.14.1_linux_amd64, whole
+    primary_source: github-release
+    primary: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64
+    mirror_member: ""
+
+  # shfmt for an arm64 machine, which the test-arm64 legs of ci.yaml run the source scan on: the
+  # release of the row above, built for arm64. The digest is the one GitHub records for this
+  # release asset, and a download of it on 2026-12-16 read the same.
+  - name: shfmt-aarch64
+    version: 3.14.1
+    digest: 5f2db09dae91fca848f7adbdd014632e921a383863a2ad7e0450ad3aba0c6489
+    digest_of: the release binary shfmt_v3.14.1_linux_arm64, whole
+    primary_source: github-release
+    primary: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
+    mirror_member: ""
+
   # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
   # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
   # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
@@ -1163,7 +1236,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 97dff383d2077d6435cf0907c4c75deaeff750cb209dbc7f801d37c5f67d21d3
+    digest: 95c1dacd763c7ed1746c96ec668f45e4354b0f912189f63974eb0b740476adc2
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

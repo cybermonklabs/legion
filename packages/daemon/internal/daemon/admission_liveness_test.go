@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
@@ -107,7 +108,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	}); err != nil {
 		t.Fatalf("boot the liveness rig: %v", err)
 	}
-	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	var loops sync.WaitGroup
 	loops.Go(func() { r.w.readDeliveryRank(ctx) })
 	loops.Go(func() { r.w.wakeForOwedPasses(ctx) })
@@ -153,7 +154,7 @@ func (r *livenessRig) fail(format string, args ...any) {
 // apply applies fact as the fact's source does, through the whole chain.
 func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(store.ForConcurrentWorker(r.t.Context()), r.w.pool, source, id, fact, r.w.handlers...)
+	result, err := intake.ApplyFact(pg.Worker(r.t.Context(), pg.ClassSupervise), r.w.pool, source, id, fact, r.w.handlers...)
 	if err != nil || result.Refusal != nil {
 		r.fail("apply %s %s: refusal %+v, %v", source, id, result.Refusal, err)
 	}

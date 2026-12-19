@@ -192,8 +192,13 @@ type DispatchRollingUpdate struct {
 // exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
 // RollingUpdate.
 type DispatchSettings struct {
-	DatabaseVersion    string
-	DatabaseTier       string
+	DatabaseVersion string
+	DatabaseTier    string
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
+	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
+	DatabaseName       string
+	DatabaseUser       string
+	ExistingNetwork    string
 	DeletionProtection bool
 	Namespace          string
 	Replicas           int
@@ -231,6 +236,9 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseTier:           s.databaseTier,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
 		DeletionProtection:     s.deletionProtection,
 		Namespace:              s.namespace,
 		Replicas:               s.replicas,
