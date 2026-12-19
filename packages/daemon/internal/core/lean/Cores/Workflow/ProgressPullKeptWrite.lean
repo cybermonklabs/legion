@@ -497,3 +497,8 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
 end PullKeptWrite
 
 end Workflow
+
+/--
+info: 'Workflow.PullKeptWrite.write_mergerKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptWrite.write_mergerKept

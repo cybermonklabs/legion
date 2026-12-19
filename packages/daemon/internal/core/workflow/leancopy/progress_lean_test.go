@@ -958,3 +958,106 @@ func TestLean_Progress_JoinedHead_replan_rerun_breaks(t *testing.T) {
 func TestLean_Progress_JoinedHead_runStarted_join_breaks(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStarted_join_breaks")
 }
+
+var progressPullKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKept",
+	"Workflow.Progress.noMergeAtClosedPull_of_pullKept")
+
+func TestLean_Progress_noMergeAtClosedPull_of_pullKept(t *testing.T) {
+	progressPullKept.Check(t, "Workflow.Progress.noMergeAtClosedPull_of_pullKept")
+}
+
+var progressPullKeptReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKeptReport",
+	"Workflow.taken_row_safe",
+	"Workflow.PullKeptReport.report_takenQ")
+
+func TestLean_taken_row_safe(t *testing.T) {
+	progressPullKeptReport.Check(t, "Workflow.taken_row_safe")
+}
+
+func TestLean_PullKeptReport_report_takenQ(t *testing.T) {
+	progressPullKeptReport.Check(t, "Workflow.PullKeptReport.report_takenQ")
+}
+
+var progressPullKeptStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKeptStep",
+	"Workflow.PullKeptStep.step_pullKept")
+
+func TestLean_PullKeptStep_step_pullKept(t *testing.T) {
+	progressPullKeptStep.Check(t, "Workflow.PullKeptStep.step_pullKept")
+}
+
+var progressPullKeptEngine = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKeptEngine",
+	"Workflow.PullKeptEngine.reviewHandler_mergerKept",
+	"Workflow.PullKeptEngine.roundSettle_mergerKept")
+
+func TestLean_PullKeptEngine_reviewHandler_mergerKept(t *testing.T) {
+	progressPullKeptEngine.Check(t, "Workflow.PullKeptEngine.reviewHandler_mergerKept")
+}
+
+func TestLean_PullKeptEngine_roundSettle_mergerKept(t *testing.T) {
+	progressPullKeptEngine.Check(t, "Workflow.PullKeptEngine.roundSettle_mergerKept")
+}
+
+var progressPullKeptWrite = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKeptWrite",
+	"Workflow.PullKeptWrite.write_mergerKept")
+
+func TestLean_PullKeptWrite_write_mergerKept(t *testing.T) {
+	progressPullKeptWrite.Check(t, "Workflow.PullKeptWrite.write_mergerKept")
+}
+
+var progressPullKeptFact = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKeptFact",
+	"Workflow.PullKeptFact.factOf_pullKept")
+
+func TestLean_PullKeptFact_factOf_pullKept(t *testing.T) {
+	progressPullKeptFact.Check(t, "Workflow.PullKeptFact.factOf_pullKept")
+}
+
+var faultsProgressReplanRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressReplanRow",
+	"Workflow.Faults.ProgressReplanRow.refutes",
+	"Workflow.Faults.ProgressReplanRow.control")
+
+func TestLean_Faults_ProgressReplanRow_refutes(t *testing.T) {
+	faultsProgressReplanRow.Check(t, "Workflow.Faults.ProgressReplanRow.refutes")
+}
+
+func TestLean_Faults_ProgressReplanRow_control(t *testing.T) {
+	faultsProgressReplanRow.Check(t, "Workflow.Faults.ProgressReplanRow.control")
+}
+
+var faultsProgressReplanBeyond = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressReplanBeyond",
+	"Workflow.Faults.ProgressReplanBeyond.refutes",
+	"Workflow.Faults.ProgressReplanBeyond.control")
+
+func TestLean_Faults_ProgressReplanBeyond_refutes(t *testing.T) {
+	faultsProgressReplanBeyond.Check(t, "Workflow.Faults.ProgressReplanBeyond.refutes")
+}
+
+func TestLean_Faults_ProgressReplanBeyond_control(t *testing.T) {
+	faultsProgressReplanBeyond.Check(t, "Workflow.Faults.ProgressReplanBeyond.control")
+}
+
+var faultsProgressPullCleared = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressPullCleared",
+	"Workflow.Faults.ProgressPullCleared.gitHub_refutes",
+	"Workflow.Faults.ProgressPullCleared.gitHub_control",
+	"Workflow.Faults.ProgressPullCleared.clear_refutes",
+	"Workflow.Faults.ProgressPullCleared.restart_refutes",
+	"Workflow.Faults.ProgressPullCleared.clear_control")
+
+func TestLean_Faults_ProgressPullCleared_gitHub_refutes(t *testing.T) {
+	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.gitHub_refutes")
+}
+
+func TestLean_Faults_ProgressPullCleared_gitHub_control(t *testing.T) {
+	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.gitHub_control")
+}
+
+func TestLean_Faults_ProgressPullCleared_clear_refutes(t *testing.T) {
+	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.clear_refutes")
+}
+
+func TestLean_Faults_ProgressPullCleared_restart_refutes(t *testing.T) {
+	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.restart_refutes")
+}
+
+func TestLean_Faults_ProgressPullCleared_clear_control(t *testing.T) {
+	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.clear_control")
+}

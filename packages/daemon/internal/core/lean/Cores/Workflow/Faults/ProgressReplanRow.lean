@@ -76,3 +76,13 @@ theorem control : ¬ ∀ w ∈ [writtenRow], w ∈ before.rows := by
   decide +kernel
 
 end Workflow.Faults.ProgressReplanRow
+
+/--
+info: 'Workflow.Faults.ProgressReplanRow.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressReplanRow.refutes
+
+/--
+info: 'Workflow.Faults.ProgressReplanRow.control' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressReplanRow.control

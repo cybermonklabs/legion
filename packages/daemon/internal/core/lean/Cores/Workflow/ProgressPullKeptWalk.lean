@@ -1581,3 +1581,13 @@ theorem KeepsPQ.settleRound {ti : Nat} {row : Row} {before : Round} {at' : Core.
 end
 
 end Workflow
+
+/--
+info: 'Workflow.KeepsPQ.enter' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.KeepsPQ.enter
+
+/--
+info: 'Workflow.KeepsPQ.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.KeepsPQ.settleAttestations

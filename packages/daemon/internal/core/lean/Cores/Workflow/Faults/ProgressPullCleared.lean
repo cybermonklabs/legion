@@ -303,3 +303,28 @@ theorem clear_control : ¬ ClearedPulls takenClosed treeCleared ∧ ¬ ClearedRo
   · unfold ClearedRows; decide +kernel
 
 end Workflow.Faults.ProgressPullCleared
+
+/--
+info: 'Workflow.Faults.ProgressPullCleared.gitHub_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressPullCleared.gitHub_refutes
+
+/--
+info: 'Workflow.Faults.ProgressPullCleared.gitHub_control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressPullCleared.gitHub_control
+
+/--
+info: 'Workflow.Faults.ProgressPullCleared.clear_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressPullCleared.clear_refutes
+
+/--
+info: 'Workflow.Faults.ProgressPullCleared.restart_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressPullCleared.restart_refutes
+
+/--
+info: 'Workflow.Faults.ProgressPullCleared.clear_control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Faults.ProgressPullCleared.clear_control

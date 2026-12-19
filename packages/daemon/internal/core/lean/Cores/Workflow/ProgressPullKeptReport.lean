@@ -327,3 +327,13 @@ theorem report_takenQ {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
 end PullKeptReport
 
 end Workflow
+
+/--
+info: 'Workflow.taken_row_safe' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.taken_row_safe
+
+/--
+info: 'Workflow.PullKeptReport.report_takenQ' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptReport.report_takenQ

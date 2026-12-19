@@ -1056,6 +1056,7 @@ MODULES = {
     "Cores.Workflow.Faults.ProgressPullCleared": [
         "Cores.Workflow.Faults.ProgressTreeClearStall",
         "Cores.Workflow.ProgressCloseCx",
+        "Cores.Workflow.ProgressKeptAll",
     ],
     "Cores.Workflow.Faults.ProgressReadmitOwes": [
         "Cores.Workflow.ProgressClose",
@@ -2072,7 +2073,10 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressLackingWaits",
             "Cores.Workflow.Faults.ProgressLinkedRejection",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
+            "Cores.Workflow.Faults.ProgressPullCleared",
             "Cores.Workflow.Faults.ProgressReadmitOwes",
+            "Cores.Workflow.Faults.ProgressReplanBeyond",
+            "Cores.Workflow.Faults.ProgressReplanRow",
             "Cores.Workflow.Faults.ProgressTreeClearStall",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.ProgressVersionOverEnded",

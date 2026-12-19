@@ -402,3 +402,13 @@ theorem roundSettle_mergerKept (s : State) (at_ : Core.Time) (task : String) (be
 end PullKeptEngine
 
 end Workflow
+
+/--
+info: 'Workflow.PullKeptEngine.reviewHandler_mergerKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptEngine.reviewHandler_mergerKept
+
+/--
+info: 'Workflow.PullKeptEngine.roundSettle_mergerKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptEngine.roundSettle_mergerKept

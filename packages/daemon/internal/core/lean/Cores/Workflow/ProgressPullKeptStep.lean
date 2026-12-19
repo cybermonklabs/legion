@@ -349,3 +349,18 @@ theorem step_pullKept (s : State) (e : Event) (hK : PullKept s) (hN : (s.tasks.m
 end PullKeptStep
 
 end Workflow
+
+/--
+info: 'Workflow.PullKeptReport.reachQ_keepsPQ' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptReport.reachQ_keepsPQ
+
+/--
+info: 'Workflow.pullKept_of_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.pullKept_of_keeps
+
+/--
+info: 'Workflow.PullKeptStep.step_pullKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptStep.step_pullKept

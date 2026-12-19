@@ -68,3 +68,8 @@ theorem factOf_pullKept {s : State} {acts : List Act} {at_ : Core.Time} {mid : L
 end PullKeptFact
 
 end Workflow
+
+/--
+info: 'Workflow.PullKeptFact.factOf_pullKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.PullKeptFact.factOf_pullKept
