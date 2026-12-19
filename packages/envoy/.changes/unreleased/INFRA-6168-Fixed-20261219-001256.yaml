@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch now answers a person who does not read a private project, for one of that project's
+  asks, exactly as it answers an ask that does not exist: the same status, body and headers, and
+  nothing is written or started. This holds for every route whose path names an ask by its id, in
+  both API versions: the ask's read, its followers, its edit, hand-on, answer, decline, resolve,
+  state, agreement, follow and unfollow, snooze and Rewrite. It also holds for the caller's marks
+  on the ask and on its thread (`/api/v2/me/marks/ask/{id}`, `/api/v2/me/marks/thread/{id}`), and
+  for a Define whose `ask_id` names the ask, which calls no model and stores no definition. Before
+  this, such a person could read the ask and its thread, answer, resolve or reword it, follow it,
+  and start a Rewrite or a Define of it.
+time: 2026-12-19T00:12:56Z
+custom:
+    Issue: INFRA-6168
