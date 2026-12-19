@@ -12,6 +12,7 @@
 
 import { Y } from "@legion/proof-editor/sync-wire";
 
+import type { Artifact } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
 import { sql } from "./psql";
 import { containsUpdate, FRAGMENT, readStored } from "./witness/shadow";
@@ -53,9 +54,33 @@ export function deleteDocument(api: DocumentApi, id: string): Promise<void> {
   return writeDeleteMark(api, id, "mark");
 }
 
-/** Restores the document `id` as a restore does: clears its mark and keeps its count of deletes. */
+/** Not a restore: appends no event. Clears the mark of the document `id` and keeps its count of
+ *  deletes, in SQL as a restore does, and appends nothing beside it, so a page that read the
+ *  document while it was marked is told nothing; a row that restores a document a page has open
+ *  restores it with `restoreAnnounced`. TestTwoBuildsS1WritesNoDeleteMark
+ *  (packages/envoy/cmd/dispatch) needs this clear alone: it clears a document's mark this way and
+ *  then finds no `artifact.restored` in the database. */
 export function restoreDocument(api: DocumentApi, id: string): Promise<void> {
   return writeDeleteMark(api, id, "clear");
+}
+
+/** An issue's document as a restore's event carries it: its id, its issue's key, and the document
+ *  as its upload answered it. */
+export interface IssueDocument {
+  readonly artifact: Artifact;
+  readonly id: string;
+  readonly key: string;
+}
+
+/** Restores the issue's document `document` as the restore of a build that marked deletes did:
+ *  clears its mark and keeps its count (`restoreDocument`), then appends the `artifact.restored`
+ *  that restore appended beside it (e2e/acceptance/document-delete.sh's `unmark` writes the same
+ *  two). A page of the issue reads the document again on that event (web/src/api/event-refresh.ts),
+ *  and nothing else has it do so: a page whose own read met the mark holds that 410, and its
+ *  deleted page waits at "Loading document…" for good, though the document is live again. */
+export async function restoreAnnounced(api: DocumentApi, document: IssueDocument): Promise<void> {
+  await restoreDocument(api, document.id);
+  await appendIssueEvent(document.key, "artifact.restored", { artifact: document.artifact });
 }
 
 /** The safe delete's test switches (`safedeletehooks.Settings`), by the names the hook takes. */

@@ -63,7 +63,9 @@ import { sql } from "./psql";
 import {
   type DocumentApi,
   deleteDocument,
+  type IssueDocument,
   newestVersionMarkdown,
+  restoreAnnounced,
   restoreDocument,
   setSafeDeleteSwitches,
 } from "./safe-delete";
@@ -81,8 +83,9 @@ const stack: DocumentApi = { process: "a" };
  *  delay and a room's write, so a row the page sent has landed by its end. */
 const WATCH_MS = 3000;
 
-/** An issue's document holding `SHOWS`, made through the API. */
-async function savedEditDocument(name: string): Promise<SavedEditDocument> {
+/** An issue's document holding `SHOWS`, made through the API, with its issue's key and the
+ *  document as its upload answered it: what a restore's event carries (`restoreAnnounced`). */
+async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
   await createProject({ key: "KEPT", name: "Kept edits" });
   const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
   const { artifact } = await createIssueArtifact(issue.key, {
@@ -90,7 +93,9 @@ async function savedEditDocument(name: string): Promise<SavedEditDocument> {
     name,
   });
   return {
+    artifact,
     id: artifact.id,
+    key: issue.key,
     path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
     shows: SHOWS,
   };
@@ -1227,9 +1232,9 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
 });
 
 // The fresh copy a page of this build opens after 4410. The test hook's mark and clear stand in for
-// a delete and a restore, since this build serves no delete that marks. The page's own socket sends
-// nothing while
-// `window.__dispatchHoldSocketSends` holds it, so text F is a saved row and not stored.
+// a delete and a restore, since this build serves no delete that marks, and the restore appends its
+// artifact.restored, as a real one does (`restoreAnnounced`). The page's own socket sends nothing
+// while `window.__dispatchHoldSocketSends` holds it, so text F is a saved row and not stored.
 // SLOW(>=2s): the page types F, the document is deleted and restored while the page's read of the
 // text is held, and what Postgres holds is watched, then read again from a room it loads.
 test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new count, keeps F as kept work, and Postgres never holds F", async ({
@@ -1256,7 +1261,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
     await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
-    await restoreDocument(stack, document.id);
+    await restoreAnnounced(stack, document);
     await page.evaluate(() => {
       Object.assign(window, { __dispatchHoldSocketSends: undefined });
     });
