@@ -90,7 +90,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return served.gateApproveOnlyAskAnswer(apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: apiV2, ApproveApprovalAsks: true}, next)
+				return withAPIVersion(apiV2, served.gateApproveOnlyAskAnswer(apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: apiV2, ApproveApprovalAsks: true}, next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
