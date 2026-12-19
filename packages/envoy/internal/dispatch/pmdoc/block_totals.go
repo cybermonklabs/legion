@@ -1,7 +1,9 @@
 package pmdoc
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 )
 
 // The totals of a layout's block records. A verdict over a whole document - the growth weigh's
@@ -53,8 +55,23 @@ type DocumentTotals struct {
 	Unaligned int64 `json:"unaligned"`
 	Reads     int64 `json:"reads"`
 	Written   int64 `json:"written"`
-	// Uncreatable is the blocks holding an element this build reads but cannot create.
-	Uncreatable int64 `json:"uncreatable"`
+	// Uncreatable is the blocks holding an element this build reads but cannot create, and
+	// UncreatableElements how many blocks hold each such element, ordered by element: what the
+	// staged-element check of a sparse write reads of the blocks it left unread (heldUncreatable).
+	Uncreatable         int64           `json:"uncreatable"`
+	UncreatableElements []ElementBlocks `json:"uncreatable_elements,omitempty"`
+}
+
+// ElementBlocks is how many top-level blocks of a document hold Element.
+type ElementBlocks struct {
+	Element Element `json:"element"`
+	Blocks  int64   `json:"blocks"`
+}
+
+// clone is t with a list of elements of its own, so a copy's counts move without moving t's.
+func (t DocumentTotals) clone() DocumentTotals {
+	t.UncreatableElements = slices.Clone(t.UncreatableElements)
+	return t
 }
 
 // add adds to t what one block's record counts, where sign is 1, or takes it away, where sign is
@@ -82,16 +99,34 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	count(&t.Stored, block.stored.nonEmpty())
 	count(&t.Written, written)
 	count(&t.Unaligned, written && record.c != 1)
-	count(&t.Uncreatable, block.uncreatable)
+	count(&t.Uncreatable, len(block.elements) > 0)
 	count(&t.Spreading, len(block.stored.spreads) > 0)
+	for _, element := range block.elements {
+		at, found := slices.BinarySearchFunc(t.UncreatableElements, element, compareElementBlocks)
+		if !found {
+			t.UncreatableElements = slices.Insert(t.UncreatableElements, at, ElementBlocks{Element: element})
+		}
+		t.UncreatableElements[at].Blocks += sign
+		if t.UncreatableElements[at].Blocks == 0 {
+			t.UncreatableElements = slices.Delete(t.UncreatableElements, at, at+1)
+		}
+	}
+	if len(t.UncreatableElements) == 0 {
+		t.UncreatableElements = nil
+	}
+}
+
+// compareElementBlocks orders a count by its element: kind, block, attribute.
+func compareElementBlocks(count ElementBlocks, element Element) int {
+	return cmp.Or(cmp.Compare(count.Element.Kind, element.Kind), cmp.Compare(count.Element.Block, element.Block), cmp.Compare(count.Element.Attribute, element.Attribute))
 }
 
 // measuredBlock is what MeasureBlocks measures of one top-level block that the totals count:
-// its record, its stored readings and whether it holds an uncreatable element.
+// its record, its stored readings and the uncreatable elements it holds.
 type measuredBlock struct {
-	record      blockRecord
-	stored      blockStored
-	uncreatable bool
+	record   blockRecord
+	stored   blockStored
+	elements []Element
 }
 
 // partialRecords is what an edit's copy of a layout holds of its blocks' records where they are
@@ -134,13 +169,15 @@ func (l *Layout) DocumentTotals() (DocumentTotals, bool) {
 			for elements < len(records.uncreatable) && int(records.uncreatable[elements].block) < index {
 				elements++
 			}
-			block.uncreatable = elements < len(records.uncreatable) && int(records.uncreatable[elements].block) == index
+			if elements < len(records.uncreatable) && int(records.uncreatable[elements].block) == index {
+				block.elements = records.uncreatable[elements].elements
+			}
 			totals.add(block, l.writtenBlock(index), 1)
 		}
 		return totals, true
 	}
 	if l.partial != nil {
-		return l.partial.totals, true
+		return l.partial.totals.clone(), true
 	}
 	return DocumentTotals{}, false
 }
@@ -167,7 +204,7 @@ func (l *Layout) ForEdit() *Layout {
 	for index, block := range l.partial.blocks {
 		blocks[index] = block
 	}
-	next.partial = &partialRecords{totals: l.partial.totals, blocks: blocks}
+	next.partial = &partialRecords{totals: l.partial.totals.clone(), blocks: blocks}
 	return &next
 }
 
@@ -230,7 +267,7 @@ func (l *Layout) WithDocumentTotals(totals DocumentTotals) *Layout {
 		return l
 	}
 	next := *l
-	next.partial = &partialRecords{totals: totals, blocks: map[int]measuredBlock{}}
+	next.partial = &partialRecords{totals: totals.clone(), blocks: map[int]measuredBlock{}}
 	return &next
 }
 
@@ -283,7 +320,11 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 func measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
 	records := &blockRecords{}
 	stored, _ := records.appendMeasured(index, written, own, keys, blockCarry{})
-	return measuredBlock{record: records.blocks[0], stored: stored, uncreatable: len(records.uncreatable) > 0}
+	block := measuredBlock{record: records.blocks[0], stored: stored}
+	if len(records.uncreatable) > 0 {
+		block.elements = records.uncreatable[0].elements
+	}
+	return block
 }
 
 // measuredAt is the record an edit measured of top-level block index of l, a layout holding totals.
@@ -296,7 +337,7 @@ func (l *Layout) measuredAt(index int) (measuredBlock, bool) {
 // the record of every block runs changes or deletes, each of which the edit measured when it read
 // it. It is false where one of them was not measured.
 func (l *Layout) keptTotals(runs []BlockRun) (DocumentTotals, bool) {
-	kept := l.partial.totals
+	kept := l.partial.totals.clone()
 	old := 0
 	for _, run := range runs {
 		switch run.Edit {

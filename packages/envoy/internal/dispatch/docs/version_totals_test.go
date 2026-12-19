@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -133,7 +134,7 @@ func TestAnAgentEditStoresTheTotalsOfTheRenderingItWrites(t *testing.T) {
 	if !stored {
 		t.Fatalf("the version the edit wrote stored no totals of its rendering %q", markdown)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the edit stored the totals %+v; a measure of every block of its rendering sums to %+v", got, want)
 	}
 	if want.Tasks != 2 || want.Checked != 1 || want.Padding == 0 && want.ReadSpanless == 0 && want.ReadWritten == 0 && want.Nodes == 0 {
@@ -177,7 +178,7 @@ func TestAnEditOfAnUntotalledRenderingMeasuresItOnce(t *testing.T) {
 	second, _ := readBlockWork(t, service)
 	editWorkNoWhole(t, "the second edit, of the rendering the first stored the totals of", second)
 	markdown, want := measuredTotalsOf(t, service, artifactID)
-	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || got != want {
+	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || !reflect.DeepEqual(got, want) {
 		t.Errorf("after the second edit the stored totals are %+v (%t); a measure of its rendering sums to %+v", got, stored, want)
 	}
 }
@@ -194,7 +195,7 @@ func TestABrowserSavedVersionStoresTheTotalsTheNextEditReads(t *testing.T) {
 	})
 	settleNow(service, artifactID)
 	markdown, want := measuredTotalsOf(t, service, artifactID)
-	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || got != want {
+	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || !reflect.DeepEqual(got, want) {
 		t.Fatalf("the browser's settled version stored the totals %+v (%t); a measure of its rendering %q sums to %+v", got, stored, markdown, want)
 	}
 	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph ends it."}}, nil); err != nil {

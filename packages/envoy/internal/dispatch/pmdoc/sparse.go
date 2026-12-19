@@ -296,8 +296,14 @@ func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent
 // heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout
 // describes their original live indexes, which stand-ins keep when an operation moves them;
 // a replacement has no live index and a deletion leaves no stand-in to consult. A layout whose
-// records are not measured (MeasureBlocks) cannot say, so an unfilled stand-in is refused.
+// records are not measured (MeasureBlocks) answers from the totals an edit's copy holds
+// (WithDocumentTotals): the elements every block holds, less those of the blocks the edit
+// measured, are the unread blocks', where every block the edit left unread is still among doc's
+// stand-ins. Otherwise it cannot say, so an unfilled stand-in is refused.
 func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {
+	if l.HoldsDocumentTotals() {
+		return l.heldUncreatableFromTotals(doc, present)
+	}
 	for _, block := range doc.Children {
 		if !block.Unfilled() {
 			continue
@@ -317,6 +323,37 @@ func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {
 			for _, element := range records.uncreatable[at].elements {
 				present[element] = true
 			}
+		}
+	}
+	return nil
+}
+
+// heldUncreatableFromTotals is heldUncreatable over a layout holding totals. The totals count each
+// element over every block of the rendering, and the edit measured each block it read
+// (MeasureBlock), so what is left once the measured blocks' elements are taken away is held by the
+// blocks it left unread - exactly where each of those still stands in doc as an unfilled stand-in,
+// so no operation deleted one, and every block it read was measured. Otherwise the stand-ins'
+// elements are not known, and an unfilled one is refused as heldUncreatable refuses it.
+func (l *Layout) heldUncreatableFromTotals(doc *Node, present map[Element]bool) error {
+	unread := 0
+	for _, block := range doc.Children {
+		if block.Unfilled() {
+			unread++
+		}
+	}
+	if unread == 0 {
+		return nil
+	}
+	held := l.partial.totals.clone()
+	for index, block := range l.partial.blocks {
+		held.add(block, l.writtenAt(index), -1)
+	}
+	if held.Blocks != int64(unread) {
+		return fmt.Errorf("%w: the staged elements of an unread block: the totals hold %d blocks the edit did not measure and the document %d unread ones", ErrStandIn, held.Blocks, unread)
+	}
+	for _, count := range held.UncreatableElements {
+		if count.Blocks > 0 {
+			present[count.Element] = true
 		}
 	}
 	return nil

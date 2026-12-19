@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -91,7 +92,7 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 			spliced++
 			gotTotals, gotHeld := copyNext.DocumentTotals()
 			wantTotals, _ := measuredNext.DocumentTotals()
-			if !gotHeld || gotTotals != wantTotals {
+			if !gotHeld || !reflect.DeepEqual(gotTotals, wantTotals) {
 				t.Errorf("%s: the splice's copy holds totals %+v (%t); the measured new layout's are %+v", name, gotTotals, gotHeld, wantTotals)
 			}
 			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, shape.tree, change.next)
