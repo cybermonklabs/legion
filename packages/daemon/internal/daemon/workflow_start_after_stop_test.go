@@ -135,15 +135,23 @@ func startedAgainGitHub(t *testing.T) string {
 // (stoppedWorkerDaemon — its own database, a controller tick every stopTickInterval, and a
 // runtime that provisions each claim's workspace in the claim's own pod), with the board and the
 // GitHub above, a linger no tree of these subtests outlives, and the shipped production check
-// bound. It also returns the liveDispatch holding the board's stored Dispatch events. A subtest
-// stores each event there before sending it (liveDispatch.storeNext).
+// bound.
 //
 // The board refuses the boot catch-up's read of each root it holds, and the catch-up reads a
 // refused root three times before it skips it; at the production two seconds between reads
 // (catchUpRetryDelay) that cost each boot with two roots to catch up 8 s, every run of the
 // promotion subtest. The reads are a millisecond apart here: no subtest is about the catch-up,
 // which skips each root as it did, and holds none.
-func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime, *liveDispatch) {
+func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+	t.Helper()
+	pool, cfg, o, rt, _ := startedAgainDaemonWithEvents(t)
+	return pool, cfg, o, rt
+}
+
+// startedAgainDaemonWithEvents is startedAgainDaemon that also returns the liveDispatch holding
+// its board's stored Dispatch events. A subtest stores each event there before sending it
+// (liveDispatch.storeNext).
+func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime, *liveDispatch) {
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
 	events := &liveDispatch{t: t}
@@ -337,7 +345,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
-		pool, cfg, o, rt, _ := startedAgainDaemon(t)
+		pool, cfg, o, rt := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -366,7 +374,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the held phase's retry", func(t *testing.T) {
-		pool, cfg, o, rt, _ := startedAgainDaemon(t)
+		pool, cfg, o, rt := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -391,7 +399,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt, events := startedAgainDaemon(t)
+		pool, cfg, o, rt, events := startedAgainDaemonWithEvents(t)
 		// Two slots, and a root of another tree holds one of them from here to the end of the
 		// subtest: the re-admitted root takes the other at its promotion, so the member's start row
 		// waits for a slot rather than running the moment the outbox wakes. That wait is what
@@ -502,7 +510,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			{name: "stored confirmation with a recorded result", ran: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pool, cfg, o, rt, _ := startedAgainDaemon(t)
+				pool, cfg, o, rt := startedAgainDaemon(t)
 				// The role the project's production check is worked by is the role this subtest stops.
 				cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
 				project, err := claim.ProjectToken(cfg.Project)
