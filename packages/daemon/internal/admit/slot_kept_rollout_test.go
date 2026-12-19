@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -91,7 +92,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		if got := issue(t, pool, key); got.SlotBinding != nil || holdsSlot(t, pool, key) {
 			t.Fatalf("%s holds slots %+v with binding %+v, want neither for an approval by the old writer", key, slots(t, pool), got.SlotBinding)
 		}
-		claimableWithoutSlot(t, pool, key, phase.RoleFor(at), "old work needs no slot under either rule")
+		claimableWithoutSlot(t, pool, key, recordtest.LineRole(at), "old work needs no slot under either rule")
 	}
 	tick(t, pool, current, "first-pass-under-current-rule")
 	assertSlots(t, pool, []record.Slot{beforeReview})

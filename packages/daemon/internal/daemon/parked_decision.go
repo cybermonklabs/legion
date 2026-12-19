@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -73,7 +74,7 @@ func (r *outbox) parkDecisionIn(ctx context.Context, tx pgx.Tx, issue, root stri
 	now := r.now().UTC()
 	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
 	var superseded *workflow.Supersession
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		switch {
 		case !fresh:
 			r.log.Info("outbox parked decision handled before under this key", args...)
@@ -185,7 +186,7 @@ func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue
 	if err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if !fresh {
 			r.log.Info("outbox disk notice handed to the controller before under this key", args...)
 			return
@@ -302,12 +303,12 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 
 // settleUnderFacts runs write in a transaction of its own that serializes with every fact
 // (intake.SerializeFacts) and owns the commit hooks its writes register (projectRecords,
-// store.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
+// pg.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
 // the outbox writes under the fact lock runs here: a hand-over of what a root keeps
 // (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
 // what was settled in the error.
 func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the settlement with every fact: %w", err)
 		}

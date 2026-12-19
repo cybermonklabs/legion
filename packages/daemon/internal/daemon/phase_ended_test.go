@@ -81,7 +81,7 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 // A holder that did not confirm the message in time is a failure the ordinary retry can pass: it
 // can take the message on the next attempt. A holder that does not advertise the delivery mode and
 // a forward the listener's own NATS grant denies are answers the listener gives the message
-// however often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrRefused): the row
+// however often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrPublishRefused): the row
 // ends with no retry. A role with no live holder is a wait while the hour after the row was made
 // runs (publishKeptToRole), since a listener that refuses to keep a publish naming no source
 // session keeps nothing for it.
@@ -103,9 +103,9 @@ func TestAPhaseEndedMessageRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaits
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
 		{name: "a holder that does not advertise the delivery mode", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrRefused{Status: http.StatusForbidden, Code: "capability"})},
+			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrPublishRefused{Status: http.StatusForbidden, Code: "capability"})},
 		{name: "a forward the listener's grant denies", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrRefused{Status: http.StatusForbidden})},
+			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrPublishRefused{Status: http.StatusForbidden})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish notice to the tester's topic: %w", tc.err)

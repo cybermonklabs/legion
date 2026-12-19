@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -23,8 +24,7 @@ const noticeLogicalID = `coalesce((payload->>'resend_of')::bigint, id)`
 // Callers transferring kept claims lock facts and their decision rows first. No caller holds
 // this lock over HTTP, a goroutine join or any other external wait.
 func LockNoticeSend(ctx context.Context, tx pgx.Tx, id int64) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, "legion.outbox.notice:"+OutboxKey(id))
-	if err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyOutboxNotice, OutboxKey(id)); err != nil {
 		return fmt.Errorf("lock logical notice %s: %w", OutboxKey(id), err)
 	}
 	return nil

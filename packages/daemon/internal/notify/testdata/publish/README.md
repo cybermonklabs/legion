@@ -119,12 +119,14 @@ Run it in a build Job, never in an issue pod: it compiles the listener, and runs
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
 be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory once both runs passed:
+directory once both runs passed.
+In a build Job, set `CAPTURE_OUT` to a directory the Job collects on success and failure.
+Give each command a separate `CAPTURE_WORK` beneath it so the native logs are collected too:
 
 ```sh
-export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
-packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
-packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=/path/to/collected/publish-capture
+CAPTURE_WORK="$CAPTURE_OUT/confirming" packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
+CAPTURE_WORK="$CAPTURE_OUT/receipt" packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
@@ -157,16 +159,46 @@ It takes the commit of the listener, and answer ids where it makes only those; w
 every answer of a listener that confirms a role message before it answers, which is every answer
 but `504-receipt-timeout` and the three answers that require the producer above, each of which it
 makes only when it is named. It builds `packages/envoy/cmd/listener` at that commit in a worktree
-of its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1
-for the listeners at `1917c68` and `d05a4bb`), natscli v0.5.2, and, at the checkout's own commit,
-the capture program. Every listener and NATS
-server it starts listens on loopback alone, and each listener starts under `env -i`, with an
-explicit `PATH`, a `HOME` of its own and the settings the script gives it. The capture program
-reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
+of its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one
+(below), `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
+the listeners at `1917c68` and `d05a4bb`), and, at the checkout's own commit, the capture program;
+it fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
+`.github/scripts/fetch-ci-tool.sh`. Every listener and NATS server it starts listens on loopback
+alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
+the settings the script gives it. The capture program reads each bearer from a file in
+`CAPTURE_WORK` (`-token-file`).
 
 The ports are fixed, since the fixtures record them: each request's `Host`, and `421-host`'s response body.
 So after each server's readiness wait, the script requires that every port the server binds (client, monitoring, route and listener ports alike) is held by that server's process alone, and otherwise stops, naming the port and each process that holds it with its command, before another program can answer in the server's place.
 `scripts/e2e/lib/rig.sh`'s `held_only_by` reads the holders, so the script also needs GNU find 4.9 or later and a readable `/proc`.
+
+A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
+creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
+holds them. For such a commit the script builds that command from the listener's worktree, with
+nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
+main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
+stream's server (4241), the sealed stream's server (4242) and the receipt listener's (4251). It
+creates each bucket in one copy, the
+copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
+and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
+moves a bucket. It acts once per server, so each later listener there, a restart included, finds
+the buckets as the run left them. On the main server it connects as `admin`, and the listener's
+own user keeps its publish deny; that URL carries the login, so it reaches the command in its
+environment (`FIXTUREBUCKETS_URL`), never in its arguments.
+A subshell attempts to unset each exported variable listed by `compgen -e` and ignores failures.
+It then exports `FIXTUREBUCKETS_URL` and `PATH=/usr/bin:/bin` and execs the command.
+Readonly exported variables and exported functions can remain.
+This does not guarantee an empty environment.
+Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
+failed provisioning stops the run with that output, in which the command names the server by its
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as each listener above,
+built a listener that creates its own buckets: the script builds no such command for it and starts
+its listeners on bare servers, as when these fixtures were captured. It never builds the command
+from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
+`FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
+variable is set, stops the run at its first provisioning with a message that says so, its output
+kept in that log: the script gives no `fixturebuckets` a server's URL in its arguments, since the
+main server's carries a login, and builds no other `fixturebuckets` for that commit.
 
 Its environment:
 
@@ -176,6 +208,15 @@ Its environment:
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
+  Set it beneath the Job's collected directory, outside the checkout, separately for each command.
+
+Collect `CAPTURE_WORK/logs` on success and failure; the script keeps the native logs there and
+copies none to another directory.
+When a readiness wait reaches its existing bound, it prints the last 40 lines of the native log
+whose path its caller supplied, then exits nonzero.
+Each caller names its process's log directly, such as `logs/open.log` for the open listener,
+without inferring a process from its port; cluster placement names `logs/placement.log`.
+A restarted listener appends to the same named log, keeping its earlier output.
 
 Beside every process's log, `logs/` in `CAPTURE_WORK` keeps the values the stream decides, which a comparison of a run's fixtures with the committed ones checks.
 `stored-forward.<row>.json` is what `nats stream get` read of each stored forward that a capture's state removes with `nats stream rmm`, kept before the removal: its sequence, its subject and, in its data, its dedupe key.

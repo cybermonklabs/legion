@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -53,7 +54,7 @@ const (
 // noticeReholdDelays is how long each copy of a notice whose forward failed waits: the nth copy
 // waits the nth delay after the report of the one before it, except that a copy goes at once when
 // copyDueAtOnce says so. The first catches a quick relaunch, the second one heartbeat later, and
-// the last is sent once the clean stop of a stopped session's registration (daemon.go,
+// the last is sent once the clean stop of a stopped session's registration (daemon_sessions.go,
 // cleanSessionStop) has had time to land, past both durations with a minute to spare. A holder
 // that is only unresponsive keeps the row on the outbox's backoff instead. That copy then either
 // reaches the relaunched session or is refused (notify.ErrNoHolder) and held by the executor
@@ -190,10 +191,14 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A role no session holds is held for its architect while that architect's claim can hold it
 // again, or while its claim has ended (no claim, failed or retired) and a start that brings it
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. Any other failure is the row's, retried on its backoff. A notice of
-// a pod that no path can read writes how each ending that finishes its row ended on the store's
-// record of that read (noReaderNoticeEnded); where the re-hold queues a copy, the copy writes the
-// record when it ends, and where it queues none, the re-hold writes it (reholdNotice). A delivery
+// undelivered once nobody will. The listener's refusal of the message itself
+// (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
+// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
+// record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
+// path can read writes how each ending handled here that finishes its row ended on the store's
+// record of that read (noReaderNoticeEnded), and its refused finish writes that the listener refused
+// it (refusedNoReaderEnd); where the re-hold queues a copy, the copy writes the record when it ends,
+// and where it queues none, the re-hold writes it (reholdNotice). A delivery
 // writes nothing over a report of the same publish's failed forward that a re-hold already
 // handled, since an earlier listener can send that report before its answer reaches this
 // executor (noReaderNoticeDelivered).
@@ -210,7 +215,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil:
-		r.noticePublished(row, payload, architect)
+		r.noticePublished(row, payload, tree.phaseRead, architect)
 		// The architect has the catch-up and reads its whole context from it, so this attempt is
 		// the wake the pacing held the row for, and the line it writes is written here: once for
 		// the row, whatever the attempts before it met (wakeRan).
@@ -305,7 +310,7 @@ func (r *outbox) leasedNoticeSettle(ctx context.Context, row record.OutboxRow, n
 	if notice.Kind != record.WorkspaceNoReaderNotice {
 		return r.leasedSettle(ctx, row, lock, write)
 	}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -324,18 +329,73 @@ func (r *outbox) leasedNoticeSettle(ctx context.Context, row record.OutboxRow, n
 // again. A row that waits writes nothing. A row whose copy is queued in its place, or that a
 // re-hold ends with no copy, writes nothing here either: the re-hold clears the record while the
 // copy waits, or writes how the notice ended (reholdNotice). The controller's row writes the
-// controller's record (controllerNotice), never the architect's.
+// controller's record (controllerNotice), never the architect's. A row the listener refused for the
+// message itself writes its record in its refused finish's own transaction instead
+// (refusedNoReaderEnd).
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
-	observed := cmp.Or(notice.ResendOf, row.ID)
-	if recipient != store.NoReaderArchitect || notice.Kind != record.WorkspaceNoReaderNotice {
-		return r.noReaderRecordEnded(ctx, row.Issue, observed, notice, recipient, outcome)
+	observed, ok := noReaderNoticeRow(row.ID, notice)
+	if !ok {
+		return nil
+	}
+	if recipient != store.NoReaderArchitect {
+		return r.noReaderRecordEnded(ctx, row.Issue, row.ID, notice, recipient, "", outcome)
 	}
 	if err := r.leasedNoticeSettle(ctx, row, notice, settleLocks{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, recipient, outcome)
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, row.Issue, err)
 	}
 	return nil
+}
+
+// noReaderNoticeRow selects the record's original outbox row for a notice of a pod no path can
+// read, and returns false for any other notice kind. A re-held copy names its original in ResendOf.
+func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
+	if notice.Kind != record.WorkspaceNoReaderNotice {
+		return 0, false
+	}
+	return cmp.Or(notice.ResendOf, row), true
+}
+
+// refusedNoReaderOutcome starts the outcome refusedNoReaderEnd writes on the store's record of a
+// read of a pod no path can read, for a notice whose message the listener refused for the message
+// itself; the refusal, as the row keeps it, follows it.
+const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
+
+// refusedNoReaderEnd selects the record write for a row whose message the listener refused
+// (messageRefused, finishRefused). Only architect and controller notices are decoded.
+// noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
+// row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
+// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
+// the delete in the finish's own transaction, so both commit together or neither does. Other rows
+// return no write.
+func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
+	recipient := store.NoReaderArchitect
+	switch row.Kind {
+	case record.OutboxKindNotice:
+	case record.OutboxKindControllerNotice:
+		recipient = store.NoReaderController
+	default:
+		return nil, nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	var notice record.Notice
+	switch value := payload.(type) {
+	case record.Notice:
+		notice = value
+	case record.ControllerNotice:
+		notice = record.Notice(value)
+	}
+	observed, ok := noReaderNoticeRow(row.ID, notice)
+	if !ok {
+		return nil, nil
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", refusedNoReaderOutcome+kept)
+	}, nil
 }
 
 // noReaderNoticeDelivered writes that the listener took the publish of row, the notice of a pod no
@@ -347,26 +407,22 @@ func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, 
 // logical-key or leased-row lock, so a report whose mark this read misses writes after this
 // delivery, and its record stands. A notice of any other kind writes nothing.
 func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxRow, notice record.Notice, mark string) error {
-	if notice.Kind != record.WorkspaceNoReaderNotice {
+	observed, ok := noReaderNoticeRow(row.ID, notice)
+	if !ok {
 		return nil
 	}
-	observed := cmp.Or(notice.ResendOf, row.ID)
-	recorded, reported := false, false
+	reported := false
 	if err := r.leasedNoticeSettle(ctx, row, notice, settleLocks{}, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}
-		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observed, store.NoReaderDelivered, r.clockNow())
-		return err
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", store.NoReaderDelivered)
 	}); err != nil {
 		return fmt.Errorf("record the delivery of the architect's notice row %d of %s's pod that no path can read: %w", observed, row.Issue, err)
 	}
 	if reported {
 		r.log.Info("outbox notice of a pod that no path can read: the publish was answered after a report of its failed forward, which stands",
 			"row", observed, "issue", row.Issue, "mark", mark)
-	} else if !recorded {
-		r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", row.Issue,
-			"recipient", store.NoReaderArchitect, "outcome", store.NoReaderDelivered)
 	}
 	return nil
 }
@@ -382,39 +438,43 @@ func reholdMark(key string, resends int) string {
 // reholdNotice writes it and noReaderNoticeDelivered reads it to preserve a report's outcome.
 const reholdMarks = "envoy-exception"
 
-// noReaderRecordEnded writes outcome on the record of issue's notice row observed, the row the
-// store queued with the record of a read of a pod no path can read (noReaderNoticeEnded), for
-// notice. A notice of any other kind writes nothing. A re-hold takes its publish's processed
-// mark in the same transaction, so another report cannot overwrite a later copy's outcome.
-func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
-	if notice.Kind != record.WorkspaceNoReaderNotice {
+// noReaderRecordEnded ends notice in a transaction of its own. noReaderNoticeRow selects its
+// original row, and noReaderRecordEndedTx writes outcome for recipient. A re-hold names the mark
+// of the publish it answers (reholdNotice), marked processed in the same transaction, so a second
+// report writes nothing over a later copy's end.
+func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int64, notice record.Notice, recipient store.NoReaderRecipient, mark, outcome string) error {
+	observed, ok := noReaderNoticeRow(row, notice)
+	if !ok {
 		return nil
 	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.noReaderRecordEndedIn(ctx, tx, issue, observed, notice, recipient, outcome)
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.noReaderRecordEndedTx(ctx, tx, issue, observed, recipient, mark, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
 	}
 	return nil
 }
 
-// noReaderRecordEndedIn writes the same record inside a fenced settlement or a controller's
-// transaction. The lifecycle serializer precedes every logical-key lock; settlements hold it.
-func (r *outbox) noReaderRecordEndedIn(ctx context.Context, tx pgx.Tx, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
-	if notice.Kind != record.WorkspaceNoReaderNotice {
-		return nil
+// noReaderRecordEndedTx writes outcome for recipient on the record of observed. The store takes
+// the lifecycle serializer before updating the record (store.EndNoReaderNoticeTx); a settlement
+// that writes it takes that serializer before every logical-key lock (leasedNoticeSettle,
+// reholdNotice). A delivery records this run's moment; an undelivered ending records none. A
+// re-hold's mark is processed first in the same transaction, and a duplicate mark writes nothing.
+// A missing record is logged only once the transaction commits (noReaderUnrecorded, pg.OnCommit).
+func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue string, observed int64, recipient store.NoReaderRecipient, mark, outcome string) error {
+	if mark != "" {
+		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
+		if err != nil || !fresh {
+			return err
+		}
 	}
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
-		return err
-	}
-	recorded, err := store.EndNoReaderNoticeTx(ctx, tx, recipient, observed, outcome, r.clockNow())
+	recorded, err := store.EndNoReaderNoticeTx(ctx, tx, recipient, observed, outcome, r.now().UTC())
 	if err != nil {
 		return err
 	}
 	if !recorded {
-		store.OnCommit(ctx, func() {
-			r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
-				"recipient", recipient, "outcome", outcome)
+		pg.OnCommit(ctx, func() {
+			r.noReaderUnrecorded(issue, observed, recipient, outcome)
 		})
 	}
 	return nil
@@ -424,11 +484,11 @@ func (r *outbox) noReaderRecordEndedIn(ctx context.Context, tx pgx.Tx, issue str
 // to its current lease. stillOwed reports both a deletion and a lost lease as errNoticeRowGone.
 // Only a record left with neither an outcome nor a queued row needs the deleted-row outcome.
 func (r *outbox) noReaderNoticeGone(ctx context.Context, row record.OutboxRow, notice record.Notice) error {
-	if notice.Kind != record.WorkspaceNoReaderNotice {
+	observed, ok := noReaderNoticeRow(row.ID, notice)
+	if !ok {
 		return nil
 	}
-	observed := cmp.Or(notice.ResendOf, row.ID)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -441,7 +501,7 @@ func (r *outbox) noReaderNoticeGone(ctx context.Context, row record.OutboxRow, n
 				return nil
 			}
 		}
-		return r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, store.NoReaderArchitect,
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "",
 			"not delivered: its outbox row was deleted before it ran")
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", store.NoReaderArchitect, observed, row.Issue, err)
@@ -452,24 +512,37 @@ func (r *outbox) noReaderNoticeGone(ctx context.Context, row record.OutboxRow, n
 // endReholdNoticeIn writes the lifecycle outcome and logical end inside the settlement, after
 // its lock prelude checked terminal state and took the publish's processed mark.
 func (r *outbox) endReholdNoticeIn(ctx context.Context, tx pgx.Tx, reported reportedNotice, outcome string) error {
-	observed := cmp.Or(reported.notice.ResendOf, reported.row)
-	if err := r.noReaderRecordEndedIn(ctx, tx, reported.issue, observed, reported.notice, store.NoReaderArchitect, outcome); err != nil {
-		return err
+	if observed, ok := noReaderNoticeRow(reported.row, reported.notice); ok {
+		if err := r.noReaderRecordEndedTx(ctx, tx, reported.issue, observed, store.NoReaderArchitect, "", outcome); err != nil {
+			return err
+		}
 	}
 	return r.endReportedNoticeIn(ctx, tx, reported)
 }
 
+// noReaderUnrecorded is the line of a write of how issue's notice row observed of a pod no path can
+// read ended for recipient, as outcome, that found no record naming the row: the way back's delete
+// of the records leaves none (store.EndNoReaderNoticeTx).
+func (r *outbox) noReaderUnrecorded(issue string, observed int64, recipient store.NoReaderRecipient, outcome string) {
+	r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
+		"recipient", recipient, "outcome", outcome)
+}
+
 // noticePublished is the one line a notice the listener took writes: its kind, its issue, its row
-// and the architect claim it reached, and for a catch-up the generation it states, the launch it
-// was written for and how many issues it lists. It is written on the attempt that publishes, so
-// once per publish: a row that waited or failed before writes nothing for those attempts, and a
-// copy a re-hold queues is a row of its own, which writes its own line when it publishes. It is
-// how the daemon's log shows which architect each notice reached, a sub-architect's catch-up at
-// its launch among them.
-func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, architect claim.Token) {
+// and the architect claim it reached, for a catch-up the generation it states, the launch it was
+// written for and how many issues it lists, and for a close-wait notice the phase and the status
+// of its issue the delivery read and the moment of that read (read). It is written on the attempt
+// that publishes, so once per publish: a row that waited or failed before writes nothing for those
+// attempts, and a copy a re-hold queues is a row of its own, which writes its own line when it
+// publishes. It is how the daemon's log shows which architect each notice reached, a
+// sub-architect's catch-up at its launch among them.
+func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, read *closeWaitRead, architect claim.Token) {
 	fields := []any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect}
 	if payload.CatchUp != nil {
 		fields = append(fields, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch, "issues", len(payload.CatchUp.Issues))
+	}
+	if read != nil {
+		fields = append(fields, read.fields()...)
 	}
 	r.log.Info("outbox notice published", fields...)
 }
@@ -560,7 +633,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	_, decision := record.SpecDecision(notice.Kind)
 	lock := settleLocks{kept: kept || stopped && decision, handOver: kept && !stopped}
 	ended := false
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// Lifecycle, facts and kept decisions precede the logical key. A report has no row
 		// claims; its lock prelude still covers the unclaimed work its settlement may name.
 		if notice.Kind == record.WorkspaceNoReaderNotice {
@@ -596,7 +669,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 					return err
 				}
 				if relayed {
-					store.OnCommit(ctx, func() {
+					pg.OnCommit(ctx, func() {
 						r.log.Info("outbox parked decision handled before under this key",
 							"row", reported.row, "kind", notice.Kind, "issue", issue, "root", root, "key", key)
 					})
@@ -614,7 +687,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPodIn(ctx, tx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
 			})
@@ -628,7 +701,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 					return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", reported.leased.ID, issue, err)
 				}
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
 					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 			})
@@ -646,7 +719,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", reported.leased.ID, issue, err)
 					}
 				}
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
 						"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
 				})
@@ -670,7 +743,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
@@ -768,8 +841,10 @@ type reportedNotice struct {
 // dedupe key names a row) to the role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. ok is false for a report about anything else, a lane of another project
-// among them.
+// is that notice. The lane's token is an architect's where the agent it ends in is the architect
+// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
+// and its token ends as an architect's does. ok is false for a report about anything else, a lane
+// of another project among them.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -780,7 +855,10 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 		return reportedNotice{}, false
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
-	if (!legacy && project != r.dispatchProject) || !strings.HasPrefix(token, "legion-"+r.project+"-") || !strings.HasSuffix(token, "-"+string(claim.RoleArchitect)) {
+	architect := claim.Token(token)
+	_, agent, _ := architect.Cut()
+	ours, _ := architect.Project()
+	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false
 	}
 	var notice record.Notice
@@ -793,7 +871,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, architect: claim.Token(token)}, true
+	return reportedNotice{issue: issue, notice: notice, row: row, architect: architect}, true
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of
@@ -801,7 +879,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // prompted (supervise.SaidReady), having booted or taken its Envoy role back. A boot's ready comes
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
-// backoff (record.RetryBackoff, one second doubling to a cap of 64) until the name is taken. What
+// backoff (fault.Backoff, one second doubling to a cap of 64) until the name is taken. What
 // the release ends is the wait for the architect, not the wait for the role. That covers a copy
 // waiting out its re-send delay, whichever session it failed on (a Go relaunch resumes the
 // claim's session file, so the relaunched agent registers the very session id the stopped one
@@ -857,7 +935,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 		return nil
 	}
 	// The release is its own transaction, so it owns the commit hooks the expedites register
-	// (projectRecords, store.OnCommit), each released notice's lane woken once they commit, and the
+	// (projectRecords, pg.OnCommit), each released notice's lane woken once they commit, and the
 	// hook that logs the release.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range released {
@@ -865,7 +943,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 				return err
 			}
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			ids := make([]int64, len(released))
 			for i, row := range released {
 				ids[i] = row.ID

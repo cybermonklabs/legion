@@ -48,6 +48,9 @@ export async function reminderReplies(at: number) {
       generation: 1,
     }),
     readOwed: async () => ({ owes: true, work: "the implementing phase of LEGION-208" }),
+    reportNews: async () => {
+      throw new Error("no wait is declared in these replies");
+    },
     sendReminder: (text) => {
       sent.push(text);
     },

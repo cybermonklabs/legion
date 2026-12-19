@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -956,7 +958,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 					return err
 				}
 				stored.Generation = 2
-				return records.PutIssue(ctx, tx, *stored)
+				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		}
 		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
@@ -992,7 +994,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 				}
 				until := time.Now().Add(time.Hour)
 				stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
-				return records.PutIssue(ctx, tx, *stored)
+				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		}}
 		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
@@ -1014,7 +1016,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 // floorRunnerBackend gives this run one backend, separate from the test's lock holder and reads.
 func floorRunnerBackend(t *testing.T, runner *outbox) uint32 {
 	t.Helper()
-	config, err := store.PoolConfig(runner.pool.Config().ConnString())
+	config, err := pg.PoolConfig(runner.pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}

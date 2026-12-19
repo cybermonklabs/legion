@@ -121,6 +121,11 @@ test("the real listener decides each role publisher live row", () =>
               return publish(input);
             };
           },
+          reportStopped: async () => {
+            throw new Error(
+              "a phase worker's stopped ladder goes to Envoy, never the daemon's route"
+            );
+          },
           appendEntry: (customType, data) => records.push({ customType, data }),
           openCalls: () => [call],
           log: {
@@ -258,6 +263,9 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
             work: "the live publisher proof",
             architect: live.active.role,
           }),
+          reportNews: async () => {
+            throw new Error("the live publisher proof declares no wait");
+          },
           publisher: async () => {
             const publish = await factory();
             if (publish === undefined) throw new Error("the host's notice publisher is disabled");

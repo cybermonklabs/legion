@@ -9,7 +9,7 @@ It keeps the exact pacing sentinel of a never-attempted catch-up, and every leas
 It makes an unleased continuation due for local evaluation now, and leaves a leased row to its runner until that lease ends.
 
 **No floor-unaware sender runs beside this release.**
-The release before names each column of `outbox` it reads and writes, so its SQL still runs with this column in place, but it does not keep the floor: it can bring a row due now (`ExpediteOutbox` in `record/store.go`), which erases the wait that row's `next_at` held, and send before the server's wait has ended.
+The release before names each column of `outbox` it reads and writes, so its SQL still runs with this column in place, but it does not keep the floor: it can bring a row due now (`ExpediteOutbox` in `record/store_outbox_leases.go`), which erases the wait that row's `next_at` held, and send before the server's wait has ended.
 So the roll forward stops every writer of the database's outbox under the hold of its project and database before it migrates, and replaces each writer's process with this release before it releases that hold.
 The hold alone does not prove that an earlier HTTP request's effect ended.
 Several projects' daemons can share one database, and the way back's guard reads every project's rows, so every daemon that writes the database is such a writer, whatever its project.

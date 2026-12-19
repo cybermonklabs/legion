@@ -10,6 +10,14 @@
       },
       "type": "array"
     },
+    "ask_type": {
+      "enum": [
+        "question",
+        "decision",
+        "approval"
+      ],
+      "type": "string"
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"
@@ -70,6 +78,10 @@
     },
     "subject": {
       "type": "string"
+    },
+    "subject_piece": {
+      "description": "True where subject is a piece of the root's text rather than its start, so a U+FEFF it starts with is its first character, as subject_tree reads it. Absent where subject starts the root's text, whose one leading U+FEFF is a byte order mark. Sent only beside subject_tree, for a caller that sent Dispatch-Trees: 1.",
+      "type": "boolean"
     },
     "subject_tree": {
       "additionalProperties": true,

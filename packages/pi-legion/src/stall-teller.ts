@@ -3,7 +3,12 @@ import type { LegionOwed } from "@legion/contracts/legion-api";
 import type { EnabledEnvoySettings } from "@legion/envoy-client/envoy-settings";
 import { messageFor } from "@legion/envoy-client/errors";
 import { createEnvoyClient, EnvoyApiError, type EnvoyFetch } from "@legion/envoy-client/transport";
-import type { OwedInput } from "@legion/pi-shared/daemon-client";
+import {
+  type OwedInput,
+  retryWhileDaemonRestarts,
+  routeNotServed,
+  withinBudget,
+} from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import {
   type EnvoyPublish,
@@ -15,6 +20,7 @@ import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import type {
   StallCall,
   StallEvidence,
+  StallStop,
   StallTold,
   StallWatchdogLog,
   StallWatchdogTeller,
@@ -24,6 +30,7 @@ import {
   STALL_WATCH_ENTRY,
   type StallNotice,
   type StallNoticeInput,
+  type StallStoppedReport,
   type StallWatchRecord,
   stallEvidenceRecord,
   stallNoticeMessage,
@@ -243,10 +250,11 @@ interface NoticeSent {
 
 const NOTICE_UNTOLD: NoticeSent = { ownerTold: false, resend: undefined };
 
-/** Who a notice goes to, with the claim it was built from: a topic is built only from a claim. */
+/** Who a notice goes to, with the claim it was built from: a topic, or the daemon's route, is
+ * built only from a claim. */
 type NoticeTarget =
   | Extract<StallNotice, { kind: "none" }>
-  | (Extract<StallNotice, { kind: "topic" }> & { readonly claim: ClaimCapability });
+  | (Extract<StallNotice, { kind: "topic" | "daemon" }> & { readonly claim: ClaimCapability });
 
 /** Whether two reads of the session's claim name the same claim, as a notice reads it: its
  *  session, tree, issue and role. */
@@ -274,6 +282,10 @@ export interface StallTellerDeps {
   /** One notice's Envoy client, or undefined when Envoy is off. The caller builds a fresh client
    * with retry:false whose fetch calls beforeSend after its credential wait, just before HTTP. */
   readonly publisher: (beforeSend: () => void) => Promise<EnvoyPublish | undefined>;
+  /** Reports a root architect's stopped ladder on the daemon's typed `stall/stopped` route, as
+   * `claim`'s architect (`LegionDaemonClient.stallStopped` with a grant of the claim). Each call is
+   * one whole attempt, its grant included, since the daemon keeps its grants in memory alone. */
+  readonly reportStopped: (claim: ClaimCapability, report: StallStoppedReport) => Promise<void>;
   /** Writes one record to the session's transcript (`pi.appendEntry`). */
   readonly appendEntry: (customType: string, data: unknown) => void;
   /** The calls the detector holds open now (`StallWatchdog.openCalls`), read before each re-send
@@ -282,11 +294,13 @@ export interface StallTellerDeps {
    * read it (`RESEND_CAP_MS`). */
   readonly openCalls: () => readonly StallCall[];
   readonly log: StallTellerLog;
-  /** The bound on the owed read; `OWED_READ_BOUND_MS` when it is left out. */
+  /** The bound on the owed read and on the ladder's wait for the stopped report;
+   * `OWED_READ_BOUND_MS` when it is left out. */
   readonly owedBoundMs?: number;
-  /** Waits `ms` before a notice whose publish failed is sent again; `unheldSleep` when it is left
-   * out. A test hands a wait it ends itself, or one that ends at once, so it runs every re-send
-   * without a clock. */
+  /** Waits `ms` before a notice whose publish failed is sent again, and before a stopped report the
+   * daemon could not be reached for is sent again; `unheldSleep` and the daemon client's own wait
+   * when it is left out. A test hands a wait it ends itself, or one that ends at once, so it runs
+   * every re-send without a clock. */
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -350,9 +364,11 @@ export interface StallTellerDeps {
  * cap, an unreadable counter file and unwritten evidence — the cases where the worker will not
  * take the step that would free it — so the owner hears about each of them once, and the "one
  * message per stuck call" rule above is about the overdue notice that opens the ladder. A stop's
- * notice is sent again as the overdue one is but for how its re-sends end: it says that the ladder
- * stopped short for the call, which stays true once the call ends, so only an answer or
- * `RESEND_CAP_MS` ends them. A stop already told starts no second run of its re-sends.
+ * Envoy notice is sent again as the overdue one is but for how its re-sends end: it says that the
+ * ladder stopped short for the call, which stays true once the call ends, so only an answer or
+ * `RESEND_CAP_MS` ends them. A stop already told starts no second run of its re-sends. A root
+ * architect's stop goes to the daemon's typed route instead (`reportStopped`), and counts as told
+ * only once the daemon took its report.
  */
 export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   const sleep = deps.sleep ?? unheldSleep;
@@ -360,9 +376,11 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
    * re-send tells the owner. A second telling of the same call repeats nothing and starts no second
    * run of re-sends. */
   const told = new Map<string, StallTold>();
-  /** The stops already told: each call the ladder stopped short for, with the reasons told for it.
-   * A call here has its overdue notice superseded by the stop's. */
-  const stopsTold = new Map<string, Set<string>>();
+  /** The stops told, or being told: each call the ladder stopped short for, with the kinds of stop
+   * told for it. A call here has its overdue notice superseded by the stop's. A root architect's
+   * stop leaves it again when the daemon did not take its report, so a later telling of the same
+   * stop reports it again. */
+  const stopsTold = new Map<string, Set<StallStop["kind"]>>();
 
   const write = (record: StallWatchRecord): boolean => {
     try {
@@ -567,10 +585,11 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     },
     context: Record<string, unknown>
   ): Promise<NoticeSent> => {
-    if (notice.kind === "none") {
+    if (notice.kind !== "topic") {
       deps.log.warn("legion: nobody was told about this session's stuck tool call", {
         ...context,
-        why: notice.why,
+        why:
+          notice.kind === "none" ? notice.why : "only a stopped ladder goes to the daemon's route",
       });
       return NOTICE_UNTOLD;
     }
@@ -676,9 +695,55 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       };
     }
     if (notice.kind === "none") return notice;
-    // `stallNoticeTopic` builds a topic only from a claim.
+    // `stallNoticeTopic` builds a topic, or the daemon's route, only from a claim.
     if (claim === undefined) return { kind: "none", why: "this session holds no claim yet" };
     return { ...notice, claim };
+  };
+
+  /** A root architect's stopped ladder, reported on the daemon's typed route. The report goes
+   * through `retryWhileDaemonRestarts`, which sends it again while the daemon cannot be reached (a
+   * refused or dropped connection, a proxy's 5xx, 408 or 429), with its backoff and for its budget:
+   * the daemon queues one alert per claim, call and stop however often the report comes. The ladder
+   * waits for the report no longer than the owed read's bound, and the report goes on, detached,
+   * after it. `untold` runs when the daemon did not take it: a refusal, a daemon that predates the
+   * route, or one that stayed unreachable. Each of those is one warning. Nothing here throws. */
+  const reportToDaemon = async (
+    claim: ClaimCapability,
+    report: StallStoppedReport,
+    untold: () => void
+  ): Promise<void> => {
+    const context = { toolCallId: report.toolCallId, tool: report.tool, stop: report.stop };
+    const sent = retryWhileDaemonRestarts(
+      "the stopped stall watch's report",
+      () => deps.reportStopped(claim, report),
+      { now: deps.now, ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }
+    ).then(
+      () => true,
+      (error: unknown) => {
+        untold();
+        const predatesRoute = routeNotServed(error);
+        deps.log.warn(
+          "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+          {
+            ...context,
+            error: messageFor(error),
+            ...(predatesRoute
+              ? {
+                  why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
+                }
+              : {}),
+          }
+        );
+        return false;
+      }
+    );
+    const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
+    if ((await withinBudget<boolean | "passed">(sent, boundMs, () => "passed")) === "passed") {
+      deps.log.warn(
+        "legion: the daemon has not yet taken this session's stopped stall watch; its report goes on",
+        { ...context, boundMs }
+      );
+    }
   };
 
   return {
@@ -742,7 +807,8 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       });
     },
 
-    tellStopped: async (call: StallCall, reason: string): Promise<void> => {
+    tellStopped: async (call: StallCall, stop: StallStop): Promise<void> => {
+      const { reason } = stop;
       write({
         kind: "stopped",
         at: new Date(deps.now()).toISOString(),
@@ -755,14 +821,28 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         tool: call.toolName,
         reason,
       });
-      const reasons = stopsTold.get(call.toolCallId) ?? new Set<string>();
-      stopsTold.set(call.toolCallId, reasons);
-      if (reasons.has(reason)) return;
-      reasons.add(reason);
+      const kinds = stopsTold.get(call.toolCallId) ?? new Set<StallStop["kind"]>();
+      stopsTold.set(call.toolCallId, kinds);
+      if (kinds.has(stop.kind)) return;
+      kinds.add(stop.kind);
+      const target = await noticeFor("stopped");
+      if (target.kind === "daemon") {
+        await reportToDaemon(
+          target.claim,
+          {
+            toolCallId: call.toolCallId,
+            tool: call.toolName,
+            stop: stop.kind,
+            ...(stop.exits === undefined ? {} : { exits: stop.exits }),
+          },
+          () => kinds.delete(stop.kind)
+        );
+        return;
+      }
       const claim = deps.claim();
       const who = claim === undefined ? "A session" : `The ${claim.role} of ${claim.issue}`;
       const sent = await publishNotice(
-        await noticeFor("stopped"),
+        target,
         {
           message:
             `${who} has a \`${call.toolName}\` call it cannot recover from on its own: ${reason}. ` +

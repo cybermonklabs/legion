@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -45,8 +46,8 @@ import (
 // holds the session the body names, which a bearer bound to a session cannot make another's (403
 // ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
 // the shared agent token or a service account's, can name the session of the issue's project's
-// daemon and write, as the role-holders publish can while DISPATCH_LEGION_STATUS_SCOPE is off
-// (issue_role_holders.go). A credential that acts for a person cannot, a personal agent token
+// daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
+// acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
 // only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
@@ -100,6 +101,7 @@ type stepRecordInput struct {
 	Session    *string            `json:"session"`
 	Model      *string            `json:"model"`
 	SetModel   *string            `json:"set_model"`
+	Profile    *string            `json:"profile"`
 	Answers    *[]stepAnswerInput `json:"answers"`
 	StartedAt  *time.Time         `json:"started_at"`
 	EndedAt    *time.Time         `json:"ended_at"`
@@ -122,7 +124,7 @@ type stepAnswerInput struct {
 // experiment route's body, which adds the experiment and the variant.
 func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
-	write.Session, write.Model, write.SetModel = input.Session, input.Model, input.SetModel
+	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
 	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
 	if input.Answers != nil {
@@ -224,7 +226,8 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = *input.RatingReason
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
 }
@@ -287,6 +290,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if input.FixCheck != nil {
+		warnOfALoneCR(r, "fix_check", *input.FixCheck)
+	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
 	s.writeIssueStep(w, r, write, actor, key, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
@@ -313,7 +319,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				WriteJSON(w, http.StatusOK, stepRecord(steps[index]))
+				WriteJSON(w, http.StatusOK, steps[index].Record())
 				return
 			}
 		}
@@ -358,7 +364,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		s.writeHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
 		return
 	}
-	record := stepRecord(steps[index])
+	record := steps[index].Record()
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -469,8 +475,11 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 		// of the step only where it stands at the step's place with the step's role: a later version
 		// of the plan in force can put another step at a place where an earlier step already ran.
 		// A run names no agent key, so a step `role:key` is matched by its role, which this release
-		// names at most once in a task. Its state is a word of contracts' PLANNED_STEP_STATES, which
-		// PlannedStep.State's enum tag holds (TestTheStepRouteNamesContractsWords).
+		// names at most once in a task. A word that joins steps that run together
+		// (`tester+reviewer`, workflowstore.JoinedSteps) is each of its steps, each at a place of
+		// its own and named by its own word, as the runs of those steps are placed. Its state is a
+		// word of contracts' PLANNED_STEP_STATES, which PlannedStep.State's enum tag holds
+		// (TestTheStepRouteNamesContractsWords).
 		type stepOf struct {
 			task string
 			step int
@@ -484,14 +493,17 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 		}
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, len(task.Steps)), Steps: []model.StepRecord{}}
-			for index, name := range task.Steps {
-				role, _, _ := strings.Cut(name, ":")
-				state := contracts.PlannedStepNotStarted
-				if result, ran := newest[stepOf{task.ID, index + 1, role}]; ran {
-					state = cmp.Or(result, contracts.PlannedStepRunning)
+			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			for _, word := range task.Steps {
+				for _, name := range workflowstore.JoinedSteps(word) {
+					place := len(planned.Planned) + 1
+					role, _, _ := strings.Cut(name, ":")
+					state := contracts.PlannedStepNotStarted
+					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+						state = cmp.Or(result, contracts.PlannedStepRunning)
+					}
+					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
 				}
-				planned.Planned[index] = model.PlannedStep{Step: index + 1, Name: name, State: state}
 			}
 			if task.Needs != nil {
 				needs := append([]string{}, (*task.Needs)...)
@@ -507,46 +519,7 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, stepRecord(step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.Record())
 	}
 	return read
-}
-
-// stepRecord is a run as the routes answer it: an absent ReturnedTo, an empty report, commit or
-// fix_check, a nil Rating and a nil Experiment are a run that has none, which the answer carries as
-// null, the rating and its reason both, and the experiment and the variant both; a return to place
-// 0 carries 0. Answers the node does not hold are null, and an empty list of them is [].
-func stepRecord(step workflowstore.StepRead) model.StepRecord {
-	record := model.StepRecord{
-		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
-		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Generation: step.Generation, Attempt: step.Attempt,
-		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
-		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
-		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
-	}
-	if step.Answers != nil {
-		record.Answers = make([]model.StepAnswer, len(*step.Answers))
-		for index, answer := range *step.Answers {
-			record.Answers[index] = model.StepAnswer(answer)
-		}
-	}
-	if step.Rating != nil {
-		rating := *step.Rating
-		record.Rating, record.RatingReason = &rating.Rating, &rating.Reason
-	}
-	if step.Experiment != nil {
-		drawn := *step.Experiment
-		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
-	}
-	return record
-}
-
-// textOrNull is a text field of a record as the answer carries it: null where the record holds
-// none.
-func textOrNull(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
 }

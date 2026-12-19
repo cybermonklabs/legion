@@ -38,7 +38,9 @@ import (
 // 404 that says no live session holds the role and nothing was kept keeps the kind's own answer
 // and ends no row with an ERROR; and a 409 stream_refused, like every other 4xx (including a
 // fixed-bearer or absent-credential coded 401), is final and ends the row with exactly one ERROR
-// line (and, for hook_prompt, also queues its undelivered issue message).
+// line (and, for hook_prompt, also queues its undelivered issue message, but for a message the
+// listener refuses for itself, a 400 or a 413 with its own error, notify.ErrMessageRefused, which
+// ends with that one line and no follow-up of any kind).
 //
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
@@ -81,6 +83,14 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 	for kind := range notRolePublishers {
 		if !onALane[kind] {
 			t.Errorf("notRolePublishers names %s, which no lane runs", kind)
+		}
+	}
+	// A kind that publishes to one role waits for that role (record.OutboxKind.WaitsForRole), and
+	// its message refused for itself ends by that rule (messageRefused), so the two lists agree: a
+	// kind that later starts to publish to a role fails here until it is a role publisher.
+	for kind := range onALane {
+		if _, other := notRolePublishers[kind]; other == kind.WaitsForRole() {
+			t.Errorf("%s waits for a role %t, but notRolePublishers names it %t: notRolePublishers names exactly the kinds that wait for no role", kind, kind.WaitsForRole(), other)
 		}
 	}
 
@@ -190,6 +200,11 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindStateChange:              stateEventsPublishNoRoleMessage,
 	record.OutboxKindStateAdmission:           stateEventsPublishNoRoleMessage,
 	record.OutboxKindStateBoot:                stateEventsPublishNoRoleMessage,
+	record.OutboxKindForwardMergeRead:         "reads Dispatch's answer to a forward merge and records it as a fact; it starts no turn and publishes nothing",
+	record.OutboxKindTaskCopyRemove:           "removes a removed task's working copy from the daemon's host; it launches no role and publishes nothing",
+	record.OutboxKindTaskPullRequestsClose:    "closes the pull requests of tasks on GitHub as the implement App; it launches no role and publishes nothing",
+	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time, or wakes its released pod for it, through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
+	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
 }
 
 // answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer
@@ -257,6 +272,9 @@ type roleAnswer struct {
 	noHolder    string
 	namesStatus bool
 	names       []string
+	// messageRefused: the listener refused the message itself (notify.ErrMessageRefused), which
+	// ends a hook prompt with no issue message, as every kind with no follow-up (messageRefused).
+	messageRefused bool
 }
 
 // noSourceSessionNotKept is the clause the listener adds to its 404 for a publish that asked to
@@ -324,7 +342,7 @@ var roleAnswers = []roleAnswer{
 
 	{name: "409_stream_refused", status: http.StatusConflict, end: endsWithOneError, namesStatus: true, names: []string{listenerwire.CodeStreamRefused}, body: jsonBody(streamRefusedBody)},
 
-	{name: "400", status: http.StatusBadRequest, end: endsWithOneError, namesStatus: true,
+	{name: "400", status: http.StatusBadRequest, end: endsWithOneError, namesStatus: true, messageRefused: true,
 		body: jsonBody(`{"error":"message is required","expected":["message"]}`)},
 	{name: "401_broker_token_not_active", status: http.StatusUnauthorized, end: endsWithOneError, namesStatus: true, names: []string{"BROKER_TOKEN_NOT_ACTIVE"},
 		body: jsonBody(`{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)},
@@ -338,7 +356,7 @@ var roleAnswers = []roleAnswer{
 		body: jsonBody(`{"error":"the key names another role's withdrawn forward; use a new key for a different message"}`)},
 	{name: "409_maybe_stored", status: http.StatusConflict, end: endsWithOneError, namesStatus: true, names: []string{"maybe_stored"},
 		body: jsonBody(`{"code":"maybe_stored","error":"envoy: a conflict that is not the stream's refusal"}`)},
-	{name: "413", status: http.StatusRequestEntityTooLarge, end: endsWithOneError, namesStatus: true,
+	{name: "413", status: http.StatusRequestEntityTooLarge, end: endsWithOneError, namesStatus: true, messageRefused: true,
 		body: jsonBody(`{"error":"bus: the message is larger than the message bus takes"}`)},
 	{name: "421", status: http.StatusMisdirectedRequest, end: endsWithOneError, namesStatus: true,
 		body: jsonBody(`{"error":"request Host \"listener.internal.example\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS"}`)},
@@ -788,7 +806,11 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 				t.Errorf("%s: the ERROR line %v does not name the code %q", want, errorLines[0], name)
 			}
 		}
-		if flow.kind == record.OutboxKindHookPrompt {
+		if flow.kind == record.OutboxKindHookPrompt && answer.messageRefused {
+			if len(hookMessages) != 0 {
+				t.Errorf("%s: hook_prompt issue messages %q, want none: a message the listener refuses for itself ends with no follow-up", want, hookMessages)
+			}
+		} else if flow.kind == record.OutboxKindHookPrompt {
 			if len(hookMessages) != 1 {
 				t.Errorf("%s: hook_prompt issue messages = %d (%q), want 1 naming the refusal", want, len(hookMessages), hookMessages)
 			} else {

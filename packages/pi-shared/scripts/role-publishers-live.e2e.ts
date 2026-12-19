@@ -71,6 +71,9 @@ test("the real listener decides each role publisher live row", () =>
             work: "the live publisher proof",
             architect: active.role,
           }),
+          reportNews: async () => {
+            throw new Error("the live publisher proof declares no wait");
+          },
           publisher: async () => async (input) => {
             notices.push({ atMs: Date.now(), input });
             return client.publish(input);

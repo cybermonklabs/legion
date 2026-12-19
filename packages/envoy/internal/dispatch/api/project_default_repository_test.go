@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -304,35 +303,7 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// A repository given under the name a rename pair renames away is stored under its new name, so
-// no write of the route stores an old name. A name that only begins like the old one is no name
-// of the pair and is stored as it is given.
-func TestADefaultRepositoryUnderARenamedNameIsStoredUnderItsNewName(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		renames: refs.NewRenames([]store.RepoRename{{From: "sjawhar/legion", To: "cybermonklabs/legion"}}),
-	})
-	createTestProject(t, handler, "INFRA", "SMOKE")
-
-	if answer := setDefaultRepository(t, handler, "INFRA", "SJawhar/Legion"); answer.Repo == nil || *answer.Repo != "cybermonklabs/legion" {
-		t.Fatalf("the write of sjawhar/legion answered %+v, want cybermonklabs/legion", answer)
-	}
-	if answer := setDefaultRepository(t, handler, "SMOKE", "sjawhar/legion-smoke"); answer.Repo == nil || *answer.Repo != "sjawhar/legion-smoke" {
-		t.Fatalf("the write of sjawhar/legion-smoke answered %+v, want it as given", answer)
-	}
-	for project, want := range map[string]string{"INFRA": "cybermonklabs/legion", "SMOKE": "sjawhar/legion-smoke"} {
-		var stored string
-		if err := database.Pool.QueryRow(context.Background(),
-			`select default_repo from projects where key = $1`, project).Scan(&stored); err != nil {
-			t.Fatalf("read %s's stored default: %v", project, err)
-		}
-		if stored != want {
-			t.Fatalf("%s stores default_repo %q, want %q", project, stored, want)
-		}
-	}
-}
-
-// dispatch://INFRA-4411 drops repo_projects. Nothing this test drives reads the table: the
+// Nothing this test drives reads the table: the
 // route writes the project's own column, the issue reads resolve the default from it, and a
 // results read resolves the check's issue to it, compares at that repository and answers 200.
 func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *testing.T) {

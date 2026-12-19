@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,9 +21,42 @@ const outboxRetryFloorVersion = 20261209093533
 // a floor-unaware sender is unsafe while a future floor stands, so the actual way-back refuses it.
 func TestTheOutboxRetryFloorMigrationPreservesPendingLogicalSends(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, outboxRetryFloorVersion-1)
+	outboxRetryFloorUpgrade(t, st, 0)
+}
+
+// A database of main's release holds every embedded migration but the floor, those with later
+// versions among them, since migrations apply by the recorded set and not by the newest version
+// (Store.migrate). Its upgrade applies the floor alone, over the same pending rows, with the same
+// floors, way-back refusal, safe way back and re-upgrade.
+func TestTheOutboxRetryFloorMigrationAppliesAloneOverMainsReleaseSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool { return m.Version == outboxRetryFloorVersion })
+	if len(release) != len(all)-1 {
+		t.Fatalf("the embedded migrations hold %d versions %d, want one", len(all)-len(release), outboxRetryFloorVersion)
+	}
+	if !slices.ContainsFunc(release, func(m migrations.Migration) bool { return m.Version > outboxRetryFloorVersion }) {
+		t.Fatalf("no embedded migration is later than %d, so this case holds nothing a fresh order does not", outboxRetryFloorVersion)
+	}
+	if _, err := st.migrate(ctx, release); err != nil {
+		t.Fatalf("migrate main's release set: %v", err)
+	}
+	outboxRetryFloorUpgrade(t, st, 1)
+}
+
+// outboxRetryFloorUpgrade seeds st, migrated through every version but the floor, with the
+// pending rows of both legacy populations, upgrades it and holds the result: wantApplied is the
+// count the upgrade must apply, 0 for any.
+func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
+	t.Helper()
+	ctx := context.Background()
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
@@ -70,8 +104,12 @@ func TestTheOutboxRetryFloorMigrationPreservesPendingLogicalSends(t *testing.T) 
 	if err := st.Pool().QueryRow(ctx, `select kind, issue from outbox where id = $1`, source).Scan(&readKind, &readIssue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Migrate(ctx); err != nil {
+	applied, err := st.Migrate(ctx)
+	if err != nil {
 		t.Fatalf("forward upgrade: %v", err)
+	}
+	if wantApplied != 0 && applied != wantApplied {
+		t.Fatalf("forward upgrade applied %d migrations, want %d: the floor alone", applied, wantApplied)
 	}
 	if after := rowsAsText(t, st, identity); !reflect.DeepEqual(after, before) {
 		t.Fatalf("upgrade changed pending identities, payloads, attempts, leases or pacing:\n%v\nwant\n%v", after, before)

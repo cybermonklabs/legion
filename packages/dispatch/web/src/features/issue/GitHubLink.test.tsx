@@ -1,12 +1,12 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
@@ -77,6 +77,93 @@ test("a pull request whose checks could not be read says so beside its title and
   } finally {
     view.unmount();
     githubRest.mockRestore();
+  }
+});
+
+test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stream unavailable at thirty seconds", async () => {
+  jest.useFakeTimers();
+  let signal: AbortSignal | undefined;
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let waiting = false;
+  let fetch: Mock<typeof globalThis.fetch> | undefined;
+  let client: QueryClient | undefined;
+  let view: RenderResult | undefined;
+  try {
+    fetch = spyOn(globalThis, "fetch");
+    fetch.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = input.toString();
+      if (path.endsWith("/pulls/7")) {
+        return Response.json({ head: { sha: "abc123" }, state: "open", title: "Streamed checks" });
+      }
+      if (!path.includes("/check-runs?")) throw new Error(`Unexpected GitHub read: ${path}`);
+      signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              signal?.addEventListener("abort", () => controller.error(signal?.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              waiting = true;
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    }) as typeof globalThis.fetch);
+    client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    view = render(
+      <QueryClientProvider client={client}>
+        <GitHubLink link={{ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" }} />
+      </QueryClientProvider>
+    );
+    const { container } = view;
+    await onRealTurns(() => waiting, "GitHubLink waiting for the first checks byte");
+    act(() => jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1));
+    expect(signal?.aborted).toBe(false);
+    expect(within(container).queryByText("checks: unavailable")).toBeNull();
+    act(() => jest.advanceTimersByTime(1));
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toMatchObject({ name: "AbortError" });
+    await onRealTurns(
+      () => within(container).queryByText("checks: unavailable") !== null,
+      "GitHubLink showing the failed checks read",
+      { each: () => act(() => jest.advanceTimersByTime(1)) }
+    );
+    expect(within(container).getByText("Streamed checks")).toBeInTheDocument();
+    expect(within(container).getByText("open")).toBeInTheDocument();
+    expect(within(container).getByRole("link")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/pull/7"
+    );
+  } finally {
+    // Each step runs whatever the step before it threw, in this order.
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        client?.clear();
+      } finally {
+        try {
+          body?.error(new Error("the checks reader was removed"));
+        } finally {
+          try {
+            fetch?.mockRestore();
+          } finally {
+            try {
+              realClock();
+            } finally {
+              jest.useRealTimers();
+            }
+          }
+        }
+      }
+    }
   }
 });
 
@@ -190,10 +277,10 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
     }
   }));
 
-// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown link asks it once: not on its interval, and not in a retry.
-// Any other failure, a GitHub outage, is asked again on the interval.
+// Without an installation or an App key, a shown link asks once: no retry and no interval read.
+// A transient GitHub outage is asked again on the interval.
 for (const [code, status, asksAgain] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
 ] as const) {

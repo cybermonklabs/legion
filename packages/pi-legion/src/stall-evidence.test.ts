@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { PublishInput } from "@legion/envoy-client/transport";
+import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
+import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
+import type { StallWatchdogTeller } from "@legion/pi-shared/stall-watchdog";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
+import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
 // The import below is this file's merge-base check: on the merge base there is no
 // `./stall-evidence`, so every test here fails to resolve rather than passing vacuously.
 import {
@@ -12,10 +16,13 @@ import {
   readStallProcesses,
   STALL_DIGEST_LIMIT,
   STALL_READ_ENVIRONMENT,
+  STALL_WATCH_ENTRY,
+  type StallStoppedReport,
   stallArgumentsDigest,
   stallEvidenceRecord,
   stallProcessTree,
 } from "./stall-evidence";
+import { createStallTeller } from "./stall-teller";
 
 // ---------------------------------------------------------------------------------------------
 // Real processes, read from this pod's own /proc.
@@ -227,4 +234,200 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(boundedText("short", 40)).toBe("short");
   // A command's many lines read as one.
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
+});
+
+// ---------------------------------------------------------------------------------------------
+// A root architect's stopped ladder, reported on the daemon's typed route.
+// ---------------------------------------------------------------------------------------------
+
+interface StopReportRig {
+  readonly teller: StallWatchdogTeller;
+  readonly published: PublishInput[];
+  readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
+  /** Each wait the teller asked its `sleep` for, in milliseconds; the fake resolves at once. */
+  readonly waits: number[];
+  /** Every question the teller asked the owed route, in order. */
+  readonly asked: OwedInput[];
+  /** Every stopped ladder the teller reported on the daemon's typed route, with the claim it
+   * reported for. */
+  readonly reported: { readonly claim: ClaimCapability; readonly report: StallStoppedReport }[];
+  /** What the daemon's typed route answers every report `nextReportAnswers` does not: undefined
+   * takes the report, a string throws it. */
+  reportAnswer: string | undefined;
+  /** What the daemon's typed route answers the next reports, one each, in order: undefined takes
+   * the report, and an error is thrown as the daemon client throws it. */
+  nextReportAnswers: (Error | undefined)[];
+}
+
+/** A root architect's own session, on its root, with the real teller (`./stall-teller.ts`). */
+function rootArchitectRig(): StopReportRig {
+  const state: Omit<StopReportRig, "teller"> = {
+    published: [],
+    warnings: [],
+    waits: [],
+    asked: [],
+    reported: [],
+    reportAnswer: undefined,
+    nextReportAnswers: [],
+  };
+  const teller = createStallTeller({
+    now: () => START,
+    session: () => ({ kind: "root-architect", tree: "ACME-1000" }),
+    claim: () => claimOf({ issue: "ACME-1000", role: "architect", sessionID: "ses_root" }),
+    project: "legion",
+    readOwed: async (input) => {
+      state.asked.push(input);
+      return { owes: false, work: "" };
+    },
+    publisher: async (beforeSend) => async (input) => {
+      beforeSend();
+      state.published.push(input);
+      return {};
+    },
+    reportStopped: async (claim, report) => {
+      state.reported.push({ claim, report });
+      const next =
+        state.nextReportAnswers.length > 0 ? state.nextReportAnswers.shift() : state.reportAnswer;
+      if (next instanceof Error) throw next;
+      if (next !== undefined) throw new Error(next);
+    },
+    appendEntry: (customType) => {
+      expect(customType).toBe(STALL_WATCH_ENTRY);
+    },
+    openCalls: () => [callOf()],
+    log: {
+      debug: () => {},
+      info: () => {},
+      warn: (message, context) => state.warnings.push({ message, ...(context ? { context } : {}) }),
+    },
+    owedBoundMs: 200,
+    sleep: async (ms) => {
+      state.waits.push(ms);
+    },
+  });
+  return Object.assign(state, { teller });
+}
+
+test("a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller", async () => {
+  const rig = rootArchitectRig();
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  // No Envoy message: the daemon turns the typed report into its own alert.
+  expect(rig.published).toEqual([]);
+  expect(rig.reported).toEqual([
+    {
+      claim: claimOf({ issue: "ACME-1000", role: "architect", sessionID: "ses_root" }),
+      report: {
+        toolCallId: callOf().toolCallId,
+        tool: callOf().toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
+    },
+  ]);
+  expect(rig.asked).toEqual([]);
+  // The same stop of the same call is reported once.
+  await rig.teller.tellStopped(callOf(), {
+    kind: "exit-cap",
+    exits: 3,
+    reason: "the exit cap was reached",
+  });
+  expect(rig.reported).toHaveLength(1);
+});
+
+// A report the daemon refuses, or a daemon that does not answer, stops nothing: the ladder goes
+// on, and the refusal is one warning naming the call.
+test("a root architect's stopped ladder whose report the daemon refuses leaves one warning", async () => {
+  const rig = rootArchitectRig();
+  rig.reportAnswer = "404 the daemon predates the route";
+  await rig.teller.tellStopped(callOf(), {
+    kind: "evidence-unwritten",
+    reason: "the evidence for this call was not written",
+  });
+  expect(rig.published).toEqual([]);
+  expect(rig.warnings).toContainEqual({
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    context: expect.objectContaining({
+      toolCallId: callOf().toolCallId,
+      stop: "evidence-unwritten",
+    }),
+  });
+});
+
+/** The error the daemon client throws for a connection the daemon's host refused, as a daemon that
+ * restarts answers. */
+function connectionRefused(): Error {
+  return Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7843"), { code: "ECONNREFUSED" });
+}
+
+// A report the daemon could not be reached for is sent again on the daemon client's restart
+// backoff (`retryWhileDaemonRestarts`), since the daemon queues one alert per claim, call and stop
+// however often the report comes. The stop counts as told only once the daemon took it, so a later
+// telling of the same stop sends nothing more. The control is a refusal that is the daemon's own
+// answer (the next test): it is not sent again.
+test("a stopped report the daemon could not be reached for is sent again until the daemon takes it", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [connectionRefused(), connectionRefused()];
+  const stop = { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" } as const;
+  await rig.teller.tellStopped(callOf(), stop);
+  await until("the third report, which the daemon takes", async () => rig.reported.length === 3);
+  expect(rig.waits).toEqual([500, 1_000]);
+  expect(rig.warnings.map((warning) => warning.message)).not.toContain(
+    "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it"
+  );
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(3);
+});
+
+// A stop whose report the daemon refused is not told: it is not marked as told, so the same stop
+// told again is reported again rather than taken as delivered. A refusal in the daemon's own
+// words is not retried by itself, since the daemon answers the same report the same way.
+test("a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [new Error("the daemon refused the report")];
+  const stop = {
+    kind: "exit-count-unreadable",
+    reason: "the stall exit count could not be read",
+  } as const;
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(1);
+  expect(rig.waits).toEqual([]);
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(2);
+  await rig.teller.tellStopped(callOf(), stop);
+  expect(rig.reported).toHaveLength(2);
+});
+
+// A daemon that predates the `stall/stopped` route answers it 404 with no code. Its warning says
+// so and names the order that avoids it: the daemon moves before the plugin, and a rollback takes
+// the plugin back before the daemon.
+test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
+  const rig = rootArchitectRig();
+  rig.nextReportAnswers = [
+    new LegionDaemonApiError(
+      "POST",
+      "/legion/v1/stall/stopped",
+      404,
+      undefined,
+      "not found",
+      true,
+      0
+    ),
+  ];
+  await rig.teller.tellStopped(callOf(), {
+    kind: "evidence-unwritten",
+    reason: "the evidence for this call was not written",
+  });
+  expect(rig.warnings).toContainEqual({
+    message:
+      "legion: the daemon did not take this session's stopped stall watch, so no alert was raised for it",
+    context: expect.objectContaining({
+      stop: "evidence-unwritten",
+      why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
+    }),
+  });
 });

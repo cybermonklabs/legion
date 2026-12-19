@@ -119,6 +119,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.016667222222222222
           },
@@ -492,6 +493,7 @@
               "state": "idle",
               "since": "2026-11-18T16:01:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 5.555555555555555e-7
           },
@@ -528,6 +530,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.03333388888888889
           },
@@ -907,6 +910,7 @@
               "state": "working",
               "since": "2026-11-18T16:02:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.016667222222222222
           },
@@ -943,6 +947,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.050000555555555555
           },
@@ -1266,7 +1271,8 @@
             "cap": 1,
             "p0": 0,
             "working": {
-              "count": 1
+              "count": 1,
+              "oldest": "2026-11-18T16:03:00Z"
             },
             "stopped": {
               "count": 0
@@ -1286,7 +1292,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 1 working (oldest 2026-11-18T16:03Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -1305,7 +1311,8 @@
               "session": "ses_legion_1_architect",
               "state": "working",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -1318,8 +1325,10 @@
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
-              "state": "working"
+              "state": "working",
+              "since": "2026-11-18T16:03:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.03333388888888889
           },
@@ -1356,6 +1365,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.06666722222222222
           },
@@ -1692,7 +1702,7 @@
             },
             "idle": {
               "count": 1,
-              "oldest": "2026-11-18T16:01:00Z"
+              "oldest": "2026-11-18T16:04:00Z"
             },
             "waitOnlyForSlot": {
               "count": 0
@@ -1700,7 +1710,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:04Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -1719,7 +1729,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -1733,8 +1745,9 @@
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
               "state": "idle",
-              "since": "2026-11-18T16:01:00Z"
+              "since": "2026-11-18T16:04:00Z"
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.050000555555555555
           },
@@ -1771,6 +1784,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.08333388888888889
           },
@@ -2134,7 +2148,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -2191,6 +2207,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.10000055555555555
           },
@@ -2528,7 +2545,7 @@
             },
             "idle": {
               "count": 1,
-              "oldest": "2026-11-18T16:01:00Z"
+              "oldest": "2026-11-18T16:04:00Z"
             },
             "waitOnlyForSlot": {
               "count": 0
@@ -2536,7 +2553,7 @@
             "startedWithoutSlot": {
               "count": 0
             },
-            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:04Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
           }
         },
         "issues": {
@@ -2555,7 +2572,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -2569,7 +2588,7 @@
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
               "state": "idle",
-              "since": "2026-11-18T16:01:00Z"
+              "since": "2026-11-18T16:04:00Z"
             },
             "waitingLine": {
               "place": 1,
@@ -2627,6 +2646,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.11666722222222223
           },
@@ -2991,7 +3011,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -3063,6 +3085,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.1333338888888889
           },
@@ -3427,7 +3450,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -3499,6 +3524,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.15000055555555555
           },
@@ -3853,7 +3879,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -3925,6 +3953,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.16666722222222222
           },
@@ -4293,7 +4322,9 @@
               "session": "ses_legion_1_architect",
               "state": "idle",
               "pluginContract": 0,
-              "updateState": "none"
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
             "gatedSteps": [
@@ -4365,6 +4396,7 @@
               "state": "waiting",
               "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
+            "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.18333388888888888
           },

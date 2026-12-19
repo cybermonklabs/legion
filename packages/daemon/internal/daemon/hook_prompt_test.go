@@ -222,7 +222,7 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 // A holder that did not confirm the prompt in time is a failure the ordinary retry can pass: it
 // can take the prompt on the next attempt. A holder that does not advertise the delivery mode and a
 // forward the listener's own NATS grant denies are answers the listener gives the prompt however
-// often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrRefused): the row ends
+// often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrPublishRefused): the row ends
 // with no retry. A role with no live holder is a wait while the hour after the row was made runs.
 // Past that hour the row ends before it publishes, a failure no retry repairs, which finishes
 // the row with a message on the issue
@@ -245,9 +245,9 @@ func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHo
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
 		{name: "a holder that does not advertise the delivery mode", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrRefused{Status: http.StatusForbidden, Code: "capability"})},
+			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrPublishRefused{Status: http.StatusForbidden, Code: "capability"})},
 		{name: "a forward the listener's grant denies", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrRefused{Status: http.StatusForbidden})},
+			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrPublishRefused{Status: http.StatusForbidden})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
@@ -485,7 +485,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -495,7 +503,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
 // releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
@@ -579,7 +587,7 @@ const (
 	parkedTurn = 2 * time.Hour
 	// parkFound is how far ahead of the wall clock the runner's clock reads at the row's attempt
 	// that finds the park: past the backoff the first attempt set, which is never above 64 s
-	// (record.RetryBackoff).
+	// (fault.Backoff).
 	parkFound = 2 * time.Minute
 )
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -167,9 +168,10 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, issue string, cl
 // behalf before the row's end: it takes lock's locks (lockSettlement), then holds the row under
 // the lease that ran it (record.LockLeasedNotice), then writes. A row gone, or one another run's
 // lease holds by then, answers record.ErrOutboxLeaseLost and writes nothing, so a run whose lease
-// lapsed changes no decision, claim, mark or row of the run that holds the row now.
+// lapsed changes no decision, claim, mark or row of the run that holds the row now. It counts in
+// facts, since its locks and its writes can take the fact serializer (lockSettlement, a hand-over).
 func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock settleLocks, write func(context.Context, pgx.Tx) error) error {
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
@@ -189,6 +191,20 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 // decision, claim, marker or row; a successful send never enters this path and remains eligible
 // for the existing receipt-timeout/exception rehold.
 func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, handOverKept bool) error {
+	err := r.endNotice(ctx, row, handOverKept, nil, nil)
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return nil
+	}
+	return err
+}
+
+// endNotice is the one transaction of a notice row's local end (finishEndedNotice, and the end of a
+// notice the listener refused for itself, finishRefused): follow where set, a write that takes the
+// lifecycle serializer before every settlement lock (refusedNoReaderEnd), then the settlement's
+// locks, the terminal marker under the row's lease (EndNotice), the settlement of what its catch-up
+// named and the physical finish; told runs once it commits. A lease another run holds, or a row
+// gone, answers record.ErrOutboxLeaseLost and rolls the whole transaction back.
+func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKept bool, follow func(context.Context, pgx.Tx) error, told func()) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return err
@@ -205,7 +221,12 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
 	lock := settleLocks{kept: kept, handOver: kept && handOverKept}
 	_, key := notice.Published(row.ID)
-	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if follow != nil {
+			if err := follow(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
@@ -213,10 +234,13 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 			return err
 		}
 		if handOverKept {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox notice finished without publishing: its logical notice already ended",
 					"row", row.ID, "kind", notice.Kind, "issue", row.Issue)
 			})
+		}
+		if told != nil {
+			pg.OnCommit(ctx, told)
 		}
 		if lock.kept {
 			if err := r.settleToldIn(ctx, tx, row, notice); err != nil {
@@ -233,10 +257,6 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	})
-	if errors.Is(err, record.ErrOutboxLeaseLost) {
-		return nil
-	}
-	return err
 }
 
 // endReportedNoticeIn ends reported's logical notice inside tx (record.EndNoticeSend) and wakes
@@ -245,7 +265,7 @@ func (r *outbox) endReportedNoticeIn(ctx context.Context, tx pgx.Tx, reported re
 	if err := record.EndNoticeSend(ctx, tx, reported.row, r.clockNow()); err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { r.wake(reported.issue, record.OutboxKindNotice) })
+	pg.OnCommit(ctx, func() { r.wake(reported.issue, record.OutboxKindNotice) })
 	return nil
 }
 

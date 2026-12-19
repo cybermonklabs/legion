@@ -1,12 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  controllerToken,
-  isLegionProjectToken,
-  type LegionStepRole,
-  roleToken,
-  roleTopic,
-} from "@legion/contracts";
+import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
+import type { LegionStallStoppedRequest } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type {
@@ -16,6 +11,7 @@ import type {
   StallRule,
   StallStep,
 } from "@legion/pi-shared/stall-watchdog";
+import type { z } from "zod";
 import type { LegionSessionKind } from "./classify";
 
 /**
@@ -525,10 +521,18 @@ export function stallNoticeMessage(record: StallEvidenceRecord): string {
   );
 }
 
-/** Where one session's notice goes, or why it goes nowhere. */
+/** Where one session's notice goes, or why it goes nowhere. `daemon` is the daemon's typed
+ * `stall/stopped` route, which turns a root architect's stopped ladder into the daemon's alert. */
 export type StallNotice =
   | { readonly kind: "topic"; readonly topic: string }
+  | { readonly kind: "daemon" }
   | { readonly kind: "none"; readonly why: string };
+
+/** A stopped ladder as the daemon's `stall/stopped` route takes it: the call, and which stop it
+ * was, typed, with no words of the session's. */
+export type StallStoppedReport = Readonly<
+  Omit<z.input<typeof LegionStallStoppedRequest>, "grantId">
+>;
 
 export interface StallNoticeInput {
   readonly session: LegionSessionKind;
@@ -550,8 +554,9 @@ export interface StallNoticeInput {
  * - a phase worker's session tells the architect the daemon names as its claim's owner in its
  *   owed answer — the issue's own architect while its claim holds its role, else the nearest one
  *   above it, else the tree root's — and the tree's architect when the daemon named none;
- * - a root architect's session tells the controller, on `legion-<project>-controller`
- *   (`packages/contracts/src/legion-roles.ts:108`), only that its ladder stopped short: its
+ * - a root architect's session reports only that its ladder stopped short, and not to a role: on
+ *   the daemon's typed `stall/stopped` route (`StallTellerDeps.reportStopped`), which raises the
+ *   daemon's own alert, and sends no Envoy message to the controller. Its
  *   overdue notice goes to nobody, since until then the session recovers the call itself and the
  *   daemon relaunches a process the ladder ends;
  * - the controller's own session tells nobody: it is the owner, and its evidence is in its
@@ -583,10 +588,10 @@ export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
     if (input.notice === "overdue") {
       return {
         kind: "none",
-        why: "a root architect's session recovers its own call and the daemon relaunches a process its ladder ends, so the controller is told only once those steps stop short",
+        why: "a root architect's session recovers its own call and the daemon relaunches a process its ladder ends, so the daemon is told only once those steps stop short",
       };
     }
-    return { kind: "topic", topic: roleTopic(controllerToken(project)) };
+    return { kind: "daemon" };
   }
   const own = roleToken(project, claim.issue, claim.role);
   const treeArchitect = roleToken(project, claim.tree, "architect");

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueRefResolved is the body GET /api/v1/issues/resolve answers.
@@ -32,10 +33,6 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 
 // resolveIssueRef resolves an existing native key or external GitHub link.
 // Creating a missing external issue is the responsibility of POST /issues.
-//
-// An external reference finds a link stored under either name of its repository's rename pair
-// (refs.Renames.URLSpellings), so `sjawhar/legion#1955` and `cybermonklabs/legion#1955` reach
-// the same issue, whichever name its link was stored under.
 func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
 	keys, err := s.issueRefKeys(ctx, ref)
 	if err != nil {
@@ -63,7 +60,7 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 // /api/v2/issues?ref= lists each of them.
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
-	if issueKeyPattern.MatchString(ref) {
+	if text.IsIssueKey(ref) {
 		var key string
 		err := s.deps.Store.Pool.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -78,13 +75,9 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	var urls []string
-	for _, link := range externalURLs(repo, number) {
-		urls = append(urls, s.deps.Renames.URLSpellings(link)...)
-	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
-	`, urls)
+	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}

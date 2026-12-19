@@ -122,14 +122,31 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 // reconciling delete visits them by: an edge to a node kind this build does not know (nodeKinds)
 // is one that delete keeps, so it is neither held nor moved here (replaceRefs).
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, `
-		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
-	`, fromKind, fromID, nodeKinds))
+	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
 	return held, nil
 }
+
+// QueueHeldTargets queues HeldTargets' read in b, for a caller that sends it with other reads in
+// one round trip. Once the caller has sent b, held holds what HeldTargets answers.
+func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
+	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
+		targets, err := scanTargets(rows, nil)
+		if err != nil {
+			return fmt.Errorf("read references: %w", err)
+		}
+		*held = targets
+		return nil
+	})
+}
+
+// heldTargetsStatement is HeldTargets' read: $1 and $2 the source, $3 the node kinds this build
+// knows (nodeKinds).
+const heldTargetsStatement = `
+		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
+	`
 
 // PlanReplaceFrom plans the reconciliation against held, the targets the source holds: those a
 // caller read (HeldTargets), or the Held of its own earlier replacement of the source that is not
@@ -170,12 +187,13 @@ func (r Replacement) Held() []Target {
 }
 
 // SettlingForms is the replacement settling the source's rows of the forms queues too
-// (RefsFormsOwed, and RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
-// into), in the statements that settle the whole grammar's (queueSettleSourceOwed), so the settle
-// costs the write no more than a statement after the first. A writer asks for it only where the
-// replacement is the last of the writes that index the source's whole text - the blocks it holds,
-// an ask's parts - queued after every delete that index makes, each of which owes the first queue
-// the source (migrations 20261117025906-20261117025910): a comment's or a message's references
+// (RefsFormsOwed, and RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
+// delete from it relays into), in the statements that settle the whole grammar's
+// (queueSettleSourceOwed), so the settle costs the write no more than a statement after the first.
+// A writer asks for it only where the replacement is the last of the writes that index the
+// source's whole text - the blocks it holds, an ask's parts - queued after every delete that index
+// makes, each of which owes the first queue the source (migrations
+// 20261117025906-20261117025910): a comment's or a message's references
 // after its blocks, a document's after its block index, the question of an ask after its parts. A
 // write that leaves the blocks for later, or queues them after the replacement, settles them there
 // instead (ItemIndexing.SettlingForms) or leaves the source owed.
@@ -273,14 +291,14 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
 // in the same statement, and of the rows it owes the queues a delete from that one relays into
-// (RefsStoreFormsOwed and RefsDecisionsFormsOwed, with RefsDecisionsFormsSeedOwed, the bootstrap
-// half of the second) in a statement after that one: a write passes forms only once it has indexed
-// the source's whole text, its blocks too, after every delete that index made, which is the
-// statement order of its write phase. The delete from RefsFormsOwed relays each row it removes
-// into RefsStoreFormsOwed and RefsDecisionsFormsOwed (migrations 20261206140100 and
-// 20261126040100), whoever sends it, at the end of its statement, so the rows it relays are
-// cleared by a statement that comes after it (settleRelayedFormsStatement), never by one beside it
-// in a common table expression, which would run before the relay and leave the row for good. It
+// (RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, with
+// RefsDecisionsFormsSeedOwed, the bootstrap half of the last) in a statement after that one: a
+// write passes forms only once it has indexed the source's whole text, its blocks too, after every
+// delete that index made, which is the statement order of its write phase. The delete from
+// RefsFormsOwed relays each row it removes into those three live queues, whoever sends it, at
+// the end of its statement, so the rows it relays are cleared by a statement that comes after it
+// (settleRelayedFormsStatement), never by one beside it in a common table expression, which would
+// run before the relay and leave the row for good. It
 // runs in the write's own transaction, which holds that source's owner: every write of the text
 // was committed before this transaction read it, so whatever enqueued_at a row holds, the text
 // this write indexed is the text the row is owed for. It is the queues' four source kinds that are
@@ -292,8 +310,8 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
 // that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
-// RefsFormsOwed and knows nothing of RefsStoreFormsOwed or RefsDecisionsFormsOwed leaves what the
-// relay wrote there owed, which is what those queues are for.
+// RefsFormsOwed and knows nothing of one of its relayed queues leaves what the relay wrote there
+// owed, which is what those queues are for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -308,6 +326,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
+	// kept for one release: result-forms-ref-repair
 	if forms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)
@@ -388,6 +407,11 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
+// QueueStampAt queues Stamp with the literal eventID for a test control.
+func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
+	queueStamp(b, fromKind, fromID, &eventID)
+}
+
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
@@ -398,24 +422,62 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	}
 	b.Queue("stamp references", `
 		update refs set source_seq = `+refsID+`
-		where from_kind = $1 and from_id = $2 and source_seq is null
-	`, refsArgs...)
-	var blockRefs string
+		where `+unstampedRefs("$1", "$2"), refsArgs...)
+	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
+	// Each statement names its table in its own text, block_refs for a document and tables.refs
+	// for an item, which is where the registers of the projected tables' writers find it (docs'
+	// TestTheIndexPassesAreStoreWritersAndNoRepairExists, api's TestNoProjectionRowIsWrittenWithoutTheStore).
+	switch {
+	case !held:
+		return
+	case fromKind == "artifact":
+		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	default:
+		tables, _ := ItemKind(fromKind).tables()
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	}
+}
+
+// Unstamped reports whether Stamp, run now in q's transaction, would give at least one edge of one
+// source a source_seq: whether a row its statements update exists, read by their own predicates
+// (unstampedRefs, unstampedBlockRefs). A writer that appends its event only where the stamp
+// records it reads this in the transaction that then stamps.
+func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (bool, error) {
+	query, args := `select exists (select 1 from refs where `+unstampedRefs("$1", "$2")+`)`, []any{fromKind, fromID}
+	if table, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$3"); held {
+		query += ` or exists (select 1 from ` + table + ` where ` + unstamped + `)`
+		args = append(args, fromID)
+	}
+	var found bool
+	if err := q.QueryRow(ctx, query, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("read whether %s %s holds an edge with no provenance: %w", fromKind, fromID, err)
+	}
+	return found, nil
+}
+
+// unstampedRefs is the predicate, over the placeholders kind and id, of a source's own refs rows
+// that hold no provenance yet: the rows Stamp records its event on.
+func unstampedRefs(kind, id string) string {
+	return `from_kind = ` + kind + ` and from_id = ` + id + ` and source_seq is null`
+}
+
+// unstampedBlockRefs is the table of the mentions fromKind/fromID's blocks hold, and the
+// predicate, over the placeholder id, of those that hold no provenance yet: the rows Stamp records
+// its event on. held is false for a source whose blocks hold no mention.
+func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, held bool) {
 	switch fromKind {
 	case "artifact":
-		blockRefs = `update block_refs set source_seq = ` + blocksID + ` where artifact_id = $1 and source_seq is null`
+		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
 	case string(ItemComment), string(ItemMessage), string(ItemAsk):
 		// An item's blocks are keyed by its uuid; an id that is none names no item and holds no
 		// block mention.
 		if uuid.Validate(fromID) != nil {
-			return
+			return "", "", false
 		}
 		tables, _ := ItemKind(fromKind).tables()
-		blockRefs = `update ` + tables.refs + ` set source_seq = ` + blocksID + ` where ` + tables.item + ` = $1::uuid and source_seq is null`
-	default:
-		return
+		return tables.refs, tables.item + ` = ` + id + `::uuid and source_seq is null`, true
 	}
-	b.Queue("stamp block references", blockRefs, blocksArgs...)
+	return "", "", false
 }
 
 // CountedChangeLimit bounds the targets of one kind (issue, ask, artifact, block) an event names,
@@ -906,20 +968,11 @@ func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey 
 // rewrite compares the uuid as text, which no index serves.
 func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
-		select e.to_kind, e.to_id,
-		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
-		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		select `+outgoingTargetColumns+`,
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
-		from graph_edges e
-		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
+		`+outgoingFrom+`
 		left join artifact_versions v on v.artifact_id = a.id
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		`+outgoingMentionsWhere()+`
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {
@@ -930,25 +983,10 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 	outgoing := []model.OutgoingReference{}
 	positions := make(map[string]int)
 	for rows.Next() {
-		var reference model.OutgoingReference
-		var artifactIDValue *string
-		var artifact model.Artifact
-		var createdBy, authors []byte
+		var target outgoingTarget
+		var authors []byte
 		var version model.Version
-		if err := rows.Scan(
-			&reference.Kind,
-			&reference.ToID,
-			&artifactIDValue,
-			&artifact.IssueKey,
-			&artifact.Project,
-			&artifact.SessionID,
-			&artifact.RefKey,
-			&artifact.Slug,
-			&artifact.Name,
-			&artifact.Kind,
-			&artifact.Primary,
-			&createdBy,
-			&artifact.CreatedAt,
+		if err := rows.Scan(append(target.destinations(),
 			&version.Number,
 			&version.Named,
 			&version.Summary,
@@ -957,16 +995,17 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			&version.Size,
 			&version.MIME,
 			&version.SHA256,
-		); err != nil {
+		)...); err != nil {
 			return nil, err
 		}
-		if artifactIDValue == nil {
+		artifact, err := target.resolved()
+		if err != nil {
+			return nil, err
+		}
+		reference := target.reference
+		if artifact == nil {
 			outgoing = append(outgoing, reference)
 			continue
-		}
-		artifact.ID = *artifactIDValue
-		if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
-			return nil, fmt.Errorf("decode artifact author: %w", err)
 		}
 		if err := json.Unmarshal(authors, &version.Authors); err != nil {
 			return nil, fmt.Errorf("decode artifact version authors: %w", err)
@@ -976,7 +1015,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			continue
 		}
 		artifact.Versions = []model.Version{version}
-		reference.Artifact = &artifact
+		reference.Artifact = artifact
 		positions[reference.ToID] = len(outgoing)
 		outgoing = append(outgoing, reference)
 	}
@@ -987,6 +1026,117 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 		if reference.Artifact != nil {
 			model.StateFileTokens(reference.Artifact.Kind, reference.Artifact.Versions)
 		}
+	}
+	return outgoing, nil
+}
+
+// outgoingTargetColumns are the columns Outgoing and OutgoingRows both read of each mention, over
+// outgoingFrom: its target, and the artifact it resolves to, every column null where it resolves
+// to none. outgoingTarget scans them.
+const outgoingTargetColumns = `e.to_kind, e.to_id,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')`
+
+// outgoingFrom is the FROM clause Outgoing and OutgoingRows share: each mention (graph_edges e),
+// a block target's row (document_blocks d), and the artifact a mention resolves to (artifacts a),
+// the target itself or a block's document.
+const outgoingFrom = `from graph_edges e
+		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
+		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
+
+// outgoingTarget is one row of outgoingTargetColumns as Outgoing and OutgoingRows scan it.
+type outgoingTarget struct {
+	reference  model.OutgoingReference
+	artifactID *string
+	artifact   model.Artifact
+	createdBy  []byte
+}
+
+// destinations are the scan destinations of outgoingTargetColumns, in order.
+func (o *outgoingTarget) destinations() []any {
+	return []any{
+		&o.reference.Kind,
+		&o.reference.ToID,
+		&o.artifactID,
+		&o.artifact.IssueKey,
+		&o.artifact.Project,
+		&o.artifact.SessionID,
+		&o.artifact.RefKey,
+		&o.artifact.Slug,
+		&o.artifact.Name,
+		&o.artifact.Kind,
+		&o.artifact.Primary,
+		&o.createdBy,
+		&o.artifact.CreatedAt,
+	}
+}
+
+// resolved answers the row's artifact, its id set and its author decoded, or nil where the mention
+// resolves to none.
+func (o *outgoingTarget) resolved() (*model.Artifact, error) {
+	if o.artifactID == nil {
+		return nil, nil
+	}
+	o.artifact.ID = *o.artifactID
+	if err := json.Unmarshal(o.createdBy, &o.artifact.CreatedBy); err != nil {
+		return nil, fmt.Errorf("decode artifact author: %w", err)
+	}
+	return &o.artifact, nil
+}
+
+// outgoingMentionsWhere is the WHERE clause Outgoing and OutgoingRows share, over graph_edges e,
+// document_blocks d and artifacts a. It keeps each mention the artifact $1 writes of a node of a
+// kind of $2. It leaves out a block of an ask, a comment or a message, and a block no version
+// holds. It keeps a mention only where the viewer $3 may see the document that writes it, the
+// target, and a block's document. It is built at each call, since VisibleKind and VisibleEnd
+// read the node registry, which the package's init fills.
+func outgoingMentionsWhere() string {
+	return `where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+		  and e.to_kind not in ` + itemBlockKinds + `
+		  and (e.to_kind <> 'block' or d.node_id is not null)
+		  and ` + VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3") + `
+		  and ` + VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3") + `
+		  and (e.to_kind <> 'block' or ` + VisibleKind("artifact", "a.ref_key", "$3") + `)`
+}
+
+// OutgoingRows is Outgoing without the artifact_versions join or version columns: the same edges,
+// order, visibility and de-duplication by to_id, with each resolved Artifact holding its own row
+// alone (Versions nil), for callers that read heads separately (listArtifactReferencesV2).
+func OutgoingRows(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
+	rows, err := q.Query(ctx, `
+		select `+outgoingTargetColumns+`
+		`+outgoingFrom+`
+		`+outgoingMentionsWhere()+`
+		order by e.to_kind, e.to_id
+	`, artifactID, nodeKinds, VisibilityArg(who))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	outgoing := []model.OutgoingReference{}
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var target outgoingTarget
+		if err := rows.Scan(target.destinations()...); err != nil {
+			return nil, err
+		}
+		reference := target.reference
+		if target.artifactID != nil {
+			if _, found := seen[reference.ToID]; found {
+				continue
+			}
+			artifact, err := target.resolved()
+			if err != nil {
+				return nil, err
+			}
+			reference.Artifact = artifact
+			seen[reference.ToID] = struct{}{}
+		}
+		outgoing = append(outgoing, reference)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return outgoing, nil
 }

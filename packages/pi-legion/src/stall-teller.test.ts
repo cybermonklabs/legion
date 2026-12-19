@@ -22,6 +22,7 @@ import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stal
 import {
   createStallWatchdog,
   type StallCall,
+  type StallStop,
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
@@ -41,6 +42,10 @@ import {
 import { createStallPublisher, createStallTeller, type StallTellerDeps } from "./stall-teller";
 
 const brokerFixtures = brokerStandIns("stall-teller-r7-");
+
+/** The ladder's stop at the exit cap, as the detector hands it to the teller. */
+const EXIT_CAP_STOP: StallStop = { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" };
+
 // ---------------------------------------------------------------------------------------------
 // The telling: who hears, and how often.
 // ---------------------------------------------------------------------------------------------
@@ -148,6 +153,11 @@ function tellerRig(
       return state.owed;
     },
     publisher: options.publisher ?? ownPublisher,
+    // Only a root architect's stopped ladder goes to the daemon's route, and those cases are in
+    // `stall-evidence.test.ts`.
+    reportStopped: async () => {
+      throw new Error("no case here reports a stopped ladder on the daemon's route");
+    },
     appendEntry: (customType, data) => {
       expect(customType).toBe(STALL_WATCH_ENTRY);
       if (!state.transcriptWritable) throw new Error("the transcript is not writable");
@@ -402,44 +412,25 @@ test("a root architect's overdue call publishes nothing, and its evidence is wri
   expect((rig.entries[0] as StallEvidenceRecord).kind).toBe("evidence");
 });
 
-test("a root architect's ladder that stops short tells the controller role", async () => {
-  const rig = rootArchitectRig();
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
-  expect(rig.published).toHaveLength(1);
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-controller");
-  expect(rig.published[0]?.message).toContain("The architect of ACME-1000");
-  // The controller is told without a question of the daemon: only a phase worker's notice asks.
-  expect(rig.asked).toEqual([]);
-});
-
 // The notice sends no `keep` field, so a listener keeps it for an owner's role that no live
 // session holds, and answers 202 kept. That has told no owner yet, and the teller does not
 // send a kept notice again, so it logs that no owner has taken the notice, and an overdue
-// notice reports `ownerTold: false`. That holds for the architect's notice, and for the
-// controller's, which hears of a root architect's own call once its ladder stops short.
+// notice reports `ownerTold: false`.
 test("the owner notice is kept", async () => {
   const architect = tellerRig();
-  const controller = rootArchitectRig();
-  for (const rig of [architect, controller]) {
-    rig.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
-  }
+  architect.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
   expect(await architect.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
   });
-  await controller.teller.tellStopped(callOf(), "the exit cap was reached");
-  for (const [rig, topic] of [
-    [architect, "notifications.role.legion-legion-acme-1274-architect"],
-    [controller, "notifications.role.legion-legion-controller"],
-  ] as const) {
-    expect(rig.published).toHaveLength(1);
-    expect(rig.published[0]?.topic).toBe(topic);
-    expect(rig.published[0]).not.toHaveProperty("keep");
-    expect(rig.warnings).toContainEqual({
-      message: "legion: the listener kept the stall notice; no owner has taken it",
-      context: expect.objectContaining({ topic }),
-    });
-  }
+  const topic = "notifications.role.legion-legion-acme-1274-architect";
+  expect(architect.published).toHaveLength(1);
+  expect(architect.published[0]?.topic).toBe(topic);
+  expect(architect.published[0]).not.toHaveProperty("keep");
+  expect(architect.warnings).toContainEqual({
+    message: "legion: the listener kept the stall notice; no owner has taken it",
+    context: expect.objectContaining({ topic }),
+  });
 });
 
 test("the controller's own session publishes nothing and writes its evidence instead", async () => {
@@ -582,8 +573,8 @@ test("each step and each stop is recorded, and a stop is told once", async () =>
     outcome: "ended 1 process of the call",
   });
 
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
+  await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
+  await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
   // The owner hears why the ladder stopped, and hears it once.
   expect(rig.published).toHaveLength(1);
@@ -773,13 +764,13 @@ test("a second telling of a call whose notice is being sent again starts no seco
 test("a stop's notice is sent again the same way, and a stop already told starts no second run", async () => {
   const rig = tellerRig();
   rig.failures.push(new Error(UNREACHABLE), new Error(UNREACHABLE));
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
+  await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await settled();
   expect(rig.published).toHaveLength(1);
   expect(rig.waits.map((wait) => wait.ms)).toEqual([1_000]);
 
   // The same stop again, while the first one's re-send waits: written again, told no second time.
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
+  await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await settled();
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
   expect(rig.published).toHaveLength(1);
@@ -811,7 +802,7 @@ test("an overdue notice the ladder's stop notice supersedes is sent no more", as
 
   // The ladder stops short for the same call while the overdue notice's re-send waits, and the
   // stop's own notice is stored.
-  await rig.teller.tellStopped(callOf(), "the exit cap was reached");
+  await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   expect(rig.published.map((notice) => notice.idempotencyKey)).toEqual([
     "legion-stall:toolu_stuck",
     "legion-stall-stopped:toolu_stuck",
@@ -838,7 +829,7 @@ test("a stop's notice whose call has ended is still sent again until it is store
   let open: StallCall[] = [callOf()];
   const stored = tellerRig({ openCalls: () => open });
   stored.failures.push(new Error(UNREACHABLE), new Error(UNREACHABLE));
-  await stored.teller.tellStopped(callOf(), "the exit cap was reached");
+  await stored.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await settled();
   stored.waits[0]?.end();
   await settled();
@@ -864,7 +855,7 @@ test("a stop's notice whose call has ended is still sent again until it is store
   capped.failures.push(
     ...Array.from({ length: 20 }, () => listenerAnswered(503, { error: BROKER_DOWN }))
   );
-  await capped.teller.tellStopped(callOf(), "the exit cap was reached");
+  await capped.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await settled();
   for (let wait = 0; wait < 20; wait += 1) {
     const next = capped.waits[wait];
@@ -891,8 +882,7 @@ test("a notice the listener keeps failing is sent again for four minutes at most
     },
     {
       key: "legion-stall-stopped:toolu_stuck",
-      tell: (teller: StallWatchdogTeller) =>
-        teller.tellStopped(callOf(), "the exit cap was reached"),
+      tell: (teller: StallWatchdogTeller) => teller.tellStopped(callOf(), EXIT_CAP_STOP),
     },
   ]) {
     let clock = START;
@@ -955,8 +945,7 @@ test("a re-send whose wait ends past four minutes is not made, whatever the wait
   for (const notice of [
     { tell: (teller: StallWatchdogTeller) => teller.tellOverdue(evidenceOf()) },
     {
-      tell: (teller: StallWatchdogTeller) =>
-        teller.tellStopped(callOf(), "the exit cap was reached"),
+      tell: (teller: StallWatchdogTeller) => teller.tellStopped(callOf(), EXIT_CAP_STOP),
     },
   ]) {
     for (const late of [false, true]) {
