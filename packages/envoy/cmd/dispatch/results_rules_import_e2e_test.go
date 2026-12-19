@@ -3,8 +3,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -40,15 +40,14 @@ func (s *rulesServer) mapVersions(t *testing.T) []rulesMapVersion {
 }
 
 // mapHead is the version rulesRepo's row of ci_check_map_heads names and the commit at which the
-// import found it, or 0 and "" where the repository has no row.
+// import found it, or 0 and "" where the repository has no row or its row names no version.
 func (s *rulesServer) mapHead(t *testing.T) (int64, string) {
 	t.Helper()
 	var mapID int64
 	var commit string
-	err := s.database.Pool.QueryRow(t.Context(), `select map_id, commit_sha from ci_check_map_heads where repo = $1`, rulesRepo).Scan(&mapID, &commit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ""
-	}
+	err := s.database.Pool.QueryRow(t.Context(), `
+		select coalesce(max(map_id), 0), coalesce(max(commit_sha), '') from ci_check_map_heads where repo = $1
+	`, rulesRepo).Scan(&mapID, &commit)
 	if err != nil {
 		t.Fatalf("read ci_check_map_heads: %v", err)
 	}
@@ -88,11 +87,11 @@ func (s *rulesServer) requireMap(t *testing.T, want []rulesStoredVersion, head r
 func rulesCommit(n int) string { return fmt.Sprintf("7388%036x", n) }
 
 // rulesMalformedMaps are files that each break one of the seven rules of .dispatch/ci-checks.yaml:
-// at most 1 MiB; no member but app_id, apps, checks and workflows; positive App ids and at most 100
-// names in apps; at most 1,000 old names in checks, each mapped to 1 to 100 names; no empty name and
-// no control character in one; no old name mapped to itself and no mapped name that is also an old
-// name; at most 1,000 names in workflows, each naming a workflow file of 1 to 1,000 bytes with no
-// control character.
+// at most 1 MiB; no member but app_id, apps, checks, workflows and status_creator; positive App ids
+// and at most 100 names in apps; at most 1,000 old names in checks, each mapped to 1 to 100 names;
+// no empty name and no control character in one; no old name mapped to itself and no mapped name
+// that is also an old name; at most 1,000 names in workflows, each naming a workflow file of 1 to
+// 1,000 bytes with no control character.
 func rulesMalformedMaps() []struct{ rule, text string } {
 	var tooManyApps, tooManyChecks, tooManyNames, tooManyWorkflows strings.Builder
 	tooManyApps.WriteString("apps:\n")
@@ -113,7 +112,7 @@ func rulesMalformedMaps() []struct{ rule, text string } {
 	}
 	return []struct{ rule, text string }{
 		{"a file over 1 MiB (rule 1)", "app_id: 15368\n# " + strings.Repeat("a", 1<<20) + "\n"},
-		{"a member other than app_id, apps, checks and workflows (rule 2)", "app_id: 15368\nsuites: {}\n"},
+		{"a member other than app_id, apps, checks, workflows and status_creator (rule 2)", "app_id: 15368\nsuites: {}\n"},
 		{"a member given twice (rule 2)", "app_id: 15368\napp_id: 15368\n"},
 		{"an app_id of 0 (rule 3)", "app_id: 0\n"},
 		{"an App id of apps below 1 (rule 3)", "apps:\n  CodeQL: -57789\n"},
@@ -134,13 +133,16 @@ func rulesMalformedMaps() []struct{ rule, text string } {
 
 // The check c-map-import-surface: dispatch architecture-sync imports rulesRepo's
 // .dispatch/ci-checks.yaml. Each distinct text of the file, and the absence of a file, is stored
-// once, and the repository's head row names the version the newest read found. Each file that
-// breaks one of the file's rules is refused, with the log line `dispatch: refused the CI checks
-// map`, and the version in force stays: the results read still resolves through it. A second
-// process starts on the database as the build before this one left it, holding a source synced at
-// the branch's head and no version: its first sync, at that unmoved head, reads the map. A sync the
-// loopback GitHub holds at its read of the file's blob until the second process's sync of a later
-// commit has ended stores no version of the file it read.
+// once, and the repository's head row names the version the newest read found, at the commit of
+// that read. Each file that breaks one of the file's rules is refused, with the log line
+// `dispatch: refused the CI checks map`, and the version in force stays: the results read still
+// resolves through it. A second process starts on the database as the build before this one left
+// it, holding a source synced at the branch's head and no version: its first sync, at that unmoved
+// head, reads the map. A sync the loopback GitHub holds at its read of the file's blob until the
+// second process's sync of a later commit has ended stores no version of the file it read. A
+// source on release, which is not the repository's default branch, reads no file and stores no
+// version; beside the enabled source of main it leaves the head row as it is, and once no enabled
+// source imports main, its sync retires the head row until a sync of main writes it again.
 func TestResultsRulesImportTheMap(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -157,8 +159,8 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 	server.importFrom(t, "RRI")
 	key := server.issue(t, "RRI", "The map is imported", "",
 		rulesCheckBlock("c-test", fmt.Sprintf("ci_check=%q ", oldJob), "The test job passes at the head."))
-	server.github.setRuns(rulesRepo, head, rulesCheckRun(6101, newJob, "success", rulesActionsApp, rulesActionsAppSlug))
 	server.openPullRequest(t, key, rulesRepo, 61, head)
+	server.serveHead(t, rulesRepo, head, 61, rulesCheckRun(6101, newJob, "success", rulesActionsApp, rulesActionsAppSlug))
 	mappedVersion := func(commit string) rulesStoredVersion { return rulesStoredVersion{rulesObjectID(mapped), commit} }
 	plainVersion := rulesStoredVersion{rulesObjectID(plain), rulesCommit(3)}
 	noFileVersion := rulesStoredVersion{"", rulesCommit(5)}
@@ -172,16 +174,16 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 	}{
 		{"the first text is stored", 1, &mapped,
 			[]rulesStoredVersion{mappedVersion(rulesCommit(1))}, mappedVersion(rulesCommit(1))},
-		{"a commit holding the same text stores nothing and leaves the head row", 2, &mapped,
-			[]rulesStoredVersion{mappedVersion(rulesCommit(1))}, mappedVersion(rulesCommit(1))},
+		{"a commit holding the same text stores nothing and names it at its new commit", 2, &mapped,
+			[]rulesStoredVersion{mappedVersion(rulesCommit(1))}, mappedVersion(rulesCommit(2))},
 		{"a second text is stored and named", 3, &plain,
 			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion}, plainVersion},
 		{"the first text again stores nothing and is named at its new commit", 4, &mapped,
 			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion}, mappedVersion(rulesCommit(4))},
 		{"a commit with no file stores the empty version and names it", 5, nil,
 			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion, noFileVersion}, noFileVersion},
-		{"a second commit with no file stores nothing and leaves the head row", 6, nil,
-			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion, noFileVersion}, noFileVersion},
+		{"a second commit with no file stores nothing and names it at its new commit", 6, nil,
+			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion, noFileVersion}, rulesStoredVersion{"", rulesCommit(6)}},
 		{"the first text again is named at its new commit", 7, &mapped,
 			[]rulesStoredVersion{mappedVersion(rulesCommit(1)), plainVersion, noFileVersion}, mappedVersion(rulesCommit(7))},
 	}
@@ -258,10 +260,12 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 		}
 	})
 
+	stale := "app_id: 15368\nchecks:\n  stale / job:\n    - stale / new\n"
+	fresh := "app_id: 15368\nchecks:\n  fresh / job:\n    - fresh / new\n"
+	staleCommit, freshCommit := rulesCommit(0x31), rulesCommit(0x32)
+	freshVersion := rulesStoredVersion{rulesObjectID(fresh), freshCommit}
+	stored := []rulesStoredVersion{{rulesObjectID(first), unmoved}, freshVersion}
 	t.Run("a sync that another process's sync overtook stores no version of the file it read", func(t *testing.T) {
-		stale := "app_id: 15368\nchecks:\n  stale / job:\n    - stale / new\n"
-		fresh := "app_id: 15368\nchecks:\n  fresh / job:\n    - fresh / new\n"
-		staleCommit, freshCommit := rulesCommit(0x31), rulesCommit(0x32)
 		server.github.setMain(staleCommit, stale)
 		hold := server.github.holdBlob(stale)
 		type ended struct {
@@ -289,7 +293,35 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 		if overtaken.run.code != 0 {
 			t.Errorf("the held dispatch architecture-sync exited %d, want 0", overtaken.run.code)
 		}
-		version := rulesStoredVersion{rulesObjectID(fresh), freshCommit}
-		server.requireMap(t, []rulesStoredVersion{{rulesObjectID(first), unmoved}, version}, version)
+		server.requireMap(t, stored, freshVersion)
+	})
+
+	release := "app_id: 15368\nchecks:\n  release / job:\n    - release / new\n"
+	releaseCommit := rulesCommit(0x40)
+	server.github.setBranchOf(rulesRepo, "release", releaseCommit, &release)
+	server.project(t, "RRR", "")
+	server.importRepo(t, "RRR", rulesRepo, "release")
+
+	t.Run("a sync of a source on release, beside the enabled source of main, reads no file and leaves the head row as it is", func(t *testing.T) {
+		before := len(server.github.served())
+		server.syncRepo(t, "RRR", rulesRepo, "release", releaseCommit)
+		server.requireMap(t, stored, freshVersion)
+		if read := server.github.served()[before:]; slices.Contains(read, "GET /repos/"+rulesRepo+"/git/blobs/"+rulesObjectID(release)) {
+			t.Errorf("the sync of release read its .dispatch/ci-checks.yaml: %q", read)
+		}
+	})
+
+	t.Run("once no enabled source imports main, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
+		server.process.call(t, http.MethodDelete, "/api/v1/projects/RRI/architecture-sources/"+rulesRepo, "", http.StatusNoContent)
+		server.syncRepo(t, "RRR", rulesRepo, "release", releaseCommit)
+		server.requireMap(t, stored, rulesStoredVersion{blob: "(no version)"})
+		retired := server.process.logLines(`msg="dispatch: retired the CI checks map no source on its default branch refreshes"`,
+			"repo="+rulesRepo, "default_branch=main")
+		if len(retired) != 1 {
+			t.Errorf("the process logged %d lines retiring the CI checks map of %s, want 1", len(retired), rulesRepo)
+		}
+		server.importFrom(t, "RRI")
+		server.sync(t, "RRI", freshCommit)
+		server.requireMap(t, stored, freshVersion)
 	})
 }

@@ -32,9 +32,9 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 	server.importFrom(t, "RRB")
 	key := server.issue(t, "RRB", "The branch moves back to a commit imported before", "",
 		rulesCheckBlock("c-test", fmt.Sprintf("ci_check=%q ", oldJob), "The test job passes at the head."))
-	server.github.setRuns(rulesRepo, head, rulesCheckRun(5101, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
-		rulesCheckRun(5102, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
 	server.openPullRequest(t, key, rulesRepo, 51, head)
+	server.serveHead(t, rulesRepo, head, 51, rulesCheckRun(5101, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
+		rulesCheckRun(5102, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
 
 	t.Run("at commit A, whose file maps the old job to both jobs, the check reads the fail of go / race", func(t *testing.T) {
 		server.sync(t, "RRB", commitA)
