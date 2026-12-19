@@ -32,6 +32,7 @@ type personAccessAnswerQuery struct {
 // accepted on while DISPATCH_PROJECT_REPOSITORY_READERS or DISPATCH_ACCESS_ACCOUNTS lists any
 // entry (serviceSubjectLists, servesServiceToken).
 var accessAnswerRoutes = []string{
+	http.MethodGet + " /api/v1/whoami",
 	http.MethodGet + " /api/v1/projects/{key}/membership",
 	http.MethodGet + " /api/v2/projects/{key}/membership",
 	http.MethodGet + " /api/v1/access/person",
