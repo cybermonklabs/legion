@@ -494,6 +494,57 @@ test("an inline field that still fits its one line is not reset while typing, an
   }
 });
 
+// Typed text with nothing selected only lengthens what the box holds, and a box the text has
+// grown past reads its whole height in `scrollHeight` where it stands. So a box of two or more
+// lines grows on a keystroke without a reset to `auto`, which would lay the page out twice; a
+// deletion or a replacement of selected text, which can shorten the text, still fits it from
+// `auto`, so the box shrinks.
+test("an inline field of two or more lines grows as typed without a reset, and shrinks on a deletion or a replacement", async () => {
+  const user = userEvent.setup();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    // As in the row above: 26px lines of 30 characters, `scrollHeight` floored by the box's own
+    // height, each read recording the height it saw.
+    const readAtHeights: string[] = [];
+    Object.defineProperties(field, {
+      clientHeight: {
+        configurable: true,
+        get: () => Math.max(26, Number.parseFloat(field.style.height) || 0),
+      },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(field.style.height);
+          return Math.max(26 * Math.max(1, Math.ceil(field.value.length / 30)), field.clientHeight);
+        },
+      },
+    });
+    await user.click(field);
+    await user.keyboard("x".repeat(35));
+    expect(field.style.height).toBe("52px");
+    readAtHeights.length = 0;
+    await user.keyboard("efg");
+    expect(field.style.height).toBe("52px");
+    expect(readAtHeights).toEqual(["52px", "52px", "52px"]);
+    await user.keyboard("y".repeat(25));
+    expect(field.style.height).toBe("78px");
+    expect(readAtHeights).not.toContain("auto");
+
+    await user.keyboard("{Backspace}".repeat(33));
+    expect(field.value).toHaveLength(30);
+    expect(field.style.height).toBe("26px");
+    await user.keyboard("z".repeat(40));
+    expect(field.style.height).toBe("78px");
+    field.setSelectionRange(0, field.value.length);
+    await user.keyboard("q");
+    expect(field.value).toBe("q");
+    expect(field.style.height).toBe("26px");
+  } finally {
+    host.restore();
+  }
+});
+
 // A draft the box is drawn with - one kept from before a reload, which the host hands it as it
 // mounts - is fitted as the box mounts, so its second line is not cut off until the next key. The
 // geometry is on the prototype, as a browser's is, so it holds from the box's first layout.
@@ -608,6 +659,24 @@ test("a look line that still fits its minimum height is not reset while typing",
     line.rerender("a");
     expect(line.field.style.height).toBe("26px");
     expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
+  } finally {
+    line.unmount();
+  }
+});
+
+// As the inline box: text only added to a look line of two or more lines grows it from where it
+// stands, and a deletion still fits it from `auto`, so it shrinks.
+test("a look line of two or more lines grows as typed without a reset, and still shrinks on a deletion", () => {
+  const line = renderLookLine("x".repeat(45));
+  try {
+    expect(line.field.style.height).toBe("52px");
+    line.readAtHeights.length = 0;
+    line.rerender("x".repeat(46));
+    line.rerender("x".repeat(61));
+    expect(line.field.style.height).toBe("78px");
+    expect(line.readAtHeights).toEqual(["52px", "52px"]);
+    line.rerender("x".repeat(40));
+    expect(line.field.style.height).toBe("52px");
   } finally {
     line.unmount();
   }

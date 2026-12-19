@@ -63,26 +63,44 @@ const ON_PAGE = {
  *  line, as the prototype's `#ctext` does. */
 const LOOK_LINE_MAX = 150;
 
-/** Fits a box to what it holds, up to `maximumHeight`, returning its natural minimum height. Once
- *  it is back at that minimum, text that still fits needs no height write or second layout. A
- *  taller box must be reset before reading `scrollHeight`, since that reading is never less than
- *  its own height. */
+/** Fits a box to what it holds, up to `maximumHeight`, returning its natural minimum height.
+ *  `scrollHeight` is never less than the box's own height, so a reading taken where the box stands
+ *  is exact only when the text needs at least that height: at the box's natural minimum, or after
+ *  text was only added (`grown`), which can take more lines but never fewer. There a reading at or
+ *  under the box's height means the text still fits, and the box is written nothing. Any other
+ *  change resets the box to `auto` before reading, which lays the page out once more. */
 function fitToText(
   node: HTMLTextAreaElement,
   minimumHeight = 0,
-  maximumHeight = LOOK_LINE_MAX
+  maximumHeight = LOOK_LINE_MAX,
+  grown = false
 ): number {
-  if (
-    minimumHeight > 0 &&
-    Number.parseFloat(node.style.height) <= minimumHeight &&
-    node.scrollHeight <= minimumHeight
-  ) {
-    return minimumHeight;
+  const height = Number.parseFloat(node.style.height);
+  if (minimumHeight > 0 && height > 0 && (grown || height <= minimumHeight)) {
+    const needed = node.scrollHeight;
+    if (needed <= Math.max(height, minimumHeight)) return minimumHeight;
+    if (grown) {
+      node.style.height = `${Math.min(maximumHeight, needed)}px`;
+      return minimumHeight;
+    }
   }
   node.style.height = "auto";
   const minimum = node.clientHeight;
   node.style.height = `${Math.min(maximumHeight, node.scrollHeight)}px`;
   return minimum;
+}
+
+/** Whether `after` is `before` with text added at one place and nothing taken away, as typing or
+ *  a paste with nothing selected leaves it. */
+function onlyAdded(before: string, after: string): boolean {
+  const added = after.length - before.length;
+  if (added <= 0) return false;
+  let start = 0;
+  while (start < before.length && before.charCodeAt(start) === after.charCodeAt(start)) start += 1;
+  for (let at = start; at < before.length; at += 1) {
+    if (before.charCodeAt(at) !== after.charCodeAt(at + added)) return false;
+  }
+  return true;
 }
 
 /** An ask's unsent draft that other mounted boxes may show too: its answer
@@ -284,14 +302,18 @@ export function MentionField({
   // The inline fit already reads its height on input. Give that fit to the list below it so a
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
-  /** The inline box's natural minimum height, from its last fit (`fitToText`). */
-  const inlineMinimum = useRef(0);
-  /** The text the inline box held at its last fit. */
-  const inlineFitted = useRef("");
-  /** Fits an inline box, which grows with its text without a cap. */
+  /** The inline box's last fit (`fitToText`): its natural minimum height, and the text and the
+   *  width it was fitted at. */
+  const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
+  /** Fits an inline box, which grows with its text without a cap. Text only added at the width of
+   *  the last fit grows the box from where it stands. */
   const fitInline = useCallback((node: HTMLTextAreaElement) => {
-    inlineMinimum.current = fitToText(node, inlineMinimum.current, Number.POSITIVE_INFINITY);
-    inlineFitted.current = node.value;
+    const last = inlineFit.current;
+    const width = node.clientWidth;
+    const grown = width === last.width && onlyAdded(last.text, node.value);
+    last.minimum = fitToText(node, last.minimum, Number.POSITIVE_INFINITY, grown);
+    last.text = node.value;
+    last.width = width;
     setInlineHeight(Number.parseFloat(node.style.height));
   }, []);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
@@ -446,6 +468,8 @@ export function MentionField({
   // draft fitted while focused takes more lines after. The box is fitted again whenever its width
   // changes; the fit's own change of height leaves the width as it is, so it does not loop.
   const lookLineMinimum = useRef(0);
+  /** The text the look box held at its last fit. */
+  const lookLineText = useRef("");
   useLayoutEffect(() => {
     lookLineMinimum.current = 0;
     const node = element.current;
@@ -466,7 +490,9 @@ export function MentionField({
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
-    lookLineMinimum.current = fitToText(node, lookLineMinimum.current);
+    const grown = onlyAdded(lookLineText.current, node.value);
+    lookLineText.current = node.value;
+    lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
   }, [body, look]);
 
   // An inline box is fitted on input. Text it is handed otherwise - a draft restored as it
@@ -475,7 +501,7 @@ export function MentionField({
   useLayoutEffect(() => {
     const node = element.current;
     if (!inline || look !== undefined || node === null) return;
-    if (node.value !== inlineFitted.current) fitInline(node);
+    if (node.value !== inlineFit.current.text) fitInline(node);
   }, [body, fitInline, inline, look]);
 
   return (
