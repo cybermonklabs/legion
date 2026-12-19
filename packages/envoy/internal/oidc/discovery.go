@@ -112,62 +112,74 @@ func (d *discovery[T]) done() bool {
 // ErrIssuerUnavailable.
 func (d *discovery[T]) discover(ctx context.Context) (T, error) { return d.join(ctx, false) }
 
+// errLoopEnded marks the answer of an attempt that run's loop started (join's bound true) and whose
+// context then ended. It says nothing about the issuer. So a caller that joined that attempt starts
+// or joins another one within its own wait, and its request is never answered the loop's end.
+var errLoopEnded = errors.New("oidc: the background discovery loop ended")
+
 // join is discover, for a caller (bound false) or for run's loop (bound true). The loop's attempts
 // are its own work, and end with it: it starts none once ctx has ended, and the read of one it
-// starts runs on ctx, so ctx's end cancels it, and a caller that joined that read meanwhile is
-// answered its end. A read that ends because ctx ended says nothing about the issuer, so it
-// records no failure, and the next caller's attempt is due at once.
+// starts runs on ctx, so ctx's end cancels it. A read that ends because ctx ended says nothing
+// about the issuer, so it records no failure, and its answer is marked errLoopEnded: a caller that
+// joined that read meanwhile starts or joins another read within its own wait.
 func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	var zero T
-	if value, err, settled := d.settled(); settled {
-		return value, err
-	}
-	if bound && ctx.Err() != nil {
-		return zero, d.ended(ctx, nil)
-	}
-	attempt := d.flight.DoChan("discover", func() (any, error) {
-		// An attempt that ended just before this flight began has settled it already.
+	deadline := keysDeadline(ctx)
+	for {
 		if value, err, settled := d.settled(); settled {
 			return value, err
 		}
-		base := context.WithoutCancel(ctx)
-		if bound {
-			if ctx.Err() != nil {
-				return zero, d.ended(ctx, nil)
-			}
-			base = ctx
+		if bound && ctx.Err() != nil {
+			return zero, d.ended(ctx, nil)
 		}
-		attemptCtx, cancel := d.attemptContext(base)
-		defer cancel()
-		value, err := d.read(attemptCtx)
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if err != nil {
-			if bound && ctx.Err() != nil {
-				return zero, fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
+		attempt := d.flight.DoChan("discover", func() (any, error) {
+			// An attempt that ended just before this flight began has settled it already.
+			if value, err, settled := d.settled(); settled {
+				return value, err
 			}
-			d.failedAt = d.now()
-			d.failure = fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
-			return zero, d.failure
+			base := context.WithoutCancel(ctx)
+			if bound {
+				if ctx.Err() != nil {
+					return zero, fmt.Errorf("%w: %w", errLoopEnded, d.ended(ctx, nil))
+				}
+				base = ctx
+			}
+			attemptCtx, cancel := d.attemptContext(base)
+			defer cancel()
+			value, err := d.read(attemptCtx)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if err != nil {
+				if bound && ctx.Err() != nil {
+					return zero, fmt.Errorf("%w: %w: %w", ErrIssuerUnavailable, errLoopEnded, err)
+				}
+				d.failedAt = d.now()
+				d.failure = fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
+				return zero, d.failure
+			}
+			d.value, d.discovered = value, true
+			return value, nil
+		})
+		if waitEnded(ctx, deadline) != nil {
+			break
 		}
-		d.value, d.discovered = value, true
-		return value, nil
-	})
-	deadline := keysDeadline(ctx)
-	if waitEnded(ctx, deadline) == nil {
 		var expired <-chan struct{}
 		if deadline != nil {
 			expired = deadline.Done()
 		}
 		select {
 		case result := <-attempt:
-			if result.Err != nil {
-				return zero, result.Err
+			if result.Err == nil {
+				return result.Val.(T), nil
 			}
-			return result.Val.(T), nil
+			if !bound && errors.Is(result.Err, errLoopEnded) {
+				continue
+			}
+			return zero, result.Err
 		case <-ctx.Done():
 		case <-expired:
 		}
+		break
 	}
 	return zero, d.ended(ctx, deadline)
 }
@@ -201,7 +213,7 @@ func (d *discovery[T]) settled() (value T, err error, settled bool) {
 // a timer that fires as ctx ends among them, and a read of its own in flight is cancelled.
 func (d *discovery[T]) run(ctx context.Context) {
 	wait := d.retryFirst
-	for ctx.Err() == nil {
+	for {
 		if _, err := d.join(ctx, true); err == nil {
 			slog.Info("oidc: discovered the issuer", "issuer", redact.URL(d.issuer))
 			return
