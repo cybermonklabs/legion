@@ -127,7 +127,8 @@ namespace Witness
 
 open Workflow.Witness HeldCompletion.Cases
 
-/-- The close of a fact: `Settle`, then `AgentAvailable` at the issue's generation. -/
+/-- The close of a fact with no engine write and no hand-off (`HeldRelease.closeFact`): `Settle`, then `AgentAvailable`
+at the issue's generation. -/
 def closeFact (s : State) («at» : Core.Time) : State :=
   let s1 := (step s (NewSettle «at»)).1
   (step s1 (NewAgentAvailable «at» s1.generation)).1

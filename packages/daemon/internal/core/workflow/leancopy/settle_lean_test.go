@@ -863,3 +863,45 @@ func TestLean_Faults_LateReportTaken_controls(t *testing.T) {
 func TestLean_Faults_LateReportTaken_refutes(t *testing.T) {
 	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.refutes")
 }
+
+var heldRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldRelease",
+	"Workflow.HeldRelease.agent_available_none_ready", "Workflow.HeldRelease.close_releases_held",
+	"Workflow.HeldRelease.close_starts_earliest", "Workflow.HeldRelease.fixed_starts_a",
+	"Workflow.HeldRelease.fixed_releases")
+
+func TestLean_HeldRelease_agent_available_none_ready(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.agent_available_none_ready")
+}
+func TestLean_HeldRelease_close_releases_held(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_releases_held")
+}
+func TestLean_HeldRelease_close_starts_earliest(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_starts_earliest")
+}
+func TestLean_HeldRelease_fixed_starts_a(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_starts_a")
+}
+func TestLean_HeldRelease_fixed_releases(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_releases")
+}
+
+var heldReleaseEarly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldReleaseEarly",
+	"Workflow.Faults.HeldReleaseEarly.fires", "Workflow.Faults.HeldReleaseEarly.fixed",
+	"Workflow.Faults.HeldReleaseEarly.refutes", "Workflow.Faults.HeldReleaseEarly.control_point",
+	"Workflow.Faults.HeldReleaseEarly.control_join")
+
+func TestLean_Faults_HeldReleaseEarly_fires(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fires")
+}
+func TestLean_Faults_HeldReleaseEarly_fixed(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fixed")
+}
+func TestLean_Faults_HeldReleaseEarly_refutes(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.refutes")
+}
+func TestLean_Faults_HeldReleaseEarly_control_point(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_point")
+}
+func TestLean_Faults_HeldReleaseEarly_control_join(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_join")
+}
