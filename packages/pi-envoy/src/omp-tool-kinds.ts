@@ -8,10 +8,15 @@ import {
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
+  agentStreamChildrenView,
+  agentStreamFirstLine,
+  agentStreamQuestionView,
+  capAgentStreamLine,
   capAgentStreamList,
+  capAgentStreamPlan,
   capAgentStreamText,
 } from "@legion/contracts";
-import { askFormQuestion } from "./ask-form-question";
+import { askFormQuestions } from "./ask-form-question";
 import { agentStreamDiff, type FileChange } from "./line-diff";
 
 /**
@@ -54,20 +59,6 @@ export function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-export function capLine(value: string): string {
-  return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars);
-}
-
-/** The first line of `value` that holds words, trimmed. */
-export function firstLine(value: string): string {
-  return (
-    value
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line !== "") ?? value.trim()
-  );
-}
-
 /** The kind of an Oh My Pi tool call. */
 export function ompToolKind(name: string, args?: unknown): AgentStreamToolKind {
   if (name === "write" && INTERNAL_URL.test(text(fields(args)?.path) ?? "")) return "other";
@@ -103,13 +94,19 @@ export function callView(name: string, raw: unknown): AgentStreamToolCallView | 
       const command = name === "eval" ? evalText(args) : text(args.command);
       if (command === undefined) return undefined;
       const cwd = text(args.cwd);
-      return { command: capLine(command), kind: "execute", ...(cwd && { cwd: capLine(cwd) }) };
+      return {
+        command: capAgentStreamLine(command),
+        kind: "execute",
+        ...(cwd && { cwd: capAgentStreamLine(cwd) }),
+      };
     }
     case "read":
-      return pathArgument === undefined ? undefined : { kind: "read", path: capLine(pathArgument) };
+      return pathArgument === undefined
+        ? undefined
+        : { kind: "read", path: capAgentStreamLine(pathArgument) };
     case "edit": {
       if (pathArgument === undefined) return undefined;
-      const filePath = capLine(pathArgument);
+      const filePath = capAgentStreamLine(pathArgument);
       // The replace form gives the old and the new text; the patch forms give a patch.
       const diff =
         typeof args.old_string === "string" && typeof args.new_string === "string"
@@ -122,16 +119,19 @@ export function callView(name: string, raw: unknown): AgentStreamToolCallView | 
         name === "glob" ? pathArgument : text(name === "ast_grep" ? args.pat : args.pattern);
       if (query === undefined) return undefined;
       const scope = name === "glob" ? undefined : pathArgument;
-      return { kind: "search", query: capLine(query), ...(scope && { path: capLine(scope) }) };
+      return {
+        kind: "search",
+        query: capAgentStreamLine(query),
+        ...(scope && { path: capAgentStreamLine(scope) }),
+      };
     }
     case "fetch": {
       const url = text(args.url);
-      return url === undefined ? undefined : { kind: "fetch", url: capLine(url) };
+      return url === undefined ? undefined : { kind: "fetch", url: capAgentStreamLine(url) };
     }
     case "question": {
       const html = text(args.html);
-      const question = html === undefined ? undefined : askFormQuestion(html);
-      return question === undefined ? undefined : { kind: "question", question };
+      return html === undefined ? undefined : agentStreamQuestionView(askFormQuestions(html));
     }
     case "subagent": {
       const items = Array.isArray(args.tasks) ? args.tasks : text(args.task) ? [args] : [];
@@ -142,8 +142,11 @@ export function callView(name: string, raw: unknown): AgentStreamToolCallView | 
         const agent = text(task?.agent) ?? text(args.agent);
         return [
           {
-            title: capAgentStreamText(firstLine(words), AGENT_STREAM_TOOL_LIMITS.entryChars),
-            ...(agent && { agent: capLine(agent) }),
+            title: capAgentStreamText(
+              agentStreamFirstLine(words),
+              AGENT_STREAM_TOOL_LIMITS.entryChars
+            ),
+            ...(agent && { agent: capAgentStreamLine(agent) }),
           },
         ];
       });
@@ -163,7 +166,6 @@ export function callView(name: string, raw: unknown): AgentStreamToolCallView | 
 /** A to-do list's phases as the contract's plan, each task an entry that keeps its phase. */
 function planOf(phases: unknown): AgentStreamPlan | undefined {
   if (!Array.isArray(phases)) return undefined;
-  const { planEntryChars } = AGENT_STREAM_TOOL_LIMITS;
   const entries: AgentStreamPlanEntry[] = [];
   for (const raw of phases) {
     const phase = fields(raw);
@@ -175,20 +177,16 @@ function planOf(phases: unknown): AgentStreamPlan | undefined {
       if (task === undefined || content === undefined) continue;
       const blocker = text(task.blocker);
       entries.push({
-        content: capAgentStreamText(content, planEntryChars),
+        content,
         // Oh My Pi's statuses are the contract's; one this build does not know reads as pending,
         // as Oh My Pi's own ACP mapper reads it.
         status: AGENT_STREAM_PLAN_STATUSES.find((status) => status === task.status) ?? "pending",
-        ...(name && { phase: capAgentStreamText(name, planEntryChars) }),
-        ...(blocker && { blocker: capAgentStreamText(blocker, planEntryChars) }),
+        ...(name && { phase: name }),
+        ...(blocker && { blocker }),
       });
     }
   }
-  const capped = capAgentStreamList(entries, AGENT_STREAM_TOOL_LIMITS.planEntries);
-  return {
-    entries: capped.items,
-    ...(capped.omitted !== undefined && { omitted: capped.omitted }),
-  };
+  return capAgentStreamPlan(entries);
 }
 
 /** The whole list a `todo` result's details hold after the call, or undefined for a read-only
@@ -238,7 +236,7 @@ function editChanges(details: Record<string, unknown>): FileChange[] {
     const before = typeof entry.oldText === "string" ? entry.oldText : undefined;
     const after = typeof entry.newText === "string" ? entry.newText : undefined;
     if (before === undefined && after === undefined) continue;
-    changes.push({ after, before, path: capLine(filePath) });
+    changes.push({ after, before, path: capAgentStreamLine(filePath) });
   }
   return changes;
 }
@@ -268,16 +266,12 @@ export function resultView(
     }
     case "subagent": {
       if (!Array.isArray(details.progress)) return undefined;
-      const children = details.progress.flatMap((raw) => {
-        const id = text(fields(raw)?.id);
-        return id === undefined ? [] : [capLine(id)];
-      });
-      const capped = capAgentStreamList(children, AGENT_STREAM_TOOL_LIMITS.subagentTasks);
-      return {
-        children: capped.items,
-        kind: "subagent",
-        ...(capped.omitted !== undefined && { omitted: capped.omitted }),
-      };
+      return agentStreamChildrenView(
+        details.progress.flatMap((raw) => {
+          const id = text(fields(raw)?.id);
+          return id === undefined ? [] : [id];
+        })
+      );
     }
     default:
       return undefined;

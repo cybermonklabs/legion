@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  completedShellOutput,
   isShellCommandReport,
   readShellCommandReport,
   shellCommandFrom,
@@ -122,7 +121,6 @@ test.each([
 ])("reads the output, the notes and the exit status of a %s report", (_form, report, reading) => {
   const body = "! printf hello\t";
   expect(readShellCommandReport(`${body}\n\n${report}`, body)).toEqual({ report, ...reading });
-  expect(completedShellOutput(`${body}\n\n${report}`, body)).toBe(report);
 });
 
 test("a report that is not the session's shape reads as no report", () => {
@@ -144,6 +142,6 @@ test("a spawn failure with multiline details is not a completed report", () => {
   const body = "!pwd";
   for (const lineBreak of ["\n", "\r", "\r\n"]) {
     const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
-    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+    expect(readShellCommandReport(`${body}\n\n${output}`, body)).toBeUndefined();
   }
 });

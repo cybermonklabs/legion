@@ -817,6 +817,82 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ).toBe("incomplete");
   });
 
+  describe("a task call with more children running at once than a subagents frame lists", () => {
+    const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1;
+    // Oh My Pi's `task` details while its children run in the background: the first is
+    // forgotten as soon as the last is made, while every child still runs.
+    const details = (ended: (index: number) => boolean) => ({
+      async: { jobId: "Kid0", state: "running", type: "task" },
+      progress: Array.from({ length: count }, (_, index) => ({
+        assignment: `Task ${index}`,
+        id: `Kid${index}`,
+        status: ended(index) ? "completed" : "running",
+      })),
+    });
+    const live = () => {
+      const { tools } = session([], "");
+      tools.restore([], 0);
+      const statusAfter = (ended: (index: number) => boolean) => {
+        tools.updated(TASK, "task", { details: details(ended) });
+        const result = toolResult(TASK, "task", 3_000, details(ended));
+        return tools.describer.result(result, result.content)?.status;
+      };
+      return { statusAfter, tools };
+    };
+
+    test("stays in progress while the child the session forgot as it ran has no recorded end, and the frame counts that child running", () => {
+      const { statusAfter, tools } = live();
+      expect(statusAfter(() => false)).toBe("in_progress");
+      expect(tools.subagents().map(({ id }) => id)).not.toContain("Kid0");
+      expect(statusAfter((index) => index > 0)).toBe("in_progress");
+      expect([tools.omittedSubagents(), tools.runningOmittedSubagents()]).toEqual([1, 1]);
+
+      expect(statusAfter(() => true)).toBe("completed");
+      expect([tools.omittedSubagents(), tools.runningOmittedSubagents()]).toEqual([1, 0]);
+    });
+
+    test("reads incomplete once the session's process ends with no record of that child's end", () => {
+      const { statusAfter, tools } = live();
+      statusAfter(() => false);
+      expect(statusAfter((index) => index > 0)).toBe("in_progress");
+      tools.entry({ customType: "session_exit", type: "custom" });
+      const kept = details((index) => index > 0);
+      const result = toolResult(TASK, "task", 3_000, kept);
+      expect(tools.describer.result(result, result.content)?.status).toBe("incomplete");
+      expect([tools.omittedSubagents(), tools.runningOmittedSubagents()]).toEqual([1, 0]);
+    });
+
+    test("on restore reads incomplete where the host lists that child nowhere, and in progress where it runs it", () => {
+      const started = toolResult(
+        TASK,
+        "task",
+        1_000,
+        details(() => false)
+      );
+      const branch = [journal(started)];
+      const jobs = (first: readonly OmpJob[]): OmpJob[] => [
+        ...first,
+        ...Array.from({ length: count - 1 }, (_, index) => ({
+          agentId: `Kid${index + 1}`,
+          id: `Kid${index + 1}`,
+          status: "completed",
+        })),
+      ];
+      const statusOf = (listed: readonly OmpJob[]) => {
+        const { publisher, tools } = session(branch, "");
+        tools.restore(branch, 0, listed);
+        publisher.restore(transcriptMessages(branch, branch).messages);
+        publisher.noteViewer();
+        return results(publisher.replay("s1").frames).get(TASK)?.status;
+      };
+      expect(statusOf(jobs([]))).toBe("incomplete");
+      expect(statusOf(jobs([{ agentId: "Kid0", id: "Kid0", status: "running" }]))).toBe(
+        "in_progress"
+      );
+      expect(statusOf(jobs([{ agentId: "Kid0", id: "Kid0", status: "failed" }]))).toBe("failed");
+    });
+  });
+
   test("a call Oh My Pi recorded no intent for goes out titled by its tool's name", () => {
     const { publisher, tools } = session([]);
     tools.restore([], 0);
@@ -835,7 +911,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(calls(publisher.replay("s1").frames).get("r1")?.title).toBe("read");
   });
 
-  test("an edit's result draws the change its details record, and an ask call its form's question", () => {
+  test("an edit's result draws the change its details record, and an ask call every question of its form", () => {
     const { tools } = session([]);
     const edited = {
       content: [{ text: "Updated a.txt", type: "text" }],
@@ -879,10 +955,18 @@ describe("Oh My Pi's tool calls in the live view", () => {
       kind: "edit",
     });
 
+    // Each named field is a question, a radio or checkbox group once; past the cap the rest are
+    // counted.
     const html =
       "<form><p>Which database?</p>" +
       '<label><input type="radio" name="db" value="sqlite"> SQLite</label>' +
-      '<label><input type="radio" name="db" value="pg"> Postgres</label></form>';
+      '<label><input type="radio" name="db" value="pg"> Postgres</label>' +
+      '<label>Port <input name="port"></label>' +
+      "<fieldset><legend>Features</legend>" +
+      '<label><input type="checkbox" name="features" value="a"> Auth</label>' +
+      '<label><input type="checkbox" name="features" value="b"> Billing</label></fieldset>' +
+      '<select name="region"><option>us</option><option>eu</option></select>' +
+      '<textarea name="notes"></textarea><input type="text" name="owner"></form>';
     const ask = tools.describer.call(
       { arguments: { html }, id: "q1", name: "ask", part: { intent: "Asking which database" } },
       { role: "assistant", timestamp: 20 },
@@ -893,6 +977,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
       title: "Asking which database",
       view: {
         kind: "question",
+        more: [
+          { choices: [], question: "Port" },
+          { choices: ["Auth", "Billing"], multiple: true, question: "Features" },
+          { choices: ["us", "eu"], question: "region" },
+        ],
+        omitted: 2,
         question: { choices: ["SQLite", "Postgres"], question: "Which database?" },
       },
     });

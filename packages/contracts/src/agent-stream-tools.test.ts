@@ -5,14 +5,21 @@ import {
   type AgentStreamDiffLine,
   AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
+  agentStreamChildrenView,
+  agentStreamFirstLine,
+  agentStreamQuestion,
+  agentStreamQuestionView,
   agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
   capAgentStreamDiff,
+  capAgentStreamLine,
+  capAgentStreamPlan,
   capAgentStreamSubagents,
   parseAgentStreamControlMessage,
   readAgentStreamImagePiece,
   readAgentStreamOmitted,
   readAgentStreamPlan,
+  readAgentStreamRunningOmitted,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
   readAgentStreamToolResultView,
@@ -101,6 +108,59 @@ describe("a call's views", () => {
     expect(readAgentStreamOmitted(-4)).toBeUndefined();
     expect(readAgentStreamOmitted("4")).toBeUndefined();
   });
+
+  test("the views every publisher builds keep within the caps the readers check, and count what they left out", () => {
+    const { entryChars, lineChars, questionChoices, questions, subagentTasks } =
+      AGENT_STREAM_TOOL_LIMITS;
+    const long = "x".repeat(entryChars + 10);
+    const asked = (index: number) =>
+      agentStreamQuestion({
+        choices: Array.from({ length: questionChoices + 2 }, () => long),
+        multiple: index === 0 ? true : undefined,
+        question: `${long}${index}`,
+      });
+    const form = agentStreamQuestionView(
+      Array.from({ length: questions + 3 }, (_, index) => asked(index))
+    );
+    expect(readAgentStreamToolCallView(form)).toEqual(form);
+    expect(form?.question).toMatchObject({ multiple: true, omitted: 2 });
+    expect(form?.more).toHaveLength(questions - 1);
+    expect(form?.omitted).toBe(3);
+    expect(form?.more?.[0]).not.toHaveProperty("multiple");
+    expect(agentStreamQuestionView([])).toBeUndefined();
+    expect(agentStreamQuestionView([asked(1)])).not.toHaveProperty("omitted");
+
+    const children = agentStreamChildrenView(
+      Array.from({ length: subagentTasks + 4 }, (_, index) => `${long}${index}`)
+    );
+    expect(readAgentStreamToolResultView(children)).toEqual(children);
+    expect(children.omitted).toBe(4);
+    expect(capAgentStreamLine("y".repeat(lineChars + 1))).not.toBe("y".repeat(lineChars + 1));
+    expect(agentStreamFirstLine("\n  Print the date  \nthen stop")).toBe("Print the date");
+    expect(agentStreamFirstLine("  \n ")).toBe("");
+  });
+});
+
+describe("a capped plan", () => {
+  test("cuts each text of each entry and leaves out the entries past the cap, counted", () => {
+    const long = "z".repeat(AGENT_STREAM_TOOL_LIMITS.planEntryChars + 1);
+    const entry = {
+      activeForm: long,
+      blocker: long,
+      content: long,
+      id: long,
+      phase: long,
+      status: "blocked" as const,
+    };
+    const plan = capAgentStreamPlan(
+      Array.from({ length: AGENT_STREAM_TOOL_LIMITS.planEntries + 2 }, () => entry)
+    );
+    expect(readAgentStreamPlan(plan)).toEqual(plan);
+    expect(plan.omitted).toBe(2);
+    expect(capAgentStreamPlan([{ content: "c", status: "pending" }])).toEqual({
+      entries: [{ content: "c", status: "pending" }],
+    });
+  });
 });
 
 describe("an edit's capped diff", () => {
@@ -148,8 +208,18 @@ describe("an edit's capped diff", () => {
   });
 });
 
+interface Child {
+  readonly id: string;
+  state: AgentStreamSubagentState;
+  readonly toolCallId: string;
+}
+
 describe("the subagents a capped list keeps", () => {
-  const child = (id: string, state: AgentStreamSubagentState) => ({ id, state });
+  const child = (id: string, state: AgentStreamSubagentState, toolCallId = "call"): Child => ({
+    id,
+    state,
+    toolCallId,
+  });
 
   test("a child has ended once it is completed, failed or incomplete", () => {
     expect(
@@ -186,7 +256,7 @@ describe("the subagents a capped list keeps", () => {
 
   test("a session's roster forgets past its limit as a capped list leaves out, and a record of a forgotten child makes it no more and counts it no more", () => {
     const forgotten: string[] = [];
-    const roster = new AgentStreamSubagentRoster<{ id: string; state: AgentStreamSubagentState }>({
+    const roster = new AgentStreamSubagentRoster<Child>({
       forget: (gone) => void forgotten.push(gone.id),
       limit: 2,
       state: (kept) => kept.state,
@@ -220,7 +290,7 @@ describe("the subagents a capped list keeps", () => {
   });
 
   test("a child a session's roster forgets at once, as the only ended one, is made no more", () => {
-    const roster = new AgentStreamSubagentRoster<{ id: string; state: AgentStreamSubagentState }>({
+    const roster = new AgentStreamSubagentRoster<Child>({
       limit: 1,
       state: (kept) => kept.state,
     });
@@ -229,6 +299,59 @@ describe("the subagents a capped list keeps", () => {
     expect(roster.child("i1", () => child("i1", "running"))).toBeUndefined();
     expect([...roster.values()].map(({ id }) => id)).toEqual(["r1"]);
     expect(roster.omitted).toBe(1);
+  });
+
+  // More than a frame lists run at once, so the oldest is forgotten while it runs, and then the
+  // others end: the bar must still count it, and its call must not read as ended.
+  test("a child forgotten while it runs is counted apart and holds its call in progress until a record ends it", () => {
+    const roster = new AgentStreamSubagentRoster<Child>({
+      state: (kept) => kept.state,
+    });
+    const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1;
+    for (let index = 0; index < count; index += 1) {
+      roster.child(`k${index}`, () => child(`k${index}`, "running"));
+    }
+    expect(roster.get("k0")).toBeUndefined();
+    expect([roster.omitted, roster.runningOmitted]).toEqual([1, 1]);
+    expect(roster.leftOutRunning()).toEqual(["k0"]);
+
+    for (const kept of roster.values()) kept.state = "completed";
+    expect(roster.callStatus("call")).toBe("in_progress");
+    expect(roster.leftOutEnded("k0", "running")).toBe(false);
+    expect(roster.runningOmitted).toBe(1);
+
+    expect(roster.leftOutEnded("k0", "failed")).toBe(true);
+    expect([roster.omitted, roster.runningOmitted]).toEqual([1, 0]);
+    expect(roster.leftOutRunning()).toEqual([]);
+    expect(roster.callStatus("call")).toBe("failed");
+    expect(roster.leftOutEnded("k0", "completed")).toBe(false);
+    expect(roster.child("k0", () => child("k0", "completed"))).toBeUndefined();
+    expect(roster.callStatus("other")).toBeUndefined();
+  });
+
+  test("the end of the session's process ends each child forgotten while it ran, its id remembered or not, as incomplete", () => {
+    const roster = new AgentStreamSubagentRoster<Child>({
+      limit: 1,
+      state: (kept) => kept.state,
+    });
+    roster.child("first-0", () => child("first-0", "running", "first"));
+    // Enough children forgotten after it that the roster no longer remembers its id.
+    const later = 4_097;
+    for (let index = 0; index <= later; index += 1) {
+      roster.child(`second-${index}`, () => child(`second-${index}`, "running", "second"));
+    }
+    expect(roster.leftOutRunning()).not.toContain("first-0");
+    expect(roster.leftOutEnded("first-0", "completed")).toBe(false);
+    expect([roster.omitted, roster.runningOmitted]).toEqual([later + 1, later + 1]);
+    expect(roster.callStatus("first")).toBe("in_progress");
+
+    roster.endLeftOut();
+    expect([roster.omitted, roster.runningOmitted]).toEqual([later + 1, 0]);
+    expect(roster.leftOutRunning()).toEqual([]);
+    expect(roster.callStatus("first")).toBe("incomplete");
+    expect(roster.callStatus("second")).toBe("in_progress");
+    for (const kept of roster.values()) kept.state = "incomplete";
+    expect(roster.callStatus("second")).toBe("incomplete");
   });
 });
 
@@ -293,5 +416,15 @@ describe("a plan and the subagents", () => {
         },
       ])
     ).toBeUndefined();
+  });
+
+  test("a subagents frame's count of running children left out is a count no greater than its omitted", () => {
+    expect(readAgentStreamRunningOmitted(3, 5)).toBe(3);
+    expect(readAgentStreamRunningOmitted(0, 5)).toBe(0);
+    expect(readAgentStreamRunningOmitted(6, 5)).toBeUndefined();
+    expect(readAgentStreamRunningOmitted(-1, 5)).toBeUndefined();
+    expect(readAgentStreamRunningOmitted("1", 5)).toBeUndefined();
+    expect(readAgentStreamRunningOmitted(1.5, 5)).toBeUndefined();
+    expect(readAgentStreamRunningOmitted(1, undefined)).toBeUndefined();
   });
 });

@@ -168,9 +168,3 @@ export function readShellCommandReport(text: string, body: string): ShellCommand
     ...(exitCode === undefined ? {} : { exitCode }),
   };
 }
-
-/** The whole report after the original command and separator, including its Markdown fence and
- *  any trailers (`readShellCommandReport`'s `report`). */
-export function completedShellOutput(text: string, body: string): string | undefined {
-  return readShellCommandReport(text, body)?.report;
-}

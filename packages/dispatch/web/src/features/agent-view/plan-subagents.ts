@@ -73,16 +73,19 @@ export function runningSubagents(
 }
 
 /**
- * How many running subagents a `subagents` frame may have left out, of the `omitted` it counts.
- * A frame past its cap leaves out stopped children before any that runs
- * (`capAgentStreamSubagents`), so while it still holds a stopped child, every child it left out
- * had stopped and none is missing from the running ones; a frame that holds only running children
- * may have left out running ones, as many as it counts.
+ * How many running subagents a `subagents` frame left out: the count it sends
+ * (`runningOmitted`), since a child left out while it ran stays out after the frame's other
+ * children end. A frame from an older publisher sends none; it left out stopped children before
+ * any that runs (`capAgentStreamSubagents`), so while it still holds a stopped child, every child
+ * it left out had stopped, and a frame that holds only running children may have left out running
+ * ones, as many as `omitted` counts.
  */
 export function runningLeftOut(
   subagents: readonly AgentStreamSubagent[],
-  omitted: number | undefined
+  omitted: number | undefined,
+  runningOmitted?: number
 ): number {
+  if (runningOmitted !== undefined) return runningOmitted;
   if (omitted === undefined) return 0;
   return subagents.some((subagent) => agentStreamSubagentEnded(subagent.state)) ? 0 : omitted;
 }

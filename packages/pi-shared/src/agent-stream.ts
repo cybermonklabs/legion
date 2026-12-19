@@ -39,6 +39,7 @@ import {
   type AgentStreamPlan,
   type AgentStreamStateFrameName,
   type AgentStreamSubagent,
+  agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
   capAgentStreamList,
   capAgentStreamSubagents,
@@ -408,24 +409,40 @@ function fitPlan(
 
 /** The subagents whose frame fits `subagents` and `stateFrameBytes`, as `capAgentStreamSubagents`
  *  and `agentStreamSubagentToEvict` leave children out, since the bar pins only a child that
- *  still runs, and the count left out, `omitted` the adapter's own count. */
+ *  still runs, and the count left out, `omitted` the adapter's own count; and, where the adapter
+ *  counts its own left out with no recorded end (`runningOmitted`), those left out that still
+ *  run. */
 function fitSubagents(
   subagents: readonly AgentStreamSubagent[],
   omitted: number,
-  frame: (subagents: readonly AgentStreamSubagent[], omitted: number) => unknown
-): { readonly subagents: readonly AgentStreamSubagent[]; readonly omitted: number } {
+  runningOmitted: number | undefined,
+  frame: (
+    subagents: readonly AgentStreamSubagent[],
+    omitted: number,
+    runningOmitted: number | undefined
+  ) => unknown
+): {
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted: number;
+  readonly runningOmitted: number | undefined;
+} {
+  const running = (children: readonly AgentStreamSubagent[]) =>
+    children.filter((child) => !agentStreamSubagentEnded(child.state)).length;
+  const listed = running(subagents);
   const capped = capAgentStreamSubagents(subagents);
   let kept = capped.items;
   let left = omitted + (capped.omitted ?? 0);
+  const runningLeft = () =>
+    runningOmitted === undefined ? undefined : runningOmitted + listed - running(kept);
   while (
     kept.length > 0 &&
-    jsonBytes(frame(kept, left)) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+    jsonBytes(frame(kept, left, runningLeft())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
   ) {
     const evicted = agentStreamSubagentToEvict(kept);
     kept = kept.filter((child) => child !== evicted);
     left += 1;
   }
-  return { omitted: left, subagents: kept };
+  return { omitted: left, runningOmitted: runningLeft(), subagents: kept };
 }
 
 const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
@@ -1600,14 +1617,21 @@ export class AgentStreamPublisher {
    * The subagents the session started, newest last, each as its runtime's lifecycle records last
    * told: kept for each replay that names `subagents`, and published at once when the list
    * differs from what was last kept while a viewer is attached. `omitted` counts the children
-   * the adapter itself left out. A list past the cap or one state frame's bound leaves out an
+   * the adapter itself left out, and `runningOmitted`, where the adapter counts them, those of
+   * them with no recorded end. A list past the cap or one state frame's bound leaves out an
    * ended child before a running one (`capAgentStreamSubagents`), and the frame counts every
-   * child left out.
+   * child left out, and those still running where the adapter counts its own.
    */
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], omitted = 0): void {
+  setSubagents(
+    subject: string,
+    subagents: readonly AgentStreamSubagent[],
+    omitted = 0,
+    runningOmitted?: number
+  ): void {
     const frame = (
       fitted: readonly AgentStreamSubagent[],
       left: number,
+      running: number | undefined,
       seq = this.#seq + 1
     ): AgentStreamSubagentsFrame => ({
       kind: "subagents",
@@ -1615,13 +1639,14 @@ export class AgentStreamPublisher {
       subagents: fitted,
       v: AGENT_STREAM_PROTOCOL,
       ...(left === 0 ? {} : { omitted: left }),
+      ...(left === 0 || running === undefined ? {} : { runningOmitted: running }),
     });
-    const kept = fitSubagents(subagents, omitted, frame);
+    const kept = fitSubagents(subagents, omitted, runningOmitted, frame);
     const json = JSON.stringify(kept);
     if (json === this.#subagentsJson) return;
     this.#subagentsJson = json;
     this.#seq += 1;
-    this.#subagents = frame(kept.subagents, kept.omitted, this.#seq);
+    this.#subagents = frame(kept.subagents, kept.omitted, kept.runningOmitted, this.#seq);
     if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#subagents));
     this.#fitCommands(subject);
   }

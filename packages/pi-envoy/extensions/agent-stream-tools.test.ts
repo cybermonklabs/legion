@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamStateFrameName,
@@ -394,6 +395,75 @@ describe("envoy OMP extension", () => {
           .slice(sentBefore)
           .filter((frame) => frame.kind === "subagents").length
       ).toBeLessThan(updates / 2);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  // More children run at once than a subagents frame lists, so the session forgets the first
+  // while it runs; once the others end, the frame must still count it as running.
+  test("a task's child forgotten while it runs stays counted running in the subagents frame until a record ends it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-forgotten"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_forgotten";
+    const context = managed(session, () => []);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const update = (ended: (index: number) => boolean) =>
+      fixture.handlers.get("tool_execution_update")?.(
+        {
+          args: {},
+          partialResult: {
+            details: {
+              progress: Array.from(
+                { length: AGENT_STREAM_TOOL_LIMITS.subagents + 1 },
+                (_, index) => ({
+                  assignment: `Task ${index}`,
+                  id: `Kid${index}`,
+                  status: ended(index) ? "completed" : "running",
+                })
+              ),
+            },
+          },
+          toolCallId: "k1",
+          toolName: "task",
+        },
+        context
+      );
+    const listing = (label: string, running: boolean) =>
+      until(label, () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "subagents" &&
+            frame.subagents.length > 0 &&
+            frame.subagents.every((child) => (child.state === "running") === running)
+        )
+      );
+    try {
+      await replay(session, "inbox-tools-forgotten-watch", ["subagents"]);
+      await update(() => false);
+      expect(await listing("the frame of children all running", true)).toMatchObject({
+        omitted: 1,
+        runningOmitted: 1,
+      });
+      await update((index) => index > 0);
+      const kept = await listing("the frame of the kept children all ended", false);
+      expect(kept).toMatchObject({ omitted: 1, runningOmitted: 1 });
+      expect(kept?.kind === "subagents" ? kept.subagents.map(({ id }) => id) : []).not.toContain(
+        "Kid0"
+      );
+      await update(() => true);
+      expect(
+        await until("the frame that counts no child left out running", () =>
+          published(session).findLast(
+            (frame) => frame.kind === "subagents" && frame.runningOmitted === 0
+          )
+        )
+      ).toMatchObject({ omitted: 1 });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

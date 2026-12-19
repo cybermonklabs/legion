@@ -535,6 +535,15 @@ export function readAgentStreamOmitted(value: unknown): number | undefined {
   return isCount(value) ? value : undefined;
 }
 
+/** The count of running children a `subagents` frame left out (`runningOmitted`), or undefined
+ *  for any value that is no such count or that counts more than the frame's `omitted`. */
+export function readAgentStreamRunningOmitted(
+  value: unknown,
+  omitted: number | undefined
+): number | undefined {
+  return isCount(value) && value <= (omitted ?? 0) ? value : undefined;
+}
+
 function isSubagentCall(value: unknown): value is AgentStreamSubagentCall {
   return (
     isObject(value) &&
@@ -620,6 +629,87 @@ export function capAgentStreamList<T>(
     : { items: items.slice(0, limit), omitted: items.length - limit };
 }
 
+/** `value` cut to `lineChars`: a title, a path, a URL, a query, a command, a name or an id. */
+export function capAgentStreamLine(value: string): string {
+  return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars);
+}
+
+/** The first line of `value` that holds words, trimmed, since a title is one line; `value`
+ *  trimmed where no line holds any. */
+export function agentStreamFirstLine(value: string): string {
+  return (
+    value
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "") ?? value.trim()
+  );
+}
+
+/** `entries` as a whole plan: each text of each entry cut to `planEntryChars`, and the entries
+ *  past `planEntries` left out and counted. */
+export function capAgentStreamPlan(entries: readonly AgentStreamPlanEntry[]): AgentStreamPlan {
+  const cap = (text: string) => capAgentStreamText(text, AGENT_STREAM_TOOL_LIMITS.planEntryChars);
+  const kept = capAgentStreamList(entries, AGENT_STREAM_TOOL_LIMITS.planEntries);
+  return {
+    entries: kept.items.map((entry) => ({
+      ...(entry.id === undefined ? {} : { id: cap(entry.id) }),
+      content: cap(entry.content),
+      status: entry.status,
+      ...(entry.activeForm === undefined ? {} : { activeForm: cap(entry.activeForm) }),
+      ...(entry.blocker === undefined ? {} : { blocker: cap(entry.blocker) }),
+      ...(entry.phase === undefined ? {} : { phase: cap(entry.phase) }),
+    })),
+    ...(kept.omitted === undefined ? {} : { omitted: kept.omitted }),
+  };
+}
+
+/** One question of a form: its words and each choice cut to `entryChars`, and its choices past
+ *  `questionChoices` left out and counted. */
+export function agentStreamQuestion(asked: {
+  readonly question: string;
+  readonly choices: readonly string[];
+  readonly multiple?: boolean | undefined;
+}): AgentStreamQuestion {
+  const { entryChars, questionChoices } = AGENT_STREAM_TOOL_LIMITS;
+  const kept = capAgentStreamList(asked.choices, questionChoices);
+  return {
+    choices: kept.items.map((choice) => capAgentStreamText(choice, entryChars)),
+    question: capAgentStreamText(asked.question, entryChars),
+    ...(asked.multiple === undefined ? {} : { multiple: asked.multiple }),
+    ...(kept.omitted === undefined ? {} : { omitted: kept.omitted }),
+  };
+}
+
+/** A form's questions, in order, as a `question` call's view: its first, which an older viewer
+ *  draws alone, the later ones up to `questions` in all, and the count of the rest. Undefined
+ *  for a form that asks none. */
+export function agentStreamQuestionView(
+  questions: readonly AgentStreamQuestion[]
+): Extract<AgentStreamToolCallView, { kind: "question" }> | undefined {
+  const kept = capAgentStreamList(questions, AGENT_STREAM_TOOL_LIMITS.questions);
+  const [question, ...more] = kept.items;
+  if (question === undefined) return undefined;
+  return {
+    kind: "question",
+    question,
+    ...(more.length === 0 ? {} : { more }),
+    ...(kept.omitted === undefined ? {} : { omitted: kept.omitted }),
+  };
+}
+
+/** The children a call started, by id, as its result's view: each id cut to `lineChars`, and the
+ *  children past `subagentTasks` left out and counted. */
+export function agentStreamChildrenView(
+  ids: readonly string[]
+): Extract<AgentStreamToolResultView, { kind: "subagent" }> {
+  const kept = capAgentStreamList(ids, AGENT_STREAM_TOOL_LIMITS.subagentTasks);
+  return {
+    children: kept.items.map(capAgentStreamLine),
+    kind: "subagent",
+    ...(kept.omitted === undefined ? {} : { omitted: kept.omitted }),
+  };
+}
+
 /** `files` as one edit's diff: its lines in order while they fit `diffLines` and `diffChars`
  *  across every file, up to the first line that does not fit, so the diff keeps no line past one
  *  it left out. Each line from that one on is counted as left out, and a hunk or a file that
@@ -703,23 +793,44 @@ export function capAgentStreamSubagents<T extends { readonly state: AgentStreamS
   return { items, omitted: excess };
 }
 
-/** How many forgotten children an `AgentStreamSubagentRoster` remembers, the newest: enough for
- *  every child a long session starts, while a session that never ends keeps a bounded set. */
+/** How many forgotten children an `AgentStreamSubagentRoster` remembers by id, the newest, and
+ *  how many calls whose children it forgot: enough for every child a long session starts, while a
+ *  session that never ends keeps a bounded set. */
 const FORGOTTEN_SUBAGENTS = 4_096;
+
+/** What a roster holds of the children it forgot that one call started. */
+interface ForgottenOfCall {
+  /** Those with no recorded end. */
+  running: number;
+  /** Whether one ended failed, and whether one ended with no record of its end. */
+  failed: boolean;
+  incomplete: boolean;
+}
 
 /**
  * The subagents a session's adapter keeps for its `subagents` frame, by id in the order it first
  * hears of each, at most `limit`. Past it, the roster forgets the child `agentStreamSubagentToEvict`
  * picks and remembers its id, so a later record that names a forgotten child neither makes it
  * again nor counts it again: `omitted` counts each child it forgot once.
+ *
+ * A child forgotten while it runs is counted apart (`runningOmitted`), and holds its call in
+ * progress (`callStatus`), until a record of its end reaches `leftOutEnded` or the session's
+ * process ends (`endLeftOut`): the frame no longer lists it, so no reader can take its end from the
+ * list. The roster remembers only the newest forgotten ids, so a child whose id it no longer
+ * remembers stays counted as running until the process ends.
  */
-export class AgentStreamSubagentRoster<T> {
+export class AgentStreamSubagentRoster<T extends { readonly toolCallId: string }> {
   readonly #children = new Map<string, T>();
-  readonly #forgotten = new Set<string>();
+  /** Each forgotten child, oldest first: the call that started it while it has no recorded end,
+   *  else undefined. */
+  readonly #forgotten = new Map<string, string | undefined>();
+  /** By call, oldest first. */
+  readonly #calls = new Map<string, ForgottenOfCall>();
   readonly #state: (child: T) => AgentStreamSubagentState;
   readonly #forget: ((child: T) => void) | undefined;
   readonly #limit: number;
   #omitted = 0;
+  #runningOmitted = 0;
 
   constructor(options: {
     /** The state a child shows now, by which the roster picks the child it forgets. */
@@ -747,6 +858,17 @@ export class AgentStreamSubagentRoster<T> {
     return this.#omitted;
   }
 
+  /** How many of the children the roster forgot have no recorded end. */
+  get runningOmitted(): number {
+    return this.#runningOmitted;
+  }
+
+  /** The ids of the forgotten children with no recorded end that the roster still remembers,
+   *  oldest first. */
+  leftOutRunning(): string[] {
+    return [...this.#forgotten].flatMap(([id, call]) => (call === undefined ? [] : [id]));
+  }
+
   /** The child `id`: the one the roster keeps, else `make()`'s, kept as the newest. Undefined for
    *  a child the roster forgot, now or before. */
   child(id: string, make: () => T): T | undefined {
@@ -762,14 +884,61 @@ export class AgentStreamSubagentRoster<T> {
       const evicted = agentStreamSubagentToEvict(shown);
       if (evicted === undefined) break;
       this.#children.delete(evicted.key);
-      this.#forgotten.add(evicted.key);
-      if (this.#forgotten.size > FORGOTTEN_SUBAGENTS) {
-        this.#forgotten.delete(this.#forgotten.values().next().value as string);
-      }
+      this.#remember(evicted.key, evicted.child.toolCallId, evicted.state);
       this.#omitted += 1;
       this.#forget?.(evicted.child);
     }
     return this.#children.get(id);
+  }
+
+  /** A record says the child `id` is in `state`: a forgotten child with no recorded end that has
+   *  now ended moves from the running children left out to the ended ones. Whether it moved. */
+  leftOutEnded(id: string, state: AgentStreamSubagentState): boolean {
+    const toolCallId = this.#forgotten.get(id);
+    if (toolCallId === undefined || !agentStreamSubagentEnded(state)) return false;
+    this.#forgotten.set(id, undefined);
+    this.#runningOmitted -= 1;
+    const call = this.#calls.get(toolCallId);
+    if (call !== undefined) {
+      call.running -= 1;
+      call.failed ||= state === "failed";
+      call.incomplete ||= state === "incomplete";
+    }
+    return true;
+  }
+
+  /** The session's process ended: each forgotten child with no recorded end, its id remembered
+   *  or not, ended with none (`incomplete`). */
+  endLeftOut(): void {
+    for (const [id, call] of this.#forgotten) {
+      if (call !== undefined) this.#forgotten.set(id, undefined);
+    }
+    for (const call of this.#calls.values()) {
+      if (call.running === 0) continue;
+      call.running = 0;
+      call.incomplete = true;
+    }
+    this.#runningOmitted = 0;
+  }
+
+  /** The status the children of the call `toolCallId` give it, those kept and those forgotten:
+   *  in progress while one has no recorded end, else failed where one failed, incomplete where
+   *  one ended with no record of its end, else completed. Undefined for a call none of whose
+   *  children the roster keeps, and whose forgotten ones it no longer remembers. */
+  callStatus(toolCallId: string): AgentStreamToolStatus | undefined {
+    const states: AgentStreamSubagentState[] = [];
+    for (const child of this.#children.values()) {
+      if (child.toolCallId === toolCallId) states.push(this.#state(child));
+    }
+    const forgotten = this.#calls.get(toolCallId);
+    if (states.length === 0 && forgotten === undefined) return undefined;
+    if ((forgotten?.running ?? 0) > 0 || states.some((state) => !agentStreamSubagentEnded(state))) {
+      return "in_progress";
+    }
+    if (forgotten?.failed === true || states.includes("failed")) return "failed";
+    return forgotten?.incomplete === true || states.includes("incomplete")
+      ? "incomplete"
+      : "completed";
   }
 
   /** Forgets every child, and whom it forgot; whether it held any. */
@@ -777,7 +946,39 @@ export class AgentStreamSubagentRoster<T> {
     const held = this.#children.size > 0 || this.#omitted > 0;
     this.#children.clear();
     this.#forgotten.clear();
+    this.#calls.clear();
     this.#omitted = 0;
+    this.#runningOmitted = 0;
     return held;
+  }
+
+  /** Remembers the forgotten child `id`, of the call `toolCallId`, in `state`. An id the roster
+   *  stops remembering keeps its count: its end can no longer be told, so only the end of the
+   *  process ends it. Past the bound, it lets go of the oldest call whose forgotten children have
+   *  all ended. */
+  #remember(id: string, toolCallId: string, state: AgentStreamSubagentState): void {
+    const ended = agentStreamSubagentEnded(state);
+    this.#forgotten.set(id, ended ? undefined : toolCallId);
+    if (this.#forgotten.size > FORGOTTEN_SUBAGENTS) {
+      this.#forgotten.delete(this.#forgotten.keys().next().value as string);
+    }
+    let call = this.#calls.get(toolCallId);
+    if (call === undefined) {
+      call = { failed: false, incomplete: false, running: 0 };
+      this.#calls.set(toolCallId, call);
+      if (this.#calls.size > FORGOTTEN_SUBAGENTS) {
+        for (const [key, held] of this.#calls) {
+          if (held.running > 0) continue;
+          this.#calls.delete(key);
+          break;
+        }
+      }
+    }
+    if (!ended) {
+      call.running += 1;
+      this.#runningOmitted += 1;
+    }
+    call.failed ||= state === "failed";
+    call.incomplete ||= state === "incomplete";
   }
 }

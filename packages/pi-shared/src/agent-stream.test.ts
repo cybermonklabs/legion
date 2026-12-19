@@ -1260,6 +1260,30 @@ describe("the session's plan and subagents", () => {
     );
   });
 
+  test("a frame counts, of the children it leaves out, those with no recorded end where the adapter counts its own", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const subagentsFrame = () => {
+      const [frame] = publisher.replay("s1", ["subagents"]).frames;
+      if (frame?.kind !== "subagents") throw new Error("the replay carries no subagents");
+      return frame;
+    };
+    const running = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents + 2 }, (_, index) => ({
+      ...child,
+      id: `run${index}`,
+    }));
+    // Three children the adapter no longer keeps, one of them still running.
+    publisher.setSubagents(SUBJECT, running, 3, 1);
+    expect(subagentsFrame()).toMatchObject({ omitted: 5, runningOmitted: 3 });
+    publisher.setSubagents(SUBJECT, [child], 2, 0);
+    expect(subagentsFrame()).toMatchObject({ omitted: 2, runningOmitted: 0 });
+    publisher.setSubagents(SUBJECT, [child], 2);
+    expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    expect(subagentsFrame()).not.toHaveProperty("omitted");
+    expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
+  });
+
   test("a cleared conversation's plan and subagents leave every replay, and the next list goes out even when empty", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();

@@ -7,7 +7,9 @@ import {
   AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
+  agentStreamFirstLine,
   agentStreamSubagentEnded,
+  capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts";
 import type {
@@ -28,10 +30,8 @@ import {
 import { childSessionFile, SessionFileCalls, sessionBranch } from "./omp-session-file";
 import {
   callView,
-  capLine,
   EMPTY_PLAN,
   fields,
-  firstLine,
   ompToolKind,
   type PlanSnapshot,
   planSnapshot,
@@ -88,20 +88,6 @@ const PROGRESS_STATES: Readonly<Record<string, AgentStreamSubagentState>> = {
   running: "running",
 };
 
-const JOB_STATES: Readonly<Record<string, AgentStreamSubagentState>> = {
-  cancelled: "failed",
-  completed: "completed",
-  failed: "failed",
-  running: "running",
-};
-
-function stateIn(
-  table: Readonly<Record<string, AgentStreamSubagentState>>,
-  status: unknown
-): AgentStreamSubagentState | undefined {
-  return typeof status === "string" && Object.hasOwn(table, status) ? table[status] : undefined;
-}
-
 /** What a child does now, in one line: the call it runs, else its newest words, else its last
  *  call. Oh My Pi lists both its recent output and its recent calls newest first. */
 function activityOf(progress: Record<string, unknown>): string | undefined {
@@ -115,7 +101,7 @@ function activityOf(progress: Record<string, unknown>): string | undefined {
     text(last?.tool);
   return said === undefined
     ? undefined
-    : capAgentStreamText(firstLine(said), AGENT_STREAM_TOOL_LIMITS.activityChars);
+    : capAgentStreamText(agentStreamFirstLine(said), AGENT_STREAM_TOOL_LIMITS.activityChars);
 }
 
 /** A child's last calls, oldest first, from Oh My Pi's newest-first list of its finished calls,
@@ -134,8 +120,8 @@ function recentCallsOf(recentTools: unknown): AgentStreamSubagentCall[] | undefi
         {
           kind: ompToolKind(toolName),
           status: call.isError === true ? "failed" : "completed",
-          toolName: capLine(toolName),
-          ...(intent && { title: capLine(firstLine(intent)) }),
+          toolName: capAgentStreamLine(toolName),
+          ...(intent && { title: capAgentStreamLine(agentStreamFirstLine(intent)) }),
         },
       ];
     })
@@ -321,11 +307,16 @@ export class OmpAgentStreamTools {
     for (const child of this.#children.values()) {
       if (agentStreamSubagentEnded(child.state)) continue;
       const job = jobs.find((each) => each.agentId === child.id || each.id === child.id);
-      const state = job === undefined ? "incomplete" : stateIn(JOB_STATES, job.status);
+      const state = job === undefined ? "incomplete" : jobStateIn(job.status);
       if (state === undefined || !become(child, state)) continue;
       if (state !== "incomplete")
         this.#ended(child, isTime(job?.endTime) ? job.endTime : undefined);
       this.#readCalls(child);
+    }
+    for (const id of this.#children.leftOutRunning()) {
+      const job = jobs.find((each) => each.agentId === id || each.id === id);
+      const state = job === undefined ? "incomplete" : jobStateIn(job.status);
+      if (state !== undefined) this.#children.leftOutEnded(id, state);
     }
     for (const id of this.#jobs.running()) {
       const job = jobs.find((each) => each.id === id);
@@ -409,10 +400,10 @@ export class OmpAgentStreamTools {
       }
       const { transcript } = child;
       return {
-        id: capLine(child.id),
+        id: capAgentStreamLine(child.id),
         state: child.state,
         title: child.title,
-        toolCallId: capLine(child.toolCallId),
+        toolCallId: capAgentStreamLine(child.toolCallId),
         ...(child.agent && { agent: child.agent }),
         ...(child.outcome && { outcome: child.outcome }),
         ...(child.startedAt !== undefined && { startedAt: child.startedAt }),
@@ -429,6 +420,11 @@ export class OmpAgentStreamTools {
    *  `omitted`). */
   omittedSubagents(): number {
     return this.#children.omitted;
+  }
+
+  /** Of those, the ones with no recorded end (`setSubagents`'s `runningOmitted`). */
+  runningOmittedSubagents(): number {
+    return this.#children.runningOmitted;
   }
 
   /**
@@ -626,19 +622,14 @@ export class OmpAgentStreamTools {
   }
 
   /** A `task` call's status by its own `details.async` state, and while that says running, by
-   *  its children's: in progress until each has ended, then failed where one failed, incomplete
-   *  where one ended with no record of its end, else completed, as Oh My Pi's own state turns
-   *  once every child's job settles. A call whose every child the session forgot reads the state
-   *  of the job its result names (`job`), by which Oh My Pi's own resume settles the call. */
+   *  its children's, those the session forgot included (`AgentStreamSubagentRoster.callStatus`):
+   *  in progress until each has ended, then failed where one failed, incomplete where one ended
+   *  with no record of its end, else completed, as Oh My Pi's own state turns once every child's
+   *  job settles. A call none of whose children the session holds or remembers reads the state of
+   *  the job its result names (`job`), by which Oh My Pi's own resume settles the call. */
   #taskStatus(toolCallId: string, own: JobState, job: JobState | undefined): AgentStreamToolStatus {
     if (own !== "running") return jobStatus(own);
-    const children = [...this.#children.values()].filter(
-      (child) => child.toolCallId === toolCallId
-    );
-    if (children.length === 0) return jobStatus(job ?? "running");
-    if (children.some((child) => !agentStreamSubagentEnded(child.state))) return "in_progress";
-    if (children.some((child) => child.state === "failed")) return "failed";
-    return children.some((child) => child.state === "incomplete") ? "incomplete" : "completed";
+    return this.#children.callStatus(toolCallId) ?? jobStatus(job ?? "running");
   }
 
   /** The background job a call's result or update names (`JobLedger.result`), for the call, and a
@@ -663,6 +654,7 @@ export class OmpAgentStreamTools {
       for (const child of this.#children.values()) {
         if (!agentStreamSubagentEnded(child.state)) child.state = "incomplete";
       }
+      this.#children.endLeftOut();
       return;
     }
     if (record?.kind === "jobs") {
@@ -686,16 +678,23 @@ export class OmpAgentStreamTools {
   }
 
   /** A `task` call's details (`TaskToolDetails`): each child's progress, and each one's result
-   *  once it ended. */
+   *  once it ended. A record of a child the session forgot gives the roster only its end. */
   #noteTask(toolCallId: string, raw: unknown, startedAt: number | undefined): void {
     const details = fields(raw);
     if (details === undefined) return;
     for (const item of Array.isArray(details.progress) ? details.progress : []) {
       const progress = fields(item);
-      const child =
-        progress === undefined ? undefined : this.#child(toolCallId, progress, startedAt);
-      if (progress === undefined || child === undefined) continue;
-      const state = stateIn(PROGRESS_STATES, progress.status);
+      if (progress === undefined) continue;
+      const { status } = progress;
+      const state =
+        typeof status === "string" && Object.hasOwn(PROGRESS_STATES, status)
+          ? PROGRESS_STATES[status]
+          : undefined;
+      const child = this.#child(toolCallId, progress, startedAt);
+      if (child === undefined) {
+        this.#leftOutEnded(progress, state);
+        continue;
+      }
       if (state === undefined || !become(child, state)) continue;
       if (isCount(progress.toolCount)) child.toolCount = progress.toolCount;
       if (isCount(progress.durationMs) && progress.durationMs > 0) {
@@ -711,12 +710,16 @@ export class OmpAgentStreamTools {
     }
     for (const item of Array.isArray(details.results) ? details.results : []) {
       const result = fields(item);
-      const child = result === undefined ? undefined : this.#child(toolCallId, result, startedAt);
-      if (result === undefined || child === undefined) continue;
+      if (result === undefined) continue;
       const error = text(result.error);
       // Oh My Pi's own rule (`task/index.ts` at the pinned release): a run that exited 0 and
       // carries an error, a failed merge of its work included, needs recovery, so it failed.
       const failed = result.aborted === true || result.exitCode !== 0 || error !== undefined;
+      const child = this.#child(toolCallId, result, startedAt);
+      if (child === undefined) {
+        this.#leftOutEnded(result, failed ? "failed" : "completed");
+        continue;
+      }
       if (!become(child, failed ? "failed" : "completed")) continue;
       if (isCount(result.durationMs) && result.durationMs > 0) child.durationMs = result.durationMs;
       this.#ended(child, undefined, failed ? (error ?? text(result.output)) : text(result.output));
@@ -733,7 +736,8 @@ export class OmpAgentStreamTools {
       if (job === undefined || (job.type !== undefined && job.type !== "task")) continue;
       const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";
       const child = this.#children.get(id);
-      const state = stateIn(JOB_STATES, job.status);
+      const state = jobStateIn(job.status);
+      if (child === undefined && state !== undefined) this.#children.leftOutEnded(id, state);
       if (child === undefined || state === undefined || !become(child, state)) continue;
       if (isCount(job.durationMs) && job.durationMs > 0) child.durationMs = job.durationMs;
       const settledAt = isTime(job.settledAtMs) ? job.settledAtMs : undefined;
@@ -759,6 +763,16 @@ export class OmpAgentStreamTools {
     if (outcome !== undefined) {
       child.outcome = capAgentStreamText(outcome, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
     }
+  }
+
+  /** A record of a child the session forgot says it is in `state`: the roster moves it from the
+   *  running children left out to the ended ones once it ended. */
+  #leftOutEnded(
+    record: Record<string, unknown>,
+    state: AgentStreamSubagentState | undefined
+  ): void {
+    const id = text(record.id);
+    if (id !== undefined && state !== undefined) this.#children.leftOutEnded(id, state);
   }
 
   /**
@@ -791,8 +805,8 @@ export class OmpAgentStreamTools {
           child.recentCalls = read.map((call) => ({
             kind: ompToolKind(call.toolName),
             status: call.status,
-            toolName: capLine(call.toolName),
-            ...(call.intent && { title: capLine(firstLine(call.intent)) }),
+            toolName: capAgentStreamLine(call.toolName),
+            ...(call.intent && { title: capAgentStreamLine(agentStreamFirstLine(call.intent)) }),
           }));
           child.callsFromFile = true;
         } while (child.readAgain);
@@ -817,10 +831,10 @@ export class OmpAgentStreamTools {
       const words = text(record.description) ?? text(record.assignment) ?? text(record.task) ?? id;
       const agent = text(record.agent);
       return {
-        agent: agent === undefined ? undefined : capLine(agent),
+        agent: agent === undefined ? undefined : capAgentStreamLine(agent),
         id,
         state: "pending",
-        title: capAgentStreamText(firstLine(words), AGENT_STREAM_TOOL_LIMITS.entryChars),
+        title: capAgentStreamText(agentStreamFirstLine(words), AGENT_STREAM_TOOL_LIMITS.entryChars),
         toolCallId,
         ...(startedAt !== undefined && { startedAt }),
       };

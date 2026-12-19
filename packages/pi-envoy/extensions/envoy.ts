@@ -4325,7 +4325,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { plan, toolCallId } = tools.plan();
     try {
       ring.setPlan(subject, plan, toolCallId);
-      ring.setSubagents(subject, tools.subagents(), tools.omittedSubagents());
+      ring.setSubagents(
+        subject,
+        tools.subagents(),
+        tools.omittedSubagents(),
+        tools.runningOmittedSubagents()
+      );
       for (const moved of tools.takeRedraws()) ring.redrawResult(subject, moved);
     } catch (error) {
       // A live-view failure must not fail the host's event.

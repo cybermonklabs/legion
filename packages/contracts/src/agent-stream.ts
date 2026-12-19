@@ -523,6 +523,10 @@ export type AgentStreamFrame =
       readonly subagents: readonly AgentStreamSubagent[];
       /** The children the session started that `subagents` leaves out. */
       readonly omitted?: number;
+      /** Of `omitted`, those with no recorded end, which a viewer counts as running beside the
+       *  ones `subagents` lists. A publisher that counts them sends it with every `omitted`, 0
+       *  included; an older viewer ignores it. */
+      readonly runningOmitted?: number;
     }
   /**
    * How much of its context window the session fills now, as the host's own `getContextUsage()`
