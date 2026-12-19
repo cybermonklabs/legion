@@ -144,6 +144,12 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
 	upkeepWaitFor(t, db, "the head's block index to queue the comment's window", `select exists (
 		select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, commentOwner)
+	// A queued window does not end the owner's windowing: until neither owner is owed blocks or
+	// windows, the head's block index can still write, and its marks come after the drain.
+	upkeepWaitFor(t, db, "the head's block index to owe the document and the comment nothing", `select
+		not exists (select from document_block_versions where artifact_id = $1::uuid and (version is null or windows_owed_at is not null))
+		and not exists (select from comment_block_state where comment_id = $2::uuid and (owed_at is not null or windows_owed_at is not null))`,
+		issue.PrimaryArtifactID, post.ID)
 	waitForNoUpkeepMarks(t, db)
 	stop(t, head)
 	// Leave the issue's document and its comment with no window and owed their windows, as a head
