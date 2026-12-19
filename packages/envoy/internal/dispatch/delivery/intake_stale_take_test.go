@@ -71,8 +71,8 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err != nil || other == nil {
 		t.Fatalf("the other process's take of the free hold = %v, %v; want its hold", other, err)
 	}
-	// Ends the other process's renewals when the row fails before the lapse; after it, the release
-	// stops nothing and finds no row of the other process's.
+	// Ends the other process's renewals when the row fails before the lapse; after the standby's
+	// take, the release finds no row of the other process's.
 	t.Cleanup(func() { _ = other.Release(context.Background()) })
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
