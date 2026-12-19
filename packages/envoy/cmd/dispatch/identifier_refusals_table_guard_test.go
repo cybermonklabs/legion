@@ -2940,7 +2940,7 @@ func (inv *identifierDifferenceInventory) recordTableGuard(c *identifierInventor
 		}
 		inv.writeLineLocked(inv.diffs, rec)
 		inv.groupLocked(rec)
-		c.differences++
+		c.wToB.differences++
 		inv.differences++
 	}
 }

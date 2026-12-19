@@ -1197,7 +1197,7 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 	for _, name := range compared {
 		if changed, ok := r4NativeReplyByteChanged(hObs, name); !ok {
 			t.Errorf("%s/%s/%s: H's error holds no %q to change a byte of", caseID, form.name, name, " from the bucket:")
-		} else if compareR4BToH(leftObs, changed, bh).Equal {
+		} else if compareR4BToH(leftObs, changed, r4Control(bh)).Equal {
 			t.Errorf("%s/%s/%s comparator control failed: H's error with one byte outside the holder changed was not rejected", caseID, form.name, name)
 		}
 	}
@@ -1437,7 +1437,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 		putBack, n := r4NativeAttemptsHolderPutBack(hAttempts, holderID)
 		if n == 0 {
 			t.Errorf("%s comparator control found no LoneCRWords in H's attempt rows and receipts to put back", label)
-		} else if compareR4BToH(leftAttempts.obs, putBack.obs, r4NativeAttemptComparison(t, leftAttempts, hAttempts, failure.ruleID, holderID, r4TransformWholeIdentifier)).Equal {
+		} else if compareR4BToH(leftAttempts.obs, putBack.obs, r4Control(r4NativeAttemptComparison(t, leftAttempts, hAttempts, failure.ruleID, holderID, r4TransformWholeIdentifier))).Equal {
 			t.Errorf("%s comparator control failed: H's attempt rows and receipts with the raw holder put back were not rejected", label)
 		}
 	}

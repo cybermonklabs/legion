@@ -7,8 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -455,7 +461,7 @@ func r4OutputsLogControls(t *testing.T, caseID string, bLogs, hLogs map[string]r
 		if edit != nil {
 			edit(&hObs)
 		}
-		cfg := r4ComparisonConfig{IDBinder: bound}
+		cfg := r4ComparisonConfig{IDBinder: bound, Control: true}
 		r4OutputsRequestLogConfig(&cfg, bLogs, mh, true)
 		if compareR4BToH(bObs, hObs, cfg).Equal {
 			t.Errorf("%s log comparator control failed: %s was not rejected", caseID, what)
@@ -609,55 +615,46 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 		v1KeyTopic = "notifications.dispatch.issue." + v1KeyRaw + ".*"
 	)
 
-	type regResult struct {
-		status int
-		code   string
-	}
-	observeRegistration := func(s *identifierRoleStack) regResult {
-		sid := "r4-d26-reg-" + strings.ToLower(s.Role)
-		ans := r4NativeRegisterSession(t, s, sid, map[string]any{
-			"topics": []string{topicCR},
-		})
-		code, _ := r4NativeJSONErrorField(t, ans.body)
-		t.Logf("%s native registration of notifications.dispatch.>.<CR>: status=%d code=%q", s.Role, ans.status, code)
-		if ans.status == 0 {
-			t.Fatalf("%s native registration returned status 0", s.Role)
-		}
-		return regResult{status: ans.status, code: code}
-	}
 	head := h.ensureHeadStack(t)
 	warn := r4NativeEnsureWarningStack(t, h)
 	var base *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
 		base = h.ensureBaseStack(t)
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
-	left, leftRole := warn, "W"
-	wReg := observeRegistration(warn)
-	leftReg := wReg
+	// The head is compared with B and B with W, or in production mode, which runs no B, with W.
+	leftRole := "W"
 	if base != nil {
-		bReg := observeRegistration(base)
-		if wReg.status != bReg.status || wReg.code != bReg.code {
-			t.Logf("W-to-B native registration differed: W=(%d,%q) B=(%d,%q)", wReg.status, wReg.code, bReg.status, bReg.code)
-		}
-		left, leftRole, leftReg = base, "B", bReg
+		leftRole = "B"
 	}
-	hReg := observeRegistration(head)
-	if hReg.status != leftReg.status || hReg.code != leftReg.code {
+	// compareWithHead compares the head's observation hd with l's, and in complete mode l's, B's,
+	// with w's (r4NotRemovableBeside).
+	compareWithHead := func(t *testing.T, caseID string, w *r4Observation, l, hd r4Observation, wb, bh r4ComparisonConfig) {
+		t.Helper()
+		wObs, bObs := r4NotRemovableBeside(base != nil, w, l)
+		r4NativeAssertCompareTriple(t, caseID, wObs, bObs, hd, wb, bh)
+	}
+	replayPrefs := []struct{ label, hdr string }{{"nopref", ""}, {"pref", r4NativePreferRecip}}
+
+	t.Run("registration", func(t *testing.T) {
+		w := r4NotRemovableRegister(t, warn, topicCR)
+		left := w
+		var wObs *r4Observation
+		var wb r4ComparisonConfig
 		if base != nil {
-			t.Errorf("H native registration (%d,%q) changed relative to B (%d,%q)", hReg.status, hReg.code, leftReg.status, leftReg.code)
-		} else {
-			t.Logf("W-to-%s native registration differed: W=(%d,%q) %s=(%d,%q)", head.Role, leftReg.status, leftReg.code, head.Role, hReg.status, hReg.code)
+			left = r4NotRemovableRegister(t, base, topicCR)
+			wObs, wb = &w.obs, r4NotRemovableRegistrationConfig(t, w, left)
 		}
-	}
+		hd := r4NotRemovableRegister(t, head, topicCR)
+		compareWithHead(t, "r4/refusal/not-removable/registration", wObs, left.obs, hd.obs, wb, r4NotRemovableRegistrationConfig(t, left, hd))
+	})
 
 	type savedReplay struct {
-		label      string
-		path       string
-		key        string
-		storedBody []byte
-		topic      string
-		hasLoneCR  bool
+		label         string
+		path, pattern string
+		key           string
+		storedBody    []byte
+		topic         string
+		hasLoneCR     bool
 	}
 	runStoredReplay := func(t *testing.T, seederRole string, seederInput identifierRoleInput) {
 		t.Helper()
@@ -693,18 +690,15 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 				"topics":     []string{tc.topic},
 				"updated_at": time.Now().UnixMilli(),
 			})
-			routes := []struct{ name, path string }{
-				{"v2-issue", "/api/v2/issues/" + sIssue + "/subscribers/" + sid},
-				{"v2-doc", "/api/v2/artifacts/" + sDoc + "/subscribers/" + sid},
+			routes := []struct{ name, path, pattern string }{
+				{"v2-issue", "/api/v2/issues/" + sIssue + "/subscribers/" + sid, "/api/v2/issues/{key}/subscribers/{session_id}"},
+				{"v2-doc", "/api/v2/artifacts/" + sDoc + "/subscribers/" + sid, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
 			}
 			if !tc.hasLoneCR {
 				routes = routes[:1]
 			}
 			for _, rt := range routes {
-				for _, pref := range []struct{ label, hdr string }{
-					{"nopref", ""},
-					{"pref", r4NativePreferRecip},
-				} {
+				for _, pref := range replayPrefs {
 					if !tc.hasLoneCR && pref.label == "pref" {
 						continue
 					}
@@ -727,6 +721,7 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 					saved = append(saved, savedReplay{
 						label:      seederRole + "/" + tc.name + "/" + rt.name + "/" + pref.label,
 						path:       rt.path,
+						pattern:    rt.pattern,
 						key:        idem,
 						storedBody: bytes.Clone(ans.body),
 						topic:      tc.topic,
@@ -735,7 +730,53 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 				}
 			}
 		}
+		keys := make([]string, 0, len(saved))
+		for _, sk := range saved {
+			keys = append(keys, sk.key)
+		}
+		bServes := seederRole == "W" && base != nil
+		var seeded r4NotRemovableKeyImage
+		if bServes {
+			seeded = r4NotRemovableReadKeyImage(t, dbURL, keys)
+		}
+		// Each build that serves the database repeats every stored key on its own process: the
+		// seeder before another build migrates it, B where W seeded it, and then H.
+		replays := map[string]map[string]r4NotRemovableReplay{}
+		replayAll := func(role string, s *identifierRoleStack) {
+			replays[role] = map[string]r4NotRemovableReplay{}
+			for _, sk := range saved {
+				for _, pref := range replayPrefs {
+					replays[role][sk.label+"/replay-"+pref.label] = r4NotRemovableRepeat(t, h, role, s, sk.path, sk.pattern, sk.key, pref.hdr)
+				}
+			}
+		}
+		replayAll(seederRole, sEph.Stack)
 		sEph.stop(t)
+		if bServes {
+			bUp := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+				Role:            "B-d26-from-W",
+				Input:           h.Inputs.Base,
+				Rig:             h.Rig,
+				DatabaseURL:     dbURL,
+				SkipSeedProject: true,
+			})
+			migrated := r4NotRemovableReadKeyImage(t, dbURL, keys)
+			replayAll("B", bUp.Stack)
+			bUp.stop(t)
+			// H must read the rows W wrote: B's replays may change no row H's replays read, and B's
+			// migrations only what a migration H would apply to W's database itself writes.
+			beforeH := r4NotRemovableReadKeyImage(t, dbURL, keys)
+			for _, place := range r4NotRemovableImageDiff(migrated, beforeH) {
+				t.Errorf("stored-replay/from-W: B's replays changed %s", place)
+			}
+			effects, failures := r4NotRemovableMigrationEffects(seeded, beforeH, r4NotRemovableEmbeddedMigration)
+			for _, effect := range effects {
+				t.Logf("r4-migration-effect case=r4/refusal/not-removable/stored-replay/from-W: %s", effect)
+			}
+			for _, failure := range failures {
+				t.Errorf("stored-replay/from-W: %s", failure)
+			}
+		}
 
 		hUp := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            "H-d26-from-" + seederRole,
@@ -745,60 +786,61 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 			SkipSeedProject: true,
 		})
 		defer hUp.stop(t)
+		beforeDigests := map[string]string{}
+		for _, sk := range saved {
+			beforeDigests[sk.key] = r4NativeRequestKeyDigest(t, hUp.Stack, sk.key)
+		}
+		replayAll("H", hUp.Stack)
 
 		for _, sk := range saved {
-			beforeDigest := r4NativeRequestKeyDigest(t, hUp.Stack, sk.key)
-			for _, repPref := range []struct{ label, hdr string }{
-				{"replay-nopref", ""},
-				{"replay-pref", r4NativePreferRecip},
-			} {
-				hdr := http.Header{}
-				if repPref.hdr != "" {
-					hdr.Set("Prefer", repPref.hdr)
-				}
-				req := identifierBuiltRequest{
-					Method:         http.MethodDelete,
-					Path:           sk.path,
-					Headers:        hdr,
-					Credential:     credPersonalPerson,
-					IdempotencyKey: sk.key,
-					UserAgent:      h.nextUserAgent("d26-h-rep-" + sk.key + "-" + repPref.label),
-				}
-				window := beginR4Window(t, hUp.Stack.Pool, "H replay")
-				ans, win, logs := hUp.Stack.sendBuilt(t, req)
+			for _, pref := range replayPrefs {
+				name := sk.label + "/replay-" + pref.label
+				caseID := "r4/refusal/not-removable/stored-replay/" + name
+				hRep := replays["H"][name]
 				// A replay of a stored refusal stores nothing.
-				r4RequireOwnWrites(t, "H replay "+sk.label+"/"+repPref.label, hUp.Stack, req, ans, window.end(t), false)
-				// No other build replays this stored key: H's line binds to its own request.
-				r4OutputsRequireRequestLog(t, "H replay "+sk.label+"/"+repPref.label, r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
-				if ans.status != http.StatusConflict {
-					t.Errorf("H replay %s/%s status=%d, want 409", sk.label, repPref.label, ans.status)
-				}
-				if ans.header.Get("Idempotency-Key") != sk.key || ans.header.Get("Idempotency-Replayed") != "?1" {
-					t.Errorf("H replay %s/%s missing replay headers (key=%q replayed=%q)",
-						sk.label, repPref.label, ans.header.Get("Idempotency-Key"), ans.header.Get("Idempotency-Replayed"))
-				}
-				code, errMsg := r4NativeJSONErrorField(t, ans.body)
+				r4RequireOwnWrites(t, "H replay "+name, hUp.Stack, hRep.req, hRep.ans, hRep.obs.Answers["ans"].RequestEffects, false)
+				code, errMsg := r4NativeJSONErrorField(t, hRep.ans.body)
 				if code != "NOT_REMOVABLE" {
-					t.Errorf("H replay %s/%s code=%q, want NOT_REMOVABLE", sk.label, repPref.label, code)
+					t.Errorf("H replay %s code=%q, want NOT_REMOVABLE", name, code)
 				}
 				if sk.hasLoneCR {
 					if !strings.Contains(errMsg, r4NativeLoneCRWords) {
-						t.Errorf("H replay %s/%s did not replace lone-CR topic with LoneCRWords", sk.label, repPref.label)
+						t.Errorf("H replay %s did not replace lone-CR topic with LoneCRWords", name)
 					}
 					_, storedErr := r4NativeJSONErrorField(t, sk.storedBody)
-					wantErr := strings.ReplaceAll(storedErr, sk.topic, r4NativeLoneCRWords)
-					if errMsg != wantErr {
-						t.Errorf("H replay %s/%s error differs from stored answer with only topic replaced", sk.label, repPref.label)
+					if errMsg != strings.ReplaceAll(storedErr, sk.topic, r4NativeLoneCRWords) {
+						t.Errorf("H replay %s error differs from stored answer with only topic replaced", name)
 					}
-					r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/replay/"+sk.label+"/"+repPref.label, ans.body, ans.header, logs,
+					r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/replay/"+name, hRep.ans.body, hRep.ans.header, hRep.lines,
 						r4NativeLoneCRTokens("topic", sk.topic), nil)
-				} else if !bytes.Equal(ans.body, sk.storedBody) {
-					t.Errorf("H replay control %s/%s altered stored non-lone-CR body bytes", sk.label, repPref.label)
+				} else if !bytes.Equal(hRep.ans.body, sk.storedBody) {
+					t.Errorf("H replay control %s altered stored non-lone-CR body bytes", name)
 				}
+
+				left := replays[seederRole][name]
+				var wObs *r4Observation
+				var wb r4ComparisonConfig
+				switch {
+				case bServes:
+					w := replays["W"][name]
+					left, wObs = replays["B"][name], &w.obs
+					wb = r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayWCreated, wtobReplayWCreated)
+					r4OutputsRequestLogConfig(&wb, w.logs, left.logs, false)
+				case seederRole == "W":
+					wb = r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayWCreated, wtobReplayWCreated)
+					r4OutputsRequireRequestLog(t, "H replay "+name, hRep.logs["ans"])
+				}
+				bh := r4NotRemovableHeadConfig(newIdentifierIDBinder(), left.obs, hRep.obs, sk.topic)
+				r4OutputsRequestLogConfig(&bh, left.logs, hRep.logs, true)
+				compareWithHead(t, caseID, wObs, left.obs, hRep.obs, wb, bh)
+				r4OutputsLogControls(t, caseID, left.logs, hRep.logs, bh.IDBinder)
 			}
-			if afterDigest := r4NativeRequestKeyDigest(t, hUp.Stack, sk.key); afterDigest != beforeDigest {
+			if afterDigest := r4NativeRequestKeyDigest(t, hUp.Stack, sk.key); afterDigest != beforeDigests[sk.key] {
 				t.Errorf("H replay %s mutated stored request_keys row", sk.label)
 			}
+		}
+		if seederRole == "B" {
+			identifierInventoryNoWToB(t, "no W repeats a key B stored: W cannot boot on the database B migrated (famMiscRunMixedBuild)")
 		}
 	}
 	t.Run("stored-replay/from-W", func(t *testing.T) { runStoredReplay(t, "W", h.Inputs.Warning) })
@@ -806,18 +848,33 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 		t.Run("stored-replay/from-B", func(t *testing.T) { runStoredReplay(t, "B", h.Inputs.Base) })
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "D26 fresh")
-	hDoc := r4NativeCreateProjectDoc(t, head, "d26-fresh-doc.md", "# D26 fresh\n")
-	lIssue := r4NativeCreateIssue(t, left, "D26 fresh")
-	lDoc := r4NativeCreateProjectDoc(t, left, "d26-fresh-doc.md", "# D26 fresh\n")
-	// compareWithHead compares the head's observation with B's, or in production mode with W's.
-	compareWithHead := func(caseID string, l, hd r4Observation, cfg r4ComparisonConfig) {
-		t.Helper()
-		if base != nil {
-			r4NativeAssertCompareTriple(t, caseID, nil, &l, hd, r4ComparisonConfig{}, cfg)
-			return
-		}
-		r4NativeAssertCompareTriple(t, caseID, &l, nil, hd, r4ComparisonConfig{}, cfg)
+	// Each side's fresh removals run on a probe stack of its own, which starts from an empty
+	// database, so every side's issue takes the same key: a keyed removal stores its path, and a key
+	// inside a path binds to nothing (identifierEmbeddedBoundIDs).
+	newSide := func(role string, input identifierRoleInput) (r4NotRemovableSide, *r4NativeEphemeralStack) {
+		eph := r4NativeStartProbeStack(t, h, input.Role+"-d26-fresh", input)
+		return r4NotRemovableSide{
+			role: role, stack: eph.Stack,
+			issue: r4NativeCreateIssue(t, eph.Stack, "D26 fresh"),
+			doc:   r4NativeCreateProjectDoc(t, eph.Stack, "d26-fresh-doc.md", "# D26 fresh\n"),
+		}, eph
+	}
+	hSide, hEph := newSide("H", h.Inputs.Head)
+	defer hEph.stop(t)
+	lInput := h.Inputs.Warning
+	if base != nil {
+		lInput = h.Inputs.Base
+	}
+	lSide, lEph := newSide(leftRole, lInput)
+	defer lEph.stop(t)
+	sides := []r4NotRemovableSide{hSide, lSide}
+	// Complete mode compares B's removals with W's too; in production mode W is the left side.
+	var wSide *r4NotRemovableSide
+	if base != nil {
+		s, wEph := newSide("W", h.Inputs.Warning)
+		defer wEph.stop(t)
+		wSide = &s
+		sides = append(sides, s)
 	}
 
 	for _, tc := range []struct {
@@ -834,79 +891,65 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 	} {
 		t.Run("fresh/"+tc.name, func(t *testing.T) {
 			sid := "r4-d26-fr-" + tc.name
-			putRow := func(s *identifierRoleStack) []byte {
-				r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_interests", sid, map[string]any{
+			interests := map[string][]byte{}
+			reqLogs := map[string]map[string]r4OutputsRequestLog{}
+			for _, s := range sides {
+				r4NativePutKVJSON(t, s.stack.Probes.NATSJetStream, "envoy_interests", sid, map[string]any{
 					"session_id": sid,
 					"machine_id": "r4-legacy-machine",
 					"dir":        "/work/legacy",
 					"topics":     []string{tc.topic},
 					"updated_at": time.Now().UnixMilli(),
 				})
-				return r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
+				interests[s.role] = r4NativeGetKVBytes(t, s.stack.Probes.NATSJetStream, "envoy_interests", sid)
+				reqLogs[s.role] = map[string]r4OutputsRequestLog{}
 			}
-			hInterestBefore := putRow(head)
-			lInterestBefore := putRow(left)
 
-			hReqLogs, lReqLogs := map[string]r4OutputsRequestLog{}, map[string]r4OutputsRequestLog{}
 			for _, rt := range []struct {
-				name, hPath, lPath string
-				keyed              bool
-				// pattern is the route each side's removal is sent on.
+				name    string
+				keyed   bool
 				pattern string
+				// path is the path of a side's removal on the route.
+				path func(s r4NotRemovableSide) string
 			}{
-				{"v1-issue", "/api/v1/issues/" + hIssue + "/subscribers/" + sid, "/api/v1/issues/" + lIssue + "/subscribers/" + sid, false, "/api/v1/issues/{key}/subscribers/{session_id}"},
-				{"v1-doc", "/api/v1/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v1/artifacts/" + lDoc + "/subscribers/" + sid, false, "/api/v1/artifacts/{id}/subscribers/{session_id}"},
-				{"v2-issue", "/api/v2/issues/" + hIssue + "/subscribers/" + sid, "/api/v2/issues/" + lIssue + "/subscribers/" + sid, true, "/api/v2/issues/{key}/subscribers/{session_id}"},
-				{"v2-doc", "/api/v2/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v2/artifacts/" + lDoc + "/subscribers/" + sid, true, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
+				{"v1-issue", false, "/api/v1/issues/{key}/subscribers/{session_id}", func(s r4NotRemovableSide) string { return "/api/v1/issues/" + s.issue + "/subscribers/" + sid }},
+				{"v1-doc", false, "/api/v1/artifacts/{id}/subscribers/{session_id}", func(s r4NotRemovableSide) string { return "/api/v1/artifacts/" + s.doc + "/subscribers/" + sid }},
+				{"v2-issue", true, "/api/v2/issues/{key}/subscribers/{session_id}", func(s r4NotRemovableSide) string { return "/api/v2/issues/" + s.issue + "/subscribers/" + sid }},
+				{"v2-doc", true, "/api/v2/artifacts/{id}/subscribers/{session_id}", func(s r4NotRemovableSide) string { return "/api/v2/artifacts/" + s.doc + "/subscribers/" + sid }},
 			} {
 				idem := ""
 				if rt.keyed {
 					idem = "r4-d26-fr-" + tc.name + "-" + rt.name
 				}
-				hReq := identifierBuiltRequest{
-					Method: http.MethodDelete, Path: rt.hPath, Credential: credPersonalPerson,
-					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-h-" + tc.name + "-" + rt.name),
+				remove := func(s r4NotRemovableSide) (httpAnswer, r4Observation, []string) {
+					req := identifierBuiltRequest{
+						Method: http.MethodDelete, Path: rt.path(s), Credential: credPersonalPerson,
+						IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-" + strings.ToLower(s.role) + "-" + tc.name + "-" + rt.name),
+					}
+					ans, observed, lines, log := r4OutputsSendLogged(t, s.stack, req, rt.pattern)
+					reqLogs[s.role][rt.name] = log
+					return ans, r4Observation{Role: s.role, Answers: map[string]identifierObservedAnswer{"ans": observed}}, lines
 				}
-				hAns, hObs, hLogs, hLog := r4OutputsSendLogged(t, head, hReq, rt.pattern)
-				hReqLogs[rt.name] = hLog
+				hAns, hd, hLogs := remove(hSide)
 				if hAns.status != http.StatusConflict {
 					t.Errorf("H %s/%s status=%d, want 409", tc.name, rt.name, hAns.status)
 					continue
 				}
-				lReq := identifierBuiltRequest{
-					Method: http.MethodDelete, Path: rt.lPath, Credential: credPersonalPerson,
-					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-" + strings.ToLower(leftRole) + "-" + tc.name + "-" + rt.name),
-				}
-				lAns, lObs, _, lLog := r4OutputsSendLogged(t, left, lReq, rt.pattern)
-				lReqLogs[rt.name] = lLog
+				lAns, l, _ := remove(lSide)
 				if lAns.status != http.StatusConflict {
-					t.Fatalf("%s %s/%s status=%d, want 409", leftRole, tc.name, rt.name, lAns.status)
+					t.Fatalf("%s %s/%s status=%d, want 409", lSide.role, tc.name, rt.name, lAns.status)
 				}
-				if rt.keyed {
-					l := r4Observation{Role: leftRole, Answers: map[string]identifierObservedAnswer{"ans": lObs}}
-					hd := r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"ans": hObs}}
-					// Each side removes the subscriber from a document of its own.
-					cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-					if err := cfg.IDBinder.BindPair(lDoc, hDoc, "artifacts.id"); err != nil {
-						t.Fatalf("bind the D26 documents: %v", err)
+				var wObs *r4Observation
+				var wb r4ComparisonConfig
+				if wSide != nil {
+					wAns, w, _ := remove(*wSide)
+					if wAns.status != http.StatusConflict {
+						t.Fatalf("W %s/%s status=%d, want 409", tc.name, rt.name, wAns.status)
 					}
-					if tc.hasLoneCR {
-						topic := r4PermittedTransform{RuleID: "D26", Location: r4JSONLocation("ans", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tc.topic}
-						cfg.Permitted = []r4PermittedTransform{topic}
-						r4PermitStoredErrors(&cfg, l, hd, "ans", "D26", r4FixedTransform(topic))
-					}
-					compareWithHead("r4/refusal/not-removable/fresh/"+tc.name+"/"+rt.name, l, hd, cfg)
-				} else {
-					_, lErr := r4NativeJSONErrorField(t, lAns.body)
-					_, hErr := r4NativeJSONErrorField(t, hAns.body)
-					want := lErr
-					if tc.hasLoneCR {
-						want = strings.ReplaceAll(lErr, tc.topic, r4NativeLoneCRWords)
-					}
-					if hErr != want {
-						t.Errorf("H fresh %s/%s error differs from %s (hasLoneCR=%v)", tc.name, rt.name, leftRole, tc.hasLoneCR)
-					}
+					wObs, wb = &w, r4ComparisonConfig{IDBinder: r4NotRemovableBinder(t, *wSide, lSide)}
 				}
+				compareWithHead(t, "r4/refusal/not-removable/fresh/"+tc.name+"/"+rt.name, wObs, l, hd, wb,
+					r4NotRemovableHeadConfig(r4NotRemovableBinder(t, lSide, hSide), l, hd, tc.topic))
 				_, hErr := r4NativeJSONErrorField(t, hAns.body)
 				if tc.hasLoneCR {
 					if !strings.Contains(hErr, r4NativeLoneCRWords) {
@@ -916,102 +959,821 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 						r4NativeLoneCRTokens("topic", tc.topic), nil)
 				}
 				if rt.keyed {
-					beforeKey := r4NativeRequestKeyDigest(t, head, idem)
-					for _, pref := range []struct{ label, hdr string }{
-						{"nopref", ""},
-						{"pref", r4NativePreferRecip},
-					} {
-						hdr := http.Header{}
-						if pref.hdr != "" {
-							hdr.Set("Prefer", pref.hdr)
+					beforeKey := r4NativeRequestKeyDigest(t, hSide.stack, idem)
+					for _, pref := range replayPrefs {
+						caseID := "r4/refusal/not-removable/fresh/" + tc.name + "/" + rt.name + "/replay-" + pref.label
+						repeat := func(s r4NotRemovableSide) r4NotRemovableReplay {
+							return r4NotRemovableRepeat(t, h, s.role, s.stack, rt.path(s), rt.pattern, idem, pref.hdr)
 						}
-						repReq := identifierBuiltRequest{
-							Method: http.MethodDelete, Path: rt.hPath, Headers: hdr, Credential: credPersonalPerson,
-							IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-rep-" + tc.name + "-" + rt.name + "-" + pref.label),
-						}
-						window := beginR4Window(t, head.Pool, "H fresh replay")
-						repAns, repWin, repLogs := head.sendBuilt(t, repReq)
-						r4RequireOwnWrites(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, head, repReq, repAns, window.end(t), false)
-						r4OutputsRequireRequestLog(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, r4OutputsRequestLogOf(t, "H", repReq, repAns, repWin, repLogs))
-						if repAns.status != http.StatusConflict || repAns.header.Get("Idempotency-Replayed") != "?1" {
-							t.Errorf("H fresh replay %s/%s/%s status=%d replayed=%q", tc.name, rt.name, pref.label, repAns.status, repAns.header.Get("Idempotency-Replayed"))
-						}
-						if !bytes.Equal(repAns.body, hAns.body) {
+						hRep := repeat(hSide)
+						r4RequireOwnWrites(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, hSide.stack, hRep.req, hRep.ans, hRep.obs.Answers["ans"].RequestEffects, false)
+						if !bytes.Equal(hRep.ans.body, hAns.body) {
 							t.Errorf("H fresh replay %s/%s/%s body differed from first stored H answer", tc.name, rt.name, pref.label)
 						}
 						if tc.hasLoneCR {
-							r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh-replay/"+tc.name+"/"+rt.name+"/"+pref.label, repAns.body, repAns.header, repLogs,
+							r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/fresh-replay/"+tc.name+"/"+rt.name+"/"+pref.label, hRep.ans.body, hRep.ans.header, hRep.lines,
 								r4NativeLoneCRTokens("topic", tc.topic), nil)
 						}
+						lRep := repeat(lSide)
+						var wRepObs *r4Observation
+						wRepCfg := r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayBCreated, wtobReplayBCreated)
+						if wSide != nil {
+							wRep := repeat(*wSide)
+							wRepObs, wRepCfg.IDBinder = &wRep.obs, r4NotRemovableBinder(t, *wSide, lSide)
+							r4OutputsRequestLogConfig(&wRepCfg, wRep.logs, lRep.logs, false)
+						} else {
+							r4OutputsRequireRequestLog(t, "H fresh replay "+tc.name+"/"+rt.name+"/"+pref.label, hRep.logs["ans"])
+						}
+						hRepCfg := r4NotRemovableHeadConfig(r4NotRemovableBinder(t, lSide, hSide), lRep.obs, hRep.obs, tc.topic)
+						r4OutputsRequestLogConfig(&hRepCfg, lRep.logs, hRep.logs, true)
+						compareWithHead(t, caseID, wRepObs, lRep.obs, hRep.obs, wRepCfg, hRepCfg)
+						r4OutputsLogControls(t, caseID, lRep.logs, hRep.logs, hRepCfg.IDBinder)
 					}
-					if afterKey := r4NativeRequestKeyDigest(t, head, idem); afterKey != beforeKey {
+					if afterKey := r4NativeRequestKeyDigest(t, hSide.stack, idem); afterKey != beforeKey {
 						t.Errorf("H fresh replay %s/%s mutated stored request_keys row", tc.name, rt.name)
 					}
 				}
 			}
-			// The four removals' lines, unkeyed v1 among them, whose answers are compared above by
-			// their error text alone.
-			binder := newIdentifierIDBinder()
-			_ = binder.BindPair(lIssue, hIssue, "issues.key")
-			_ = binder.BindPair(lDoc, hDoc, "artifacts.id")
-			lLogObs, hLogObs := r4Observation{Role: leftRole}, r4Observation{Role: "H"}
-			r4OutputsObserveRequestLogs(&lLogObs, lReqLogs)
+			lLogs, hReqLogs := reqLogs[lSide.role], reqLogs[hSide.role]
+			lLogObs, hLogObs := r4Observation{Role: lSide.role}, r4Observation{Role: hSide.role}
+			r4OutputsObserveRequestLogs(&lLogObs, lLogs)
 			r4OutputsObserveRequestLogs(&hLogObs, hReqLogs)
-			cfg := r4ComparisonConfig{IDBinder: binder}
-			r4OutputsRequestLogConfig(&cfg, lReqLogs, hReqLogs, true)
-			compareWithHead("r4/refusal/not-removable/fresh/"+tc.name+"/logs", lLogObs, hLogObs, cfg)
-			r4OutputsLogControls(t, "r4/refusal/not-removable/fresh/"+tc.name, lReqLogs, hReqLogs, cfg.IDBinder)
+			bh := r4ComparisonConfig{IDBinder: r4NotRemovableBinder(t, lSide, hSide)}
+			r4OutputsRequestLogConfig(&bh, lLogs, hReqLogs, true)
+			var wLogObs *r4Observation
+			var wb r4ComparisonConfig
+			if wSide != nil {
+				o := r4Observation{Role: wSide.role}
+				r4OutputsObserveRequestLogs(&o, reqLogs[wSide.role])
+				wLogObs, wb = &o, r4ComparisonConfig{IDBinder: r4NotRemovableBinder(t, *wSide, lSide)}
+				r4OutputsRequestLogConfig(&wb, reqLogs[wSide.role], lLogs, false)
+			}
+			compareWithHead(t, "r4/refusal/not-removable/fresh/"+tc.name+"/logs", wLogObs, lLogObs, hLogObs, wb, bh)
+			r4OutputsLogControls(t, "r4/refusal/not-removable/fresh/"+tc.name, lLogs, hReqLogs, bh.IDBinder)
 			if base == nil {
 				for name, log := range hReqLogs {
 					r4OutputsRequireRequestLog(t, "H fresh "+tc.name+"/"+name, log)
 				}
 			}
-			if !bytes.Equal(hInterestBefore, r4NativeGetKVBytes(t, head.Probes.NATSJetStream, "envoy_interests", sid)) {
-				t.Errorf("H fresh %s mutated stored envoy_interests record", tc.name)
-			}
-			if !bytes.Equal(lInterestBefore, r4NativeGetKVBytes(t, left.Probes.NATSJetStream, "envoy_interests", sid)) {
-				t.Errorf("%s fresh %s mutated stored envoy_interests record", leftRole, tc.name)
+			for _, s := range sides {
+				if !bytes.Equal(interests[s.role], r4NativeGetKVBytes(t, s.stack.Probes.NATSJetStream, "envoy_interests", sid)) {
+					t.Errorf("%s fresh %s mutated stored envoy_interests record", s.role, tc.name)
+				}
 			}
 		})
 	}
 
 	t.Run("v1-encoded-cr-key", func(t *testing.T) {
-		const v1Sid = "r4-d26-v1key-sid"
-		r4NativePutKVJSON(t, head.Probes.NATSJetStream, "envoy_interests", v1Sid, map[string]any{
-			"session_id": v1Sid,
-			"machine_id": "r4-legacy-machine",
-			"dir":        "/work/v1key",
-			"topics":     []string{v1KeyTopic},
-			"updated_at": time.Now().UnixMilli(),
-		})
+		const (
+			caseID = "r4/refusal/not-removable/v1-encoded-cr-key"
+			v1Sid  = "r4-d26-v1key-sid"
+		)
+		type removal struct {
+			req   identifierBuiltRequest
+			ans   httpAnswer
+			obs   r4Observation
+			lines []string
+			logs  map[string]r4OutputsRequestLog
+		}
+		remove := func(role string, s *identifierRoleStack) removal {
+			r4NativePutKVJSON(t, s.Probes.NATSJetStream, "envoy_interests", v1Sid, map[string]any{
+				"session_id": v1Sid,
+				"machine_id": "r4-legacy-machine",
+				"dir":        "/work/v1key",
+				"topics":     []string{v1KeyTopic},
+				"updated_at": time.Now().UnixMilli(),
+			})
+			req := identifierBuiltRequest{
+				Method:     http.MethodDelete,
+				Path:       "/api/v1/issues/" + url.PathEscape(v1KeyRaw) + "/subscribers/" + v1Sid,
+				Credential: credPersonalPerson,
+				UserAgent:  h.nextUserAgent("d26-v1key-" + strings.ToLower(role)),
+			}
+			ans, observed, lines, log := r4OutputsSendLogged(t, s, req, "/api/v1/issues/{key}/subscribers/{session_id}")
+			if ans.status != http.StatusConflict {
+				t.Errorf("%s v1-encoded-cr-key status=%d, want 409 NOT_REMOVABLE", role, ans.status)
+			}
+			out := removal{
+				req: req, ans: ans, lines: lines, logs: map[string]r4OutputsRequestLog{"ans": log},
+				obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"ans": observed}},
+			}
+			r4OutputsObserveRequestLogs(&out.obs, out.logs)
+			return out
+		}
+		w := remove("W", warn)
+		left := w
+		var wObs *r4Observation
+		if base != nil {
+			left, wObs = remove("B", base), &w.obs
+		}
 		var beforeKeys int
 		_ = head.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_keys`).Scan(&beforeKeys)
-		req := identifierBuiltRequest{
-			Method:     http.MethodDelete,
-			Path:       "/api/v1/issues/" + url.PathEscape(v1KeyRaw) + "/subscribers/" + v1Sid,
-			Credential: credPersonalPerson,
-			UserAgent:  h.nextUserAgent("d26-v1key"),
-		}
-		window := beginR4Window(t, head.Pool, "H v1-encoded-cr-key")
-		ans, win, logs := head.sendBuilt(t, req)
-		r4RequireOwnWrites(t, "H v1-encoded-cr-key", head, req, ans, window.end(t), false)
-		// The v1 route takes no key and this case runs it on H alone: its line binds to its own request.
-		r4OutputsRequireRequestLog(t, "H v1-encoded-cr-key", r4OutputsRequestLogOf(t, "H", req, ans, win, logs))
+		hd := remove("H", head)
+		r4RequireOwnWrites(t, "H v1-encoded-cr-key", head, hd.req, hd.ans, hd.obs.Answers["ans"].RequestEffects, false)
 		var afterKeys int
 		_ = head.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_keys`).Scan(&afterKeys)
 		if afterKeys != beforeKeys {
 			t.Errorf("H v1-encoded-cr-key stored %d unexpected request_keys rows", afterKeys-beforeKeys)
 		}
-		if ans.status != http.StatusConflict {
-			t.Errorf("H v1-encoded-cr-key status=%d, want 409 NOT_REMOVABLE", ans.status)
+		if gotLink := hd.ans.header.Get("Link"); gotLink != r4NotRemovableUnfilledLink {
+			t.Errorf("H v1-encoded-cr-key Link=%q, want exact unfilled %q", gotLink, r4NotRemovableUnfilledLink)
 		}
-		wantUnfilled := `</api/v2>; rel="successor-version"; title="DELETE /api/v2/issues/{key}/subscribers/{session_id}"`
-		if gotLink := ans.header.Get("Link"); gotLink != wantUnfilled {
-			t.Errorf("H v1-encoded-cr-key Link=%q, want exact unfilled %q", gotLink, wantUnfilled)
-		}
-		r4NativeAssertNoLeakOnH(t, "r4/refusal/not-removable/v1-encoded-cr-key", ans.body, ans.header, logs,
+		r4NativeAssertNoLeakOnH(t, caseID, hd.ans.body, hd.ans.header, hd.lines,
 			[]identifierSideTokenPair{{FieldID: "key", Left: v1KeyL, Right: v1KeyR}}, nil)
+		bh := r4NotRemovableHeadConfig(newIdentifierIDBinder(), left.obs, hd.obs, v1KeyTopic, r4PermittedTransform{
+			RuleID: "D08", Location: r4HeaderLocation("ans", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: r4NotRemovableUnfilledLink,
+		})
+		r4OutputsRequestLogConfig(&bh, left.logs, hd.logs, true)
+		var wb r4ComparisonConfig
+		if wObs != nil {
+			r4OutputsRequestLogConfig(&wb, w.logs, left.logs, false)
+		} else {
+			r4OutputsRequireRequestLog(t, "H v1-encoded-cr-key", hd.logs["ans"])
+			wb = r4WToBLoneCR(wb, hd.req)
+		}
+		compareWithHead(t, caseID, wObs, left.obs, hd.obs, wb, bh)
+		r4OutputsLogControls(t, caseID, left.logs, hd.logs, bh.IDBinder)
 	})
+}
+
+// r4NotRemovableUnfilledLink is the successor Link the head answers on the v1 issue removal route
+// to a key that holds a lone CR.
+const r4NotRemovableUnfilledLink = `</api/v2>; rel="successor-version"; title="DELETE /api/v2/issues/{key}/subscribers/{session_id}"`
+
+// r4NotRemovableSide is one build's side of the fresh removals: its stack, and the issue and
+// document on that stack it removes the subscriber from.
+type r4NotRemovableSide struct {
+	role       string
+	stack      *identifierRoleStack
+	issue, doc string
+}
+
+// r4NotRemovableBinder binds left's issue and document to right's, as each side removes the
+// subscriber from its own.
+func r4NotRemovableBinder(t *testing.T, left, right r4NotRemovableSide) *identifierIDBinder {
+	t.Helper()
+	binder := newIdentifierIDBinder()
+	for _, pair := range [][3]string{{left.issue, right.issue, "issues.key"}, {left.doc, right.doc, "artifacts.id"}} {
+		if err := binder.BindPair(pair[0], pair[1], pair[2]); err != nil {
+			t.Fatalf("bind the D26 %s of %s to %s's: %v", pair[2], left.role, right.role, err)
+		}
+	}
+	return binder
+}
+
+// r4NotRemovableHeadConfig is how the head's answer ans to a removal compares with left's, B's or
+// in production mode W's, under binder: a topic that holds a lone CR takes D26's whole-identifier
+// words at the answer's error and at each copy of that error the removal's key stored
+// (r4PermitStoredErrors), beside views, the step's other permitted transforms.
+func r4NotRemovableHeadConfig(binder *identifierIDBinder, left, head r4Observation, topic string, views ...r4PermittedTransform) r4ComparisonConfig {
+	cfg := r4ComparisonConfig{IDBinder: binder, Permitted: slices.Clone(views)}
+	if !r4NativeHoldsLoneCR(topic) {
+		return cfg
+	}
+	words := r4PermittedTransform{RuleID: "D26", Location: r4JSONLocation("ans", "$.error"), Kind: r4TransformWholeIdentifier, Slot: topic}
+	cfg.Permitted = append(cfg.Permitted, words)
+	r4PermitStoredErrors(&cfg, left, head, "ans", "D26", r4FixedTransform(words))
+	return cfg
+}
+
+// r4NotRemovableBeside is the W and B observations a not-removable step compares the head's with
+// (r4CompareWithHead): in complete mode w beside left, B's; in production mode, which runs no B,
+// left, W's, alone.
+func r4NotRemovableBeside(complete bool, w *r4Observation, left r4Observation) (*r4Observation, *r4Observation) {
+	if complete {
+		return w, &left
+	}
+	return &left, nil
+}
+
+// r4NotRemovableReplay is one side's repeat of a removal's key: the observation a step compares,
+// its answer "ans" beside its request log, and the lines its process wrote while it ran.
+type r4NotRemovableReplay struct {
+	req   identifierBuiltRequest
+	ans   httpAnswer
+	obs   r4Observation
+	lines []string
+	logs  map[string]r4OutputsRequestLog
+}
+
+// r4NotRemovableRepeat repeats key's removal at path on s, with prefer as its Prefer header where
+// it is not "". Every side's repeat must answer the refusal its key kept, 409 naming the key as
+// replayed: a repeat that finds no key fails here as the fixture's, never as a comparison's
+// difference.
+func r4NotRemovableRepeat(t *testing.T, h *identifierRefusalsHarness, role string, s *identifierRoleStack, path, pattern, key, prefer string) r4NotRemovableReplay {
+	t.Helper()
+	hdr := http.Header{}
+	if prefer != "" {
+		hdr.Set("Prefer", prefer)
+	}
+	req := identifierBuiltRequest{
+		Method: http.MethodDelete, Path: path, Headers: hdr, Credential: credPersonalPerson,
+		IdempotencyKey: key, UserAgent: h.nextUserAgent("d26-rep-" + strings.ToLower(role) + "-" + key),
+	}
+	ans, observed, lines, log := r4OutputsSendLogged(t, s, req, pattern)
+	if ans.status != http.StatusConflict || ans.header.Get("Idempotency-Key") != key || ans.header.Get("Idempotency-Replayed") != "?1" {
+		t.Errorf("%s repeat of key %s: status=%d key=%q replayed=%q, want 409 with the key replayed",
+			role, key, ans.status, ans.header.Get("Idempotency-Key"), ans.header.Get("Idempotency-Replayed"))
+	}
+	out := r4NotRemovableReplay{
+		req: req, ans: ans, lines: lines, logs: map[string]r4OutputsRequestLog{"ans": log},
+		obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"ans": observed}, Window: observed.Window},
+	}
+	r4OutputsObserveRequestLogs(&out.obs, out.logs)
+	return out
+}
+
+// r4NotRemovableRegSession is the session each side's native registration registers.
+const r4NotRemovableRegSession = "r4-d26-reg"
+
+// r4NotRemovableRegistration is one side's native registration of r4NotRemovableRegSession: the
+// observation a step compares, its answer "register" beside the request effects its window holds,
+// and what binds the answer's run-scoped values on that side: its listener's machine id, its
+// stream's identity, and the lowest and highest start its stream let the session's new consumer
+// take while the registration ran.
+type r4NotRemovableRegistration struct {
+	obs     r4Observation
+	machine string
+	stream  string
+	starts  [2]int64
+}
+
+// r4NotRemovableRegister registers r4NotRemovableRegSession to topic through s's listener, inside a
+// window on s's database.
+func r4NotRemovableRegister(t *testing.T, s *identifierRoleStack, topic string) r4NotRemovableRegistration {
+	t.Helper()
+	_, before := r4NotRemovableStreamOf(t, s)
+	window := beginR4Window(t, s.Pool, s.Role+" native registration")
+	start := time.Now().UTC()
+	ans := r4NativeRegisterSession(t, s, r4NotRemovableRegSession, map[string]any{"topics": []string{topic}})
+	answered := r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, "")
+	answered.RequestEffects = window.end(t)
+	if ans.status == 0 {
+		t.Fatalf("%s native registration returned status 0", s.Role)
+	}
+	stream, after := r4NotRemovableStreamOf(t, s)
+	return r4NotRemovableRegistration{
+		obs: r4Observation{Role: s.Role, Answers: map[string]identifierObservedAnswer{"register": answered}, Window: answered.Window},
+		// The stack's listener runs as idref-<role> (startNativeListenerProcess).
+		machine: "idref-" + strings.ToLower(s.Role), stream: stream,
+		// A new consumer with no resume point starts after the stream's last sequence
+		// (bus.SessionConsumers.Ensure).
+		starts: [2]int64{int64(before) + 1, int64(after) + 1},
+	}
+}
+
+// r4NotRemovableStreamOf is s's notification stream's identity, its StreamIDMetadataKey metadata,
+// which a registration answers as its delivery's stream_id, and the stream's last sequence.
+func r4NotRemovableStreamOf(t *testing.T, s *identifierRoleStack) (string, uint64) {
+	t.Helper()
+	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s read stream %s: %v", s.Role, bus.Stream, err)
+	}
+	return info.Config.Metadata[bus.StreamIDMetadataKey], info.State.LastSeq
+}
+
+// r4NotRemovableRegistrationConfig binds what right's registration answer holds beyond left's
+// bytes, each value to its own side: machine_id to its listener's machine id, the delivery's
+// stream_id to its stream's identity where both streams carry one, updated_at to its window, and
+// the delivery's consumer_start to the starts its stream allowed. Every other byte compares as it
+// stands.
+func r4NotRemovableRegistrationConfig(t *testing.T, left, right r4NotRemovableRegistration) r4ComparisonConfig {
+	t.Helper()
+	const machine, stream = "listener ENVOY_MACHINE_ID", "ENVOY_NOTIFICATIONS stream identity"
+	millis := func(win identifierTimeWindow) [2]int64 { return [2]int64{win.Start.UnixMilli(), win.End.UnixMilli()} }
+	binder := newIdentifierIDBinder()
+	answer := identifierComparisonConfig{
+		IDBinder: binder,
+		IDPaths:  map[string]string{"$.machine_id": machine},
+		TimestampPaths: map[string]identifierTimestampBinding{
+			"$.updated_at":              {Derived: r4NotRemovableWithin("epoch milliseconds inside its own registration window", millis(left.obs.Window), millis(right.obs.Window))},
+			"$.delivery.consumer_start": {Derived: r4NotRemovableWithin("a start its own stream allowed while it registered", left.starts, right.starts)},
+		},
+	}
+	if err := binder.BindPair(left.machine, right.machine, machine); err != nil {
+		t.Fatalf("bind the listeners' machine ids: %v", err)
+	}
+	if left.stream != "" && right.stream != "" {
+		if err := binder.BindPair(left.stream, right.stream, stream); err != nil {
+			t.Fatalf("bind the streams' identities: %v", err)
+		}
+		answer.IDPaths["$.delivery.stream_id"] = stream
+	}
+	return r4ComparisonConfig{IDBinder: binder, AnswerConfigs: map[string]identifierComparisonConfig{"register": answer}}
+}
+
+// r4NotRemovableWithin binds two integers, each inside its own side's closed range, as what source
+// names.
+func r4NotRemovableWithin(source string, left, right [2]int64) func(string, any, any, func(any, any) error, *identifierComparisonResult) {
+	inside := func(v any, bounds [2]int64) bool {
+		n, ok := v.(json.Number)
+		value, err := n.Int64()
+		return ok && err == nil && value >= bounds[0] && value <= bounds[1]
+	}
+	return func(path string, l, r any, _ func(any, any) error, res *identifierComparisonResult) {
+		if inside(l, left) && inside(r, right) {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "own-range", Source: source})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not %s on each side: left=%v right=%v", path, source, l, r),
+			identifierGeneratedFact("own-range", path, "not "+source, l, r))
+	}
+}
+
+// r4NotRemovableFailedAt reports whether failures name a failed comparison of the kind comparison
+// names ("W-to-B" or "B-to-H").
+func r4NotRemovableFailedAt(failures []string, comparison string) bool {
+	return slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, comparison+" complete comparison failed") })
+}
+
+// r4NotRemovableKeyImage is what a repeat of the stored keys reads: by idempotency key, each column
+// of the key's request_keys row (its stored answer, headers and recovery point among them) at
+// request_keys.<column> and each of its request_key_steps rows at request_key_steps[<i>], as the
+// database writes them in JSON, and the schema_migrations versions the database had applied.
+type r4NotRemovableKeyImage struct {
+	rows     map[string]map[string]string
+	versions []int64
+}
+
+// r4NotRemovableReadKeyImage reads the image of keys on the database at dbURL on a connection of
+// its own, so it reads alike while a stack serves the database and between two stacks. A database
+// whose schema has no request_key_steps holds no step of any key.
+func r4NotRemovableReadKeyImage(t *testing.T, dbURL string, keys []string) r4NotRemovableKeyImage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect to read the stored keys: %v", err)
+	}
+	defer conn.Close(context.Background())
+	out := r4NotRemovableKeyImage{rows: map[string]map[string]string{}}
+	read := func(query string, each func(key, row string) error) {
+		rows, err := conn.Query(ctx, query, keys)
+		if err != nil {
+			t.Fatalf("read the stored keys: %v", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, row string
+			if err := rows.Scan(&key, &row); err != nil {
+				t.Fatalf("scan a stored key: %v", err)
+			}
+			if out.rows[key] == nil {
+				out.rows[key] = map[string]string{}
+			}
+			if err := each(key, row); err != nil {
+				t.Fatalf("read the row of stored key %s: %v", sha256HexString(key)[:12], err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the stored keys: %v", err)
+		}
+	}
+	read(`SELECT idempotency_key, to_jsonb(k)::text FROM request_keys k WHERE idempotency_key = ANY($1)`, func(key, row string) error {
+		var columns map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row), &columns); err != nil {
+			return err
+		}
+		for column, value := range columns {
+			out.rows[key]["request_keys."+column] = string(value)
+		}
+		return nil
+	})
+	var steps bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('public.request_key_steps') IS NOT NULL`).Scan(&steps); err != nil {
+		t.Fatalf("look for request_key_steps: %v", err)
+	}
+	if steps {
+		held := map[string]int{}
+		read(`SELECT idempotency_key, to_jsonb(s)::text FROM request_key_steps s WHERE idempotency_key = ANY($1) ORDER BY idempotency_key, id`, func(key, row string) error {
+			out.rows[key][fmt.Sprintf("request_key_steps[%d]", held[key])] = row
+			held[key]++
+			return nil
+		})
+	}
+	versions, err := conn.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatalf("read the applied migrations: %v", err)
+	}
+	defer versions.Close()
+	for versions.Next() {
+		var version int64
+		if err := versions.Scan(&version); err != nil {
+			t.Fatalf("scan an applied migration: %v", err)
+		}
+		out.versions = append(out.versions, version)
+	}
+	if err := versions.Err(); err != nil {
+		t.Fatalf("read the applied migrations: %v", err)
+	}
+	return out
+}
+
+// r4NotRemovablePlace is a place two key images differ at: a stored key and, at, the image's name
+// for the column or step row (r4NotRemovableKeyImage), or "" where only one image holds the key's
+// request_keys row.
+type r4NotRemovablePlace struct{ key, at string }
+
+// String names the place by the key's digest and the column alone, never a value.
+func (p r4NotRemovablePlace) String() string {
+	digest := sha256HexString(p.key)[:12]
+	if p.at == "" {
+		return fmt.Sprintf("key %s: its request_keys row is held on one side only", digest)
+	}
+	return fmt.Sprintf("key %s: %s", digest, p.at)
+}
+
+// writtenBy reports whether a migration's text names the place's table and, for a column, the
+// column, each as a whole word.
+func (p r4NotRemovablePlace) writtenBy(text string) bool {
+	table, column := "request_keys", ""
+	if p.at != "" {
+		table, column, _ = strings.Cut(p.at, ".")
+		table, _, _ = strings.Cut(table, "[")
+	}
+	for _, name := range []string{table, column} {
+		if name != "" && !regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(name)+`\b`).MatchString(text) {
+			return false
+		}
+	}
+	return true
+}
+
+// r4NotRemovableImageDiff is each place after's rows are not before's byte for byte, over every
+// key, column and step row either image holds.
+func r4NotRemovableImageDiff(before, after r4NotRemovableKeyImage) []r4NotRemovablePlace {
+	var out []r4NotRemovablePlace
+	for _, key := range sortedMapKeys(before.rows, after.rows) {
+		was, had := before.rows[key]
+		is, has := after.rows[key]
+		if !had || !has {
+			out = append(out, r4NotRemovablePlace{key: key})
+			continue
+		}
+		for _, at := range sortedMapKeys(was, is) {
+			w, wok := was[at]
+			i, iok := is[at]
+			if wok != iok || w != i {
+				out = append(out, r4NotRemovablePlace{key: key, at: at})
+			}
+		}
+	}
+	return out
+}
+
+// r4NotRemovableMigration is a migration's file name and text.
+type r4NotRemovableMigration struct{ name, text string }
+
+// r4NotRemovableEmbeddedMigration is the forward migration numbered version in this tree's set,
+// whose migrations hold every one of B's.
+func r4NotRemovableEmbeddedMigration(version int64) (r4NotRemovableMigration, error) {
+	text, err := store.MigrationText(int(version))
+	if err != nil {
+		return r4NotRemovableMigration{}, err
+	}
+	names, err := fs.Glob(store.Migrations(), fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil || len(names) != 1 {
+		return r4NotRemovableMigration{}, fmt.Errorf("name migration %d: %d files, %v", version, len(names), err)
+	}
+	return r4NotRemovableMigration{name: path.Base(names[0]), text: text}, nil
+}
+
+// r4NotRemovableMigrationEffects judges each place migrated, the image H starts on, differs from
+// seeded, the image right after W seeded the keys: an effect, named with each migration migrated
+// applied and seeded had not whose text writes the place (writtenBy), or a failure where no such
+// migration does, or a migration cannot be read.
+func r4NotRemovableMigrationEffects(seeded, migrated r4NotRemovableKeyImage, migration func(version int64) (r4NotRemovableMigration, error)) (effects, failures []string) {
+	var applied []r4NotRemovableMigration
+	for _, version := range migrated.versions {
+		if slices.Contains(seeded.versions, version) {
+			continue
+		}
+		m, err := migration(version)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("migration %d that B applied cannot be read: %v", version, err))
+			continue
+		}
+		applied = append(applied, m)
+	}
+	for _, place := range r4NotRemovableImageDiff(seeded, migrated) {
+		var by []string
+		for _, m := range applied {
+			if place.writtenBy(m.text) {
+				by = append(by, m.name)
+			}
+		}
+		if len(by) == 0 {
+			failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, and no migration B applied writes it", place))
+			continue
+		}
+		effects = append(effects, fmt.Sprintf("%s written by migration %s", place, strings.Join(by, ", ")))
+	}
+	return effects, failures
+}
+
+// TestIdentifierNotRemovableGuardHoldsTheRowsWWrote holds the two guards between B's repeats of
+// the keys W stored and H's. B's replays: an image identical to B's migrated one passes, a column a
+// migration added with a default included, and a changed stored answer, header, recovery point or
+// step row fails, named by the key's digest and the column. B's migrations: that added column is
+// an effect named with the migration that writes it, not a failure; the same column with no
+// applied migration writing it, and a changed stored answer no applied migration writes, fail; an
+// applied migration this tree cannot read fails. No message names a stored value.
+func TestIdentifierNotRemovableGuardHoldsTheRowsWWrote(t *testing.T) {
+	t.Parallel()
+	const (
+		key        = "r4-d26-w-lone-cr-v2-issue-nopref"
+		added      = int64(20270101000000)
+		addedName  = "20270101000000_request_key_states.up.sql"
+		elsewhere  = int64(20270101000001)
+		answerText = `"\\x7b22636f6465223a224e4f545f52454d4f5641424c45227d0a"`
+	)
+	digest := sha256HexString(key)[:12]
+	seeded := func() r4NotRemovableKeyImage {
+		return r4NotRemovableKeyImage{versions: []int64{1, 2}, rows: map[string]map[string]string{key: {
+			"request_keys.idempotency_key": `"` + key + `"`,
+			"request_keys.status":          "409",
+			"request_keys.headers":         `{"Content-Type": ["application/json"], "Idempotency-Key": ["` + key + `"]}`,
+			"request_keys.response":        answerText,
+			"request_keys.recovery":        "null",
+			"request_key_steps[0]":         `{"id": 1, "entry": {"kind": "refused"}, "moved": null}`,
+		}}}
+	}
+	with := func(image r4NotRemovableKeyImage, at, value string) r4NotRemovableKeyImage {
+		image.rows[key][at] = value
+		return image
+	}
+	migratedBy := func(versions ...int64) r4NotRemovableKeyImage {
+		image := with(seeded(), "request_keys.state", `"kept"`)
+		image.versions = append(image.versions, versions...)
+		return image
+	}
+	migrations := map[int64]r4NotRemovableMigration{
+		added:     {name: addedName, text: "alter table request_keys add column state text not null default 'kept';"},
+		elsewhere: {name: "20270101000001_issue_states.up.sql", text: "alter table issues add column state text;"},
+	}
+	migration := func(version int64) (r4NotRemovableMigration, error) {
+		m, ok := migrations[version]
+		if !ok {
+			return r4NotRemovableMigration{}, fmt.Errorf("no migration %d", version)
+		}
+		return m, nil
+	}
+	noValue := func(name string, messages []string) {
+		t.Helper()
+		for _, message := range messages {
+			if strings.Contains(message, key) || strings.Contains(message, `\x7b`) || strings.Contains(message, "kept") {
+				t.Errorf("%s: a message names a stored value: %q", name, message)
+			}
+		}
+	}
+
+	if places := r4NotRemovableImageDiff(migratedBy(added), migratedBy(added)); len(places) != 0 {
+		t.Fatalf("B's replays: an image identical to B's migrated one, an added defaulted column included, must pass: %v", places)
+	}
+	for name, c := range map[string]struct{ at, value string }{
+		"a changed stored answer":         {"request_keys.response", `"\\x7b22636f6465223a224e4f545f52454d4f5641424c46227d0a"`},
+		"a changed header":                {"request_keys.headers", `{"Content-Type": ["application/json"], "Vary": ["Accept-Encoding"]}`},
+		"a changed recovery point":        {"request_keys.recovery", `{"message": "m-1"}`},
+		"a changed request_key_steps row": {"request_key_steps[0]", `{"id": 1, "entry": {"kind": "refused"}, "moved": {"to": "m-1"}}`},
+	} {
+		places := r4NotRemovableImageDiff(migratedBy(added), with(migratedBy(added), c.at, c.value))
+		if want := (r4NotRemovablePlace{key: key, at: c.at}); !slices.Equal(places, []r4NotRemovablePlace{want}) {
+			t.Errorf("B's replays: %s: places %v, want only %v", name, places, want)
+		}
+		for _, place := range places {
+			if got, want := place.String(), "key "+digest+": "+c.at; got != want {
+				t.Errorf("B's replays: %s: named %q, want %q", name, got, want)
+			}
+		}
+	}
+
+	effects, failures := r4NotRemovableMigrationEffects(seeded(), migratedBy(added, elsewhere), migration)
+	if want := []string{"key " + digest + ": request_keys.state written by migration " + addedName}; len(failures) != 0 || !slices.Equal(effects, want) {
+		t.Errorf("B's migrations: a column a named migration adds with a default must be an effect: effects %q failures %q, want effects %q", effects, failures, want)
+	}
+	noValue("an added defaulted column", effects)
+	for name, c := range map[string]struct {
+		migrated r4NotRemovableKeyImage
+		want     string
+	}{
+		"an added column no applied migration writes": {migratedBy(elsewhere), "key " + digest + ": request_keys.state differs from the row W wrote, and no migration B applied writes it"},
+		"a changed stored answer no applied migration writes": {
+			with(migratedBy(added), "request_keys.response", `"\\x7b7d0a"`),
+			"key " + digest + ": request_keys.response differs from the row W wrote, and no migration B applied writes it",
+		},
+		"an applied migration this tree cannot read": {migratedBy(added, 30000000000000), "migration 30000000000000 that B applied cannot be read: no migration 30000000000000"},
+	} {
+		_, failures := r4NotRemovableMigrationEffects(seeded(), c.migrated, migration)
+		if !slices.Contains(failures, c.want) {
+			t.Errorf("B's migrations: %s: failures %q, want %q among them", name, failures, c.want)
+		}
+		noValue(name, failures)
+	}
+}
+
+// TestIdentifierNotRemovableComparesWWithB holds what a not-removable step compares the head's
+// answer with. In complete mode W's answer is compared with B's and B's with the head's, each side's
+// issue and document bound: W, B and a head that each remove from their own document compare equal,
+// a W answer one byte off or naming a document no binding pairs fails W-to-B, and a head that shows
+// a lone-CR topic as B does fails B-to-H. In production mode, which runs no B, W's answer is the
+// head's left side under the same views. The head's unfilled successor Link on the v1 issue route
+// passes only beside D08's view of it.
+func TestIdentifierNotRemovableComparesWWithB(t *testing.T) {
+	t.Parallel()
+	const (
+		caseID = "r4/refusal/not-removable/fresh/lone-cr/v1-doc"
+		sid    = "r4-d26-fr-lone-cr"
+		topic  = "notifications.dispatch.>.NOTREMAA\rNOTREMBB"
+	)
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	answer := func(role string, at time.Duration, link, shown string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		body, err := json.Marshal(map[string]string{
+			"code":  "NOT_REMOVABLE",
+			"error": "session is subscribed only via a broader topic (" + shown + "); removing it would affect every other issue and document",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"ans": {
+			Method: http.MethodDelete, Status: http.StatusConflict, Window: win, Body: append(body, '\n'),
+			Header: http.Header{"Content-Type": {"application/json"}, "Link": {link}},
+		}}}
+	}
+	w := r4NotRemovableSide{role: "W", issue: "IDRF-3", doc: "0195d1a0-3242-7000-8000-0000000000a1"}
+	b := r4NotRemovableSide{role: "B", issue: "IDRF-5", doc: "0195d1a0-3242-7000-8000-0000000000b1"}
+	hd := r4NotRemovableSide{role: "H", issue: "IDRF-5", doc: "0195d1a0-3242-7000-8000-0000000000c1"}
+	removal := func(s r4NotRemovableSide, at time.Duration, shown string) r4Observation {
+		return answer(s.role, at, "</api/v2/artifacts/"+s.doc+"/subscribers/"+sid+`>; rel="successor-version"`, shown)
+	}
+	offByOne := strings.Replace(topic, "NOTREMAA", "NOTREMAB", 1)
+	wObs, bObs, hObs := removal(w, 0, topic), removal(b, time.Minute, topic), removal(hd, 2*time.Minute, r4NativeLoneCRWords)
+	compare := func(complete bool, wSide *r4Observation, left, head r4Observation, wb, bh r4ComparisonConfig) []string {
+		beside, base := r4NotRemovableBeside(complete, wSide, left)
+		return r4CompareWithHead(beside, base, head, r4WToBForCase(caseID, wb), bh).failures(caseID)
+	}
+	toB := func() r4ComparisonConfig { return r4ComparisonConfig{IDBinder: r4NotRemovableBinder(t, w, b)} }
+	toHead := func(left r4NotRemovableSide, l r4Observation) r4ComparisonConfig {
+		return r4NotRemovableHeadConfig(r4NotRemovableBinder(t, left, hd), l, hObs, topic)
+	}
+
+	if failures := compare(true, &wObs, bObs, hObs, toB(), toHead(b, bObs)); len(failures) != 0 {
+		t.Fatalf("complete mode: W, B and a head that each remove from their own document must compare equal: %v", failures)
+	}
+	for name, wrong := range map[string]r4Observation{
+		"one-byte-off":     removal(w, 0, offByOne),
+		"another-document": answer("W", 0, "</api/v2/artifacts/0195d1a0-3242-7000-8000-0000000000a2/subscribers/"+sid+`>; rel="successor-version"`, topic),
+	} {
+		if failures := compare(true, &wrong, bObs, hObs, toB(), toHead(b, bObs)); !r4NotRemovableFailedAt(failures, "W-to-B") {
+			t.Errorf("complete mode: a W answer %s must fail W-to-B: %v", name, failures)
+		}
+	}
+	if failures := compare(true, &wObs, bObs, removal(hd, 2*time.Minute, topic), toB(), toHead(b, bObs)); !r4NotRemovableFailedAt(failures, "B-to-H") {
+		t.Errorf("complete mode: a head that shows the lone-CR topic as B does must fail B-to-H: %v", failures)
+	}
+
+	if failures := compare(false, nil, wObs, hObs, r4ComparisonConfig{}, toHead(w, wObs)); len(failures) != 0 {
+		t.Fatalf("production mode: W and a head that each remove from their own document must compare equal: %v", failures)
+	}
+	if failures := compare(false, nil, removal(w, 0, offByOne), hObs, r4ComparisonConfig{}, toHead(w, wObs)); len(failures) == 0 {
+		t.Error("production mode: a W answer one byte off must fail its comparison with the head")
+	}
+
+	const key = "NRV1KEYAA\rNRV1KEYBB"
+	keyTopic := "notifications.dispatch.issue." + key + ".*"
+	filled := "</api/v2/issues/" + url.PathEscape(key) + `/subscribers/r4-d26-v1key-sid>; rel="successor-version"`
+	bKey, hKey := answer("B", time.Minute, filled, keyTopic), answer("H", 2*time.Minute, r4NotRemovableUnfilledLink, r4NativeLoneCRWords)
+	unfilled := r4PermittedTransform{RuleID: "D08", Location: r4HeaderLocation("ans", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: r4NotRemovableUnfilledLink}
+	if res := compareR4BToH(bKey, hKey, r4NotRemovableHeadConfig(newIdentifierIDBinder(), bKey, hKey, keyTopic, unfilled)); !res.Equal {
+		t.Errorf("the head's unfilled Link and topic words must compare equal beside D08 and D26: %v", res.Differences)
+	}
+	if res := compareR4BToH(bKey, hKey, r4NotRemovableHeadConfig(newIdentifierIDBinder(), bKey, hKey, keyTopic)); res.Equal {
+		t.Error("the head's unfilled Link must fail without D08's view of it")
+	}
+}
+
+// TestIdentifierNotRemovableRegistrationBindsEachSidesOwnListener holds the comparison of two
+// native registrations: answers that differ only by each side's own listener's machine id, its own
+// stream's identity, an update time inside its own window and a consumer start its own stream
+// allowed compare equal, and differ without those bindings; a machine id naming the other side's
+// listener, the other side's stream identity, a time outside its own window, a start its stream did
+// not allow and a topic one byte off each fail. In complete mode W's registration is compared with
+// B's, so a W registration one byte off fails W-to-B.
+func TestIdentifierNotRemovableRegistrationBindsEachSidesOwnListener(t *testing.T) {
+	t.Parallel()
+	const (
+		caseID = "r4/refusal/not-removable/registration"
+		topic  = "notifications.dispatch.>.NOTREMAA\rNOTREMBB"
+	)
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	side := func(role string, at time.Duration, starts [2]int64) r4NotRemovableRegistration {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		return r4NotRemovableRegistration{obs: r4Observation{Role: role, Window: win}, machine: "idref-" + strings.ToLower(role), stream: "stream-" + role, starts: starts}
+	}
+	answered := func(r r4NotRemovableRegistration, machine, stream, topic string, updated time.Time, consumer int64) r4NotRemovableRegistration {
+		body, err := json.Marshal(map[string]any{
+			"session_id": r4NotRemovableRegSession, "machine_id": machine, "dir": "/work/r4-" + r4NotRemovableRegSession,
+			"topics": []string{topic}, "updated_at": updated.UnixMilli(),
+			"delivery": map[string]any{"mode": "consumer", "subject": "notifications.deliver." + r4NotRemovableRegSession, "stream_id": stream, "gap": false, "consumer_start": consumer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.obs.Answers = map[string]identifierObservedAnswer{"register": {
+			Method: http.MethodPost, Status: http.StatusOK, Window: r.obs.Window, Body: append(body, '\n'),
+			Header: http.Header{"Content-Type": {"application/json"}},
+		}}
+		return r
+	}
+	inside := func(r r4NotRemovableRegistration) time.Time { return r.obs.Window.Start.Add(time.Second) }
+	w, b, hd := side("W-r4", 0, [2]int64{4, 6}), side("B", time.Minute, [2]int64{11, 11}), side("H", 2*time.Minute, [2]int64{7, 8})
+	own := func(r r4NotRemovableRegistration, consumer int64) r4NotRemovableRegistration {
+		return answered(r, r.machine, r.stream, topic, inside(r), consumer)
+	}
+	wOK, bOK, hOK := own(w, 5), own(b, 11), own(hd, 8)
+	toHead := r4NotRemovableRegistrationConfig(t, b, hd)
+
+	if res := compareR4BToH(bOK.obs, hOK.obs, toHead); !res.Equal {
+		t.Fatalf("registrations that differ only by each side's own values must compare equal: %v", res.Differences)
+	}
+	if res := compareR4BToH(bOK.obs, hOK.obs, r4ComparisonConfig{}); res.Equal {
+		t.Fatal("without the bindings, two sides' registrations must differ, so the bindings control nothing")
+	}
+	for name, wrong := range map[string]r4NotRemovableRegistration{
+		"a machine id naming the other side's listener": answered(hd, b.machine, hd.stream, topic, inside(hd), 8),
+		"the other side's stream identity":              answered(hd, hd.machine, b.stream, topic, inside(hd), 8),
+		"an update time outside its own window":         answered(hd, hd.machine, hd.stream, topic, hd.obs.Window.End.Add(time.Second), 8),
+		"a start its own stream did not allow":          answered(hd, hd.machine, hd.stream, topic, inside(hd), 9),
+		"a topic one byte off":                          answered(hd, hd.machine, hd.stream, strings.Replace(topic, "NOTREMAA", "NOTREMAB", 1), inside(hd), 8),
+	} {
+		if res := compareR4BToH(bOK.obs, wrong.obs, toHead); res.Equal {
+			t.Errorf("a head registration with %s compared equal", name)
+		}
+	}
+
+	toB := r4NotRemovableRegistrationConfig(t, w, b)
+	if failures := r4CompareWithHead(&wOK.obs, &bOK.obs, hOK.obs, r4WToBForCase(caseID, toB), toHead).failures(caseID); len(failures) != 0 {
+		t.Fatalf("complete mode: W, B and the head registering each through its own listener must compare equal: %v", failures)
+	}
+	wOff := answered(w, w.machine, w.stream, strings.Replace(topic, "NOTREMBB", "NOTREMBC", 1), inside(w), 5)
+	if failures := r4CompareWithHead(&wOff.obs, &bOK.obs, hOK.obs, r4WToBForCase(caseID, toB), toHead).failures(caseID); !r4NotRemovableFailedAt(failures, "W-to-B") {
+		t.Errorf("complete mode: a W registration one byte off must fail W-to-B: %v", failures)
+	}
+}
+
+// TestIdentifierNotRemovableReplaysCompareAsRepeatsOfTheirKeys holds the comparison of repeats of a
+// kept NOT_REMOVABLE refusal under the list case of each repeat: W's and B's repeats of the key W
+// stored, and of the key each side stored, compare equal, and a W repeat one byte off fails W-to-B.
+// B's and the head's repeats compare equal where the head shows the lone-CR topic in D26's words,
+// and fail B-to-H where the head shows it as B does or answers without Idempotency-Replayed.
+func TestIdentifierNotRemovableReplaysCompareAsRepeatsOfTheirKeys(t *testing.T) {
+	t.Parallel()
+	const (
+		caseID = "r4/refusal/not-removable/stored-replay/W/lone-cr/v2-issue/nopref/replay-nopref"
+		key    = "r4-d26-w-lone-cr-v2-issue-nopref"
+		topic  = "notifications.dispatch.>.NOTREMAA\rNOTREMBB"
+	)
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	repeat := func(role string, at time.Duration, shown string, replayed bool) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}
+		body, err := json.Marshal(map[string]string{
+			"code":  "NOT_REMOVABLE",
+			"error": "session is subscribed only via a broader topic (" + shown + "); removing it would affect every other issue and document",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {key}}
+		if replayed {
+			header.Set("Idempotency-Replayed", "?1")
+		}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"ans": {
+			Method: http.MethodDelete, Status: http.StatusConflict, Window: win, Body: append(body, '\n'), Header: header,
+		}}}
+	}
+	w, b, hd := repeat("W", 0, topic, true), repeat("B", time.Minute, topic, true), repeat("H", 2*time.Minute, r4NativeLoneCRWords, true)
+	compare := func(origin identifierWToBReplay, w r4Observation, h r4Observation) []string {
+		wb := r4WToBForCase(caseID, r4WToBReplay(r4ComparisonConfig{}, "ans", origin, origin))
+		return r4CompareWithHead(&w, &b, h, wb, r4NotRemovableHeadConfig(newIdentifierIDBinder(), b, h, topic)).failures(caseID)
+	}
+	for _, origin := range []identifierWToBReplay{wtobReplayWCreated, wtobReplayBCreated} {
+		if failures := compare(origin, w, hd); len(failures) != 0 {
+			t.Fatalf("%v repeats: W's, B's and the head's repeats of the kept refusal must compare equal: %v", origin, failures)
+		}
+		if failures := compare(origin, repeat("W", 0, strings.Replace(topic, "NOTREMAA", "NOTREMAB", 1), true), hd); !r4NotRemovableFailedAt(failures, "W-to-B") {
+			t.Errorf("%v repeats: a W repeat one byte off must fail W-to-B: %v", origin, failures)
+		}
+	}
+	for name, wrong := range map[string]r4Observation{
+		"the lone-CR topic shown as B shows it": repeat("H", 2*time.Minute, topic, true),
+		"no Idempotency-Replayed":               repeat("H", 2*time.Minute, r4NativeLoneCRWords, false),
+	} {
+		if failures := compare(wtobReplayWCreated, w, wrong); !r4NotRemovableFailedAt(failures, "B-to-H") {
+			t.Errorf("a head repeat with %s must fail B-to-H: %v", name, failures)
+		}
+	}
 }
 
 func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarness) {
@@ -2335,6 +3097,220 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		[]identifierSideTokenPair{{FieldID: "labels[]", Left: leftTok, Right: rightTok}}, nil)
 }
 
+// r4OutputsBackground is one side of a case whose outputs a background pass writes: its
+// observation, whose lines keep every attribute their producer wrote (r4OutputsLine), and the
+// generated IDs those lines and rows name, by source, listed in the same order on each side.
+type r4OutputsBackground struct {
+	obs r4Observation
+	ids map[string][]string
+}
+
+// r4OutputsLine is line as its producer wrote it, every attribute kept, bound to win.
+func r4OutputsLine(line string, win identifierTimeWindow) r4LogEntry {
+	return parseR4LogEntries([]string{line}, win)[0]
+}
+
+// r4OutputsBackgroundConfig binds, in cfg, which compares left with right, what a background
+// case's lines and rows hold beyond exact bytes. Each generated ID of left binds to the one right
+// lists at its place under the same source, through cfg's binder; each line's time binds to its
+// side's window; each attribute logIDs names, and each column tableIDs names (<table>.<column>),
+// holds one of those IDs, by its source; each held_for lies within its side's window
+// (r4OutputsHeldFor); and each window both sides' answers of one name hold takes its own bindings
+// (r4BindWindows). Every other attribute and column is exact.
+func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, right r4OutputsBackground, logIDs, tableIDs map[string]string) {
+	t.Helper()
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	for _, source := range sortedMapKeys(left.ids, right.ids) {
+		ls, rs := left.ids[source], right.ids[source]
+		if len(ls) != len(rs) {
+			t.Errorf("%s: left names %d generated IDs and right %d", source, len(ls), len(rs))
+			continue
+		}
+		for i := range ls {
+			if err := cfg.IDBinder.BindPair(ls[i], rs[i], source); err != nil {
+				t.Errorf("bind %s: %v", source, err)
+			}
+		}
+	}
+	if cfg.LogTimestampAttrs == nil {
+		cfg.LogTimestampAttrs = map[string]identifierTimestampBinding{}
+	}
+	if cfg.LogIDAttrs == nil {
+		cfg.LogIDAttrs = map[string]string{}
+	}
+	if cfg.LogRunScopedAttrs == nil {
+		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
+	}
+	heldFor := r4OutputsHeldFor(left.obs.Window, right.obs.Window)
+	for _, stream := range sortedMapKeys(left.obs.Logs, right.obs.Logs) {
+		cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{}
+		cfg.LogRunScopedAttrs[stream+".held_for"] = heldFor
+		for attr, source := range logIDs {
+			cfg.LogIDAttrs[stream+"."+attr] = source
+		}
+	}
+	if len(tableIDs) > 0 && cfg.TableIDPaths == nil {
+		cfg.TableIDPaths = map[string]string{}
+	}
+	maps.Copy(cfg.TableIDPaths, tableIDs)
+	r4BindWindows(cfg, left.obs, right.obs)
+}
+
+// r4OutputsBackgroundConfigs is the W-to-B and B-to-H configurations of a background case
+// (r4OutputsBackgroundConfig); b is nil in production mode, which runs no B, where the head is
+// compared with W.
+func r4OutputsBackgroundConfigs(t *testing.T, w r4OutputsBackground, b *r4OutputsBackground, h r4OutputsBackground, logIDs, tableIDs map[string]string) (wb, bh r4ComparisonConfig) {
+	t.Helper()
+	left := w
+	if b != nil {
+		r4OutputsBackgroundConfig(t, &wb, w, *b, logIDs, tableIDs)
+		left = *b
+	}
+	r4OutputsBackgroundConfig(t, &bh, left, h, logIDs, tableIDs)
+	return wb, bh
+}
+
+// r4OutputsHeldFor checks the held_for of a line on each side: how long the producer held what the
+// line reports, rounded to the second (api/comment_mention_held.go warnHeld,
+// outbox/held_copies.go hold), a hold that began and was reported inside that side's window, so no
+// longer than it.
+func r4OutputsHeldFor(lWin, rWin identifierTimeWindow) func(left, right string) error {
+	within := func(side, value string, win identifierTimeWindow) error {
+		held, err := time.ParseDuration(value)
+		span := win.End.Sub(win.Start)
+		if err != nil || held < 0 || held > span+time.Second/2 {
+			return fmt.Errorf("%s held_for %q is no elapsed time within its window of %s", side, value, span)
+		}
+		return nil
+	}
+	return func(left, right string) error {
+		if err := within("left", left, lWin); err != nil {
+			return err
+		}
+		return within("right", right, rWin)
+	}
+}
+
+// r4OutputsPublishFailures is the outbox's count of the sends that did not reach NATS, by reason
+// (outbox/publisher.go countPublishFailure).
+const r4OutputsPublishFailures = "envoy_dispatch_outbox_publish_failures_total"
+
+// r4OutputsMetricProbes is each series of family that s's Dispatch process serves, a probe named by
+// its series (r4OutputsMetricSeries): on a stack its case starts, the counts of the case's own
+// outputs.
+func r4OutputsMetricProbes(t *testing.T, s *identifierRoleStack, family string) map[string]int64 {
+	t.Helper()
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/metrics"), "", http.Header{}, "")
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s GET /metrics status=%d", s.Role, ans.status)
+	}
+	probes, err := r4OutputsMetricSeries(ans.body, family)
+	if err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, family, err)
+	}
+	return probes
+}
+
+// r4OutputsMetricSeries is each sample of family in a Prometheus text exposition, by its series,
+// the family's name with its labels, as a count. A counter vector serves a series only once it has
+// counted, so a reason never counted is absent.
+func r4OutputsMetricSeries(body []byte, family string) (map[string]int64, error) {
+	out := map[string]int64{}
+	for _, line := range strings.Split(string(body), "\n") {
+		series, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || series != family && !strings.HasPrefix(series, family+"{") {
+			continue
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("series %s holds %q, which is no count", series, value)
+		}
+		out[series] = n
+	}
+	return out, nil
+}
+
+// TestIdentifierR4OutputsBackgroundLinesBindEachSide holds a background case's lines, kept whole
+// (r4OutputsLine), to their bindings (r4OutputsBackgroundConfig): two sides whose held line names
+// each side's own comment, event and owner within its window compare equal from B to H; an
+// attribute only one side wrote, an event the sides do not list at one place, a held_for longer than
+// its window and a time outside it each fail.
+func TestIdentifierR4OutputsBackgroundLinesBindEachSide(t *testing.T) {
+	t.Parallel()
+	const (
+		msg      = "dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"
+		bComment = "0195d1a0-3242-7000-8000-0000000000f1"
+		hComment = "0195d1a0-3242-7000-8000-0000000000f2"
+	)
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	type held struct {
+		at                    time.Duration
+		comment, event, extra string
+		heldFor, listed       string
+	}
+	side := func(role string, from time.Duration, l held) r4OutputsBackground {
+		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 10*time.Second)}
+		line := fmt.Sprintf(`time=%s level=WARN msg=%q owner=LGN-7 comment_id=%s destination=notifications.agent.r4-d36-fb-ordinary event_id=%s publish_error="publish route" held_for=%s%s`,
+			win.Start.Add(l.at).Format(time.RFC3339Nano), msg, l.comment, l.event, l.heldFor, l.extra)
+		return r4OutputsBackground{
+			obs: r4Observation{Role: role, Window: win, Logs: map[string][]r4LogEntry{"held_warn": {r4OutputsLine(line, win)}}},
+			ids: map[string][]string{"comments.id": {l.comment}, "events.id": {l.listed}, "issues.key": {"LGN-7"}},
+		}
+	}
+	equal := func(b, h r4OutputsBackground) bool {
+		var cfg r4ComparisonConfig
+		r4OutputsBackgroundConfig(t, &cfg, b, h, map[string]string{"comment_id": "comments.id", "event_id": "events.id", "owner": "issues.key"}, nil)
+		return compareR4BToH(b.obs, h.obs, cfg).Equal
+	}
+	b := side("B", 0, held{at: 5 * time.Second, comment: bComment, event: "41", heldFor: "6s", listed: "41"})
+	hHeld := held{at: 4 * time.Second, comment: hComment, event: "57", heldFor: "7s", listed: "57"}
+	if got := b.obs.Logs["held_warn"][0].Attrs["owner"]; got != "LGN-7" {
+		t.Fatalf("a background line kept owner=%v, want every attribute its producer wrote", got)
+	}
+	if !equal(b, side("H", time.Minute, hHeld)) {
+		t.Fatal("lines naming each side's own comment, event and owner within its window must compare equal")
+	}
+	extra, unlisted, long, late := hHeld, hHeld, hHeld, hHeld
+	extra.extra = " kept_role=reviewer"
+	unlisted.event = "58"
+	long.heldFor = "11s"
+	late.at = 12 * time.Second
+	for name, h := range map[string]held{
+		"an-attribute-only-the-head-wrote": extra,
+		"an-event-not-listed-at-its-place": unlisted,
+		"held-longer-than-its-window":      long,
+		"a-time-outside-its-window":        late,
+	} {
+		if equal(b, side("H", time.Minute, h)) {
+			t.Errorf("%s compared equal", name)
+		}
+	}
+}
+
+// TestIdentifierR4OutputsMetricSeriesCountsEachReason holds the outbox's publish failure counts as
+// an exposition serves them (r4OutputsMetricSeries): each series of the family by its labels, no
+// other family's and no comment line; a sample that is no count is refused.
+func TestIdentifierR4OutputsMetricSeriesCountsEachReason(t *testing.T) {
+	t.Parallel()
+	body := strings.Join([]string{
+		"# HELP " + r4OutputsPublishFailures + " Sends that did not reach NATS.",
+		"# TYPE " + r4OutputsPublishFailures + " counter",
+		r4OutputsPublishFailures + `{reason="refused"} 1`,
+		r4OutputsPublishFailures + `{reason="failed"} 3`,
+		r4OutputsPublishFailures + `s{reason="refused"} 9`,
+		"envoy_dispatch_outbox_fallback_copies_held 2",
+	}, "\n")
+	want := map[string]int64{r4OutputsPublishFailures + `{reason="refused"}`: 1, r4OutputsPublishFailures + `{reason="failed"}`: 3}
+	if got, err := r4OutputsMetricSeries([]byte(body), r4OutputsPublishFailures); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("series=%v err=%v, want %v", got, err, want)
+	}
+	if _, err := r4OutputsMetricSeries([]byte(r4OutputsPublishFailures+`{reason="refused"} one`), r4OutputsPublishFailures); err == nil {
+		t.Error("a sample that is no count was read as one")
+	}
+}
+
 func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) {
 	forms := r4NativeOutputForms("DESTCTRL..", "DESTREFAA\rDESTREFBB")
 	forms = append(forms, r4NativeOutputForm{"other-refusal-too-large", strings.Repeat("s", 5000), false})
@@ -2348,12 +3324,11 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 	badTopic := contracts.AgentTopicPrefix + badSess
 
 	type destObs struct {
+		r4OutputsBackground
 		firstLine  string
 		secondLine string
-		metricLine string
 		refusedMap map[string]string
 		allLines   []string
-		obs        r4Observation
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) destObs {
@@ -2386,10 +3361,13 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		start := time.Now().UTC()
 		beforeLen := len(eph.Stack.Process.Output.String())
 		ansBody, _ := json.Marshal(map[string]any{"text": "clean answer triggering destination fan-out", "expected_edited_at": nil})
-		cAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		// The outbox publishes the answer's event once each send reached NATS or was refused
+		// (outbox/publisher.go settleEvent), and the answer's window ends once its events are
+		// published, so the refusal and what it wrote are the answer's effects.
+		cAns, cObs, _ := r4NativeSendRouted(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/asks/" + askOut.ID + "/answer", Body: string(ansBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-answer-" + role),
-		})
+		}, "/api/v1/asks/{id}/answer")
 		if cAns.status != http.StatusOK && cAns.status != http.StatusCreated {
 			t.Fatalf("%s D10 answer ask status=%d", role, cAns.status)
 		}
@@ -2422,11 +3400,12 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 			t.Errorf("%s D10 expected 1 refusal and 1 stand-in refusal line, got %d and %d", role, firstCount, secondCount)
 		}
 
+		var eventID int64
 		var refusedRaw []byte
 		r4NativeWaitUntil(t, 10*time.Second, role+" events.refused_destinations recorded", func() bool {
 			err := eph.Stack.Pool.QueryRow(context.Background(),
-				`SELECT refused_destinations::text FROM events WHERE issue_key = $1 AND type = 'ask.answered' AND refused_destinations IS NOT NULL ORDER BY id DESC LIMIT 1`,
-				issueKey).Scan(&refusedRaw)
+				`SELECT id, refused_destinations::text FROM events WHERE issue_key = $1 AND type = 'ask.answered' AND refused_destinations IS NOT NULL ORDER BY id DESC LIMIT 1`,
+				issueKey).Scan(&eventID, &refusedRaw)
 			return err == nil && len(refusedRaw) > 0
 		})
 		refusedMap := map[string]string{}
@@ -2434,44 +3413,38 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 			t.Fatalf("%s decode events.refused_destinations: %v", role, err)
 		}
 
-		metricLine := r4NativeScrapeMetricLine(t, eph.Stack, `envoy_dispatch_outbox_publish_failures_total{reason="refused"}`)
-
-		f1 := parseSlogTextLine(firstLine)
-		f2 := parseSlogTextLine(secondLine)
+		win := identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		return destObs{
+			r4OutputsBackground: r4OutputsBackground{
+				obs: r4Observation{
+					Role:    role,
+					Answers: map[string]identifierObservedAnswer{"answer": cObs},
+					Logs:    map[string][]r4LogEntry{"dest_refused": {r4OutputsLine(firstLine, win), r4OutputsLine(secondLine, win)}},
+					Tables: map[string][]r4TableRow{
+						"events": {{
+							Key: "event=ask.answered",
+							Columns: map[string]any{
+								"refused_destinations": string(refusedRaw),
+							},
+						}},
+					},
+					Probes: r4OutputsMetricProbes(t, eph.Stack, r4OutputsPublishFailures),
+					Window: win,
+				},
+				ids: map[string][]string{"asks.id": {askOut.ID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}},
+			},
 			firstLine:  firstLine,
 			secondLine: secondLine,
-			metricLine: metricLine,
 			refusedMap: refusedMap,
 			allLines:   lines,
-			obs: r4Observation{
-				Role: role,
-				Logs: map[string][]r4LogEntry{
-					"dest_refused": {
-						{Attrs: map[string]any{"msg": f1["msg"], "topic": f1["topic"], "error": f1["error"]}},
-						{Attrs: map[string]any{"msg": f2["msg"], "topic": f2["topic"], "error": f2["error"]}},
-					},
-				},
-				Tables: map[string][]r4TableRow{
-					"events": {{
-						Key: "event=ask.answered",
-						Columns: map[string]any{
-							"refused_destinations": string(refusedRaw),
-						},
-					}},
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-			},
 		}
 	}
 
 	wOut := probe(t, "W", h.Inputs.Warning)
-	// The head is compared with B, or in production mode, which runs no B, with W.
-	var bObs *r4Observation
-	left, leftRole := wOut, "W"
+	var bOut *destObs
 	if h.Inputs.Mode == idRefModeComplete {
-		bOut := probe(t, "B", h.Inputs.Base)
-		bObs, left, leftRole = &bOut.obs, bOut, "B"
+		b := probe(t, "B", h.Inputs.Base)
+		bOut = &b
 	}
 	hOut := probe(t, "H", h.Inputs.Head)
 
@@ -2488,11 +3461,8 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 	if _, ok := hOut.refusedMap[badTopic]; !ok || len(hOut.refusedMap) != 1 {
 		t.Errorf("H D10 events.refused_destinations must retain raw lone-CR subject unchanged (keys=%d)", len(hOut.refusedMap))
 	}
-	if hOut.metricLine != `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1` {
-		t.Errorf("H D10 refusal metric=%q, want counted once (1)", hOut.metricLine)
-	}
-	if hOut.metricLine != left.metricLine {
-		t.Errorf("H D10 metric=%q differs from %s=%q", hOut.metricLine, leftRole, left.metricLine)
+	if refused := hOut.obs.Probes[r4OutputsPublishFailures+`{reason="refused"}`]; refused != 1 {
+		t.Errorf("H D10 refusal counted %d times, want once", refused)
 	}
 	var perms []r4PermittedTransform
 	if form.hasLoneCR {
@@ -2503,8 +3473,14 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 			{RuleID: "D10", Location: r4LogLocation("dest_refused", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: badTopic, Quoted: true},
 		}
 	}
-	r4NativeAssertCompareTriple(t, "r4/outputs/destination/"+form.name, &wOut.obs, bObs, hOut.obs,
-		r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+	var bObs *r4Observation
+	var bSide *r4OutputsBackground
+	if bOut != nil {
+		bObs, bSide = &bOut.obs, &bOut.r4OutputsBackground
+	}
+	wb, bh := r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
+	bh.Permitted = perms
+	r4NativeAssertCompareTriple(t, "r4/outputs/destination/"+form.name, &wOut.obs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
 		r4NativeAssertNoLeakOnH(t, "r4/outputs/destination/"+form.name, nil, nil, hOut.allLines,
 			r4NativeLoneCRTokens("destination", form.value), nil)
@@ -2521,12 +3497,12 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 	badDest := contracts.AgentTopicPrefix + form.value
 
 	type fbObs struct {
+		r4OutputsBackground
 		refusedLine    string
 		withdrawnLine  string
 		deadLetterLine string
 		decideLine     string
 		allLines       []string
-		obs            r4Observation
 	}
 
 	// No pass ever settles the dead-letter and decide rows a probe seeds, so each role's probe runs
@@ -2599,6 +3575,10 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
+		// The pass's writes, from the copies the case seeds to the records the pass makes, are the
+		// case's effects. The window ends at those records, before the decide copy's retry a second
+		// later (retry.Delay) moves its row again.
+		window := beginR4Window(t, s.Pool, s.Role+" D30 fallback pass")
 		if _, err := s.Pool.Exec(context.Background(), `
 			INSERT INTO comment_fallback_copies
 				(comment_id, destination, event_id, session_id, next_attempt_at, attempt_count)
@@ -2647,6 +3627,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 				decideComment.ID, badDest+".decide").Scan(&decideAttempts, &decideUnsettled, &decidePublished, &decideRetry) == nil &&
 				decideAttempts > 0 && decideUnsettled && !decidePublished && decideRetry
 		})
+		effects := window.end(t)
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var refusedLine, withdrawnLine string
@@ -2674,47 +3655,52 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		if decideLine == "" || parseSlogTextLine(decideLine)["error"] != "validate envelope: issued_at must be set" {
 			t.Fatalf("%s D30 missing native decide/validation failure", s.Role)
 		}
-		dcf := parseSlogTextLine(decideLine)
-		df := parseSlogTextLine(deadLetterLine)
-		rf := parseSlogTextLine(refusedLine)
-		wf := parseSlogTextLine(withdrawnLine)
+		win := identifierTimeWindow{Start: start, End: time.Now().UTC()}
+		obs := r4Observation{
+			Role: role,
+			Logs: map[string][]r4LogEntry{
+				"fallback":    {r4OutputsLine(refusedLine, win), r4OutputsLine(withdrawnLine, win)},
+				"dead_letter": {r4OutputsLine(deadLetterLine, win)},
+				"decide":      {r4OutputsLine(decideLine, win)},
+			},
+			Tables: map[string][]r4TableRow{
+				"comment_fallback_copies": {
+					{Key: "row=refused", Columns: map[string]any{"published": refPublished, "attempt_count": float64(refAttempts)}},
+					{Key: "row=withdrawn", Columns: map[string]any{"published": wdPublished, "attempt_count": float64(wdAttempts)}},
+					{Key: "row=dead-letter", Columns: map[string]any{"attempt_count": float64(deadAttempts)}},
+					{Key: "row=decide", Columns: map[string]any{
+						"attempt_count": float64(decideAttempts), "unsettled": decideUnsettled,
+						"published": decidePublished, "retry_scheduled": decideRetry,
+					}},
+				},
+			},
+			Probes: r4OutputsMetricProbes(t, s, r4OutputsPublishFailures),
+			Window: win,
+		}
+		r4ObserveWindow(&obs, "fallback", effects)
 		return fbObs{
+			r4OutputsBackground: r4OutputsBackground{
+				obs: obs,
+				ids: map[string][]string{
+					"comments.id": {cOut.ID, dcOut.ID, decideComment.ID},
+					"events.id":   {strconv.FormatInt(eventID, 10), strconv.FormatInt(delEventID, 10), strconv.FormatInt(decideEventID, 10)},
+					"issues.key":  {issueKey},
+				},
+			},
 			refusedLine:    refusedLine,
 			withdrawnLine:  withdrawnLine,
 			deadLetterLine: deadLetterLine,
 			decideLine:     decideLine,
 			allLines:       lines,
-			obs: r4Observation{
-				Role: role,
-				Logs: map[string][]r4LogEntry{
-					"fallback": {
-						{Attrs: map[string]any{"msg": rf["msg"], "destination": rf["destination"], "error": rf["error"]}},
-						{Attrs: map[string]any{"msg": wf["msg"], "destination": wf["destination"]}},
-					},
-					"dead_letter": {{Attrs: map[string]any{"msg": df["msg"], "destination": df["destination"], "attempts": df["attempts"]}}},
-					"decide":      {{Attrs: map[string]any{"msg": dcf["msg"], "destination": dcf["destination"], "error": dcf["error"]}}},
-				},
-				Tables: map[string][]r4TableRow{
-					"comment_fallback_copies": {
-						{Key: "row=refused", Columns: map[string]any{"published": refPublished, "attempt_count": float64(refAttempts)}},
-						{Key: "row=withdrawn", Columns: map[string]any{"published": wdPublished, "attempt_count": float64(wdAttempts)}},
-						{Key: "row=dead-letter", Columns: map[string]any{"attempt_count": float64(deadAttempts)}},
-						{Key: "row=decide", Columns: map[string]any{
-							"attempt_count": float64(decideAttempts), "unsettled": decideUnsettled,
-							"published": decidePublished, "retry_scheduled": decideRetry,
-						}},
-					},
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-			},
 		}
 	}
 
 	wOut := probe(t, "W-r4", h.Inputs.Warning)
+	var bSide *r4OutputsBackground
 	var bObs *r4Observation
 	if h.Inputs.Mode == idRefModeComplete {
 		bOut := probe(t, "B", h.Inputs.Base)
-		bObs = &bOut.obs
+		bSide, bObs = &bOut.r4OutputsBackground, &bOut.obs
 	}
 	hOut := probe(t, h.Inputs.Head.Role, h.Inputs.Head)
 
@@ -2743,8 +3729,9 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			{RuleID: "D30", Location: r4LogLocation("decide", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest + ".decide"},
 		}
 	}
-	r4NativeAssertCompareTriple(t, "r4/outputs/fallback/"+form.name, &wOut.obs, bObs, hOut.obs,
-		r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+	wb, bh := r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, map[string]string{"comment_id": "comments.id"}, nil)
+	bh.Permitted = perms
+	r4NativeAssertCompareTriple(t, "r4/outputs/fallback/"+form.name, &wOut.obs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
 		r4NativeAssertNoLeakOnH(t, "r4/outputs/fallback/"+form.name, nil, nil, hOut.allLines,
 			r4NativeLoneCRTokens("destination", form.value), nil)
@@ -2782,6 +3769,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		allLines    []string
 		state       map[string]map[string]any
 		probes      map[string]int64
+		ids         map[string][]string
+		window      identifierTimeWindow
 	}
 
 	driveRole := func(t *testing.T, role string, input identifierRoleInput) heldResult {
@@ -2801,7 +3790,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		})
 		defer eph.stop(t)
 
-		sid := "r4-d36-sess-" + strings.ToLower(role)
+		const sid = "r4-d36-sess"
 		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
 			t.Fatalf("%s register D36 session status=%d", role, reg.status)
 		}
@@ -2841,6 +3830,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 
+		start := time.Now().UTC()
 		beforeLen := len(eph.Stack.Process.Output.String())
 		for _, tc := range controls {
 			ikey := issueByCtrl[tc.name]
@@ -2955,12 +3945,20 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			probes[gauge] = n
 		}
 
+		ids := map[string][]string{}
+		for _, tc := range controls {
+			ids["comments.id"] = append(ids["comments.id"], commentByCtrl[tc.name])
+			ids["events.id"] = append(ids["events.id"], strconv.FormatInt(earlierByCtrl[tc.name], 10))
+			ids["issues.key"] = append(ids["issues.key"], issueByCtrl[tc.name])
+		}
 		return heldResult{
 			apiLines:    apiLines,
 			outboxLines: outboxLines,
 			allLines:    strings.Split(eph.Stack.Process.Output.String()[beforeLen:], "\n"),
 			state:       state,
 			probes:      probes,
+			ids:         ids,
+			window:      identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
 	}
 
@@ -3007,26 +4005,26 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		if tc.hasLoneCR && (r4NativeHoldsLoneCR(apiH["publish_error"]) || r4NativeHoldsLoneCR(obxH["publish_error"])) {
 			t.Errorf("H D36 %s held-WARN still holds raw lone CR", tc.name)
 		}
-		observation := func(role string, res heldResult) r4Observation {
-			api := parseSlogTextLine(res.apiLines[tc.name])
-			obx := parseSlogTextLine(res.outboxLines[tc.name])
-			return r4Observation{
-				Role: role,
-				Logs: map[string][]r4LogEntry{
-					"held_warn": {
-						{Attrs: map[string]any{"msg": api["msg"], "publish_error": api["publish_error"]}},
-						{Attrs: map[string]any{"msg": obx["msg"], "destination": obx["destination"], "publish_error": obx["publish_error"]}},
+		observation := func(role string, res heldResult) r4OutputsBackground {
+			return r4OutputsBackground{
+				obs: r4Observation{
+					Role: role,
+					Logs: map[string][]r4LogEntry{
+						"held_warn": {r4OutputsLine(res.apiLines[tc.name], res.window), r4OutputsLine(res.outboxLines[tc.name], res.window)},
 					},
+					Tables: map[string][]r4TableRow{"held_state": {{Key: "control=" + tc.name, Columns: res.state[tc.name]}}},
+					Probes: res.probes,
+					Window: res.window,
 				},
-				Tables: map[string][]r4TableRow{"held_state": {{Key: "control=" + tc.name, Columns: res.state[tc.name]}}},
-				Probes: res.probes,
+				ids: res.ids,
 			}
 		}
-		wObs := observation("W", wRes)
+		wSide, hSide := observation("W", wRes), observation("H", hRes)
+		var bSide *r4OutputsBackground
 		var bObs *r4Observation
 		if complete {
 			b := observation("B", bRes)
-			bObs = &b
+			bSide, bObs = &b, &b.obs
 		}
 		var perms []r4PermittedTransform
 		if tc.hasLoneCR {
@@ -3038,8 +4036,10 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			perms = append(perms,
 				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest})
 		}
-		r4NativeAssertCompareTriple(t, "r4/outputs/held/"+tc.name, &wObs, bObs, observation("H", hRes),
-			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+		wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hSide,
+			map[string]string{"comment": "comments.id", "comment_id": "comments.id", "event_id": "events.id", "owner": "issues.key"}, nil)
+		bh.Permitted = perms
+		r4NativeAssertCompareTriple(t, "r4/outputs/held/"+tc.name, &wSide.obs, bObs, hSide.obs, wb, bh)
 	}
 	heldTokens := []identifierSideTokenPair{
 		{FieldID: "destination", Left: destL, Right: destR},
@@ -3060,11 +4060,11 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	roleName := "r4-d32-outbox-role-" + form.name
 
 	type obxObs struct {
+		r4OutputsBackground
 		publishErr string
 		lapsedLine string
 		waitsLine  string
 		allLines   []string
-		obs        r4Observation
 	}
 
 	// The role's holder has no session record, so the outbox retries the probe's event for ever; each
@@ -3144,7 +4144,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		if !unpublished || !retryScheduled || attemptCount < 1 {
 			t.Errorf("%s holder refusal did not retain its unpublished retry", s.Role)
 		}
-		sends := r4NativeOutputStoredEventCount(t, s, eventID)
+		sends := r4NativeOutputStoredEventCount(t, s, eventID, 0)
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var lapsedLine, waitsLine string
@@ -3159,42 +4159,40 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		if lapsedLine == "" || waitsLine == "" {
 			t.Fatalf("%s D32 missing expected holder log lines (lapsed=%v waits=%v)", s.Role, lapsedLine != "", waitsLine != "")
 		}
-		lf := parseSlogTextLine(lapsedLine)
-		wf := parseSlogTextLine(waitsLine)
+		win := identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		return obxObs{
+			r4OutputsBackground: r4OutputsBackground{
+				obs: r4Observation{
+					Role: role,
+					Logs: map[string][]r4LogEntry{"holder": {r4OutputsLine(lapsedLine, win), r4OutputsLine(waitsLine, win)}},
+					Tables: map[string][]r4TableRow{
+						"events": {{
+							Key: "event=comment.created",
+							Columns: map[string]any{
+								"publish_error": publishErr,
+								"attempt_count": float64(attemptCount), "unpublished": unpublished,
+								"retry_scheduled": retryScheduled, "published_destinations": strings.ReplaceAll(destinations, issueKey, "<issue>"),
+							},
+						}},
+					},
+					Probes: map[string]int64{"stored_event_copies": sends},
+					Window: win,
+				},
+				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}},
+			},
 			publishErr: publishErr,
 			lapsedLine: lapsedLine,
 			waitsLine:  waitsLine,
 			allLines:   lines,
-			obs: r4Observation{
-				Role: role,
-				Logs: map[string][]r4LogEntry{
-					"holder": {
-						{Attrs: map[string]any{"msg": lf["msg"], "role": lf["role"], "holder": lf["holder"], "holder_state": lf["holder_state"]}},
-						{Attrs: map[string]any{"msg": wf["msg"], "holder": wf["holder"], "holder_state": wf["holder_state"], "error": wf["error"]}},
-					},
-				},
-				Tables: map[string][]r4TableRow{
-					"events": {{
-						Key: "event=comment.created",
-						Columns: map[string]any{
-							"publish_error": publishErr,
-							"attempt_count": float64(attemptCount), "unpublished": unpublished,
-							"retry_scheduled": retryScheduled, "published_destinations": strings.ReplaceAll(destinations, issueKey, "<issue>"),
-						},
-					}},
-				},
-				Probes: map[string]int64{"stored_event_copies": sends},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-			},
 		}
 	}
 
 	wOut := probe(t, "W-r4", h.Inputs.Warning)
+	var bSide *r4OutputsBackground
 	var bObs *r4Observation
 	if h.Inputs.Mode == idRefModeComplete {
 		bOut := probe(t, "B", h.Inputs.Base)
-		bObs = &bOut.obs
+		bSide, bObs = &bOut.r4OutputsBackground, &bOut.obs
 	}
 	hOut := probe(t, h.Inputs.Head.Role, h.Inputs.Head)
 
@@ -3221,22 +4219,25 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			{RuleID: "D32", Location: r4LogLocation("holder", 1, "error"), Kind: r4TransformWholeIdentifier, Slot: holderID},
 		}
 	}
-	r4NativeAssertCompareTriple(t, "r4/outputs/outbox-holder/"+form.name, &wOut.obs, bObs, hOut.obs,
-		r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+	wb, bh := r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
+	bh.Permitted = perms
+	r4NativeAssertCompareTriple(t, "r4/outputs/outbox-holder/"+form.name, &wOut.obs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
 		r4NativeAssertNoLeakOnH(t, "r4/outputs/outbox-holder/"+form.name, nil, nil, hOut.allLines,
 			r4NativeLoneCRTokens("holder", holderID), nil)
 	}
 }
 
-func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventID int64) int64 {
+// r4NativeOutputStoredEventCount is how many Dispatch envelopes of event eventID s's notification
+// stream stores past sequence after.
+func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventID int64, after uint64) int64 {
 	t.Helper()
 	info, err := s.Probes.NATSJetStream.StreamInfo("ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatalf("%s read notification stream: %v", s.Role, err)
 	}
 	var count int64
-	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && seq != 0; seq++ {
+	for seq := max(info.State.FirstSeq, after+1); seq <= info.State.LastSeq; seq++ {
 		msg, err := s.Probes.NATSJetStream.GetMsg("ENVOY_NOTIFICATIONS", seq)
 		if err != nil {
 			continue
@@ -3255,6 +4256,58 @@ func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventI
 	return count
 }
 
+// What the expiry-role case's line and cursor row name of each side's own run: the stream sequence
+// its notice was stored at, and its stream's identity (bus.StreamIDMetadataKey).
+const (
+	r4OutputsNoticeSequence = "ENVOY_NOTIFICATIONS sequence of the expiry notice"
+	r4OutputsStreamID       = "ENVOY_NOTIFICATIONS stream identity"
+)
+
+var (
+	r4OutputsExpiryLogIDs   = map[string]string{"sequence": r4OutputsNoticeSequence}
+	r4OutputsExpiryTableIDs = map[string]string{
+		"outbox_kept_expiry_cursor.sequence":  r4OutputsNoticeSequence,
+		"outbox_kept_expiry_cursor.stream_id": r4OutputsStreamID,
+	}
+)
+
+// r4OutputsExpiryRead is what the expiry-role case reads of one side's run once its notice was
+// passed over: the notice's line; the stream sequence the notice was stored at and the stream's
+// identity; the cursor row the pass moved; the outbox_role_copy_expiries rows naming the notice's
+// event, which a notice passed over writes none of (outbox/role_expiry_notices.go
+// recordKeptExpiry); and the Dispatch envelopes of that event the stream stored past the notice.
+type r4OutputsExpiryRead struct {
+	line         string
+	notice       uint64
+	stream       string
+	cursor       int64
+	cursorStream string
+	copies       []r4TableRow
+	stored       int64
+}
+
+// side is r observed within win, with the IDs its line and cursor name of the side's own run.
+func (r r4OutputsExpiryRead) side(role string, win identifierTimeWindow) r4OutputsBackground {
+	return r4OutputsBackground{
+		obs: r4Observation{
+			Role: role,
+			Logs: map[string][]r4LogEntry{"expiry": {r4OutputsLine(r.line, win)}},
+			Tables: map[string][]r4TableRow{
+				"outbox_kept_expiry_cursor": {{Key: "id=true", Columns: map[string]any{
+					"sequence": json.Number(strconv.FormatInt(r.cursor, 10)), "stream_id": r.cursorStream,
+				}}},
+				"outbox_role_copy_expiries": r.copies,
+			},
+			Probes: map[string]int64{"stored_event_copies": r.stored},
+			Window: win,
+		},
+		ids: map[string][]string{
+			r4OutputsNoticeSequence: {strconv.FormatUint(r.notice, 10)},
+			r4OutputsStreamID:       {r.stream},
+		},
+	}
+}
+
 func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeOutputForms("invalid/EXPCTRL", "EXPROLAA\rEXPROLBB") {
 		t.Run(form.name, func(t *testing.T) { r4NativeOutputsExpiryRoleForm(t, h, form) })
@@ -3271,10 +4324,9 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 	badRole := form.value
 
 	type expObs struct {
+		r4OutputsBackground
 		logLine  string
 		allLines []string
-		advanced bool
-		obs      r4Observation
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack) expObs {
@@ -3315,39 +4367,64 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			return cur >= int64(ack.Sequence) && cur > beforeCursor
 		})
 
+		var read r4OutputsExpiryRead
+		read.notice = ack.Sequence
+		if err := s.Pool.QueryRow(context.Background(), `SELECT sequence, stream_id FROM outbox_kept_expiry_cursor WHERE id`).Scan(&read.cursor, &read.cursorStream); err != nil {
+			t.Fatalf("%s read the expiry notices' cursor: %v", s.Role, err)
+		}
+		info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("%s read notification stream: %v", s.Role, err)
+		}
+		read.stream = info.Config.Metadata[bus.StreamIDMetadataKey]
+		rows, err := s.Pool.Query(context.Background(),
+			`SELECT role, keep_attempt, copy_sequence, dedupe_key FROM outbox_role_copy_expiries WHERE event_id = 999999 ORDER BY role, keep_attempt`)
+		if err != nil {
+			t.Fatalf("%s read D35 copy expiries: %v", s.Role, err)
+		}
+		for rows.Next() {
+			var role, dedupeKey string
+			var keepAttempt int
+			var copySequence int64
+			if err := rows.Scan(&role, &keepAttempt, &copySequence, &dedupeKey); err != nil {
+				rows.Close()
+				t.Fatalf("%s scan D35 copy expiry: %v", s.Role, err)
+			}
+			read.copies = append(read.copies, r4TableRow{
+				Key:     fmt.Sprintf("role=%s,keep_attempt=%d", role, keepAttempt),
+				Columns: map[string]any{"copy_sequence": float64(copySequence), "dedupe_key": dedupeKey},
+			})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s read D35 copy expiries: %v", s.Role, err)
+		}
+		read.stored = r4NativeOutputStoredEventCount(t, s, 999999, ack.Sequence)
+
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
-		var matchedLine string
 		for _, line := range lines {
 			if strings.Contains(line, "dispatch outbox: an expiry notice names no copy this outbox") {
-				matchedLine = line
+				read.line = line
 			}
 		}
-		if matchedLine == "" {
+		if read.line == "" {
 			t.Fatalf("%s D35 did not observe expiry-notice refusal log line", s.Role)
 		}
-		f := parseSlogTextLine(matchedLine)
 		return expObs{
-			logLine:  matchedLine,
-			allLines: lines,
-			advanced: true,
-			obs: r4Observation{
-				Role: s.Role,
-				Logs: map[string][]r4LogEntry{
-					"expiry": {{Attrs: map[string]any{"msg": f["msg"], "role": f["role"], "error": f["error"]}}},
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-				Probes: map[string]int64{"cursor_advanced": 1},
-			},
+			r4OutputsBackground: read.side(s.Role, identifierTimeWindow{Start: start, End: time.Now().UTC()}),
+			logLine:             read.line,
+			allLines:            lines,
 		}
 	}
 
 	wOut := probe(t, warn)
 	// The head is compared with B, or in production mode, which runs no B, with W.
+	var bSide *r4OutputsBackground
 	var bObs *r4Observation
 	left, leftRole := wOut, "W"
 	if base != nil {
 		bOut := probe(t, base)
-		bObs, left, leftRole = &bOut.obs, bOut, "B"
+		bSide, bObs, left, leftRole = &bOut.r4OutputsBackground, &bOut.obs, bOut, "B"
 	}
 	hOut := probe(t, head)
 
@@ -3359,9 +4436,6 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 		t.Errorf("H D35 expiry log error did not replace lone-CR role with LoneCRWords")
 	}
 	leftFields := parseSlogTextLine(left.logLine)
-	if !hOut.advanced || !left.advanced {
-		t.Errorf("D35 cursor advancement mismatch: %s=%v H=%v", leftRole, left.advanced, hOut.advanced)
-	}
 	wantErr := leftFields["error"]
 	if form.hasLoneCR && strings.Contains(wantErr, strconv.Quote(badRole)) {
 		wantErr = strings.ReplaceAll(wantErr, strconv.Quote(badRole), strconv.Quote(r4NativeLoneCRWords))
@@ -3379,11 +4453,55 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			{RuleID: "D35", Location: r4LogLocation("expiry", 0, "error"), Kind: r4TransformWholeIdentifier, Slot: badRole, Quoted: strings.Contains(leftFields["error"], strconv.Quote(badRole))},
 		}
 	}
-	r4NativeAssertCompareTriple(t, "r4/outputs/expiry-role/"+form.name, &wOut.obs, bObs, hOut.obs,
-		r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms})
+	wb, bh := r4OutputsBackgroundConfigs(t, wOut.r4OutputsBackground, bSide, hOut.r4OutputsBackground, r4OutputsExpiryLogIDs, r4OutputsExpiryTableIDs)
+	bh.Permitted = perms
+	r4NativeAssertCompareTriple(t, "r4/outputs/expiry-role/"+form.name, &wOut.obs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
 		r4NativeAssertNoLeakOnH(t, "r4/outputs/expiry-role/"+form.name, nil, nil, hOut.allLines,
 			r4NativeLoneCRTokens("role", badRole), nil)
+	}
+}
+
+// TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice holds the expiry-role case's cursor row
+// and line (r4OutputsExpiryRead) to each side's own run: cursors at each side's notice in each
+// side's stream, and lines naming that notice, compare equal from B to H; a cursor one past its
+// notice, a cursor naming the other side's stream and a line naming another sequence each fail.
+func TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	type run struct {
+		notice, logged       uint64
+		cursor               int64
+		cursorStream, stream string
+	}
+	side := func(role string, from time.Duration, r run) r4OutputsBackground {
+		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 5*time.Second)}
+		line := fmt.Sprintf(`time=%s level=ERROR msg="dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over" sequence=%d subject=notifications.kept_expired.r4-d35-trigger event_id=r4-d35-expiry-evt-ordinary role=invalid/EXPCTRLORD copy_sequence=1 error="its role is no role name"`,
+			win.Start.Add(time.Second).Format(time.RFC3339Nano), r.logged)
+		return r4OutputsExpiryRead{line: line, notice: r.notice, stream: r.stream, cursor: r.cursor, cursorStream: r.cursorStream}.side(role, win)
+	}
+	equal := func(b, h r4OutputsBackground) bool {
+		var cfg r4ComparisonConfig
+		r4OutputsBackgroundConfig(t, &cfg, b, h, r4OutputsExpiryLogIDs, r4OutputsExpiryTableIDs)
+		return compareR4BToH(b.obs, h.obs, cfg).Equal
+	}
+	b := side("B", 0, run{notice: 120, logged: 120, cursor: 120, cursorStream: "stream-b", stream: "stream-b"})
+	hRun := run{notice: 7, logged: 7, cursor: 7, cursorStream: "stream-h", stream: "stream-h"}
+	if !equal(b, side("H", time.Minute, hRun)) {
+		t.Fatal("cursors at each side's own notice in its own stream, and lines naming it, must compare equal")
+	}
+	past, otherStream, otherLine := hRun, hRun, hRun
+	past.cursor = 8
+	otherStream.cursorStream = "stream-b"
+	otherLine.logged = 8
+	for name, h := range map[string]run{
+		"a-cursor-one-past-its-notice":       past,
+		"a-cursor-in-the-other-sides-stream": otherStream,
+		"a-line-naming-another-sequence":     otherLine,
+	} {
+		if equal(b, side("H", time.Minute, h)) {
+			t.Errorf("%s compared equal", name)
+		}
 	}
 }
 

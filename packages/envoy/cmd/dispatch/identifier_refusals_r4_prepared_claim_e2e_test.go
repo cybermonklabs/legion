@@ -735,7 +735,8 @@ var r4PreparedHistoricalClaims = []r4PreparedHistoricalClaim{
 // CLAIM_CONTENDED answers on the real route. The producer replays one of them itself and stops;
 // H replays the other against the same database under both Prefer settings. The producer's own
 // replay is the baseline: H changes only a lone-CR holder ID, to the whole-identifier words, and
-// keeps the historical title and every other byte, status, header and stored column.
+// keeps the historical title and every other byte, status, header and stored column. W's replays
+// are compared with H's in W-to-H and B's in B-to-H.
 func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
 	baseSeed, warningSeed := r4PreparedHistoricalSeedRoles(h)
@@ -852,12 +853,12 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 			}
 			r4PreparedObserveLines(t, hObs, head, since, lines)
 			r4PreparedObserveSources(t, hObs, head)
-			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}}
+			toHead := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}}
 			for _, entry := range all {
-				if err := bToH.IDBinder.BindPair(entry.ownKey, entry.hKey, "idempotency key"); err != nil {
+				if err := toHead.IDBinder.BindPair(entry.ownKey, entry.hKey, "idempotency key"); err != nil {
 					t.Fatal(err)
 				}
-				bToH.TableIDPaths[entry.claim.name+"|request_keys.headers.Idempotency-Key[0]"] = "idempotency key"
+				toHead.TableIDPaths[entry.claim.name+"|request_keys.headers.Idempotency-Key[0]"] = "idempotency key"
 			}
 			for _, entry := range all {
 				if !entry.claim.loneCR {
@@ -865,14 +866,45 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				}
 				for name := range pObs.Answers {
 					if strings.HasPrefix(name, entry.claim.name+"|") {
-						bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
+						toHead.Permitted = append(toHead.Permitted, r4PermittedTransform{
 							RuleID: "P16-holder-id-replay", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: entry.holder,
 						})
 					}
 				}
 			}
-			r4PreparedCompare(t, "claim-title/historical-replay/"+producer.Name, nil, nil, pObs, hObs, r4ComparisonConfig{}, bToH)
+			caseID := "claim-title/historical-replay/" + producer.Name
+			if producer.Name == warningSeed.Name {
+				r4PreparedClaimCompareWToH(t, caseID, pObs, hObs, toHead)
+			} else {
+				r4PreparedCompare(t, caseID, nil, nil, pObs, hObs, r4ComparisonConfig{}, toHead)
+			}
 		})
+	}
+}
+
+// r4PreparedClaimCompareWToH compares a historical W producer's replays w with H's h, in W-to-H,
+// under cfg alone: r4PreparedCompare compares its b in B-to-H, and its W-to-head comparison asks
+// the compatibility list, which no historical replay of this case consults.
+func r4PreparedClaimCompareWToH(t *testing.T, caseID string, w, h *r4Observation, cfg r4ComparisonConfig) {
+	t.Helper()
+	identifierInventoryLabel(t, caseID)
+	identifierInventoryNoWToB(t, "a historical W producer's replays are compared with H's alone")
+	end := time.Now()
+	for _, obs := range []*r4Observation{w, h} {
+		if obs.Window.End.IsZero() {
+			obs.Window.End = end
+		}
+	}
+	if err := r4PreparedBindObservations(&cfg, w, h); err != nil {
+		t.Errorf("%s: W-to-H generated identities do not pair one to one: %v", caseID, err)
+	}
+	cfg.Mode = compareWToH
+	res := compareR4Observations(*w, *h, cfg)
+	for _, binding := range res.Bindings {
+		t.Logf("r4-binding case=%s comparison=W-to-H path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
+	}
+	if !res.Equal {
+		t.Errorf("%s: W-to-H comparison failed:\n  %s", caseID, strings.Join(res.Differences, "\n  "))
 	}
 }
 

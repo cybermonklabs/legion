@@ -52,19 +52,19 @@
 #     head, tested main and input set, every manifest field equal but what each Job stamps itself,
 #     and every unit inventory/every-entry-ran requires run in exactly one shard.
 #
-# IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference and every
-# case's compared/not-compared status there (evidence only; verdicts and B-to-H are unchanged) and
-# copies the records into the evidence output.
+# IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference, the areas
+# and bindings of each comparison, by its mode, and every case's compared/not-compared status there
+# (evidence only; no verdict changes) and copies the records into the evidence output.
 #
 # IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> keeps the run's record; complete mode requires it. The
 # wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
 # keeps every comparison's answers byte for byte, in every mode; it refuses a caller's own value.
 #
 # RT_STORE, which legion-remote-test.sh gives a run with --artifacts or --store-key, makes the run
-# store what manifest.json, go-test.log and the difference inventory's differences.jsonl and
-# cases.jsonl gained, at most every 60 s while the test runs, under progress/ of the run's store
-# key, so a run killed before its evidence is packed keeps its finished cases. Without it nothing
-# is stored.
+# store what manifest.json, go-test.log and the difference inventory's differences.jsonl,
+# comparisons.jsonl and cases.jsonl gained, at most every 60 s while the test runs, under progress/
+# of the run's store key, so a run killed before its evidence is packed keeps its finished cases.
+# Without it nothing is stored.
 #
 # Missing required inputs fail before any test runs; no variable silently substitutes one mode
 # or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
@@ -248,6 +248,7 @@ start_progress() {
   local -a watched=("manifest.json=$manifest" "go-test.log=$log")
   if [ -n "$difference_inventory" ]; then
     watched+=("difference-inventory/differences.jsonl=$difference_inventory/differences.jsonl"
+      "difference-inventory/comparisons.jsonl=$difference_inventory/comparisons.jsonl"
       "difference-inventory/cases.jsonl=$difference_inventory/cases.jsonl")
   fi
   mkdir -p "$work/progress"
@@ -1316,13 +1317,29 @@ print(f"   uncompared areas: {s['cases_with_uncompared_areas']} cases; "
       f"cases by area={json.dumps(s['cases_by_uncompared_area'], sort_keys=True)}; "
       f"comparisons by area={json.dumps(s['comparisons_by_uncompared_area'], sort_keys=True)}; "
       "these areas are not no-difference evidence")
+print(f"   compared areas: cases by area={json.dumps(s['cases_by_area_compared'], sort_keys=True)}; "
+      f"{s['comparisons_without_label']} W-to-B comparisons without a label")
+for mode, m in sorted(s["modes"].items()):
+    print(f"   {mode}: {m['comparisons']} comparisons in {m['cases']} cases, {m['differences']} differences; "
+          f"uncompared areas: {m['cases_with_uncompared_areas']} cases; "
+          f"cases by area={json.dumps(m['cases_by_uncompared_area'], sort_keys=True)}; "
+          f"comparisons by area={json.dumps(m['comparisons_by_uncompared_area'], sort_keys=True)}; "
+          f"compared areas: cases by area={json.dumps(m['cases_by_area_compared'], sort_keys=True)}; "
+          f"{m['comparisons_without_label']} comparisons without a label")
+print(f"   comparator controls (counted in no mode): {json.dumps(s['controls_by_mode'], sort_keys=True)}")
+mixed = s["mixed_build"]
+print(f"   mixed-build: {mixed['cases_compared']} cases compared, {mixed['cases_not_comparable']} not comparable "
+      f"{json.dumps(mixed['not_comparable_by_class'], sort_keys=True)}")
+for entry, counts in sorted(mixed["entries"].items()):
+    print(f"   mixed-build entry {entry}: {counts['compared']} compared, {counts['not_comparable']} not comparable")
+print(f"   mixed-build entries with no comparable form: {' '.join(mixed['entries_with_no_comparable_form']) or 'none'}")
 for g in groups[:40]:
     left, right = g["left"], g["right"]
     print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "
           f"W={left.get('class', '-')}/{left.get('type', '-')} B={right.get('class', '-')}/{right.get('type', '-')}")
 PY
   else
-    note "difference inventory wrote no summary.json (the test ended before its last cleanup); differences.jsonl and cases.jsonl hold the records written before the stop"
+    note "difference inventory wrote no summary.json (the test ended before its last cleanup); differences.jsonl, comparisons.jsonl and cases.jsonl hold the records written before the stop"
   fi
 fi
 
