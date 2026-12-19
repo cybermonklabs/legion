@@ -233,6 +233,26 @@ $$;
 -- at the commit, the kept rows are locked after every lock the transaction's statements took.
 -- Every later trigger of the transaction finds nothing owed and returns.
 --
+-- Beside the rows that 20261206010101's commentary lists, a holder of the lock so locks at its
+-- commit the agent_activity rows of the sessions it writes for and the user_agent_unread rows of
+-- the pairs it owes, which a write of the same session on another issue reaches too. And an event
+-- of a session takes the lock at its commit whatever its owner and whether or not its origin
+-- carries a title, where that commentary has an event of a session whose origin carries no title
+-- take it only where it is an issue's; so does a person's write of a read mark, a Clear or a
+-- read-by-id row, and a delete of a direct message or an update of its created_at, author,
+-- in_reply_to, target or issue_key, each of which owes a kept unread count.
+-- A transaction takes a session's kept rows before its title row: every event that queues
+-- events_session_title queues agent_activity_event_written_settled too, whose condition, a
+-- session's event, holds wherever the title's does and whose name sorts first on the row, and no
+-- server path fires a deferred trigger before its commit. graphcensus's
+-- TestAStatusPatchAndACommentOfOneSessionCommitAtOnce and
+-- TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce hold both of that commentary's
+-- forms for the kept rows too: each fires the second transaction's deferred triggers in the order
+-- its commit fires them (set constraints … immediate), once up to the trigger the test names and
+-- once all of them, so a trigger whose name sorts before another's on one row, as
+-- agent_activity_event_written_settled sorts before events_session_title on an event's, is fired
+-- before it, as a commit fires it.
+--
 -- Where a transaction sets its constraints immediate, each deferred trigger fires at the end of
 -- its statement right after its row's immediate one, since Postgres fires a row's triggers in name
 -- order and each immediate trigger's name sorts before its deferred one's: the settle then settles

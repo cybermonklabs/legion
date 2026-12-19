@@ -1,7 +1,6 @@
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:66c90a6f6f57cccf3c7a8a5145f7c2b268f17b17307f71005667e634e9394cba
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:7884190f71afb0ac734d3b90594ecf29aef93f7dd719a1a71566904320f89127
--- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:c74185ccf9d930f1585203654a199cd61a75138f7777fa541ab35a9831bd386c
 -- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
 -- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
 -- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
@@ -86,12 +85,8 @@
 -- asked for it first, the fields fill's last batch included, which reads all of `priority_members`
 -- to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock
 -- exclusive and waits for every holder.
--- An event of a person takes the lock only where it is an issue's, through
--- `issues_priority_members_pair`; an event of a session takes it at its commit whatever its owner
--- and whether or not its origin carries a title, through `kept_values_settle` (`20261218171501`),
--- and so does a person's write of a read mark, a Clear or a read-by-id row, and a delete of a
--- direct message or an update of its `created_at`, `author`, `in_reply_to`, `target` or
--- `issue_key`, each of which owes a kept unread count.
+-- An event of a person, or of a session whose origin carries no title, takes the lock only where
+-- it is an issue's, through `issues_priority_members_pair`.
 --
 -- A transaction waits for the lock once, at the first of its triggers that takes it, and in the
 -- strongest mode any of them takes.
@@ -127,29 +122,16 @@
 -- counter rows of `comment_watermarks` (`20261106020619`), each of one issue's or one document's
 -- comments: a write of comments that takes the lock appends an event of that issue or document and
 -- so holds its row too, and one that appends none (a delivery's claim) never asks for the lock;
--- the row of `session_titles` (`20261117100015`) of the session whose event it appends, which
--- two writes of one session on two issues reach at once;
--- and, through `kept_values_settle` (`20261218171501`), the `agent_activity` rows of the sessions
--- it writes for and the `user_agent_unread` rows of the pairs it owes, which a write of the same
--- session on another issue reaches too.
--- So `events_session_title` takes the lock before the title row (`20261206010101`), and
--- `kept_values_settle` takes it before its first kept row, and no transaction holds a session's
--- title row or kept row while it waits for the lock.
--- A transaction takes a session's kept rows before its title row: every event that queues
--- `events_session_title` queues `agent_activity_event_written_settled` too, whose condition, a
--- session's event, holds wherever the title's does and whose name sorts first on the row, and no
--- server path fires a deferred trigger before its commit.
--- That closes the forms those rows made: a status, claim or close patch whose trigger took the
+-- and the row of `session_titles` (`20261117100015`) of the session whose event it appends, which
+-- two writes of one session on two issues reach at once.
+-- So `events_session_title` takes the lock before that row (`20261206010101`), and no transaction
+-- holds a session's title row while it waits for the lock.
+-- That closes the two forms the row made: a status, claim or close patch whose trigger took the
 -- lock, beside an append of the same session on another issue that had locked the title row and
 -- then asked for the lock (`TestAStatusPatchAndACommentOfOneSessionCommitAtOnce`); and a
 -- transaction whose recompute took the lock exclusive (a child made under a parent, a reparent, an
--- assert) before its own title row or kept row, beside such an append
+-- assert) before its own title row, beside such an append
 -- (`TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce`).
--- Each of these tests fires the second transaction's deferred triggers in the order its commit
--- fires them (`set constraints … immediate`), once up to the trigger the test names and once all
--- of them, so a trigger whose name sorts before another's on one row, as
--- `agent_activity_event_written_settled` sorts before `events_session_title` on an event's, is
--- fired before it, as a commit fires it.
 -- The rows of `issue_resolved` and that lock make one cycle, which needs a delete of an issue: the
 -- delete removes the issue's `issue_resolved` row by the cascade inside its own statement, and
 -- only at its commit asks for the lock (`issues_priority_members_delete`), while a holder that
