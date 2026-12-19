@@ -144,13 +144,14 @@ go_binary(
     },
 )
 
-# Every go_library, go_binary and go_test under this directory outside a Go module of its own
-# below it, which the go_vet tests build under each tag set, so that nogo vets each package
-# (bazel/go/vet.bzl): bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds
-# it to those targets.
+# Every go_test, and the library or main binary, of each Go package under this directory outside a
+# Go module of its own below it, which the go_vet tests build under each tag set, so that nogo vets
+# each package (bazel/go/vet.bzl): bazel/tree-aggregates.sh writes the list, and
+# bazel/test-inventory.sh holds it to those targets.
 # keep
 filegroup(
     name = "go_vet_targets",
+    testonly = True,
     srcs = [
         ":pulumi-resource-envoy-infra_stamped",
         "//packages/envoy/infra/aws",
@@ -160,11 +161,8 @@ filegroup(
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/buckets:buckets_test_inner",
         "//packages/envoy/infra/cmd/envoy-infra",
-        "//packages/envoy/infra/cmd/envoy-infra:envoy-infra_lib",
         "//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test_inner",
-        "//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test_stamped",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/core:core_natslive_test_inner",
         "//packages/envoy/infra/core:core_test_inner",
@@ -175,7 +173,6 @@ filegroup(
         "//packages/envoy/infra/host:host_pulumilive_test_inner",
         "//packages/envoy/infra/host:host_test_inner",
         "//packages/envoy/infra/host/heldportwrapper",
-        "//packages/envoy/infra/host/heldportwrapper:heldportwrapper_lib",
         "//packages/envoy/infra/host/heldportwrapper:heldportwrapper_test_inner",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/internal/natschart",

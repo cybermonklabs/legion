@@ -10,11 +10,11 @@ embeds is no input of its vet) re-vets nothing.
 
 Every build of such a package runs its vet: a test's build vets the test's package and every
 package under it. A go_vet_test builds, in the configuration of its gotags, every target its
-`targets` name, a module's go_vet_targets (bazel/tree-aggregates.sh writes that list: every
-go_library, go_binary and go_test of the module), so that each package of the module is vetted
-under that tag set in a run that selects the test, even one no other test builds. The test itself
-runs nothing: Bazel builds the validation outputs of every target a test depends on, so the test
-fails to build on a finding, and passes once each package is vetted.
+`targets` name, a module's go_vet_targets (bazel/tree-aggregates.sh writes that list: every go_test
+of the module, and each package's library or main binary), so that each package of the module is
+vetted under that tag set in a run that selects the test, even one no other test builds. The test
+itself runs nothing: Bazel builds the validation outputs of every target a test depends on, so the
+test fails to build on a finding, and passes once each package is vetted.
 """
 
 load("@bazel_skylib//rules:write_file.bzl", "write_file")

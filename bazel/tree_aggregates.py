@@ -39,10 +39,10 @@ GO_SRCS_HEADER = (
 )
 GO_SRCS_LOAD = 'load("//bazel/go:srcs.bzl", "go_srcs")  # keep\n'
 VET_HEADER = (
-    "# Every go_library, go_binary and go_test under this directory outside a Go module of its own\n"
-    "# below it, which the go_vet tests build under each tag set, so that nogo vets each package\n"
-    "# (bazel/go/vet.bzl): bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds\n"
-    "# it to those targets.\n"
+    "# Every go_test, and the library or main binary, of each Go package under this directory outside a\n"
+    "# Go module of its own below it, which the go_vet tests build under each tag set, so that nogo vets\n"
+    "# each package (bazel/go/vet.bzl): bazel/tree-aggregates.sh writes the list, and\n"
+    "# bazel/test-inventory.sh holds it to those targets.\n"
     "# keep\n"
 )
 
@@ -77,8 +77,9 @@ def tree_labels(tree, names, files="all_files"):
     return [f":{files}" if p == tree else f"//{p}:{files}" for p in under(tree, names)]
 
 
-def block(labels, header=HEADER, name="tree"):
-    return (header + f'filegroup(\n    name = "{name}",\n    srcs = [\n' + items(labels) + "    ],\n"
+def block(labels, header=HEADER, name="tree", testonly=False):
+    return (header + f'filegroup(\n    name = "{name}",\n' + ("    testonly = True,\n" if testonly else "") +
+            "    srcs = [\n" + items(labels) + "    ],\n"
             '    visibility = ["//visibility:public"],\n)\n')
 
 
@@ -122,11 +123,24 @@ def go_srcs_labels(directory, names, go_targets):
 
 
 def go_vet_labels(directory, names, go_targets):
-    """Every go_library, go_binary and go_test of each package names lists."""
-    return [go_label(directory, package, name)
-            for package in names
-            for kind in ("go_library", "go_binary", "go_test")
-            for name in sorted(go_targets.get(package, {}).get(kind, []))]
+    """Every go_test of each package names lists, which the go_test macro makes visible to the
+    list (bazel/go/vet.bzl, VET_VISIBILITY), and the package's own build: its go_library, or for a
+    main package the go_binary named for its directory, which embeds its library (Gazelle makes a
+    main package's go_library private), and each go_binary of the list's own package."""
+    labels = []
+    for package in names:
+        kinds = go_targets.get(package, {})
+        binaries = kinds.get("go_binary", [])
+        base = package.rsplit("/", 1)[-1]
+        if package == directory:
+            builds = binaries + kinds.get("go_library", [])
+        elif binaries:
+            builds = [base] if base in binaries else []
+            builds += [name for name in kinds.get("go_library", []) if not name.endswith("_lib")]
+        else:
+            builds = kinds.get("go_library", [])
+        labels += [go_label(directory, package, name) for name in sorted(builds) + sorted(kinds.get("go_test", []))]
+    return labels
 
 
 def go_srcs_block(labels):
@@ -224,8 +238,8 @@ def main(argv):
             elif kind == "go_vet":
                 outside = f"under {where} outside a Go module of its own below it"
                 labels = go_vet_labels(directory, module_packages(directory, packages), go_targets)
-                blocks = [Block("filegroup", "go_vet_targets", labels, block(labels, VET_HEADER, "go_vet_targets"),
-                                f"the go_library, go_binary and go_test targets of every package {outside}")]
+                blocks = [Block("filegroup", "go_vet_targets", labels, block(labels, VET_HEADER, "go_vet_targets", testonly=True),
+                                f"the go_test targets and the library or binary of every Go package {outside}")]
             else:
                 outside = f"under {where} outside a Go module of its own below it"
                 in_module = module_packages(directory, packages)

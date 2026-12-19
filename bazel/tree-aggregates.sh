@@ -19,10 +19,11 @@
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
-# - `go_vet_targets`, for each directory VET_TREES names: a filegroup of every go_library,
-#   go_binary and go_test of every Bazel package under that directory outside a Go module of its own
-#   below it, which the go_vet tests (bazel/go/vet.bzl) build under each tag set, so that rules_go's
-#   nogo vets each package, its tests among them.
+# - `go_vet_targets`, for each directory VET_TREES names: a testonly filegroup of every go_test, and
+#   the go_library (a main package's go_binary named for its directory, which embeds its private
+#   library), of every Bazel package under that directory outside a Go module of its own below it,
+#   which the go_vet tests (bazel/go/vet.bzl) build under each tag set, so that rules_go's nogo vets
+#   each package, its tests among them.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and bazel/test-inventory.sh's tree-aggregates check fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two

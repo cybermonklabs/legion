@@ -57,7 +57,7 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
  	paramsFile := filepath.Join(workDir, "nogo.param")
 diff -r a/go/tools/builders/nogo_main.go b/go/tools/builders/nogo_main.go
 --- a/go/tools/builders/nogo_main.go	2026-12-19 13:56:07.695666443 +0000
-+++ b/go/tools/builders/nogo_main.go	2026-12-19 13:56:39.744310217 +0000
++++ b/go/tools/builders/nogo_main.go	2026-12-19 14:15:32.304409917 +0000
 @@ -80,8 +80,9 @@
  	packagePath := flags.String("p", "", "The package path (importmap) of the package being compiled")
  	xPath := flags.String("x", "", "The archive file where serialized facts should be written")
@@ -108,7 +108,18 @@ diff -r a/go/tools/builders/nogo_main.go b/go/tools/builders/nogo_main.go
  	}
  	act.pass = pass
  
-@@ -574,8 +582,23 @@
+@@ -544,7 +552,9 @@
+ 	}
+ 	pkg.types, pkg.typesInfo = types, info
+ 
+-	pkg.facts, err = facts.NewDecoder(pkg.types).Decode(imp.readFacts)
++	// golang.org/x/tools' facts.NewDecoder takes the function that finds a package a fact names by
++	// its path; before, it built that map itself from the package's imports.
++	pkg.facts, err = facts.NewDecoder(pkg.types, transitiveImports(pkg.types.Imports())).Decode(imp.readFacts)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("internal error decoding facts: %v", err)
+ 	}
+@@ -574,12 +584,44 @@
  	// typesInfo provides type information about the package's syntax trees.
  	// It is set only when syntax is set.
  	typesInfo *types.Info
@@ -132,3 +143,24 @@ diff -r a/go/tools/builders/nogo_main.go b/go/tools/builders/nogo_main.go
  func (g *goPackage) String() string {
  	return g.types.Path()
  }
+ 
++// transitiveImports finds by its path each package imports reaches, at any depth, as
++// golang.org/x/tools' facts.NewDecoder found them before it took a function to do so.
++func transitiveImports(imports []*types.Package) func(path string) *types.Package {
++	all := make(map[string]*types.Package)
++	var add func([]*types.Package)
++	add = func(imports []*types.Package) {
++		for _, imp := range imports {
++			if _, ok := all[imp.Path()]; !ok {
++				all[imp.Path()] = imp
++				add(imp.Imports())
++			}
++		}
++	}
++	add(imports)
++	return func(path string) *types.Package { return all[path] }
++}
++
+ // checkAnalysisResults checks the analysis diagnostics in the given actions
+ // and returns a string containing all the diagnostics that should be printed
+ // to the build log.
