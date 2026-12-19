@@ -247,25 +247,15 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
-// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
-// writer of the workflow's tables takes: the core's apply settles the engine's fact. The fact lock
-// refuses a connection not counted in facts (pg.TakeLock), so the transaction opens in that class,
-// as every other writer's that takes it does.
-func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
-		return err
-	})
-}
-
 // owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
 // (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
-// it. at is the event's source time, which the core's runner stores beside its runner time.
+// it. at is the event's source time, which the core's runner stores beside its runner time. The
+// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
+// facts, as the core-point lane's DeliverPoint does.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
-	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
+	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
+	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+	return err
 }
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
