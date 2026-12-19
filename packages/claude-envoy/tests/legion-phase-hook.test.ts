@@ -1027,8 +1027,8 @@ test("a task owed at a StopFailure is still held when the bound of an ended task
 
 // The safety bound ends the whole hold a StopFailure kept, so the daemon releases the working copy
 // even when no `Stop` ever comes: the owed task, and the background work the turn's tool call kept
-// (`toolSince`), which before tasks were followed held until the next `Stop` and so for ever. The
-// second row is a turn whose tool call started no task, which only that kept work held.
+// (`toolSince`), which otherwise holds until the next `Stop`. The second row is a turn whose tool
+// call started no task, which only that kept work held.
 for (const [label, call] of [
   [
     "a task owed at a StopFailure that no turn end lists again",
@@ -1145,8 +1145,8 @@ test("a server Claude Code restarts runs on the bound of a task its predecessor 
 })
 
 // A task a launch before this one owed is no task of this launch's (`readingOf`), so its recorded
-// bound arms nothing: before the claim read the reading as its own, it armed a timer that found
-// nothing to drop and armed itself again at once, for ever.
+// bound arms nothing: a timer armed for it would find nothing to drop and arm itself again at
+// once, without end.
 test("a relaunch arms no bound of a task the launch before it owed", async () => {
   let clockReads = 0
   const { lines, boot, close } = await harness({
