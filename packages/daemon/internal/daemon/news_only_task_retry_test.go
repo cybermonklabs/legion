@@ -34,7 +34,7 @@ func TestARetryOfAFailedClaimHoldingOnlyANewsTaskStillDeliversItsPhaseTask(t *te
 		Generation: issue.Generation, QueuedAt: time.Now(), News: []byte(`{"task":""}`), NewsOnly: true}
 	machine := heldImplementer(t, sup, issue, kept)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
-		project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
+		project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	err := runner.execute(context.Background(), retryHeldPhase(t, issue))
 

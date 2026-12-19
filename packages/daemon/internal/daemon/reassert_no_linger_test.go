@@ -58,7 +58,7 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 			reread.LastSeq = shown.LastSeq + 1
 			client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
 			runner := &outbox{pool: pool, records: records, dispatch: client,
-				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
+				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", tc.wrote, shown.LastSeq), time.Now()))
 
 			if err := runner.execute(ctx, row); err != nil {
@@ -116,7 +116,7 @@ func TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused(t *testing.T) {
 	reread.LastSeq = shown.LastSeq + 1
 	client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
 	runner := &outbox{pool: pool, records: records, dispatch: client,
-		handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
+		handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now()))
 
 	if err := runner.execute(ctx, row); err != nil {

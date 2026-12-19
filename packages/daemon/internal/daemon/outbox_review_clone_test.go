@@ -48,7 +48,7 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 		pool:            pool, records: records, supervisor: sup, project: "legion", log: quietLogger(),
 		stateDir:      t.TempDir(),
 		acts:          acts,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
 	working, err := workspace.Location(runner.stateDir, ghrepo.MustParse(issue.Repo), issue.Key)
@@ -147,7 +147,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	removals := 0
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion",
 		log: quietLogger(), stateDir: t.TempDir(),
-		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	repo := ghrepo.MustParse(issue.Repo)
 	retired, err := workspace.ReviewLocation(runner.stateDir, repo, issue.Key)
 	if err != nil {

@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -402,17 +400,18 @@ func PaneUserEnvironment(environ []string, account paneuser.Account) map[string]
 var modelEndpointNames = []string{"ANTHROPIC_BASE_URL"}
 
 // modelHostsPastTheAirlock adds to env's NO_PROXY and no_proxy the host of each model endpoint a
-// pane is told (modelEndpointNames, operatorEnv's value over env's), when env keeps the secrets
-// broker's airlock proxy (runtime.PaneVariableRefusal's one exception). The airlock opens no
-// tunnel to a host its grant does not name, so a pane's model calls through it fail
-// (ERR_PROXY_TUNNEL, 403), while the pane's git and gh need it for their placeholder. A daemon
-// started inside `agent-secrets NAME -- legion start` gives every pane that proxy, and the
-// loopback and cluster names agent-secrets puts in NO_PROXY do not cover a model gateway outside
-// the cluster. It adds a host only once, keeps every entry already there, and changes nothing
-// when env keeps no airlock proxy. An operator's own NO_PROXY in pane_env outranks the table this
-// writes, as every pane variable does.
-func modelHostsPastTheAirlock(env, operatorEnv map[string]string) {
-	if !cipheraddr.NamesAirlockProxy(env["HTTPS_PROXY"]) && !cipheraddr.NamesAirlockProxy(env["https_proxy"]) {
+// pane is told (modelEndpointNames, operatorEnv's value over env's), when environ, the daemon's own
+// environment, holds the secrets broker's airlock proxy (runtime.AirlockProxy), which every pane's
+// agent is then given as a file (config.MaterializeProviderKeys). The airlock opens no tunnel to a
+// host its grant does not name, so a pane's model calls through it fail (ERR_PROXY_TUNNEL, 403),
+// while the pane's git and gh need it for their placeholder. A daemon started inside
+// `agent-secrets NAME -- legion start` holds that proxy, and the loopback and cluster names
+// agent-secrets puts in NO_PROXY do not cover a model gateway outside the cluster. It adds a host
+// only once, keeps every entry already there, and changes nothing when environ holds no airlock
+// proxy. An operator's own NO_PROXY in pane_env outranks the table this writes, as every pane
+// variable does.
+func modelHostsPastTheAirlock(env, operatorEnv map[string]string, environ []string) {
+	if len(runtime.AirlockProxy(environ)) == 0 {
 		return
 	}
 	for _, name := range modelEndpointNames {

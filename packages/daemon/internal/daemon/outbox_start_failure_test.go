@@ -100,7 +100,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	done := make(chan error, 1)
 	go func() { done <- runner.execute(pg.Worker(ctx, pg.ClassSupervise), leased) }()
 	select {
@@ -158,7 +158,7 @@ func TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			runner := &outbox{log: quietLogger(), pool: pool, records: records, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.retryAt(ctx, leased, now, cause); err != nil {
 				t.Fatal(err)
 			}

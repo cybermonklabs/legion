@@ -98,7 +98,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 			handlers: []intake.Handler{engine}, log: quietLogger(), now: func() time.Time { return clock },
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 		}
 	}
 	runner := newRunner(sup)
@@ -738,7 +738,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: children[0].Key, Status: "todo"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine, admission}, log: logger, now: func() time.Time { return clock },
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	rig := &fenceRig{ctx: ctx, pool: pool, st: st, api: api, engine: engine, admission: admission, logs: logs,
 		root: root, rootSandbox: rootSandbox, architect: architect, children: children, base: base}
@@ -1069,7 +1069,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
 				},
 			},
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 		}
 		run := func(what string) {
 			t.Helper()
@@ -1283,7 +1283,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(ctx, row); err != nil {

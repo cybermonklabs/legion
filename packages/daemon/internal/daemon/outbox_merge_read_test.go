@@ -233,7 +233,7 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
 		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
-		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 }
 
 func (r *mergeReadRig) clock() time.Time {

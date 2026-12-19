@@ -234,7 +234,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	r.boot(sup)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		project: olderLauncherProject, stateDir: t.TempDir(), tokens: outboxTokens{}, notices: r.notices, dispatch: r.dispatch,
-		handlers: []intake.Handler{engine}, now: time.Now, trees: st, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+		handlers: []intake.Handler{engine}, now: time.Now, trees: st, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 

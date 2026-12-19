@@ -148,7 +148,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
 			}},
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }

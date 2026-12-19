@@ -139,7 +139,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			read, err := runner.issue(ctx, stepStartKey)
 			if err != nil {
@@ -242,7 +242,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
 				Task: lintTask, Entry: 1}, time.Now())
@@ -331,7 +331,7 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			},
 		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: claim.RoleImplementer,
 		Generation: generation}, time.Now())

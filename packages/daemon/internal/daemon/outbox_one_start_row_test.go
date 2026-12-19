@@ -117,7 +117,7 @@ func newOneStartRig(t *testing.T) oneStartRig {
 			provisioned++
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
 	return oneStartRig{pool: pool, issue: issue, engine: engine, runner: runner, sup: sup, rt: rt, token: token, provisioned: &provisioned}

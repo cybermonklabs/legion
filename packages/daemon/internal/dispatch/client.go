@@ -1357,7 +1357,8 @@ func documentNotFound(err error) error {
 // refuses the same key with another body (422 KEY_REUSED), which the error carries. A 409
 // KEY_COMMITTED is a write that landed and whose answer was lost: the phase's newest record (GET
 // /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where it is the write's own by the same
-// rule and its body is write's, byte for byte, and the refusal is answered otherwise. The body is
+// rule and its body is write's as Dispatch stores it (StoredHandoffBody), and the refusal is
+// answered otherwise. The body is
 // compared because the step's session alone does not name the record: one session works a step of
 // the same phase in each round, so a retry that arrives after the session's next round would
 // otherwise take that round's record, and the completion would name a record holding another
@@ -1384,11 +1385,18 @@ func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Hand
 	if differs := c.handoffNotOwn(write, newest); differs != "" {
 		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, %s", err, write.Phase, write.Issue, newest.Version, differs)
 	}
-	if newest.Body != write.Body {
+	if stored := StoredHandoffBody(write.Body); newest.Body != stored {
 		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is the daemon's for %s and holds another report (%d bytes, not this write's %d)",
-			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(write.Body))
+			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(stored))
 	}
 	return newest.handoff(), nil
+}
+
+// StoredHandoffBody is body as Dispatch stores a handoff body, each CR LF and each lone CR a line
+// feed: the form whose length Dispatch caps (api's reportInvalid) and whose bytes a record read
+// back holds (WriteHandoff's recovery).
+func StoredHandoffBody(body string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 }
 
 // handoffNotOwn is how recorded is not the record write asked for, or "" where it is: its author

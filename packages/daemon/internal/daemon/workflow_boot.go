@@ -52,9 +52,6 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
-	if err := st.SetBootRelease(ctx, id, w.release); err != nil {
-		return err
-	}
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
@@ -380,7 +377,9 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // rollback. So where the project's newest boot before this one (store.PreviousBootRelease) ran this
 // same release, it reads nothing and logs that it skipped; it runs where that release differs, is
 // not known (a boot before the release was recorded, or none), or where this build names no
-// release.
+// release. Either way it writes this boot's release in its own transaction
+// (store.RecordBootRelease), so a boot carries its release only once this pass committed, and a
+// first boot of a release that stopped before it leaves the repair to the next boot.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -394,7 +393,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 			pg.OnCommit(ctx, func() {
 				w.log.Info("the boot ran the release the project's last boot ran, so it repaired no open production check", "release", w.release)
 			})
-			return nil
+			return store.RecordBootRelease(ctx, tx, w.bootRecord, w.release)
 		}
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {
@@ -406,7 +405,7 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 					"looks", looks, "generations", generations)
 			})
 		}
-		return nil
+		return store.RecordBootRelease(ctx, tx, w.bootRecord, w.release)
 	}); err != nil {
 		return fmt.Errorf("repair the open production checks of %s: %w", w.dispatchProject, err)
 	}

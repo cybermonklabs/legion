@@ -77,7 +77,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 				records: records, notices: publisher, supervisor: sup, project: "legion",
-				gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+				gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 			// The first run relays the request, whose notice finds its architect's claim failed;
 			// the second is the relay's first attempt, which waits for the controller's role.
 			for run := range 2 {

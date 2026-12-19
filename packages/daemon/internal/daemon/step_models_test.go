@@ -724,7 +724,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 		default:
 		}
 	}}
-	walk.w.outboxWake.Store(&outbox{supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now})
+	walk.w.outboxWake.Store(&outbox{supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
 	return walk
 }
 

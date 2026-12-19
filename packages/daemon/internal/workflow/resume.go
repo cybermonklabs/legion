@@ -129,6 +129,13 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // starts once, on the refused start's own obligation, where this deployment defines its role or
 // lists its model; the pass over the runs no start counted opened none for it
 // (OpenUncountedRuns). A start stopLostRoles stopped before it stands stopped, and starts nothing.
+//
+// Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
+// kept effect that does not decode or a start whose run holds another entry than the one the core
+// owes (CoreEvents.HandBack), is rolled back whole and logged at ERROR once the boot commits, and
+// the pass goes on to the next issue: that one issue's start stays refused, and a boot fact that
+// failed instead would retry without end while AwaitBoot holds every merge, close and check
+// opening of the project.
 func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -138,8 +145,13 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
-		if err := e.coreEvents.HandBack(ctx, tx, issue.Key); err != nil {
-			return err
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return e.coreEvents.HandBack(ctx, tx, issue.Key)
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot hands back no refused start of an issue, since its hand-back failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
 		}
 	}
 	return nil

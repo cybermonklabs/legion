@@ -119,7 +119,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			}},
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }

@@ -151,7 +151,8 @@ type outbox struct {
 	// coreNow is the workflow core's clock, the daemon's one (workflowRuntime.clockNow), which the
 	// engine and the core's runner read too: the core-point lane runs on it, since a point's row is
 	// due at the point's runner time (nowFor), and a delivery told to the core is stamped with it
-	// (owedDelivered). nil, an outbox a test builds by hand, is now.
+	// (owedDelivered). A test that builds the outbox by hand sets it, as it sets owedDelivered and
+	// corePoint.
 	coreNow func() time.Time
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
@@ -409,20 +410,20 @@ type outboxTrees interface {
 // newOutbox builds the outbox. controllerLaunched is `controller: daemon` (config.ControllerLaunch),
 // which decides whether the launched controller claim holds the controller's role topic back
 // (heldTopic). owedDelivered and corePoint are the workflow core's doors (outbox.owedDelivered,
-// outbox.corePoint).
+// outbox.corePoint), and coreNow is its clock (outbox.coreNow).
 //
 // acts is how every act on a workspace of this host is made — in this process where the
 // deployment names no pane user, and in that user's own helper where it names one — over the git
 // and jj boot resolved (newPaneActs, daemonTools).
 func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler,
-	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error, corePoint func(ctx context.Context, issue string, point record.CorePoint) error,
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error, corePoint func(ctx context.Context, issue string, point record.CorePoint) error, coreNow func() time.Time,
 	gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &outbox{
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
-		handlers: handlers, owedDelivered: owedDelivered, corePoint: corePoint, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
+		handlers: handlers, owedDelivered: owedDelivered, corePoint: corePoint, coreNow: coreNow, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
 	}

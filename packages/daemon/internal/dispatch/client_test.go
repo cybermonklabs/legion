@@ -1532,6 +1532,39 @@ func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testin
 	}
 }
 
+// Dispatch stores a handoff body with each CR LF and each lone CR as a line feed, so the recovery
+// of a write whose answer was lost (409 KEY_COMMITTED) compares the newest record's body with the
+// write's as Dispatch stores it: a report that holds a CR is the record the write landed, not
+// another report refused at every retry. A newest record that holds another report is still the
+// refusal.
+func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
+	const daemon = "legion-daemon:LEGION"
+	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
+	newestBody := "{\"head\":\"lost\",\n\"note\":\"x\"\n}"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest" {
+			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
+				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_implementer_6", "body": newestBody})
+			return
+		}
+		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func() (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
+	}
+	if recovered, err := write(); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
+		t.Fatalf("a lost answer of a report holding a CR = %#v, %v; want the newest record, which holds that report as Dispatch stores it", recovered, err)
+	}
+	newestBody = "{\"head\":\"other\",\n\"note\":\"x\"\n}"
+	if _, err := write(); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
+		t.Fatalf("a lost answer whose newest record holds another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
+	}
+}
+
 // An ask reads back with its state and who closed it, as GET /api/v1/asks/{id} answers it beside
 // the ask's thread, which this read leaves to AskThread (replies.go): a resolved ask names its
 // resolver, an answered one the person whose answer closed it, and an open one nobody. An answer

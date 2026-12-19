@@ -51,7 +51,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 						return attr
 					},
 				}))
-				runner := &outbox{log: log, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+				runner := &outbox{log: log, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				var envelope map[string]any
 				if err := json.Unmarshal(tc.report.envelope(t), &envelope); err != nil {
 					t.Fatalf("read the report's envelope: %v", err)

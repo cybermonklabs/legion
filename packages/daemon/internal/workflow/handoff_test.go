@@ -67,7 +67,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	// The daemon writes each record from its completion's report, so no worker writes a later
 	// version that could name another head: the task names the round's commit, its report and no
 	// such version.
-	if want := `Its report: {"head":"round-1"} Handoff commit: round-1.`; !strings.Contains(task, want) || strings.Contains(task, "later version") {
+	if want := "\n```json implementer's report\n{\"head\":\"round-1\"}\n```\n Handoff commit: round-1."; !strings.Contains(task, want) || strings.Contains(task, "later version") {
 		t.Fatalf("tester task %q, want it to carry %q and name no later version", task, want)
 	}
 }

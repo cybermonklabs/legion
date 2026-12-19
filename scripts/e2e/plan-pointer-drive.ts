@@ -408,7 +408,7 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
   };
 }
 
-/** The daemon's copy of the sentence its task names a predecessor's handoff record in (task,
+/** The daemon's copy of the lines its task names a predecessor's handoff record in (task,
  *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}`, `{issue}`,
  *  `{role}`, `{session}` and `{report}` for the six values it is written from. A workflow test
  *  holds that copy to the task the daemon writes
@@ -419,9 +419,10 @@ const handoffLineExtract = path.join(
   "../../packages/daemon/internal/workflow/handoff_line_extract.txt"
 );
 
-/** The `Handoff:` sentence the daemon writes for the record of `word` at `version` on `issue`,
- *  `role`'s report written for `session`, read from its copy (handoffLineExtract): the copy's `#`
- *  header, one blank line, then the sentence on one line. */
+/** The `Handoff:` lines the daemon writes for the record of `word` at `version` on `issue`,
+ *  `role`'s report written for `session` in a fenced block that names its author, read from
+ *  their copy (handoffLineExtract): the copy's `#` header, one blank line, then the lines, each
+ *  ended by a line feed. */
 function handoffLine(
   word: string,
   version: number,
@@ -432,11 +433,10 @@ function handoffLine(
 ): string {
   const text = readFileSync(handoffLineExtract, "utf8");
   const blank = text.indexOf("\n\n");
-  if (blank < 0)
-    fail(`${handoffLineExtract} has no blank line between its # header and the sentence`);
-  const sentence = text.slice(blank + 2).trimEnd();
-  if (sentence === "" || sentence.includes("\n"))
-    fail(`${handoffLineExtract} holds no single line after the blank line under its header`);
+  if (blank < 0) fail(`${handoffLineExtract} has no blank line between its # header and the lines`);
+  const sentence = text.slice(blank + 2);
+  if (sentence.trim() === "")
+    fail(`${handoffLineExtract} holds no lines after the blank line under its header`);
   return sentence
     .replaceAll("{word}", word)
     .replaceAll("{version}", String(version))

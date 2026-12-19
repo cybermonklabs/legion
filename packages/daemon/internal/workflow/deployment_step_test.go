@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -775,12 +777,32 @@ const checkerRefused = "step 2 names the role checker, which the deployment no l
 // answers the issue and the obligation of the refused start, which the controller's notice names.
 func refusedCheckerAtStep2(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ObligationRef) {
 	t.Helper()
-	root := stepRoot(t, pool, phase.Implementing)
+	return refusedCheckerOn(t, pool, stepRoot(t, pool, phase.Implementing), "impl-1")
+}
+
+// refusedCheckerOn is refusedCheckerAtStep2 on root, a root in implementing (stepRootAt), whose
+// implementer's completion names the handoff record handoffRecord, which also keys that
+// completion's fact: two roots of one test name two.
+func refusedCheckerOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, handoffRecord string) (record.Issue, record.ObligationRef) {
+	t.Helper()
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
-	stepReports(t, pool, lostChecker(), root.Key, claim.RoleImplementer, "built", "impl-1")
+	stepReports(t, pool, lostChecker(), root.Key, claim.RoleImplementer, "built", handoffRecord)
 	assertStartRefused(t, pool, lostChecker(), root.Key, "checker", 2, checkerRefused)
 	seedTreeLifecycle(t, pool, root.Key)
 	return root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+}
+
+// otherStepRoot is stepRootOf for key with its open pull request numbered number, for a test that
+// stands a second root beside LEGION-208's, whose pull request is #42.
+func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at phase.Phase) record.Issue {
+	t.Helper()
+	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
+		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
+	return root
 }
 
 // assertRefusedStartHandedBack fails the test unless key's checker has started exactly once since
@@ -833,6 +855,82 @@ func TestARefusedStartOfALostRoleStartsOnceABootDefinesTheRoleAgain(t *testing.T
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
+	}
+}
+
+// One issue's hand-back that fails holds back neither another issue's hand-back nor the boot
+// (handBackRefusedStarts): the boot logs that issue's failure at ERROR and goes on with the next.
+// LEGION-208 and LEGION-210 each had the checker's start at step 2 refused under a deployment
+// that no longer defined the checker, and LEGION-208's hand-back is made to fail in one of two
+// ways: its kept owed start owes entry 5, which its open obligation does not name, so the core's
+// load refuses it before anything is written; or the clearing of its start error, the hand-back's
+// last write after the checker's start, fails as a statement, which aborts the transaction it runs
+// in. A boot under a deployment that defines the checker again applies: LEGION-210's checker
+// starts once, on its refused start's own obligation, and nothing of LEGION-208's failed
+// hand-back commits, so LEGION-208 holds no start of the checker and keeps its start error.
+//
+// The fault it catches is a hand-back failure that fails the boot fact, which then retries without
+// end while AwaitBoot holds every merge, close and check opening of the project, and a hand-back
+// that fails after it wrote run outside a savepoint of its own: its start would commit, or its
+// failed statement would fail every statement of the boot after it.
+func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, says string
+		fail       func(t *testing.T, pool *pgxpool.Pool, issue string, owed record.ObligationRef)
+	}{
+		{name: "its kept start does not load", says: "checker/5", fail: func(t *testing.T, pool *pgxpool.Pool, issue string, owed record.ObligationRef) {
+			tag, err := pool.Exec(t.Context(), `update core_effects set effect = jsonb_set(effect, '{Workflow,Owe,Entry}', '5')
+				where subject = $1 and id = $2 and effect #> '{Workflow,Owe,Entry}' is not null`, issue, owed.Episode)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("make %s's kept owed start owe entry 5 = %d rows, %v; want its one row", issue, tag.RowsAffected(), err)
+			}
+		}},
+		{name: "a statement fails after its start is written", says: "the test refuses to clear the start error", fail: func(t *testing.T, pool *pgxpool.Pool, issue string, _ record.ObligationRef) {
+			if _, err := pool.Exec(t.Context(), `create function refuse_clearing() returns trigger language plpgsql as $$
+				begin raise exception 'the test refuses to clear the start error of %', old.issue; end $$`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(t.Context(), `create trigger refuse_clearing before delete on core_start_errors
+				for each row when (old.issue = '`+issue+`') execute function refuse_clearing()`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			failing, owed := refusedCheckerAtStep2(t, pool)
+			other, refused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+			tc.fail(t, pool, failing.Key, owed)
+			var logged bytes.Buffer
+			engine := deploymentEngine()
+			engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation)
+			if starts := roleStartsOf(t, pool, failing.Key, "checker"); len(starts) != 0 {
+				t.Fatalf("the checker's starts of %s = %+v, want none: its failed hand-back's writes roll back with it", failing.Key, starts)
+			}
+			if errors := startErrorsOf(t, pool, failing.Key); !slices.Equal(errors, []string{checkerRefused}) {
+				t.Fatalf("the start errors of %s = %q, want its refusal alone, still standing", failing.Key, errors)
+			}
+			var lines []map[string]any
+			for line := range strings.Lines(logged.String()) {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("decode the engine's log line %q: %v", line, err)
+				}
+				if entry["level"] == "ERROR" {
+					lines = append(lines, entry)
+				}
+			}
+			if len(lines) != 1 || lines[0]["issue"] != failing.Key || !strings.Contains(fmt.Sprint(lines[0]["error"]), tc.says) {
+				t.Fatalf("the engine's ERROR lines = %v, want one naming %s and %q", lines, failing.Key, tc.says)
+			}
+		})
 	}
 }
 

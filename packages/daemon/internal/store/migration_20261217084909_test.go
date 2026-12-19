@@ -14,7 +14,7 @@ const bootReleaseVersion = 20261217084909
 
 // 20261217084909 adds daemon_boot.release, null on every boot the table holds, so the first boot
 // after it reads the release before as not known and runs the repair of the open production checks
-// once. SetBootRelease writes a boot's release, and PreviousBootRelease reads the release of the
+// once. RecordBootRelease writes a boot's release, and PreviousBootRelease reads the release of the
 // project's newest boot before a given one: not known where none is recorded or where that boot
 // recorded none, its release where it did, and never another project's boot. Its way back, the
 // last paragraph of the migration's header (migrations.WayBack), drops the column and deletes the
@@ -57,7 +57,10 @@ func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if release, known := previous(earlier); known {
 		t.Fatalf("the first boot of the project reads release %q before it, want none known", release)
 	}
-	if err := st.SetBootRelease(ctx, first, "v2"); err != nil {
+	record := func(boot int64, release string) error {
+		return Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return RecordBootRelease(ctx, tx, boot, release) })
+	}
+	if err := record(first, "v2"); err != nil {
 		t.Fatalf("record the release of boot %d: %v", first, err)
 	}
 	insert("OTHER")
@@ -65,7 +68,7 @@ func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if release, known := previous(second); !known || release != "v2" {
 		t.Fatalf("the boot before boot %d reads release %q (known %t), want v2: another project's boot is no boot of this one", second, release, known)
 	}
-	if err := st.SetBootRelease(ctx, 1<<40, "v2"); err == nil {
+	if err := record(1<<40, "v2"); err == nil {
 		t.Fatal("recording the release of a boot no row carries was taken, want it refused")
 	}
 

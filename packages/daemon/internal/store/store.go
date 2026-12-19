@@ -253,20 +253,18 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	return id, err
 }
 
-// SetBootRelease writes release, the build a daemon with the workflow names itself by, on boot id's
-// daemon_boot row, "" writing none (a release not known). The boot's repair of the open production
-// checks reads it at the next boot (PreviousBootRelease). An id no row carries is refused.
-func (s *Store) SetBootRelease(ctx context.Context, id int64, release string) error {
-	var found bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
-		found = tag.RowsAffected() != 0
-		return err
-	})
+// RecordBootRelease writes release, the build a daemon with the workflow names itself by, on boot
+// id's daemon_boot row in tx, "" writing none (a release not known). The boot's repair of the open
+// production checks writes it in its own transaction, so a row carries a release only where that
+// boot's repair pass committed, and the next boot reads it (PreviousBootRelease): a boot that
+// stopped before its repair leaves the repair to the next boot of the same release. An id no row
+// carries is refused.
+func RecordBootRelease(ctx context.Context, tx pgx.Tx, id int64, release string) error {
+	tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
 	if err != nil {
 		return fmt.Errorf("record the release of boot %d: %w", id, err)
 	}
-	if !found {
+	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("record the release of boot %d: no such boot", id)
 	}
 	return nil
@@ -274,7 +272,8 @@ func (s *Store) SetBootRelease(ctx context.Context, id int64, release string) er
 
 // PreviousBootRelease is the release of project's newest boot before boot (daemon_boot's id order)
 // as tx reads it, with known false where no such boot is recorded or its release is not: a boot of
-// a release before the column, or one that recorded none.
+// a release before the column, or one whose repair of the open production checks did not commit
+// (RecordBootRelease).
 func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
 	var stored *string
 	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
