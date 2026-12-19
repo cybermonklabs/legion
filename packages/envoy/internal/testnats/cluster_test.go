@@ -290,10 +290,10 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 		<-done
 		return recorder.message
 	}
-	// Ask the passing call again whenever a lost leader fails it, each time once AwaitReady under
-	// the test's own deadline has seen the cluster ready again, until one passes within the test's
-	// give-up (until, bounded by boundOf). An AwaitReady a short deadline alone fails never passes,
-	// so the row fails at that give-up; being parallel, it fails there alone.
+	// Ask the passing call again whenever it fails, as one whose meta leader was lost can, each time
+	// once AwaitReady under the test's own deadline has seen the cluster ready again, until one passes
+	// within the test's give-up (until, bounded by boundOf). An AwaitReady a short deadline alone
+	// fails never passes, so the row fails at that give-up; being parallel, it fails there alone.
 	until(t, boundOf(t), "a call on a ready cluster to pass under a deadline a few seconds away", func() (string, bool) {
 		message := await(time.Now().Add(left))
 		if message != "" {
