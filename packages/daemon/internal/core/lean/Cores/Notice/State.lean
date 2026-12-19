@@ -24,8 +24,11 @@ for obligations at their outage point.
 The issue-page write is the runner's obligation, which the guarantee rests on: the daemon queues the
 message as an outbox row of its own, in the transaction that settles the effect, and that row's
 executor posts it, retried until Dispatch takes it (`noticeOnIssue`,
-`internal/daemon/notice_core.go:266-275` and `:795-808` on `origin/infra-3570/notice-core`
-`5b6a52c8`). So the core reads the effect as done once the runner settles it.
+`internal/daemon/notice_core.go:313-322` and `:840-855` on `origin/infra-3570/notice-core`
+`d9ea37c8`). So the core reads the effect as done once the runner settles it. The one exception is
+a post Dispatch refuses permanently (`permanentRefusal`, `outbox.go:1165-1169`, such as
+`ISSUE_NOT_FOUND`): the row then ends, and the issue's architect gets a `message-refused` notice
+(`outbox.go:596-600`, `:757-765`), which goes through this core in turn.
 
 This module holds one project's state. Every identity is a `Nat`: a notice's id (producer-qualified
 in Go, so two producers never share one), a role, a time in milliseconds of runner time.
