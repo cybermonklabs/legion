@@ -135,15 +135,28 @@ func TestWarmWakeLive(t *testing.T) {
 	}
 
 	authorize := func(context.Context) (bool, error) { return true, nil }
-	release := func(pod string) {
+	// release ends the start's pod through the runtime and waits until the volume its claim was
+	// bound to is gone: the CSI hostpath driver serves one call at a time, and its delete of a
+	// volume of a whole crates.io-index checkout takes minutes, which the next start's claim would
+	// otherwise wait on and count as its own.
+	release := func(started startReading) {
 		released := time.Now()
 		if took, err := roots.rt.ReleaseIssue(ctx, warmWakeLiveIssue, warmWakeLiveIssue, authorize, nil); err != nil || !took {
-			t.Fatalf("release %s, whose pod is %s: %v (released %t)", warmWakeLiveIssue, pod, err, took)
+			t.Fatalf("release %s, whose pod is %s: %v (released %t)", warmWakeLiveIssue, started.pod, err, took)
 		}
-		if _, err := roots.clients.CoreV1().Pods(roots.namespace).Get(ctx, pod, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			t.Fatalf("pod %s after the release of %s: %v, want it gone", pod, warmWakeLiveIssue, err)
+		if _, err := roots.clients.CoreV1().Pods(roots.namespace).Get(ctx, started.pod, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("pod %s after the release of %s: %v, want it gone", started.pod, warmWakeLiveIssue, err)
 		}
-		fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
+		fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", started.pod, warmWakeLiveIssue, time.Since(released).Round(time.Second))
+		deleting := time.Now()
+		awaitLive(ctx, t, "the volume "+started.volume+" of pod "+started.pod+" to be deleted", func() (bool, error) {
+			_, err := roots.clients.CoreV1().PersistentVolumes().Get(ctx, started.volume, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		})
+		fmt.Printf("ok the volume %s of pod %s is deleted, %s after the release\n", started.volume, started.pod, time.Since(deleting).Round(time.Second))
 	}
 	// The first start's launch makes the repository cache, so its workspace-init waits on the
 	// cache's own fill. The cold start the wakes are held against is the second, on the idle cache,
@@ -158,7 +171,7 @@ func TestWarmWakeLive(t *testing.T) {
 			cache := roots.awaitCache(warmWakeLiveWait)
 			fmt.Printf("ok the repository cache %s of %s is Ready at %s after %s\n", cache.Sandbox, repo, cache.Address, time.Since(waited).Round(time.Second))
 		}
-		release(reading.pod)
+		release(reading)
 	}
 
 	snapshot := makeWarmSnapshot(ctx, roots, dyn, repo, branch, warmWakeLiveSnapshotClass, work, &result)
@@ -173,7 +186,7 @@ func TestWarmWakeLive(t *testing.T) {
 			t.Fatalf("the %s's claim %s is made from %q, want the warm snapshot %s", name, wake.claim, wake.dataSource, snapshot)
 		}
 		if n < wakes {
-			release(wake.pod)
+			release(wake)
 		}
 	}
 	fmt.Fprintf(&result, "wakes %d\nissue %s\n", wakes, warmWakeLiveIssue)
@@ -349,9 +362,22 @@ func makeWarmSnapshot(ctx context.Context, roots *liveRoots, dyn dynamic.Interfa
 		return ready, nil
 	})
 	ready := time.Since(created)
+	bound, err := core.PersistentVolumeClaims(roots.namespace).Get(ctx, fill.Claim.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("read the warm fill's claim %s: %v", fill.Claim.Name, err)
+	}
 	if err := core.PersistentVolumeClaims(roots.namespace).Delete(ctx, fill.Claim.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("delete the warm fill's claim %s: %v", fill.Claim.Name, err)
 	}
+	// As release does for a start's volume: the first wake's claim would otherwise wait on the CSI
+	// hostpath driver's delete of this one.
+	awaitLive(ctx, t, "the warm fill's volume "+bound.Spec.VolumeName+" to be deleted", func() (bool, error) {
+		_, err := core.PersistentVolumes().Get(ctx, bound.Spec.VolumeName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	})
 	fmt.Printf("ok the warm snapshot %s of claim %s is ready to use %s after its creation, restore size %s; the warm fill took %s in all\n",
 		fill.Snapshot.GetName(), fill.Claim.Name, ready.Round(time.Second), restore, time.Since(began).Round(time.Second))
 	fmt.Fprintf(result, "fill-pod %s\nfill-run %d\nfill-snapshot %s\nfill-restore-size %s\nfill-snapshot-ready %d\n",
