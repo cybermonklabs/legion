@@ -461,12 +461,12 @@ func TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage(t *testing
 }
 
 // A message the stream delivered twice is counted once. The c-github-use fixture, with each of B's
-// and C's messages published twice (no Nats-Msg-Id, so the stream keeps both and the reader writes
-// both), reaches the sums twice for B and C at least, once more for each batch the reader writes
-// again, and the views give the hand count: B's and C's hours are read from their calls by seq,
-// B's refused calls by seq, and B's holds and readings once. Controls: the hourly view that reads
-// every process's hour from the sums gives C's calls twice, and the refused view that reads the
-// sums gives B's refused calls twice.
+// and C's messages on the lane published twice (no Nats-Msg-Id, so the stream keeps both and the
+// reader writes both), reaches the sums twice for B and C at least, once more for each batch the
+// reader writes again, and the views give the hand count: B's and C's hours are read from their
+// calls by seq, B's refused calls by seq, and B's holds and readings once. Controls: the hourly
+// view that reads every process's hour from the sums gives C's calls twice, and the refused view
+// that reads the sums gives B's refused calls twice.
 func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	store := migratedStore(t)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}}); err != nil {

@@ -92,25 +92,18 @@ func LoadGithubUseFixture(path string) ([]Publish, error) {
 			}
 			publish := Publish{Route: "github-rate", Payload: payload, Path: fmt.Sprintf("%s, minute %d", stream.Name, minute)}
 			if retired {
-				publish.Subject = message.retiredSubject()
+				identity := githubRateIdentity{ScopeKind: message.ScopeKind, ScopeID: message.ScopeID, Account: message.Account, Program: message.Program}
+				scopeToken, idToken, err := identity.scopeTokens()
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", publish.Path, err)
+				}
+				publish.Subject = contracts.GithubCISubject(scopeToken, idToken, "github_rate")
 				publish.Path += ", on the retired subject"
 			}
 			publishes = append(publishes, publish)
 		}
 	}
 	return publishes, nil
-}
-
-// retiredSubject is the subject of the message's scope on the retired CI lane,
-// notifications.ci.<scope>.<id>.github_rate, which the event store does not read.
-func (message githubRatePayload) retiredSubject() string {
-	switch message.ScopeKind {
-	case "installation":
-		return contracts.GithubCISubject(message.Account, "_", "github_rate")
-	case "app":
-		return contracts.GithubCISubject("_app", message.ScopeID, "github_rate")
-	}
-	return contracts.GithubCISubject("_none", message.Program, "github_rate")
 }
 
 // githubRateTime is t as a github_rate message writes a time: RFC 3339 in UTC with Z, as Go's
