@@ -1815,9 +1815,7 @@ test.each([
           response.resolve(reply);
           await response.promise;
         });
-        await waitFor(() => expect(screen.queryByTestId("inbox-pane")).toBeNull(), {
-          timeout: 3000,
-        });
+        await waitFor(() => expect(screen.queryByTestId("inbox-pane")).toBeNull());
         expect(address()).toBe("/?show=done");
       } else {
         await act(async () => {
