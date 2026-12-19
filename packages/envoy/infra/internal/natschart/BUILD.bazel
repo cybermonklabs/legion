@@ -7,3 +7,13 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/internal/natschart",
     visibility = ["//packages/envoy/infra:__subpackages__"],
 )
+
+# The chart's one archive in the repository, which the load test renders from too:
+# loadtest/cluster/render-nats.sh and loadtest/envoyload/nats/render.sh, which cluster_test runs.
+exports_files(
+    ["nats-2.15.1.tgz"],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__subpackages__",
+    ],
+)

@@ -196,7 +196,7 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			}
 			ctx, cancel := hangGuard(withWaitClock(t.Context(), fake), startHangGuard)
 			defer cancel()
-			ctx = withReadLimit(ctx)
+			ctx = WithReadLimit(ctx)
 			// The wait's clock is separate from the client's: the connection's life check also
 			// arms a RequestTimeout-sized timer, which cannot establish this wait's cap.
 			js := requestsUnder(ctx, readsRefusals(client.Connection(), reads))

@@ -4061,33 +4061,40 @@ command -v dash >/dev/null ||
 )
 pass "two starts of one runner job name get directories of their own, a start never writes into or removes one it did not claim, and the shell that waits on a job removes its directory on a TERM or a HUP, and a foreground one on an INT, while an INT leaves a detached one running until its job ends"
 
-# ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
+# ---- (h) nats.yaml and envoyload's nats.conf.tmpl against fresh renders of the chart -----------
 
-# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
-# has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
-# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
-# any call, and the helm first on its PATH answers another version than HELM pins, so a render
-# that went on would fetch one.
+# change_last_byte FILE changes FILE's last byte, so that its sha256 is no longer the one it had.
+change_last_byte() {
+  local size byte='\000'
+  size=$(wc -c <"$1")
+  [ "$(tail -c1 "$1" | od -An -tu1 | tr -d ' ')" != 0 ] || byte='\001'
+  printf '%b' "$byte" | dd of="$1" bs=1 seek=$((size - 1)) conv=notrunc status=none
+}
+
+# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose chart archive,
+# the one in infra/internal/natschart, has its last byte changed. render-nats.sh refuses that
+# archive before it fetches a helm, so this half needs no network: the copy's
+# .github/scripts/fetch-ci-tool.sh is a stand-in that records any call, and the helm first on its
+# PATH answers another version than HELM pins, so a render that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts" "$tmp/render-old-helm"
+  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/packages/envoy/infra/internal/natschart" "$tree/.github/scripts" "$tmp/render-old-helm"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
   cluster_dir=$tree/packages/envoy/loadtest/cluster
-  chart=$cluster_dir/nats-$version.tgz
+  # The path render-nats.sh's CHART spells, which its refusal names.
+  chart=$cluster_dir/../../infra/internal/natschart/nats-$version.tgz
   cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$cluster_dir/"
+  cp -- "$here/../../infra/internal/natschart/nats-$version.tgz" "$tree/packages/envoy/infra/internal/natschart/"
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
   printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
   chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
-  [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
-  size=$(wc -c <"$chart")
-  byte='\000'
-  [ "$(tail -c1 "$chart" | od -An -tu1 | tr -d ' ')" != 0 ] || byte='\001'
-  printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
+  [ "$vendored" = "$want" ] || fail "infra/internal/natschart/nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
+  change_last_byte "$chart"
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
   ! PATH=$tmp/render-old-helm:$PATH bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
@@ -4097,7 +4104,7 @@ pass "two starts of one runner job name get directories of their own, a start ne
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
   [ ! -e "$tmp/render-fetch.log" ] || fail "render-nats.sh fetched a helm for the refused chart: $(cat "$tmp/render-fetch.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
+pass "render-nats.sh refuses the chart archive with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
 # registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
@@ -4188,9 +4195,10 @@ fi
   helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
   repo=$tmp/fallback-repo
   cluster_dir=$repo/packages/envoy/loadtest/cluster
-  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
+  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts" "$repo/packages/envoy/infra/internal/natschart"
   cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$cluster_dir/"
+  cp -- "$here/../../infra/internal/natschart/nats-$version.tgz" "$repo/packages/envoy/infra/internal/natschart/"
   cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
@@ -4236,6 +4244,60 @@ EOF
   [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
 )
 pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
+
+# envoyload/nats/render.sh renders envoyload's nats.conf.tmpl from the same archive, at the same
+# helm, and refuses a changed archive the same way, before it fetches a helm: a copy of its tree at
+# the repository paths, the archive's last byte changed, whose .github/scripts/fetch-ci-tool.sh is
+# a stand-in that records any call, and the helm first on its PATH answers another version than
+# HELM pins, so a render that went on would fetch one.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  nats_dir=$here/../envoyload/nats
+  for key in CHART_VERSION CHART_SHA256 HELM; do
+    pinned=$(sed -n "s/^$key=//p" "$nats_dir/render.sh")
+    [ "$pinned" = "$(sed -n "s/^$key=//p" "$here/render-nats.sh")" ] ||
+      fail "envoyload/nats/render.sh has $key '$pinned', not render-nats.sh's"
+  done
+  version=$(sed -n 's/^CHART_VERSION=//p' "$nats_dir/render.sh")
+  want=$(sed -n 's/^CHART_SHA256=//p' "$nats_dir/render.sh")
+  tree=$tmp/envoyload-render-tree
+  mkdir -p "$tree/packages/envoy/loadtest/envoyload/nats" "$tree/packages/envoy/infra/internal/natschart" "$tree/.github/scripts" "$tmp/envoyload-render-old-helm"
+  tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render.sh's refusal.
+  render=$tree/packages/envoy/loadtest/envoyload/nats/render.sh
+  # The path render.sh's CHART spells, which its refusal names.
+  chart=$tree/packages/envoy/loadtest/envoyload/nats/../../../infra/internal/natschart/nats-$version.tgz
+  cp -- "$nats_dir/render.sh" "$nats_dir/values.yaml" "$tree/packages/envoy/loadtest/envoyload/nats/"
+  cp -- "$here/../../infra/internal/natschart/nats-$version.tgz" "$tree/packages/envoy/infra/internal/natschart/"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/envoyload-render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/envoyload-render-old-helm/helm"
+  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/envoyload-render-old-helm/helm"
+  change_last_byte "$chart"
+  got=$(sha256sum -- "$chart" | cut -d' ' -f1)
+  [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
+  ! PATH=$tmp/envoyload-render-old-helm:$PATH bash "$render" --out "$tmp/refused.conf" 2>"$tmp/out" ||
+    fail "envoyload/nats/render.sh rendered a chart whose sha256 is $got"
+  grep -qxF "render.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
+    fail "envoyload/nats/render.sh's refusal of the changed chart does not name it and both sums: $(cat "$tmp/out")"
+  [ ! -e "$tmp/refused.conf" ] && [ ! -e "$tmp/refused.conf.tmp" ] || fail "envoyload/nats/render.sh wrote a render of the refused chart"
+  [ ! -e "$tmp/envoyload-render-fetch.log" ] || fail "envoyload/nats/render.sh fetched a helm for the refused chart: $(cat "$tmp/envoyload-render-fetch.log")"
+)
+pass "envoyload/nats/render.sh pins render-nats.sh's chart, sum and helm, and refuses the archive with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
+
+# The committed nats.conf.tmpl against a fresh render by the helm the render of manifests/nats.yaml
+# above used: the one on the real PATH where it answers the version render.sh pins, else the helm
+# row that part fetched, first on the render's PATH, so the render fetches nothing.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+if [ "$render_helm_dir" != skip ]; then
+  (
+    PATH=${render_helm_dir:+$render_helm_dir:}$real_path bash "$here/../envoyload/nats/render.sh" --out "$tmp/nats.conf.tmpl" 2>"$tmp/out" ||
+      fail "envoyload/nats/render.sh failed: $(cat "$tmp/out")"
+    diff -u "$here/../envoyload/nats/nats.conf.tmpl" "$tmp/nats.conf.tmpl" >&2 ||
+      fail "envoyload/nats/nats.conf.tmpl differs from a fresh render; run envoyload/nats/render.sh and commit its output"
+  )
+  pass "envoyload/nats/nats.conf.tmpl equals a fresh render of the chart archive with envoyload/nats/values.yaml"
+else
+  printf 'SKIP: no helm on PATH answers %s, and .github/ci-tools.yaml holds no helm row for a %s machine, so envoyload/nats/nats.conf.tmpl was not compared with a fresh render\n' "$helm_version" "$(uname -m)"
+fi
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 

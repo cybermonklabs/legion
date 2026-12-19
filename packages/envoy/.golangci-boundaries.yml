@@ -166,6 +166,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -199,6 +201,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
         dispatch-module-order-app:
@@ -217,6 +221,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
         dispatch-module-order-architecture:
@@ -291,6 +297,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -368,6 +376,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -445,6 +455,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -510,6 +522,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -592,6 +606,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -698,6 +714,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -772,6 +790,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -867,6 +887,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -975,6 +997,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1064,6 +1088,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1143,6 +1169,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1284,6 +1312,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1496,6 +1526,8 @@ linters:
             - github.com/sjawhar/envoy/loadtest$
             - github.com/sjawhar/envoy/loadtest/browsertype$
             - github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - github.com/sjawhar/envoy/loadtest/envoyload$
+            - github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - github.com/sjawhar/envoy/loadtest/listenerclient$
             - github.com/sjawhar/envoy/loadtest/natsmem$
             - github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1671,6 +1703,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -1898,6 +1932,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
@@ -2088,6 +2124,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -2166,6 +2204,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -2273,6 +2313,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -2353,6 +2395,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
@@ -2786,6 +2830,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload$
+            - pkg: github.com/sjawhar/envoy/loadtest/envoyload/spike$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -3330,6 +3376,9 @@ linters:
       - linters: [depguard]
         path: ^loadtest/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-loadtest'
+      - linters: [depguard]
+        path: ^loadtest/envoyload/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/cipher/oauthwire' is not allowed from list 'dispatch-cipher-published-only'
       # Baseline exclusions end: generated by `go run ./cmd/dispatch-modules write`; do not edit.
 
 issues:

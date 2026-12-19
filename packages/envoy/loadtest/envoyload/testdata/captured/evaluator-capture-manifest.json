@@ -1,0 +1,49 @@
+{
+  "captured_at": "2026-12-10T09:11:19Z",
+  "captures": {
+    "baseline": {
+      "file": "evaluator-baseline-9c715778.metrics",
+      "port": 18300,
+      "command": "curl -sS http://127.0.0.1:18300/metrics",
+      "build": {
+        "program": "listener",
+        "digest": "ghcr.io/cybermonklabs/legion/envoy@sha256:2430ff9ba93d623bf9cd22ff89f3fe580ab14451f297771187e7119816fcf60a",
+        "binary_sha256": "ff8ce1bece493e71a8e3452be5b54e55e8b85be5b95c06aa029ca0b77a0fa4ad",
+        "before_counters": true
+      },
+      "durable_object": "results/<results-folder>/envoy-harness/eval-metrics-capture-20261210/evaluator-baseline-9c715778.metrics"
+    },
+    "head_normal": {
+      "file": "evaluator-head.metrics",
+      "before_file": "evaluator-head-normal-before.metrics",
+      "transcript_file": "evaluator-head-normal-transcript.json",
+      "port": 18301,
+      "command": "curl -sS http://127.0.0.1:18301/metrics",
+      "build": {
+        "program": "listener",
+        "commit": "9c3532b883880c1f5cdfbec207571c031cbe1e09",
+        "tags": [],
+        "binary_sha256": "d942944ecb13b869a3177fc808b746761677c4d54f692e355c10c1f134f7c75a",
+        "before_counters": false
+      },
+      "durable_object": "results/<results-folder>/envoy-harness/eval-metrics-capture-20261210/evaluator-head.metrics"
+    },
+    "head_count_at_send": {
+      "file": "evaluator-head-count-at-send.metrics",
+      "before_file": "evaluator-head-count-at-send-before.metrics",
+      "transcript_file": "evaluator-head-count-at-send-transcript.json",
+      "port": 18302,
+      "command": "curl -sS http://127.0.0.1:18302/metrics",
+      "build": {
+        "program": "listener",
+        "commit": "9c3532b883880c1f5cdfbec207571c031cbe1e09",
+        "tags": [
+          "envoyharnessfault"
+        ],
+        "binary_sha256": "55a0579123b52e680905f2e7d14e6e369e5fbeedee1f16000a4abcb33012375b",
+        "before_counters": false
+      },
+      "durable_object": "results/<results-folder>/envoy-harness/eval-metrics-capture-20261210/evaluator-head-count-at-send.metrics"
+    }
+  }
+}

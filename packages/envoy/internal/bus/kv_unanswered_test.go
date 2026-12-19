@@ -278,9 +278,9 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 
 // startReads is ctx as a start hands it to its reads (ensureKeyValue), short of its hang guard:
 // carrying a run of reads whose limits are armed on fake, the clock of the client that owns the
-// row's connection (withWaitClock, withReadLimit).
+// row's connection (withWaitClock, WithReadLimit).
 func startReads(ctx context.Context, fake *clocktest.Fake) context.Context {
-	return withReadLimit(withWaitClock(ctx, fake))
+	return WithReadLimit(withWaitClock(ctx, fake))
 }
 
 // A start whose lookup of a bucket draws no answer sends it again and goes on, rather than ending

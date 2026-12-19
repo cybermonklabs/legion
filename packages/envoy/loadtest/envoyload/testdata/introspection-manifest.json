@@ -1,0 +1,35 @@
+{
+  "command": "BROKER_TEST_DATABASE_URL=\u003ca Postgres the test may create databases in\u003e go test -count=1 -run '^TestCaptureTheBrokersIntrospectionAnswers$' ./loadtest/envoyload -capture",
+  "source": "internal/cipher/ciphertest.NewRig: the broker's own handlers over a Postgres the test made; each answer as POST /v1/oauth/introspect wrote it, presenting the rig's ListenerToken",
+  "captured_at": "2026-12-12T16:31:01Z",
+  "fixtures": [
+    {
+      "path": "testdata/introspection-active.json",
+      "identity": "the token a pod of ciphertest.ExchangeAccount traded for, introspected at once",
+      "sha256": "87c61269cf78268f3afdc82db14e01ee19074c4827f5a22bf9df4871cb90b4d7",
+      "per_run_fields": [
+        "exp",
+        "jkt"
+      ]
+    },
+    {
+      "path": "testdata/introspection-edge.json",
+      "identity": "the token a pod of ciphertest.OtherProjectAccount traded for, introspected at once: another project's session, as an edge listener serves one",
+      "sha256": "6190b9abc98e9925417539d356fa443c6eb3ab14ad92630e509bafd9e3338cdd",
+      "per_run_fields": [
+        "exp",
+        "jkt"
+      ]
+    },
+    {
+      "path": "testdata/introspection-inactive.json",
+      "identity": "the token a pod of ciphertest.ExchangeAccount traded for, revoked at POST /v1/oauth/revoke, then introspected",
+      "sha256": "1c1532c3b577a78677a2114229bd6452b0733bb3ffec56cfd7512309aa3712ff"
+    },
+    {
+      "path": "testdata/introspection-unknown.json",
+      "identity": "a token the broker never issued",
+      "sha256": "1c1532c3b577a78677a2114229bd6452b0733bb3ffec56cfd7512309aa3712ff"
+    }
+  ]
+}
