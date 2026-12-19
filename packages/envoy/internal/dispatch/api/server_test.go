@@ -421,10 +421,10 @@ type testServerOptions struct {
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
 	// backlinkCounts is Deps.BacklinkCounts: the process's definition of the issue's backlink count
-	// kept in the background, whose stored counts an issue read that asks for them answers. The
+	// kept in the background, whose stored counts every issue read that reads a count answers. The
 	// test builds and registers it over the server's database (refs.NewBacklinkIdentity) and
 	// passes the worker itself, as no test server runs its loops. Nil is a process that holds no
-	// definition, which every other test server is.
+	// definition, whose issue reads send the live statement, which every other test server is.
 	backlinkCounts *refs.BacklinkIdentity
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).

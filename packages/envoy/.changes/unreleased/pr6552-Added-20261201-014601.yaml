@@ -15,9 +15,11 @@ body: |-
   stored counts stay available until the timer refreshes the stamp under the same definition,
   without recounting, refilling or waking a worker. Before serving, startup refreshes a stale
   persisted stamp while keeping the stored counts and fill progress.
-  `GET /api/v1/issues/{key}` takes `referenced_by_count=stored` (the stored count, or null with no
-  count statement sent) and `referenced_by_count=stored_or_live` (the stored count, or the live
-  one); a read without it answers as before, and its access-log line names `count_source`. A fill
+  `GET /api/v1/issues/{key}` with no `referenced_by_count`, its `referenced_by_count=stored_or_live`
+  and `GET /api/v2/issues/{key}?include=referenced_by_count` answer the stored count, or the live
+  one where none is stored; `referenced_by_count=stored` answers the stored count, or null with no
+  count statement sent; `referenced_by_count=none` still reads no count. Each issue read's
+  access-log line names `count_source`. A fill
   counts every issue after a deploy, the issues with the most links first; a daily sweep (tried
   again after a minute, then after twice as long up to an hour, until a sweep of the day ends),
   the restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
