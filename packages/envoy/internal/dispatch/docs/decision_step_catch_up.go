@@ -378,8 +378,8 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 
 // catchUpPlan is every node the events of askID may write once catchUpAsk applies them: the ask's
 // node, which every fact goes out of, the session of each follower event the store can key
-// (asks.CatchUpFollower), and the person of each answer event's answer (asks.AnswerFacts' nodes,
-// which asks.Settle writes).
+// (asks.CatchUpFollower), and the person of each answer event's answer (asks.AnswererOf), the one
+// node asks.Settle writes beside the ask's (asks' answerFacts).
 // kept for one release: catch-up
 func catchUpPlan(askID string, events []caughtUpEvent) ([]store.GraphNode, error) {
 	plan := []store.GraphNode{{Kind: graphstore.KindAsk, ID: askID}}
@@ -398,12 +398,10 @@ func catchUpPlan(askID string, events []caughtUpEvent) ([]store.GraphNode, error
 		if err := json.Unmarshal(event.payload, &recorded); err != nil {
 			return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
 		}
-		nodes, _, err := asks.AnswerFacts(askID, recorded.State, recorded.Answer, recorded.Resolution, event.actor, event.at, event.id)
-		if err != nil {
-			return nil, fmt.Errorf("plan event %d (%s): %w", event.id, event.eventType, err)
-		}
-		for _, node := range nodes {
-			plan = append(plan, store.GraphNode{Kind: node.Kind, ID: node.ID})
+		if recorded.Answer != nil {
+			if login := asks.AnswererOf(*recorded.Answer); login != "" {
+				plan = append(plan, store.GraphNode{Kind: graphstore.KindPerson, ID: login})
+			}
 		}
 	}
 	return plan, nil
