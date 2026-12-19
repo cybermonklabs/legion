@@ -1,0 +1,194 @@
+package telemetry_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+// githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
+// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 2 (kinds.github_rate), with
+// intake plan v17: its subject, its Nats-Msg-Id, every envelope field and every payload key. The
+// one-record case publishes it as its message 14.
+var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
+
+// githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
+// previous_read_at on seq 1 (I3), and the App's and the installation's ids of a scope that names
+// none (the examples' rule: every key present, null where a value is null).
+var githubRateNullable = []string{"payload.previous_read_at", "payload.app_id", "payload.installation_id"}
+
+// jsonType is the JSON type of a value json.Unmarshal decoded into an any.
+func jsonType(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case float64:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return fmt.Sprintf("%T", value)
+}
+
+// shapeProblems compares got with the example's shape at path: an object holds exactly the
+// example's keys, each value of the example's JSON type (null where path is nullable), recursively;
+// each element of an array takes the shape of the example's first element that holds no empty
+// array (exampleElement).
+func shapeProblems(path string, example, got any, nullable []string) []string {
+	if got == nil && slices.Contains(nullable, path) {
+		return nil
+	}
+	if jsonType(example) != jsonType(got) {
+		return []string{fmt.Sprintf("%s is %s, the example's is %s", path, jsonType(got), jsonType(example))}
+	}
+	var problems []string
+	switch example := example.(type) {
+	case map[string]any:
+		got := got.(map[string]any)
+		for _, key := range slices.Sorted(maps.Keys(example)) {
+			value, ok := got[key]
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%s.%s is missing", path, key))
+				continue
+			}
+			problems = append(problems, shapeProblems(path+"."+key, example[key], value, nullable)...)
+		}
+		for _, key := range slices.Sorted(maps.Keys(got)) {
+			if _, ok := example[key]; !ok {
+				problems = append(problems, fmt.Sprintf("%s.%s is no key of the example", path, key))
+			}
+		}
+	case []any:
+		element := exampleElement(example)
+		for i, each := range got.([]any) {
+			problems = append(problems, shapeProblems(fmt.Sprintf("%s[%d]", path, i), element, each, nullable)...)
+		}
+	}
+	return problems
+}
+
+// exampleElement is the element of an example's array whose shape each element of a value's array
+// takes: the first that holds no empty array, as the example's callers[0] holds calls and its
+// callers[2] holds calls: []; or the first, where each holds one.
+func exampleElement(elements []any) any {
+	for _, each := range elements {
+		if !holdsEmptyArray(each) {
+			return each
+		}
+	}
+	if len(elements) > 0 {
+		return elements[0]
+	}
+	return nil
+}
+
+// holdsEmptyArray says whether value is, or holds at any depth, an empty array.
+func holdsEmptyArray(value any) bool {
+	switch value := value.(type) {
+	case []any:
+		return len(value) == 0 || slices.ContainsFunc(value, holdsEmptyArray)
+	case map[string]any:
+		return slices.ContainsFunc(slices.Collect(maps.Values(value)), holdsEmptyArray)
+	}
+	return false
+}
+
+// githubRateShape decodes a github_rate message into its envelope and its payload, the payload
+// read from the envelope's payload string, for shapeProblems.
+func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]any) {
+	t.Helper()
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatalf("decode the envelope: %v", err)
+	}
+	text, ok := envelope["payload"].(string)
+	if !ok {
+		t.Fatalf("the envelope's payload is %s, want a JSON string", jsonType(envelope["payload"]))
+	}
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("decode the payload: %v", err)
+	}
+	return envelope, payload
+}
+
+// githubRateFixtureMessages are the github_rate messages of the store's fixtures, each as its route
+// builds it: the one-record case's.
+func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
+	t.Helper()
+	loaded, err := telemetrytest.LoadCase(githubRateCase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []telemetrytest.Message
+	for _, publish := range loaded.Publishes {
+		built, err := publish.Messages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, built...)
+	}
+	return messages
+}
+
+// Each github_rate message of the store's fixtures has exactly the keys of INFRA-3663's example of
+// the kind and their JSON types, its envelope and its payload, recursively; a payload key the
+// examples' rule lets be null may be null. Its dedupe_key and source_event_id are one id, as the
+// example's are. Control: the case's first message with one payload key renamed fails, naming the
+// key it lacks and the key the example lacks, and so does one with an envelope key renamed.
+func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(githubRateExample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var example struct {
+		Envelope map[string]any `json:"envelope"`
+		Payload  map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
+	}
+	if len(example.Envelope) == 0 || len(example.Payload) == 0 {
+		t.Fatalf("%s holds an envelope of %d keys and a payload of %d, want both", githubRateExample, len(example.Envelope), len(example.Payload))
+	}
+	messages := githubRateFixtureMessages(t)
+	if len(messages) == 0 {
+		t.Fatal("UNKNOWN: the fixtures hold no github_rate message, so the check reads nothing")
+	}
+	for _, message := range messages {
+		envelope, payload := githubRateShape(t, message.Data)
+		problems := append(shapeProblems("envelope", example.Envelope, envelope, nil), shapeProblems("payload", example.Payload, payload, githubRateNullable)...)
+		if envelope["dedupe_key"] != envelope["source_event_id"] {
+			problems = append(problems, "the dedupe_key is not the source_event_id")
+		}
+		if len(problems) > 0 {
+			t.Errorf("the message on %s differs from the example in shape:\n%s", message.Subject, strings.Join(problems, "\n"))
+		}
+	}
+	t.Logf("%d github_rate messages of the fixtures have the example's keys and JSON types", len(messages))
+
+	envelope, payload := githubRateShape(t, messages[0].Data)
+	payload["leave"] = payload["leaving"]
+	delete(payload, "leaving")
+	problems := shapeProblems("payload", example.Payload, payload, githubRateNullable)
+	if !slices.Contains(problems, "payload.leaving is missing") || !slices.Contains(problems, "payload.leave is no key of the example") {
+		t.Errorf("control: a payload with leaving renamed leave answers %q, want both keys named", problems)
+	}
+	envelope["dedupe"] = envelope["dedupe_key"]
+	delete(envelope, "dedupe_key")
+	if problems := shapeProblems("envelope", example.Envelope, envelope, nil); !slices.Contains(problems, "envelope.dedupe_key is missing") {
+		t.Errorf("control: an envelope with dedupe_key renamed answers %q, want it named", problems)
+	}
+}
