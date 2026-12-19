@@ -63,6 +63,11 @@ fail() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# The jq definitions of Dispatch's lines (packages/dispatch/e2e/acceptance/lib.sh's entry_fields),
+# taken alone, from a subshell that sources lib.sh, whose functions are named as this script names
+# its own (pass, fail).
+# shellcheck source-path=SCRIPTDIR source=../../packages/dispatch/e2e/acceptance/lib.sh
+entry_fields=$(. "$root/packages/dispatch/e2e/acceptance/lib.sh" && printf '%s' "$entry_fields")
 
 # cleanup prints the run's last line through lib/run-verdict.sh. The work directory holds the
 # commit's tree with its node_modules and builds: it goes with a pass and stays for a failure.
@@ -293,8 +298,9 @@ fi
 # requests carry no `seq`, is an unrecorded load, which fails a head run.
 # The access log holds one line of message `dispatch: request` per request, in either form a
 # build writes, since --commit can name a base whose server writes slog's text
-# (lib/dispatch-request-lines.jq, put before this program). The reads of several records of the
-# first loads are the lines whose user_agent is doc-links/<mode>/<context>/multi-<n>
+# (lib/dispatch-request-lines.jq, put before this program after lib.sh's entry_fields). The reads
+# of several records of the first loads are the lines whose user_agent is
+# doc-links/<mode>/<context>/multi-<n>
 # (tagMultiReads), less the line a member whose single read answered a server fault writes of its
 # own under the same user_agent, which names its read of several in member_of.
 # shellcheck disable=SC2016 # the program is jq's, and $name is jq's variable
@@ -385,7 +391,7 @@ jq -n \
   --slurpfile driver "$work/driver.jsonl" --slurpfile removed "$work/removed.jsonl" \
   --slurpfile ledger "$ledger_input" --slurpfile base "$base_input" \
   --slurpfile network "$network_input" --rawfile stderr "$out/run.stderr" \
-  "$(<"$root/scripts/e2e/lib/dispatch-request-lines.jq")$summary_program" >"$out/summary.json" ||
+  "$entry_fields$(<"$root/scripts/e2e/lib/dispatch-request-lines.jq")$summary_program" >"$out/summary.json" ||
   fail "could not write $out/summary.json"
 # The run's verdict line: the steps as the ledger judged them, base's negative controls, and the
 # single reads of each first load.

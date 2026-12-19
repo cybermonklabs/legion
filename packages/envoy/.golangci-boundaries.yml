@@ -95,6 +95,7 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/dispatchlog$ # shared production reader; imports neither testing nor internal packages
             # The test kits are allowed because Dispatch's test helper packages have non-_test.go
             # sources that import them. Examples are agentstream/agentstreamtest, benchtime,
             # docs/docstest, mergewindow/mergewindowtest, store/storetest and its lockstep

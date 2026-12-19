@@ -10,6 +10,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchlog"],
 )
 
 go_test(

@@ -74,6 +74,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+  Go readers of Dispatch's server logs share the public `dispatchlog` package, which imports neither `testing` nor an `internal` package; `internal/logtest` delegates its server-line helpers to it.
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.

@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { jsonLogFields, logFields } from "../../scripts/dispatch-log-line";
 import { masked } from "./bounded-subprocess";
 
 /** The directory each look runs from. */
@@ -351,38 +352,36 @@ export function stderrLine(entry: LogEntry): string {
   return JSON.stringify({ time, severity: entry.severity, message, ...rest });
 }
 
-/** The captured line each level of `inForm`'s text lines stands for in the JSON form: the access
+/** The captured line each severity of `inForm`'s text lines stands for in the JSON form: the access
  *  line, and the warning whose message starts with the access line's, as the near misses do. */
-const capturedByLevel: Readonly<Record<string, string>> = {
+const capturedBySeverity: Readonly<Record<string, string>> = {
   INFO: "dispatch: request",
-  WARN: "dispatch: request authenticated with a previous shared agent token",
+  WARNING: "dispatch: request authenticated with a previous shared agent token",
 };
 
 /** The entry of `line`, a text line of a build before this tree's, as this tree's server writes
- *  it: the captured entry of its level (`capturedByLevel`), with its time in the form
+ *  it: the captured entry of its severity (`capturedBySeverity`), with its time in the form
  *  NewCloudHandler writes it and each member both lines hold set to `line`'s value, a number where
  *  the captured value is one. A member only `line` holds is left out, and one only the captured
- *  line holds keeps its captured value. */
+ *  line holds keeps its captured value, as its message does, which an earlier build words
+ *  otherwise. */
 export function jsonForm(line: string): LogEntry {
-  const fields: Record<string, string> = {};
-  for (const [, key = "", value = ""] of line.matchAll(
-    /(?:^| )([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g
-  )) {
-    fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
+  const fields = logFields(line);
+  const message = capturedBySeverity[String(fields?.severity)];
+  if (fields === undefined || message === undefined) {
+    throw new Error(`no captured line stands for the level of ${line}`);
   }
-  const { time = "", level = "", ...named } = fields;
-  const message = capturedByLevel[level];
-  if (message === undefined) throw new Error(`no captured line stands for the level of ${line}`);
   const entry = capturedEntry(message);
   const captured = entry.jsonPayload as Record<string, unknown>;
-  const values: Record<string, unknown> = {
-    time: time.replace(/\.(\d*?)0*Z$/, (_, digits: string) =>
-      digits === "" ? "Z" : `.${digits}Z`
-    ),
-  };
-  for (const [key, value] of Object.entries(named)) {
-    if (key in captured) values[key] = typeof captured[key] === "number" ? Number(value) : value;
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (key !== "message" && key in captured) {
+      values[key] = typeof captured[key] === "number" ? Number(value) : value;
+    }
   }
+  values.time = String(fields.time ?? "").replace(/\.(\d*?)0*Z$/, (_, digits: string) =>
+    digits === "" ? "Z" : `.${digits}Z`
+  );
   return withValues(entry, values);
 }
 
@@ -437,11 +436,12 @@ export function logEntry(line: string, container = "envoy-dispatch"): LogEntry {
     severity,
     timestamp,
   });
-  if (line.startsWith("{")) {
-    const { severity, ...jsonPayload } = JSON.parse(line) as Record<string, unknown>;
+  const fields = jsonLogFields(line);
+  if (fields !== undefined) {
+    const { severity, ...jsonPayload } = fields;
     return { ...shape(jsonPayload.time, severity), jsonPayload };
   }
-  return { ...shape(/(?:^| )time=(\S+)/.exec(line)?.[1], "ERROR"), textPayload: line };
+  return { ...shape(logFields(line)?.time, "ERROR"), textPayload: line };
 }
 
 /** `lines` as `gcloud logging read --format=json` prints them: a JSON list of their entries

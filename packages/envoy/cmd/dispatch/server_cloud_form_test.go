@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os/exec"
@@ -11,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -205,27 +205,55 @@ func writtenLine(output, text string, matches func(message string) bool) (string
 	if end < 0 {
 		return "", false
 	}
-	for _, raw := range strings.Split(output[:end], "\n") {
+	for raw := range strings.SplitSeq(output[:end], "\n") {
 		if !strings.Contains(raw, text) {
 			continue
 		}
-		var fields struct {
-			Message *string `json:"message"`
-			Msg     *string `json:"msg"`
-		}
-		if json.Unmarshal([]byte(raw), &fields) == nil {
-			if fields.Message != nil && matches(*fields.Message) || fields.Msg != nil && matches(*fields.Msg) {
-				return raw, true
-			}
-			continue
-		}
-		for _, line := range logtest.ServerLinesEitherForm(raw + "\n") {
+		for _, read := range []func(string) (dispatchlog.Line, error){
+			dispatchlog.CloudLine, dispatchlog.SlogJSONLine, dispatchlog.TextLine,
+		} {
+			line, _ := read(raw)
 			if matches(line.Message) {
 				return raw, true
 			}
 		}
 	}
 	return "", false
+}
+
+func TestWrittenLineFindsEachWritersFormBeforeTheCloudCheck(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"json.stderr", "text.stderr"} {
+		foundReceipt := false
+		for raw := range strings.SplitSeq(strings.TrimSuffix(serverLinesFixture(t, name), "\n"), "\n") {
+			if !strings.Contains(raw, githubrate.ReceiptMsg) {
+				continue
+			}
+			foundReceipt = true
+			got, found := writtenLine(raw+"\n", githubrate.ReceiptMsg, func(message string) bool {
+				return message == githubrate.ReceiptMsg
+			})
+			if !found || got != raw {
+				t.Fatalf("%s: found %t, line %q; want the captured receipt %q", name, found, got, raw)
+			}
+			_, cloudErr := logtest.CloudLine(got)
+			if (cloudErr == nil) != (name == "json.stderr") {
+				t.Errorf("%s: the found receipt's Cloud check returned %v", name, cloudErr)
+			}
+		}
+		if !foundReceipt {
+			t.Fatalf("%s holds no captured receipt line", name)
+		}
+	}
+	raw := logtest.ServerLinesEitherForm(serverLinesFixture(t, "text.stderr"))[2].Raw
+	if got, found := writtenLine(raw+"\n", listeningMessage, func(message string) bool { return message == listeningMessage }); !found || got != raw {
+		t.Errorf("found the text listening line %q (%t), want %q", got, found, raw)
+	}
+	for _, output := range []string{raw, strings.ReplaceAll(raw, listeningMessage, listeningMessage+" soon") + "\n"} {
+		if got, found := writtenLine(output, listeningMessage, func(message string) bool { return message == listeningMessage }); found {
+			t.Errorf("found %q in a cut or different line %q", got, output)
+		}
+	}
 }
 
 // awaitCIVerifyWatch waits until the stream of the CI bucket on natsURL holds the consumer of the

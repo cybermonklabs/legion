@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 const MembershipSchema = "github-native-cost-membership/v1"
@@ -374,25 +377,69 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			continue
 		}
 		body = bytes.TrimSpace(body)
-		// A receipt is a log line, whose handler adds its time, level and message: slog's JSON
-		// handler, the daemon's and an earlier Dispatch build's, as level and msg, and
-		// logging.NewCloudHandler, Dispatch's, as severity and message. One interval holds both.
-		var envelope struct {
-			Receipt
-			Time     json.RawMessage `json:"time"`
-			Level    string          `json:"level"`
-			Msg      string          `json:"msg"`
-			Severity string          `json:"severity"`
-			Message  string          `json:"message"`
-		}
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&envelope); err != nil || len(bytes.TrimSpace(body[decoder.InputOffset():])) != 0 {
+		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
+		if attrs == nil || logErr == nil && message != ReceiptMsg {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue
 		}
-		r.receive(envelope.Receipt)
+		receipt, err := receiptFields(attrs)
+		if err != nil {
+			r.problem("%s:%d malformed receipt: %v", name, line, err)
+			continue
+		}
+		r.receive(receipt)
 	}
+}
+
+func receiptFields(fields map[string]jsontext.Value) (Receipt, error) {
+	var receipt Receipt
+	for key, value := range fields {
+		var target any
+		switch key {
+		case "schema":
+			target = &receipt.Schema
+		case "program":
+			target = &receipt.Program
+		case "process":
+			target = &receipt.Process
+		case "instance":
+			target = &receipt.Instance
+		case "revision":
+			target = &receipt.Revision
+		case "sequence":
+			target = &receipt.Sequence
+		case "kind":
+			target = &receipt.Kind
+		case "at":
+			target = &receipt.At
+		case "attempt":
+			target = &receipt.Attempt
+		case "caller":
+			target = &receipt.Caller
+		case "installation":
+			target = &receipt.Installation
+		case "credential":
+			target = &receipt.Credential
+		case "api":
+			target = &receipt.API
+		case "status":
+			target = &receipt.Status
+		case "resource":
+			target = &receipt.Resource
+		case "amount":
+			target = &receipt.Amount
+		case "outcome":
+			target = &receipt.Outcome
+		case "open":
+			target = &receipt.Open
+		default:
+			return Receipt{}, fmt.Errorf("unknown field %q", key)
+		}
+		if err := json.Unmarshal(value, target); err != nil {
+			return Receipt{}, fmt.Errorf("field %s: %w", key, err)
+		}
+	}
+	return receipt, nil
 }
 
 func (r *costReader) receive(event Receipt) {

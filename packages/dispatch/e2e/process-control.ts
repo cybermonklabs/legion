@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { jsonLogFields } from "./dispatch-log-line";
+import { jsonLogFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";

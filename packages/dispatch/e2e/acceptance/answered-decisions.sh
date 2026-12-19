@@ -1386,11 +1386,12 @@ head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
 readonly step_log="$baseline_log"
 # HEAD_BINARY is this checkout's build, which writes each log line as one JSON object
-# (logging.NewCloudHandler), so the step's report lines are read by their message and fields.
+# (logging.NewCloudHandler), so the step's report lines are read in that form alone (lib.sh's
+# json_line_fields), by their message and fields.
 readonly counted_message="dispatch: decisions step counted what it owes"
 waited=0
 while true; do
-  first_tick="$(jq -Rcn --arg m "$counted_message" 'first(inputs | fromjson? | objects | select(.message == $m))' "$step_log")"
+  first_tick="$(jq -Rcn --arg m "$counted_message" "$entry_fields"'first(inputs | json_line_fields | select(.message == $m))' "$step_log")"
   [[ -z "$first_tick" ]] || break
   [[ "$waited" -lt 1200 ]] || fail step "the step's first tick reports what it owes" "no such line 120 s after this head listened"
   sleep 0.1
@@ -1399,7 +1400,7 @@ done
 printf "the step's first tick: %s\n" "$first_tick"
 printf 'waiting three tick intervals of %s s after it, and 10 s more for the third tick to end\n' "$tick_seconds"
 sleep $((3 * tick_seconds + 10))
-jq -Rc 'fromjson? | objects | select(.message | strings | startswith("dispatch: decisions step "))' \
+jq -Rc "$entry_fields"'json_line_fields | select(.message | strings | startswith("dispatch: decisions step "))' \
   "$step_log" >"$work/report"
 printf 'the report lines of every tick:\n'
 sed 's/^/  /' "$work/report"
@@ -1478,7 +1479,7 @@ want_status 200 owed "read /healthz of this head"
 step_owed="$(jq -r '.decisions_step_owed // "absent"' "$work/body")"
 [[ "$step_owed" == 0 ]] ||
   fail owed "/healthz answers decisions_step_owed zero after the ticks" \
-    "it answers $step_owed; the step's last count: $(jq -Rcn --arg m "$counted_message" 'last(inputs | fromjson? | objects | select(.message == $m))' "$step_log")"
+    "it answers $step_owed; the step's last count: $(jq -Rcn --arg m "$counted_message" "$entry_fields"'last(inputs | json_line_fields | select(.message == $m))' "$step_log")"
 pass owed "/healthz answers decisions_step_owed 0 after the ticks, and decisions_documents() lists nothing of $issue_p"
 
 # In the same run the step restores the answered ask an agent's session dropped.

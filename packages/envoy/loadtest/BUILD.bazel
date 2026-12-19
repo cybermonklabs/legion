@@ -108,6 +108,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",

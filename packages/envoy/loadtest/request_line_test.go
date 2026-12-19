@@ -22,10 +22,10 @@ func TestReadServerLineReadsTheCapturedLinesOfEitherForm(t *testing.T) {
 		fields  map[string]string
 	}{
 		{requestLineMessage, request("2026-12-18T17:50:21.603Z", "127.0.0.1:17431")},
-		{previousToken, map[string]string{"level": "WARN", "entry": "2", "path": "/api/v1/whoami"}},
+		{previousToken, map[string]string{"entry": "2", "path": "/api/v1/whoami"}},
 		{requestLineMessage, request("2026-12-18T17:50:21.814Z", "127.0.0.1:17431")},
 		{requestLineMessage, request("2026-12-18T23:34:38.894189908Z", "127.0.0.1:17491")},
-		{previousToken, map[string]string{"severity": "WARNING", "entry": "2", "path": "/api/v1/whoami"}},
+		{previousToken, map[string]string{"entry": "2", "path": "/api/v1/whoami"}},
 		{requestLineMessage, request("2026-12-18T23:34:38.91605107Z", "127.0.0.1:17491")},
 	}
 	if len(lines) != len(want) {
@@ -33,19 +33,28 @@ func TestReadServerLineReadsTheCapturedLinesOfEitherForm(t *testing.T) {
 	}
 	for i, line := range lines {
 		read, err := readServerLine(line)
-		if err != nil || read.message != want[i].message {
-			t.Errorf("line %d reads the message %q (%v), want %q: %s", i+4, read.message, err, want[i].message, line)
+		if err != nil || read.Message != want[i].message {
+			t.Errorf("line %d reads the message %q (%v), want %q: %s", i+4, read.Message, err, want[i].message, line)
 			continue
 		}
 		for key, value := range want[i].fields {
-			if got, found := read.fields[key]; !found || got != value {
+			if got, found := read.Field(key); !found || got != value {
 				t.Errorf("line %d reads %s=%q (found %t), want %q: %s", i+4, key, got, found, value, line)
 			}
 		}
 		for _, key := range []string{"msg", "message"} {
-			if got, found := read.fields[key]; found {
+			if got, found := read.Field(key); found {
 				t.Errorf("line %d holds its message as the field %s=%q too: %s", i+4, key, got, line)
 			}
+		}
+		wantLevel := "INFO"
+		if i == 1 {
+			wantLevel = "WARN"
+		} else if i == 4 {
+			wantLevel = "WARNING"
+		}
+		if read.Level != wantLevel {
+			t.Errorf("line %d has level %q, want %q", i+4, read.Level, wantLevel)
 		}
 	}
 }
@@ -66,7 +75,7 @@ func TestReadServerLineRefusesALineItCannotReadWhole(t *testing.T) {
 		{"a quoted text value with no end", text, `caller=""`, `caller="`,
 			"field caller has an unterminated quoted value", requestLineMessage, "method", "status"},
 		{"a quoted text value that runs into the next field", text, `msg="dispatch: request"`, `msg="dispatch: request"x`,
-			"field msg runs into the next one", "", "level", "method"},
+			"field msg runs into the next one", "", "time", "method"},
 		{"a text word with no value", text, `roster_wait_ms=0`, `roster_wait_ms=0 stray`,
 			`"stray" is no key=value field`, requestLineMessage, "roster_wait_ms", ""},
 	} {
@@ -78,13 +87,13 @@ func TestReadServerLineRefusesALineItCannotReadWhole(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), row.fault) {
 			t.Errorf("%s: read with the error %v, want one holding %q: %s", row.what, err, row.fault, changed)
 		}
-		if read.message != row.message {
-			t.Errorf("%s: read the message %q before the fault, want %q", row.what, read.message, row.message)
+		if read.Message != row.message {
+			t.Errorf("%s: read the message %q before the fault, want %q", row.what, read.Message, row.message)
 		}
-		if _, found := read.fields[row.read]; row.read != "" && !found {
-			t.Errorf("%s: read no %s, which comes before the fault: %v", row.what, row.read, read.fields)
+		if _, found := read.Field(row.read); row.read != "" && !found {
+			t.Errorf("%s: read no %s, which comes before the fault: %v", row.what, row.read, read.Attrs)
 		}
-		if got, found := read.fields[row.unread]; row.unread != "" && found {
+		if got, found := read.Field(row.unread); row.unread != "" && found {
 			t.Errorf("%s: read %s=%q, which comes after the fault or in a line refused whole", row.what, row.unread, got)
 		}
 	}

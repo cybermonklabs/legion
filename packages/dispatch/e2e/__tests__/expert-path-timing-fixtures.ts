@@ -652,8 +652,8 @@ export function deliveryLogs(
   return [send, accept, listener] as const;
 }
 
-/** The entry's line in the slog text form of a build before this tree's, whose message is `msg`
- *  where the JSON form names it `message`. */
+/** The entry's line in the slog text form of a build before this tree's, at level INFO, whose
+ *  message is `msg` where the JSON form names it `message`. */
 export function slogLine({
   timestamp,
   jsonPayload,
@@ -661,7 +661,7 @@ export function slogLine({
   timestamp: string;
   jsonPayload: Record<string, unknown>;
 }): string {
-  return Object.entries({ time: timestamp, ...jsonPayload })
+  return Object.entries({ time: timestamp, level: "INFO", ...jsonPayload })
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => `${key === "message" ? "msg" : key}=${JSON.stringify(value)}`)
     .join(" ");

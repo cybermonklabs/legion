@@ -1,11 +1,13 @@
-/** The one reader of the lines a Dispatch server writes to stderr that the harness and its tools
- *  share. This tree's server writes each line as one JSON object of
- *  packages/envoy/internal/logging's NewCloudHandler (`time`, `severity`, `message`, then each
- *  attribute); an earlier build writes slog's text line (`time=… level=… msg="…" key=value`, a
- *  value with a space quoted as Go quotes it), as a two-process run's B does on a previous release
- *  (DISPATCH_E2E_BINARY_B) and a pinned build a drawing row compares with does. A reader of this
- *  tree's own server alone reads the JSON form (`jsonLogFields`); one that can read another build's
- *  lines reads both (`logFields`). */
+/** The one reader of the lines a Dispatch server writes to stderr that this package's harness, its
+ *  tools and its scripts share. It is a file of the scripts program (web/tsconfig.scripts.json),
+ *  which the e2e program references, since a file of the scripts program can import none of e2e/.
+ *  This tree's server writes each line as one JSON object of packages/envoy/internal/logging's
+ *  NewCloudHandler (`time`, `severity`, `message`, then each attribute); an earlier build writes
+ *  slog's text line (`time=… level=… msg="…" key=value`, a value with a space quoted as Go quotes
+ *  it), as a two-process run's B does on a previous release (DISPATCH_E2E_BINARY_B), a pinned build
+ *  a drawing row compares with does, and every earlier build did in production's log. A
+ *  reader of this tree's own server alone reads the JSON form (`jsonLogFields`); one that can read
+ *  another build's lines reads both (`logFields`). */
 
 /** The members of `line`, one JSON object; undefined for any other line: a text line, a JSON value
  *  that is no object, and a line still being written. */

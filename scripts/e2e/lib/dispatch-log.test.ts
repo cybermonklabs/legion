@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatchJsonLogLine } from "./dispatch-log-line";
 
 // lib/rig.sh's dispatch_log_lines and dispatch_log_level_lines, which envoy-session-states.sh reads
 // its held event's lines through. testdata/dispatch-log/held-event.stderr holds two lines of a local
@@ -48,7 +49,11 @@ function printed(...argv: string[]): Record<string, unknown>[] {
     .toString()
     .split("\n")
     .filter((line) => line !== "")
-    .map((line) => JSON.parse(line));
+    .map((line) => {
+      const read = dispatchJsonLogLine(line);
+      if (read === undefined) throw new Error(`Not a Dispatch JSON line: ${line}`);
+      return { ...read.fields, message: read.message, severity: read.severity };
+    });
 }
 
 const linesOf = (log: string) =>
@@ -67,7 +72,11 @@ host.test("dispatch_log_lines selects a JSON line by its message and fields", ()
   );
   expect(held).toEqual(
     linesOf(heldEvent)
-      .map((line) => JSON.parse(line))
+      .map((line) => {
+        const read = dispatchJsonLogLine(line);
+        if (read === undefined) throw new Error(`Not a Dispatch JSON line: ${line}`);
+        return { ...read.fields, message: read.message, severity: read.severity };
+      })
       .filter((line) => line.message === waits)
   );
   expect(held.map((line) => [line.severity, line.event_id, line.holder_state])).toEqual([

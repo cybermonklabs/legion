@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -21,17 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Each integer setting of the server and its subcommands refuses a leading plus at start, in the
-// mode that reads it, with the one refusal of the one integer parser: NAME="+…" (expected …), in
-// the words of its row. Each case first starts with the same value without the plus, so the plus
-// is the one fault. The cases are an inventory of the settings table's integer rows: an integer
-// row with no case fails, and so does a case whose row has no integer kind. The one exception is
-// the verdict App's former name, DISPATCH_REVIEWER_APP_ID: a value the parser refuses is logged at
-// WARN and kept as it was set, which matches no App, so a deployment that still sets the former
+// Each integer setting of the server and its subcommands refuses a leading plus where the boot
+// reads it, with the one refusal of the one integer parser: NAME="+…" (expected …), in the words
+// of its row. Most cases start the server in the mode that reads the setting;
+// DISPATCH_CANCEL_APP_ID and DISPATCH_APP_ID call the reader the boot calls for them (cancelApp,
+// loadAppCredentials). Each case first takes the same value without the plus, so the plus is the
+// one fault. The cases are an inventory of the settings table's integer rows: an integer row with
+// no case fails, and so does a case whose row has no integer kind. The one exception is the
+// verdict App's former name, DISPATCH_REVIEWER_APP_ID: a value the parser refuses is logged as a
+// warning and kept as it was set, which matches no App, so a deployment that still sets the former
 // name starts during the upgrade.
 func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	// Not parallel: the DISPATCH_REVIEWER_APP_ID case replaces the process's default logger
@@ -174,7 +176,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
 			var logged cmdtest.LockedBuffer
-			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+			logtest.SetDefault(t, logging.NewCloudHandler(&logged))
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5"}); boot.VerdictAppID != "5" {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=5: VerdictAppID = %q, want 5", boot.VerdictAppID)
 			}
@@ -183,13 +185,15 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "+5"}); boot.VerdictAppID != "+5" {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: VerdictAppID = %q, want +5, which matches no App", boot.VerdictAppID)
 			}
-			var warning struct {
-				Level   string `json:"level"`
-				Message string `json:"msg"`
-				Value   string `json:"value"`
+			var warnings []string
+			for _, line := range logtest.CloudLines(t, logged.String()[start:]) {
+				if !strings.Contains(logtest.MemberText(line["message"]), "DISPATCH_REVIEWER_APP_ID") {
+					continue
+				}
+				warnings = append(warnings, logtest.MemberText(line["severity"])+" value="+logtest.MemberText(line["value"]))
 			}
-			if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != "+5" || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
-				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: logged %q (%+v, decode error %v); want one WARN line naming DISPATCH_REVIEWER_APP_ID with value +5", logged.String()[start:], warning, err)
+			if !slices.Equal(warnings, []string{"WARNING value=+5"}) {
+				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one WARNING line with value +5, in %q", warnings, logged.String()[start:])
 			}
 			// The kept value matches no App where the pass reads it: a pass built from +5 drops
 			// the `tester` check run App 5 created, which a pass built from 5 records.

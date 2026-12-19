@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-import { logFields } from "./dispatch-log-line";
+import { logFields } from "../scripts/dispatch-log-line";
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";

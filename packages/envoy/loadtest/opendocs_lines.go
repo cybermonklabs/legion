@@ -84,14 +84,14 @@ func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLi
 // /ws/doc/{room} return ok=false with a nil error.
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
 	read, readErr := readServerLine(line)
-	fields := read.fields
-	if fields["route"] != openDocsDocRoute {
+	route, _ := read.Field("route")
+	if route != openDocsDocRoute {
 		return openDocsSocket{}, false, nil
 	}
 	if readErr != nil {
 		return openDocsSocket{}, false, fmt.Errorf("read access line: %w", readErr)
 	}
-	path := fields["path"]
+	path, _ := read.Field("path")
 	if !strings.HasPrefix(path, openDocsDocPathPrefix) {
 		return openDocsSocket{}, false, nil
 	}
@@ -103,7 +103,7 @@ func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, 
 		return openDocsSocket{}, false, nil
 	}
 
-	lineTimeStr := fields["time"]
+	lineTimeStr, _ := read.Field("time")
 	lineTime, err := time.Parse(time.RFC3339Nano, lineTimeStr)
 	if err != nil {
 		return openDocsSocket{}, false, fmt.Errorf("parse access line time %q: %w", lineTimeStr, err)
@@ -119,15 +119,17 @@ func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, 
 		ts = ts.UTC()
 	}
 
-	status, err := strconv.Atoi(fields["status"])
+	statusText, _ := read.Field("status")
+	status, err := strconv.Atoi(statusText)
 	if err != nil {
-		return openDocsSocket{}, false, fmt.Errorf("parse status %q: %w", fields["status"], err)
+		return openDocsSocket{}, false, fmt.Errorf("parse status %q: %w", statusText, err)
 	}
-	elapsedMS, err := strconv.ParseInt(fields["elapsed_ms"], 10, 64)
+	elapsedText, _ := read.Field("elapsed_ms")
+	elapsedMS, err := strconv.ParseInt(elapsedText, 10, 64)
 	if err != nil {
-		return openDocsSocket{}, false, fmt.Errorf("parse elapsed_ms %q: %w", fields["elapsed_ms"], err)
+		return openDocsSocket{}, false, fmt.Errorf("parse elapsed_ms %q: %w", elapsedText, err)
 	}
-	caller, hasCaller := fields["caller"]
+	caller, hasCaller := read.Field("caller")
 
 	return openDocsSocket{
 		Timestamp: ts,

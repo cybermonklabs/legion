@@ -6,6 +6,7 @@ import { deliveryMatches } from "../../scripts/expert-path/expert-path-delivery"
 import {
   logsFromFile,
   projectMark,
+  projectRequest,
   ROUTES,
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
@@ -277,6 +278,24 @@ test("a keyed replay cannot time delivery when the original Send is outside the 
         expect(figures(rows, "delivery", "all", part).count).toBe(count);
       }
     }
+  }
+});
+
+test("accept timing reads a text number but refuses a JSON string and a malformed text value", () => {
+  const [, accept] = deliveryLogs(1);
+  const json = { time: accept.timestamp, severity: "INFO", ...accept.jsonPayload };
+  const timing = { storedAt: "2026-01-02T00:00:05.031250000Z", receiptToAccept: 6.25 };
+  for (const raw of [accept, JSON.stringify(json), slogLine(accept)]) {
+    expect(projectRequest(raw)?.acceptTiming).toEqual(timing);
+  }
+  const malformed = { ...json, plugin_receipt_to_accept_ms: "6.25" };
+  for (const raw of [
+    { jsonPayload: malformed },
+    JSON.stringify(malformed),
+    { textPayload: JSON.stringify(malformed) },
+    slogLine(accept).replace("plugin_receipt_to_accept_ms=6.25", "plugin_receipt_to_accept_ms=bad"),
+  ]) {
+    expect(projectRequest(raw)?.acceptTiming).toBe("malformed");
   }
 });
 

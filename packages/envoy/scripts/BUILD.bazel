@@ -174,13 +174,15 @@ harness_test(
 
 # Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
 # no real Postgres or network), one run of the driver. Its stand-in Dispatch prints the captured
-# listening lines (//packages/dispatch:dispatch_listening_lines).
+# listening lines (//packages/dispatch:dispatch_listening_lines), which the driver reads through
+# the jq definitions of Dispatch's lines in packages/dispatch/e2e/acceptance/lib.sh.
 harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
     data = [
         ":files",
         "//packages/dispatch:dispatch_listening_lines",
+        "//packages/dispatch:e2e/acceptance/lib.sh",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     deadline = 900,
@@ -746,7 +748,8 @@ go_srcs(
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local
 # stack. dev-stack.sh builds the stack's nine commands with the host go and runs them on the job's
 # Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
-# commands' sources (go_srcs) and the scripts it sources.
+# commands' sources (go_srcs) and the scripts it sources, with the lib.sh it reads Dispatch's
+# lines through.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -757,6 +760,7 @@ harness_test(
         ":callout_check_go_srcs",
         ":files",
         "//:go_work",
+        "//packages/dispatch:e2e/acceptance/lib.sh",
         "//scripts/e2e/lib:all_files",
     ],
     deadline = 360,

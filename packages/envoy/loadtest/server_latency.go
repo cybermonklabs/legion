@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 // loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
@@ -72,11 +74,11 @@ var requestLineFields = [...]string{"time", "method", "route", "status", "elapse
 // line as readServerLine read it, and readErr, the error that read answered. It returns the time
 // it read even when the line fails, so that a broken line outside the window is not counted as one
 // in it; at is zero when the time itself did not parse.
-func parseRequestLine(read serverLine, readErr error) (requestLine, error) {
+func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error) {
 	var r requestLine
 	var missing []string
 	for _, key := range requestLineFields {
-		value, found := read.fields[key]
+		value, found := read.Field(key)
 		if !found {
 			missing = append(missing, key)
 			continue
@@ -179,7 +181,7 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 			continue
 		}
 		read, readErr := readServerLine(line)
-		if read.message != requestLineMessage {
+		if read.Message != requestLineMessage {
 			out.other++
 			continue
 		}

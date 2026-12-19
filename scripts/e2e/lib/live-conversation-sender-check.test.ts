@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { dispatchJsonLogLine, dispatchLogLine } from "./dispatch-log-line";
 import type {
   HistoryProbeResponse,
   Row,
@@ -1508,11 +1509,25 @@ const capturedJSON = {
 
 /** The captured request line of `form` with `fields` in place of its own. */
 function capturedRequest(form: "text" | "json", fields: Record<string, string | number>): string {
-  if (form === "json") return JSON.stringify({ ...JSON.parse(capturedJSON.request), ...fields });
-  return Object.entries(fields).reduce(
-    (line, [key, value]) => line.replace(new RegExp(` ${key}=\\S+`, "u"), ` ${key}=${value}`),
-    capturedText.request
-  );
+  const read =
+    form === "json"
+      ? dispatchJsonLogLine(capturedJSON.request)
+      : dispatchLogLine(capturedText.request);
+  if (read === undefined) throw new Error(`No captured ${form} request line`);
+  if (form === "json") {
+    return JSON.stringify({
+      ...read.fields,
+      message: read.message,
+      severity: read.severity,
+      ...fields,
+    });
+  }
+  const { time, ...attrs } = read.fields;
+  const rendered = Object.entries({ ...attrs, ...fields })
+    .map(([key, value]) => `${key}=${typeof value === "string" ? JSON.stringify(value) : value}`)
+    .join(" ");
+  const level = read.severity === "WARNING" ? "WARN" : read.severity;
+  return `time=${time} level=${level} msg=${JSON.stringify(read.message)} ${rendered}`;
 }
 
 test("Dispatch's log refuses the same lines in the text form and the JSON form", () => {

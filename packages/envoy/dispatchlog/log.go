@@ -1,0 +1,82 @@
+package dispatchlog
+
+import (
+	"encoding/json/jsontext"
+	"fmt"
+	"strings"
+)
+
+// ServerLines is each line of output in the Cloud form's keys, in order: one JSON object that
+// names each member once, with a string severity and a string message. It passes over every other
+// line, and over a last line with no newline, which the process may still be writing. It holds a
+// line to those keys alone, not to the whole of CloudLine's form, so a reader that judges a line's
+// time finds a line whose time is missing or wrong and judges it rather than passing it over.
+func ServerLines(output string) []Line {
+	return serverLines(output, false)
+}
+
+// ServerLinesEitherForm is ServerLines that also reads each line TextLine reads, the form an
+// earlier build's server writes, for a reader that can read the lines of such a build.
+func ServerLinesEitherForm(output string) []Line {
+	return serverLines(output, true)
+}
+
+func serverLines(output string, text bool) []Line {
+	end := strings.LastIndexByte(output, '\n')
+	if end < 0 {
+		return nil
+	}
+	var lines []Line
+	for raw := range strings.SplitSeq(output[:end], "\n") {
+		if read, err := readJSON(raw, "severity", "message", cloudKeys); err == nil {
+			lines = append(lines, read)
+		} else if text {
+			if read, err := TextLine(raw); err == nil {
+				lines = append(lines, read)
+			}
+		}
+	}
+	return lines
+}
+
+func cloudKeys(members map[string]jsontext.Value) error {
+	for _, name := range []string{"severity", "message"} {
+		if members[name].Kind() != '"' {
+			return fmt.Errorf("no string %s", name)
+		}
+	}
+	return nil
+}
+
+// WithoutCloudLines is text with each line CloudLine reads cut out with its newline, wherever the
+// line begins. A process's stderr takes each line logging.NewCloudHandler writes in one write, so
+// such a line can land between two writes another writer of the stream makes of a line of its
+// own, as the runtime does of a collection's line under GODEBUG=gctrace=1. A Cloud line escapes
+// each newline in its values, so it runs from its { to the stream's next newline.
+func WithoutCloudLines(text string) string {
+	var kept strings.Builder
+	start, scan := 0, 0
+	for scan < len(text) {
+		at := strings.IndexByte(text[scan:], '{')
+		if at < 0 {
+			break
+		}
+		at += scan
+		length := strings.IndexByte(text[at:], '\n')
+		if length < 0 {
+			break
+		}
+		if _, err := CloudMembers(text[at : at+length]); err != nil {
+			scan = at + 1
+			continue
+		}
+		kept.WriteString(text[start:at])
+		start = at + length + 1
+		scan = start
+	}
+	if start == 0 {
+		return text
+	}
+	kept.WriteString(text[start:])
+	return kept.String()
+}

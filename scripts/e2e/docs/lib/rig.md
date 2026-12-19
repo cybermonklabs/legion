@@ -43,6 +43,13 @@ Each item below names a function, then what it does.
   sources `exec-env.sh` once.
   The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
 
+- `read_entry_fields`
+
+  sets `entry_fields`, the jq definitions of Dispatch's lines that `packages/dispatch/e2e/acceptance/lib.sh` holds, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` this tree's JSON object alone.
+  It takes that one variable from a subshell that sources `lib.sh`, whose functions are named as a drive names its own (`fail`, `pass`, `run`).
+  The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
+  A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` and pi-legion's `start_dispatch` do: `await_start` and `until_true` discard a poll's output, the failure that names `lib.sh` among it
+
 - `setting_flags NAME=value…`
 
   sets the array `setting_flags` to `--setting NAME=value` for each, for a caller that keeps its settings in an array of its own, as `start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" -- CMD` takes them.
@@ -76,6 +83,16 @@ Each item below names a function, then what it does.
   prints the port a process that bound port 0 itself reported:
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).
   It fails while no line matches, so it is also the poll that waits for one
+
+- `dispatch_listening_port LOG`
+
+  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in either form a Dispatch server writes it: this tree's JSON object, or the slog text line of an earlier build that `DISPATCH_E2E_SERVER_BIN` or an older checkout runs.
+  It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
+
+- `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
+
+  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL, and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
+  A drive that reads them runs this checkout's own Dispatch, so they read its JSON object alone (`json_line_fields`) and pass any other line over
 
 - `report_address LOG PATTERN`
 

@@ -1,14 +1,13 @@
 package daemon
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 // A scratch Dispatch can be built from another checkout (LEGION_E2E_DISPATCH_ROOT), whose build
@@ -38,6 +37,8 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 			{"another address", "dispatch: listening", strings.ReplaceAll(output, "127.0.0.1:"+form.port, "127.0.0.2:"+form.port), listening},
 			{"another message", "dispatch: request", strings.ReplaceAll(output, "dispatch: request", "dispatch: requested"), whoami},
 			{"another path", "dispatch: request", strings.ReplaceAll(output, "/api/v1/whoami", "/api/v1/whoami/x"), whoami},
+			{"a cut last line", "dispatch: request", dispatchLogLine(output, "dispatch: request", whoami), whoami},
+			{"a missing field with an empty expected value", "dispatch: request", output, map[string]string{"absent": ""}},
 		}
 		for _, near := range nearMisses {
 			if line := dispatchLogLine(near.output, near.message, near.fields); line != "" {
@@ -47,69 +48,30 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 	}
 }
 
-// dispatchLogLine is the first line of output whose message is message and whose fields hold each
-// value of fields (dispatchLogValues), or "" when output holds none.
 func dispatchLogLine(output, message string, fields map[string]string) string {
-	for line := range strings.Lines(output) {
-		value := dispatchLogValues(line)
-		if value("message") != message {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
+		if line.Message != message {
 			continue
 		}
-		held := true
+		matches := true
 		for key, want := range fields {
-			held = held && value(key) == want
+			value, found := line.Field(key)
+			if !found || value != want {
+				matches = false
+				break
+			}
 		}
-		if held {
-			return strings.TrimRight(line, "\n")
+		if matches {
+			return line.Raw
 		}
 	}
 	return ""
 }
 
-// dispatchLogValue is the value of key in one line of Dispatch's log (dispatchLogValues).
-func dispatchLogValue(line, key string) string {
-	return dispatchLogValues(line)(key)
-}
-
-// dispatchLogValues reads the values of one line of Dispatch's log, in either form a scratch build
-// writes: one JSON object (logging.NewCloudHandler), whose field key holds a value, a number as its
-// digits; or slog's text form of an earlier build, whose message is msg, a value the bare word
-// after ` key=` or the quoted string there unquoted. A key the line lacks reads "".
-func dispatchLogValues(line string) func(key string) string {
-	decoder := json.NewDecoder(strings.NewReader(line))
-	decoder.UseNumber()
-	var fields map[string]any
-	if decoder.Decode(&fields) == nil {
-		return func(key string) string {
-			if value, ok := fields[key]; ok {
-				return fmt.Sprint(value)
-			}
-			return ""
-		}
+func dispatchLogValue(raw, key string) string {
+	for _, line := range dispatchlog.ServerLinesEitherForm(raw + "\n") {
+		value, _ := line.Field(key)
+		return value
 	}
-	return func(key string) string {
-		if key == "message" {
-			key = "msg"
-		}
-		at := strings.Index(line, " "+key+"=")
-		if at < 0 {
-			return ""
-		}
-		rest := strings.TrimRight(line[at+len(key)+2:], "\n")
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				return ""
-			}
-			value, err := strconv.Unquote(quoted)
-			if err != nil {
-				return ""
-			}
-			return value
-		}
-		if end := strings.IndexByte(rest, ' '); end >= 0 {
-			return rest[:end]
-		}
-		return rest
-	}
+	return ""
 }

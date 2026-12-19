@@ -27,7 +27,7 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext } from "@playwright/test";
 
-import { jsonLogFields } from "./dispatch-log-line";
+import { jsonLogFields } from "../scripts/dispatch-log-line";
 import { type HarnessListener, listeningPort, printedPort } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";

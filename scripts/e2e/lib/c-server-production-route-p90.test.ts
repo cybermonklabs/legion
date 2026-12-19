@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatchLogLine } from "./dispatch-log-line";
 import { shellQuote } from "./script-functions";
 
 // c-server-production-route-p90.py, the production check's read of Dispatch's request log, run as
@@ -71,6 +72,21 @@ const capturedRequest = (
   ) as { jsonPayload?: Record<string, unknown> }[]
 ).find((entry) => entry.jsonPayload?.message === "dispatch: request");
 if (capturedRequest?.jsonPayload === undefined) throw new Error("the fixture holds no access line");
+
+/** A captured text access line from an earlier build, wrapped as a Cloud Logging entry so the
+ *  Python reader is checked against both stderr formats rather than two rendered templates. */
+const capturedTextRequest = (
+  JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../../packages/dispatch/e2e/__tests__/fixtures/dispatch-text-lines.json"
+      ),
+      "utf8"
+    )
+  ) as { textPayload?: string }[]
+).find((entry) => dispatchLogLine(entry.textPayload ?? "")?.message === "dispatch: request");
+if (capturedTextRequest === undefined) throw new Error("the text fixture holds no access line");
 
 /** The keys a row gives a line, or leaves out of it. */
 const timings = ["elapsed_ms", "db_ms", "db_wait_ms", "db_calls"];
@@ -368,6 +384,15 @@ test("reads the request log in the text and the JSON form and in a mixed set ali
   }
   const wanted = printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31);
   expect(out).toEqual({ text: wanted, json: wanted, mixed: wanted });
+});
+
+test("counts the captured text and JSON access lines together", () => {
+  const result = run({
+    0: [JSON.stringify(capturedTextRequest), JSON.stringify(capturedRequest)],
+  });
+  expect(result.code).toBe(0);
+  expect(result.err).toBe("");
+  expect(result.out[1]).toBe(printf(pendingFormat, ...fields(0), 2));
 });
 
 test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one with 20 is not", () => {

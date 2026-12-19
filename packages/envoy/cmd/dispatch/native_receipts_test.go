@@ -6,13 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Boot the actual linker-stamped Dispatch on a real database so its production emitter must
@@ -74,9 +74,12 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("terminate and drain")
 	raw := process.Output.String()
 	var opened, closed githubrate.Receipt
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range logtest.ServerLines(raw) {
+		if line.Message != githubrate.ReceiptMsg {
+			continue
+		}
 		var receipt githubrate.Receipt
-		if json.Unmarshal([]byte(line), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+		if json.Unmarshal([]byte(line.Raw), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
 			continue
 		}
 		if receipt.Kind == "open" {

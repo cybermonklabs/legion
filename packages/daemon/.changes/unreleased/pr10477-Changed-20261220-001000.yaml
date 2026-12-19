@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Scratch Dispatch checks read structured stderr and earlier builds' text logs through the shared
+  public Dispatch log reader, including readiness and access lines.
+time: 2026-12-20T00:10:00Z
+custom:
+  Issue: pr10477

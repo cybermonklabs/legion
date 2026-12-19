@@ -829,11 +829,14 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-# Dispatch's listening line is one JSON object, or the slog text line of an earlier build, which
-# --dispatch-bin can run (msg="dispatch: listening" addr=<address>).
+# Dispatch's listening line, in either form a build writes (line_fields of lib.sh's entry_fields):
+# this tree's JSON object, or the slog text line of an earlier build, which --dispatch-bin can run.
+# entry_fields is taken alone, from a subshell that sources lib.sh, whose functions are named as a
+# script names its own.
+# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib.sh
+entry_fields="$(. "$REPO_ROOT/packages/dispatch/e2e/acceptance/lib.sh" && printf '%s' "$entry_fields")"
 dispatch_addr_in() {
-  jq -Rnr '[inputs | (fromjson? | objects | select(.message == "dispatch: listening") | .addr)
-    // (capture("(^| )msg=\"dispatch: listening\" addr=(?<addr>[^ ]+)") | .addr)][0] // empty' "$1"
+  jq -Rnr "$entry_fields"'[inputs | line_fields | select(.message == "dispatch: listening") | .addr | strings][0] // empty' "$1"
 }
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 

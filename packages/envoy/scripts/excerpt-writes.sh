@@ -363,6 +363,11 @@ root="$(cd ../.. && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
+# The jq definitions of Dispatch's lines (lib.sh's entry_fields), taken alone, from a subshell that
+# sources lib.sh, whose functions are named as this script names its own (fail).
+# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib.sh
+entry_fields="$(. "$root/packages/dispatch/e2e/acceptance/lib.sh" && printf '%s' "$entry_fields")"
+readonly entry_fields
 
 # list_items is how many items the list that ends the document holds: none by default, and under
 # --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
@@ -749,11 +754,21 @@ mention_xmins() {
     where r.from_kind = 'artifact' and r.from_id = '$document_id'" | LC_ALL=C sort >"$1"
 }
 
-# deferral_line prints the line of the server's log in which the write of version (its argument)
-# of the document left its blocks to the block-index reconciliation, and answers 1 where the log
-# holds none.
+# deferral_line prints the first line of the server's log in which the write of version (its
+# argument) of the document left its blocks to the block-index reconciliation, and answers 1 where
+# the log holds none. The base and the head server each write it, an earlier build as slog's text
+# line, so it is read in either form (lib.sh's line_fields); the message is the one
+# internal/dispatch/docs' IndexDocumentReferences writes.
 deferral_line() {
-  grep -m 1 -E "it holds more blocks than a write indexes in its own request\".* artifact=$document_id version=$1 blocks=[0-9]+" "$server_log"
+  local line
+  line="$(jq -Rrn --arg doc "$document_id" --arg version "$1" "$entry_fields"'first(inputs | . as $raw
+    | line_fields
+    | select((.message | strings | endswith("it holds more blocks than a write indexes in its own request"))
+        and (.artifact | tostring) == $doc and (.version | tostring) == $version
+        and (.blocks | tostring | test("^[0-9]+$")))
+    | $raw)' "$server_log")" || return 1
+  [[ -n "$line" ]] || return 1
+  printf '%s\n' "$line"
 }
 
 # drain_state prints on one line what the document still owes its drains: its block index's

@@ -2956,7 +2956,9 @@ setting_counts=""
 # serving on a socket held-port.py opens on 127.0.0.1 port 0, so the kernel picks the port. It
 # must exit 1 within setting_bound_s with a message that names the setting as removed
 # (removedSettings, packages/envoy/cmd/dispatch/settings.go). A run still alive at the bound is
-# stopped by its PID and fails the row, and so does any other exit.
+# stopped by its PID and fails the row, naming the address of its listening line, read in the JSON
+# form alone (lib.sh's json_line_fields), since $setting_bin is this checkout's build (run_setting);
+# any other exit fails the row too.
 #
 # Its database is a new one of its own on the stack's PostgreSQL server (make_child_db), dropped
 # once the run has ended, not the stack's own: a build that reads the setting would wait on the
@@ -3024,7 +3026,7 @@ boot_setting() {
   setting_pid=""
   drop_child_db
   if [[ "$rc" == "alive" ]]; then
-    listening="$(jq -Rrn 'first(inputs | fromjson? | select(.message? == "dispatch: listening") | "it listened on \(.addr)")' "$log" || true)"
+    listening="$(jq -Rrn "$entry_fields"'first(inputs | json_line_fields | select(.message == "dispatch: listening") | "it listened on \(.addr)")' "$log" || true)"
     row_fail "$row" "alive" "STILL_RUNNING" "envoy-dispatch with DISPATCH_LEGION_STATUS_SCOPE=${value} was still running at the ${setting_bound_s}s bound, and was stopped; ${listening:-it named no address}"
   elif [[ "$rc" != 1 ]] || ! grep -qF "$removed_setting_text" "$log"; then
     row_fail "$row" "exit=$rc" "BOOT_MESSAGE" "want exit 1 naming the setting as removed: $(tail -c 400 "$log")"

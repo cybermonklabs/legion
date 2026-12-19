@@ -20,6 +20,7 @@ import {
   type TimingMarkName,
   type WritePressName,
 } from "../../web/src/lib/timing-contract";
+import { jsonLogFields, logFields } from "../dispatch-log-line";
 
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
@@ -183,79 +184,32 @@ export function addIssueAskAttribution(
   }
 }
 
-// Tokenize a whole slog field, including a quoted value. Never search for a field inside a value.
-function slogFields(line: string): Record<string, unknown> {
-  const fields: Record<string, unknown> = {};
-  const token = /(?:^|\s)([a-zA-Z][\w.-]*)=("(?:[^"\\]|\\.)*"|[^\s"]*)/gy;
-  for (let start = 0; start < line.length; ) {
-    token.lastIndex = start;
-    const match = token.exec(line);
-    if (match === null) break;
-    start = token.lastIndex;
-    const [, key, raw] = match;
-    if (key === undefined || raw === undefined || !Object.hasOwn(LOG_FIELDS, key)) continue;
-    try {
-      if (raw.startsWith('"')) fields[key] = JSON.parse(raw);
-      else if (
-        key === "plugin_receipt_to_accept_ms" &&
-        /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)
-      )
-        fields[key] = Number(raw);
-      else fields[key] = raw;
-    } catch {
-      // Go can escape bytes that JSON cannot. Keep the presence of malformed timing fields.
-      if (key === "envoy_stored_at" || key === "plugin_receipt_to_accept_ms") fields[key] = null;
-    }
-  }
-  return fields;
-}
-
-const LOG_FIELDS = {
-  msg: true,
-  time: true,
-  method: true,
-  route: true,
-  path: true,
-  caller_kind: true,
-  caller: true,
-  status: true,
-  elapsed_ms: true,
-  db_ms: true,
-  db_calls: true,
-  db_wait_ms: true,
-  roster_wait_ms: true,
-  web_build: true,
-  aborted: true,
-  message_id: true,
-  request_id: true,
-  envoy_envelope_id: true,
-  envoy_stored_at: true,
-  plugin_receipt_to_accept_ms: true,
-  event_id: true,
-  target_session: true,
-  source: true,
-  outcome: true,
-  commit: true,
-};
-
 interface LogFields {
-  fields: Record<string, unknown> | undefined;
+  fields: Readonly<Record<string, unknown>> | undefined;
   entry: Record<string, unknown> | undefined;
-  /** The message of a line of Dispatch's server: `msg` in the slog text form of a build before this
-   *  tree's, `message` in this tree's JSON form (packages/envoy/internal/logging's NewCloudHandler).
-   *  The listener's JSON lines keep theirs in `msg`, which `listenerLog` reads. */
+  /** The line's message: `message` in either form of a Dispatch line once read, and in a
+   *  listener's text line; `msg` in a listener's JSON line. */
   message: unknown;
 }
 
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  if (typeof line === "string") {
-    const fields = slogFields(line.trim());
-    return { fields, entry, message: fields.msg };
-  }
-  const fields = record(entry?.jsonPayload) ?? entry;
-  return { fields, entry, message: fields?.message };
+  const fields = typeof line === "string" ? textFields(line) : (record(entry?.jsonPayload) ?? entry);
+  return { fields, entry, message: fields?.message ?? fields?.msg };
+}
+
+const DECIMAL = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+// The text form gives every value as text and the JSON form this one as a number: the reader takes
+// the same fields from both, while a JSON line's string here stays malformed.
+function textFields(line: string): Readonly<Record<string, unknown>> | undefined {
+  const text = line.trim();
+  const fields = logFields(text);
+  const ms = fields?.plugin_receipt_to_accept_ms;
+  return !text.startsWith("{") && typeof ms === "string" && DECIMAL.test(ms)
+    ? { ...fields, plugin_receipt_to_accept_ms: Number(ms) }
+    : fields;
 }
 
 // Only a Cloud Logging envelope names the pod that wrote a line; a bare slog line names none.
@@ -265,7 +219,7 @@ function logPod(entry: Record<string, unknown> | undefined): string | undefined 
 
 type AcceptTiming = "missing" | "malformed" | { storedAt: string; receiptToAccept: number };
 
-function projectAcceptTiming(fields: Record<string, unknown>): AcceptTiming {
+function projectAcceptTiming(fields: Readonly<Record<string, unknown>>): AcceptTiming {
   const { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: rawMs } = fields;
   if (storedAt === undefined && rawMs === undefined) return "missing";
   const ms = number(rawMs);
@@ -471,9 +425,10 @@ export function projectListener(raw: unknown): ListenerRow | undefined {
   return listenerLog(unwrapLog(raw));
 }
 
-function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
+function listenerLog({ fields, entry, message }: LogFields): ListenerRow | undefined {
   if (
-    fields?.msg !== LISTENER_SEND ||
+    fields === undefined ||
+    message !== LISTENER_SEND ||
     fields.source !== "dispatch" ||
     fields.outcome !== "accepted" ||
     integer(fields.status) !== 200
@@ -516,11 +471,12 @@ export type LogRow = RequestRow | ListenerRow;
 function projectLogEntry(entry: unknown): LogRow | undefined {
   const log = unwrapLog(entry);
   if (log.message === REQUEST) return requestLog(log);
-  if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
+  if (log.message === LISTENER_SEND) return listenerLog(log);
 }
 
 export function projectLogLine(source: string): LogRow | undefined {
-  return projectLogEntry(source.startsWith("{") ? parseJSON(source, "The log file") : source);
+  if (!source.startsWith("{")) return projectLogEntry(source);
+  return projectLogEntry(jsonLogFields(source) ?? fail("The log file returned invalid JSON."));
 }
 
 function* projectLogEntries(entries: unknown[]): Generator<LogRow> {

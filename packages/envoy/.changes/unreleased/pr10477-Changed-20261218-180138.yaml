@@ -25,6 +25,11 @@ body: |-
   JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
   (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
 
+  Go tools and tests share the public `dispatchlog` reader, including Cloud Logging payloads,
+  complete stderr lines and earlier slog formats. TypeScript harnesses and shell drivers use
+  their shared readers instead of matching encoded attributes separately. The excerpt-write
+  check now finds block-index deferral lines in structured stderr as well as earlier text logs.
+
   One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
   form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
   refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:

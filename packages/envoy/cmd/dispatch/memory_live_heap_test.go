@@ -9,9 +9,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 // The live-heap reading of a cold edit, which TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound
@@ -64,16 +65,10 @@ var liveHeapServerEnv = []string{
 // mebibytes (the runtime writes "MB" for 1<<20 bytes).
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
-// serverLogLine is one line the server's log handler writes (logging.NewCloudHandler, one JSON
-// object that opens with its time, a newline inside a value escaped): written whole, it can land
-// between the runtime's writes of a collection's line, which collections drops it from before it
-// reads that line.
-var serverLogLine = regexp.MustCompile(`\{"time":"[^\n]*\n`)
-
 // collections are the collections output's trace lines report, in order.
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(serverLogLine.ReplaceAllString(output, ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(dispatchlog.WithoutCloudLines(output), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -152,9 +147,9 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 func TestCollectionsSkipsAJSONLogLineInsideATraceLine(t *testing.T) {
 	t.Parallel()
 	var listening string
-	for line := range strings.Lines(serverLinesFixture(t, "json.stderr")) {
-		if strings.Contains(line, `"message":"dispatch: listening"`) {
-			listening = line
+	for _, line := range dispatchlog.ServerLines(serverLinesFixture(t, "json.stderr")) {
+		if line.Message == "dispatch: listening" {
+			listening = line.Raw + "\n"
 		}
 	}
 	if listening == "" {

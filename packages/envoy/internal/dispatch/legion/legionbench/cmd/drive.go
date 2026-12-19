@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
@@ -714,7 +715,7 @@ func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64
 // the view (marks), the hub's finishRecompute, which a run's server log keeps for whoever asks
 // where a slow recompute's time went and what woke it; the drive judges the whole recompute and
 // leaves them.
-var recomputeLine = regexp.MustCompile(`dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)
+var recomputeLine = regexp.MustCompile(`^dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)
 
 // readRecomputes reads the legion view's recompute lines the server logged between from and to,
 // two offsets of its log; a line cut at to is left out.
@@ -726,8 +727,6 @@ func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	defer file.Close()
 	scanner := bufio.NewScanner(io.NewSectionReader(file, from, to-from))
 	scanner.Buffer(make([]byte, 1<<20), 16<<20)
-	// A line cut at to ends with no newline, and its elapsed_ms may be cut short: the scanner
-	// answers complete lines alone and drops the fragment after the last newline.
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		if atEOF && bytes.IndexByte(data, '\n') < 0 {
 			return len(data), nil, nil
@@ -736,15 +735,23 @@ func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	})
 	var lines []recompute
 	for scanner.Scan() {
-		match := recomputeLine.FindSubmatch(scanner.Bytes())
+		raw := scanner.Text()
+		line, readErr := dispatchlog.CloudLine(raw)
+		if readErr != nil {
+			line, readErr = dispatchlog.TextLine(raw)
+		}
+		if readErr != nil {
+			continue
+		}
+		match := recomputeLine.FindStringSubmatch(line.Message)
 		if match == nil {
 			continue
 		}
-		elapsed, err := strconv.ParseFloat(string(match[2]), 64)
+		elapsed, err := strconv.ParseFloat(match[2], 64)
 		if err != nil {
 			continue
 		}
-		lines = append(lines, recompute{Cause: string(match[1]), ElapsedMs: elapsed})
+		lines = append(lines, recompute{Cause: match[1], ElapsedMs: elapsed})
 	}
 	return lines, scanner.Err()
 }

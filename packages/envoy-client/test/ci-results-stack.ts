@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
+import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   awaitReady,
@@ -762,9 +763,12 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: records(linesAfter(dispatchLog, mark.dispatch).join("\n")).filter(
-            (record) => record.message === ACCESS_LINE
-          ),
+          access: linesAfter(dispatchLog, mark.dispatch).flatMap((line) => {
+            const read = dispatchJsonLogLine(line);
+            return read?.message === ACCESS_LINE
+              ? [{ ...read.fields, message: read.message, severity: read.severity }]
+              : [];
+          }),
         };
       },
       async endResultGrants(checkRunId: number): Promise<number> {

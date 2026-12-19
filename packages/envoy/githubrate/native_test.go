@@ -708,6 +708,19 @@ func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
 				!reflect.DeepEqual(result.Totals, want.Totals) || !reflect.DeepEqual(result.Budgets, want.Budgets) {
 				t.Fatalf("the receipts as %s lines read %+v, want %+v\n%s", row.name, result, want, lines.String())
 			}
+			broken := bytes.Replace(lines.Bytes(), []byte(`"kind":`), []byte(`"time":"2030-01-01T00:59:00Z","kind":`), 1)
+			if bytes.Equal(broken, lines.Bytes()) {
+				t.Fatal("the emitted receipts hold no kind member")
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), broken, 0600); err != nil {
+				t.Fatal(err)
+			}
+			refused := ReadNativeCost(path)
+			if refused.Complete || refused.Verdict != "UNKNOWN" || !slices.ContainsFunc(refused.Problems, func(problem string) bool {
+				return strings.Contains(problem, "malformed receipt")
+			}) {
+				t.Errorf("a receipt with a duplicate time member was not refused: %+v", refused)
+			}
 		})
 	}
 }

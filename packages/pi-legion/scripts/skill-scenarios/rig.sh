@@ -1859,7 +1859,7 @@ listener_answers() {
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it in its listening line, which sets
 # dispatch_port: CHECKOUT's build can be one that writes it as text, so it is read in either form
-# (lib/rig.sh's dispatch_listening). Each run has an evidence directory of its own,
+# (lib/rig.sh's dispatch_listening_port). Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
 # Select or build before the readiness wait: a cold Go build is not a running server. run-server.sh
 # executes that checkout's completed build.
@@ -1895,12 +1895,13 @@ start_dispatch() {
     server=$driver
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
+  read_entry_fields
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" "$dispatch_listening"
-  dispatch_port=$(report_port "$log" "$dispatch_listening")
+    dispatch_listening_port "$log"
+  dispatch_port=$(dispatch_listening_port "$log")
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }

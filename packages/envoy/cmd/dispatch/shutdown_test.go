@@ -1689,17 +1689,17 @@ func TestTheReadinessReadTakesBothListeningLines(t *testing.T) {
 	holder := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(holder.Close)
 	held := holder.Listener.Addr().(*net.TCPAddr)
-	listeningOf := func(output, opening string) string {
-		for line := range strings.Lines(output) {
-			if strings.Contains(line, opening) {
-				return line
+	listeningOf := func(output string) string {
+		for _, line := range logtest.ServerLinesEitherForm(output) {
+			if line.Message == listeningMessage {
+				return line.Raw + "\n"
 			}
 		}
-		t.Fatalf("no line holding %s in:\n%s", opening, output)
+		t.Fatalf("no line of message %q in:\n%s", listeningMessage, output)
 		return ""
 	}
-	text := listeningOf(serverLinesFixture(t, "text.stderr"), `msg="dispatch: listening"`)
-	cloud := listeningOf(serverLinesFixture(t, "json.stderr"), `"message":"dispatch: listening"`)
+	text := listeningOf(serverLinesFixture(t, "text.stderr"))
+	cloud := listeningOf(serverLinesFixture(t, "json.stderr"))
 	for _, row := range []struct{ fixture, address string }{
 		{"text.stderr", "127.0.0.1:17431"},
 		{"json.stderr", "127.0.0.1:17491"},

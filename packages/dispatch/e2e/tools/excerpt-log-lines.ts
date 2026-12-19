@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { logFields } from "../dispatch-log-line";
+import { logFields } from "../../scripts/dispatch-log-line";
 
 /** One line of the server's log: its message and every other field as text, quotes taken off. */
 export interface ServerLine {

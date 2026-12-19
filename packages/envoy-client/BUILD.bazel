@@ -22,7 +22,8 @@ _PACKAGE = glob(
 
 # What the tests read outside the package: the workspace
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
-# client to, the skills a notice cites and the guide for agents.
+# client to, the skills a notice cites, the guide for agents, and the shared Dispatch log reader
+# test/ci-results-stack.ts imports.
 _TEST_DATA = _PACKAGE + [
     "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
@@ -34,6 +35,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:dispatch-log-line.ts",
     "//skills:tree",
 ]
 

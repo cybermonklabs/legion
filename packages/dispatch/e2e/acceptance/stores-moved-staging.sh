@@ -200,8 +200,9 @@ JQ
 )"
 
 # The candidate boot in output.txt, read as kubectl writes a pod's log (`[pod/<pod>/<container>] `
-# before each line) and as the server writes a line: one JSON object (its `message`), or the slog
-# text line of a build before it (msg="..."), since the artifact of an earlier run holds that form.
+# before each line) and as the server writes a line, in either form a build writes (lib.sh's
+# entry_fields, put before this program: `line_fields`), since the artifact of an earlier run holds
+# slog's text line. A line that gives no fields has no message and no took.
 # The one container whose log holds the end of the move, its lines from the start of the migrations
 # to that end, the census before the drop and the duration of the move. It prints one object; its
 # `fault`, or its first `faults`, is what breaks the clause.
@@ -210,16 +211,8 @@ boot_program="$(
 def comparison:
   capture("^(?<store>[a-z]+): (?<what>[a-z ]+): old (?<old>[0-9]+) \\(md5 (?<old_md5>[0-9a-f]{32})\\), moved (?<moved>[0-9]+) \\(md5 (?<moved_md5>[0-9a-f]{32})\\), (?<differing>[0-9]+) differing$");
 def counted: capture("^(?<store>[a-z]+): (?<what>.+): (?<rows>[0-9]+)$");
-def record: (try fromjson catch null) | if type == "object" then . else null end;
-def message:
-  record as $record
-  | if $record != null then $record.message
-    else [capture("msg=\"(?<m>(?:[^\"\\\\]|\\\\.)*)\"") | .m] | first end;
-def took:
-  record as $record
-  | if $record != null then $record.took
-    else [capture("(^| )took=(?<value>\"[^\"]*\"|[^ ]+)") | .value
-          | if startswith("\"") then fromjson else . end] | first end;
+def message: [line_fields | .message] | first;
+def took: [line_fields | .took] | first;
 "dispatch: the boot's migrations begin" as $migrations_begin
 | "dispatch: the boot's migrations ended" as $migrations_end
 | "dispatch: the move of the priority store and the workflow store into the graph store begins" as $move_begin
@@ -698,7 +691,7 @@ holds "$result" old-tables "they hold more than 0 rows and tuples of priority, s
 JQ
 
 section boot
-jq -R -s "$boot_program" "$output" >"$work/boot.json" 2>"$work/boot.err" ||
+jq -R -s "$entry_fields$boot_program" "$output" >"$work/boot.json" 2>"$work/boot.err" ||
   fail boot "read the candidate's boot in output.txt" "$(head -c 600 "$work/boot.err")"
 show "$work/boot.json" "the log that holds the move" '.prefix // "none"'
 show "$work/boot.json" "its lines from the start of the migrations to the end of the move" '(.lines // []) | join("\n    ")'

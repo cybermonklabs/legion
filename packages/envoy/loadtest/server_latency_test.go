@@ -168,8 +168,10 @@ func sentAll(n, status int) routeSummary {
 func fixtureRequestLine(t *testing.T, fixture, route string) string {
 	t.Helper()
 	for _, line := range strings.Split(readTestdata(t, fixture), "\n") {
-		if read, err := readServerLine(line); err == nil && read.message == requestLineMessage && read.fields["route"] == route {
-			return line
+		if read, err := readServerLine(line); err == nil && read.Message == requestLineMessage {
+			if got, _ := read.Field("route"); got == route {
+				return line
+			}
 		}
 	}
 	t.Fatalf("%s holds no request line of %s", fixture, route)
@@ -331,7 +333,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		var jsonLine string
 		for line := range strings.Lines(log) {
 			line = strings.TrimSuffix(line, "\n")
-			if read, err := readServerLine(line); err == nil && strings.HasPrefix(line, "{") && read.message == requestLineMessage {
+			if read, err := readServerLine(line); err == nil && strings.HasPrefix(line, "{") && read.Message == requestLineMessage {
 				jsonLine = line
 			}
 		}

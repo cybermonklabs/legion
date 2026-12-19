@@ -62,6 +62,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -807,18 +809,6 @@ type rhrAccess struct {
 	status                      int
 }
 
-// rhrAccessLine is what rhrAccessLines reads of a line of Dispatch's output: the JSON object of
-// logging.NewCloudHandler, which the Dispatch this checkout builds writes (startHandoffDispatch).
-type rhrAccessLine struct {
-	Time    time.Time `json:"time"`
-	Message string    `json:"message"`
-	Method  string    `json:"method"`
-	Route   string    `json:"route"`
-	Path    string    `json:"path"`
-	Caller  string    `json:"caller"`
-	Status  int       `json:"status"`
-}
-
 // accessLog is every request line Dispatch has logged since at (rhrAccessLines).
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	return rhrAccessLines(r.dispatch.output.String(), since)
@@ -827,13 +817,25 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 // rhrAccessLines is every request line of output, Dispatch's log, logged since at.
 func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
-	for line := range strings.Lines(output) {
-		var l rhrAccessLine
-		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &l) != nil ||
-			l.Message != "dispatch: request" || l.Time.Before(since) {
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Message != "dispatch: request" {
 			continue
 		}
-		out = append(out, rhrAccess{at: l.Time, method: l.Method, route: l.Route, path: l.Path, caller: l.Caller, status: l.Status})
+		stamp, _ := line.Field("time")
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.Before(since) {
+			continue
+		}
+		statusText, _ := line.Field("status")
+		status, err := strconv.Atoi(statusText)
+		if err != nil {
+			continue
+		}
+		method, _ := line.Field("method")
+		route, _ := line.Field("route")
+		path, _ := line.Field("path")
+		caller, _ := line.Field("caller")
+		out = append(out, rhrAccess{at: at, method: method, route: route, path: path, caller: caller, status: status})
 	}
 	return out
 }
@@ -857,6 +859,14 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	}
 	if later := rhrAccessLines(string(raw), at.Add(time.Nanosecond)); len(later) != 0 {
 		t.Errorf("a read since just after the request line read %+v, want none", later)
+	}
+	for _, broken := range []string{
+		strings.ReplaceAll(string(raw), `"status":200`, `"status":"not a status"`),
+		strings.ReplaceAll(string(raw), `"message":"dispatch: request"`, `"message":"dispatch: requested"`),
+	} {
+		if got := rhrAccessLines(broken, at.Add(-time.Second)); len(got) != 0 {
+			t.Errorf("read access lines %+v from malformed or unrelated output: %s", got, broken)
+		}
 	}
 }
 

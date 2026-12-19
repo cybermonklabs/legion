@@ -562,11 +562,17 @@ container_log() {
 # jsonPayload; an earlier build writes slog's text line, the entry's textPayload, whose
 # `key=value` fields `text_fields` reads, a quoted value unquoted, with `msg` as `message`.
 # Production holds both forms through a rollout and after a rollback, and a driver boots base
-# builds beside this tree's (lib-baseline.sh). A JSON line still being written does not parse,
-# so `line_fields` gives it no fields. `record` is a list of values as one line of a shell's read,
-# split by the unit separator (0x1f), each value empty where it is null and with no control
+# builds beside this tree's (lib-baseline.sh), so a read of a log an earlier build can write takes
+# `fields` or `line_fields`. A read of a log only this tree's own server writes takes
+# `json_line_fields`, `line_fields` of the JSON form alone, which gives a text line no fields, so
+# a line of the wrong form is not read as the line it waits for. A JSON line still being written
+# does not parse, so neither gives it fields. `record` is a list of values as one line of a shell's
+# read, split by the unit separator (0x1f), each value empty where it is null and with no control
 # character, each made a space, so no separator or newline stands inside one: a read split at tabs
 # would lose an empty value, since bash's read takes a tab for a space.
+# A script that is no acceptance driver takes `entry_fields` alone, from a subshell that sources
+# this file (`entry_fields="$(. …/lib.sh && printf '%s' "$entry_fields")"`), since the functions
+# below are named as such a script names its own (fail, pass, run).
 # Not readonly: a driver that sources lib-baseline.sh sources this file twice.
 # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
 entry_fields='
@@ -579,6 +585,7 @@ def fields:
   elif (.textPayload | type) == "string" then .textPayload | text_fields
   else {} end;
 def line_fields: if startswith("{") then fromjson? | objects else text_fields end;
+def json_line_fields: if startswith("{") then fromjson? | objects else empty end;
 def record: map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f");
 '
 
@@ -1113,7 +1120,7 @@ load_reads() {
 # GET of /api/v1/issues whose user agent begins `<agent_prefix>/`, into `$work/reads` as `<user
 # agent> <status> <elapsed_ms>`, in the order the server wrote them, which load_reads reads. A line
 # is read in either form a build of the server writes, the JSON object or the text line
-# (entry_fields' `text_fields`): the check's control runs on the merge base's checkout, whose
+# (entry_fields' `line_fields`): the check's control runs on the merge base's checkout, whose
 # server can write text. A line that holds no status or no elapsed_ms ends the run, which cannot
 # measure (request_numbers).
 # shellcheck disable=SC2154 # agent_prefix is the caller's; status and elapsed request_numbers sets
@@ -1123,8 +1130,7 @@ lab_reads() {
   while IFS=$'\x1f' read -r agent read_status read_elapsed; do
     request_numbers "$read_status" "$read_elapsed" "the access log line of $agent"
     printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
-  done < <(jq -Rr --arg prefix "$agent_prefix/" "$entry_fields"'
-    (if startswith("{") then fromjson? | objects else text_fields end)
+  done < <(jq -Rr --arg prefix "$agent_prefix/" "$entry_fields"'line_fields
     | select(.message == "dispatch: request" and .method == "GET" and .route == "/api/v1/issues"
         and (.user_agent | type) == "string" and (.user_agent | startswith($prefix)))
     | [.user_agent, .status, .elapsed_ms] | record' "$1")

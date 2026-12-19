@@ -36,6 +36,9 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+        # rig.sh's readers of Dispatch's log and dispatch-request-lines.test.ts take the jq
+        # definitions of Dispatch's lines from it.
+        "//packages/dispatch:e2e/acceptance/lib.sh",
         # live-conversation-sender-check.test.ts checks frames with the web app's frame guard,
         # c-server-production-route-p90.test.ts reads the Cloud Logging entries of the head
         # server's lines, and report-port.test.ts reads the captured listening lines.
@@ -192,6 +195,13 @@ exports_files(
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
+)
+
+# The client's live CI stack reads its Dispatch access lines without depending on every driver.
+# keep
+exports_files(
+    ["dispatch-log-line.ts"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper, its readiness

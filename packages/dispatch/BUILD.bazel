@@ -1408,6 +1408,8 @@ filegroup(
         ],
     ) + [
         "package.json",
+        # The harness reads Dispatch's log lines with the scripts' reader of them.
+        "scripts/dispatch-log-line.ts",
         # The harness quotes each value it prints with the scripts' shellQuote.
         "scripts/shell-quote.ts",
         "tsconfig.json",
@@ -1461,12 +1463,14 @@ filegroup(
 # What //scripts/e2e/lib's bun_test reads of this package: the frame guard
 # (live-conversation-sender-check.test.ts imports scripts/e2e/lib/live-conversation-check.ts, which
 # checks each frame with it), the Cloud Logging entries of the head server's lines that
-# c-server-production-route-p90.test.ts reads beside this package's production-look tests, and the
-# listening lines report-port.test.ts reads.
+# c-server-production-route-p90.test.ts reads beside this package's production-look tests, with the
+# entry of an earlier build's text access line it reads beside them, and the listening lines
+# report-port.test.ts reads.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "e2e/__tests__/fixtures/dispatch-cloud-lines.json",
+        "e2e/__tests__/fixtures/dispatch-text-lines.json",
         "web/src/features/agent-view/renderable-frame.ts",
         ":dispatch_listening_lines",
     ],
@@ -1543,6 +1547,23 @@ exports_files(
         "scripts/shell-quote.ts",
     ],
     visibility = ["//scripts/dispatch:__pkg__"],
+)
+
+# Keep these cross-package readers on their narrow log fixtures and jq definitions, rather than
+# all of the browser harness and web app.
+# keep
+exports_files(
+    ["e2e/acceptance/lib.sh"],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["e2e/__tests__/fixtures/dispatch-cloud-lines.json"],
+    visibility = ["//packages/envoy/dispatchlog:__pkg__"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
