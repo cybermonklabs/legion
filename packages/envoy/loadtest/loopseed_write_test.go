@@ -921,16 +921,25 @@ func TestLoopSeedWriteResumes(t *testing.T) {
 // loopTestPG is the Postgres a test that needs one writes to: $LEGION_TEST_PG_DSN, the pod's own
 // test server, with connect_timeout set to the test binary's deadline (testdb.WithConnectDeadline),
 // so every connect to it and to the databases made from it waits that long, not pgx's default
-// (two minutes in a pool, no bound through pgx.Connect). A test skips without it, since this
-// package's checks run where there is none.
+// (two minutes in a pool, no bound through pgx.Connect). Without it a test skips, saying why, since
+// this package's checks also run where there is none; where loopTestPGRequired, a target that
+// exists to run these tests (loadtest_postgres_test), it fails instead, so a server that never
+// arrives cannot turn the tests into skips that read as a pass.
 func loopTestPG(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
+		if loopTestPGRequired() {
+			t.Fatal("LEGION_TEST_PG_DSN is empty, and LOADTEST_PG_TESTS=required: this target runs the load tool's Postgres tests, so they may not skip")
+		}
+		t.Skip("LEGION_TEST_PG_DSN is not set, so the load tool's Postgres tests do not run here")
 	}
 	return testdb.WithConnectDeadline(t, dsn)
 }
+
+// loopTestPGRequired reports whether the target requires the load tool's Postgres tests to run
+// (LOADTEST_PG_TESTS=required): one that cannot run then fails instead of skipping.
+func loopTestPGRequired() bool { return os.Getenv("LOADTEST_PG_TESTS") == "required" }
 
 // loopTestDB opens a database of this test's own on that server and drops it afterwards, so a
 // test's public.loadtest_loop_ids rows and its dispatch-shaped rows are nobody else's.
