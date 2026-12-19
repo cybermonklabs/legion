@@ -217,6 +217,7 @@ pattern	reads	checked	leak
 /api/v2/me/signins	D	yes	
 /api/v2/me/threads	P	no	
 /api/v2/merge-bot/groups	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
+/api/v2/merge-bot/journal	G	no	
 /api/v2/merge-bot/shadow	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
 /api/v2/merge-bot/staging	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go); left.told and the retried targets too (api/merge_bot_staging.go)
 /api/v2/merge-bot/tree-checks	D	yes	

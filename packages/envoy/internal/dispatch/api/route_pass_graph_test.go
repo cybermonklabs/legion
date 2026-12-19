@@ -118,12 +118,12 @@ type routePass struct {
 	implementers map[string][]types.Type
 	// implementations is each such method's implementations, by the interface's method.
 	implementations map[*types.Func][]*ssa.Function
-	// dataFreeOf is dataFree's answer, by the interface's method; dataFreeBusy holds the methods
-	// whose answer is being computed, and dataFreeAssumed says a computation read one of those as
-	// "nothing", which dataFree's fixpoint then settles.
-	dataFreeOf      map[*types.Func]string
-	dataFreeBusy    map[*types.Func]bool
-	dataFreeAssumed bool
+	// invokeOf is invokeReads's answer, by the interface's method; invokeBusy holds the methods
+	// whose answer is being computed, and invokeAssumed says a computation read one of those as
+	// reading nothing, which invokeReads's fixpoint then settles.
+	invokeOf      map[*types.Func]*routePassInvokeReads
+	invokeBusy    map[*types.Func]bool
+	invokeAssumed bool
 	// genericMethods holds the name of each method of a generic type of the module, whose
 	// implementations the pass does not read.
 	genericMethods map[string]bool
@@ -185,8 +185,8 @@ type routePassNode struct {
 	globals    []*ssa.Global
 	unresolved []string
 	// invokes is each call of a method of an interface the module declares, which the walk
-	// resolves for itself (routePass.dataFree): a node holds no answer of dataFree's, whose own
-	// walks would otherwise cache an answer that is still being computed.
+	// resolves for itself (routePass.invokeReads): a node holds no answer of invokeReads's, whose
+	// own walks would otherwise cache an answer that is still being computed.
 	invokes []routePassInvoke
 }
 
@@ -195,6 +195,26 @@ type routePassNode struct {
 type routePassInvoke struct {
 	method *types.Func
 	at     string
+}
+
+// routePassInvokeReads is what a call of a method of an interface the module declares reads: the
+// classed tables the implementations the program holds read, each with the implementation that
+// reads it; the calls those implementations leave unfollowed; and why the implementations cannot
+// be read, where they cannot.
+type routePassInvokeReads struct {
+	tables     map[string]string
+	unresolved []string
+	why        string
+}
+
+// size is how much reads holds, which only grows from one pass of invokeReads's fixpoint to the
+// next.
+func (reads *routePassInvokeReads) size() int {
+	size := len(reads.tables) + len(reads.unresolved)
+	if reads.why != "" {
+		size++
+	}
+	return size
 }
 
 // routePassModulePrefix is the import path prefix of the module's packages: the walk follows calls
@@ -254,8 +274,8 @@ func loadRoutePass(t *testing.T) *routePass {
 		closures:        map[*ssa.Function][]*ssa.MakeClosure{},
 		dispatches:      map[*ssa.Function][]string{},
 		implementations: map[*types.Func][]*ssa.Function{},
-		dataFreeOf:      map[*types.Func]string{},
-		dataFreeBusy:    map[*types.Func]bool{},
+		invokeOf:        map[*types.Func]*routePassInvokeReads{},
+		invokeBusy:      map[*types.Func]bool{},
 		nodes:           map[*ssa.Function]*routePassNode{},
 		globals:         map[*ssa.Global]*routePassNode{},
 		inits:           map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
@@ -496,9 +516,16 @@ func (pass *routePass) walk(root *ssa.Function, tables, sinks map[string]string)
 			unresolved = append(unresolved, current.node.unresolved...)
 		}
 		for _, invoke := range current.node.invokes {
-			if why := pass.dataFree(invoke.method); why != "" {
-				unresolved = append(unresolved, invoke.at+", "+why)
+			reads := pass.invokeReads(invoke.method)
+			for _, table := range slices.Sorted(maps.Keys(reads.tables)) {
+				if _, held := tables[table]; !held {
+					tables[table] = invoke.at + ", in " + reads.tables[table]
+				}
 			}
+			if reads.why != "" {
+				unresolved = append(unresolved, invoke.at+", "+reads.why)
+			}
+			unresolved = append(unresolved, reads.unresolved...)
 		}
 		for _, fn := range current.node.next {
 			if !seenFns[fn] {
@@ -619,13 +646,12 @@ func (pass *routePass) reach(node *routePassNode, fn *ssa.Function) {
 // a dispatch the walk cannot follow. A call of a method of the answer writer the router hands the
 // handler (a value read from the handler's http.ResponseWriter) is the router's, as the caller's
 // resolution is, and the walk does not follow it. A call of a method of another interface the
-// module declares is followed nowhere, since the walk cannot tell which implementation a call
-// reaches, and adds nothing where every implementation the program holds reads no table outside
-// class N and makes no call the walk cannot follow (routePass.dataFree); otherwise it is a call
-// the walk cannot follow. A call of another interface's method goes past the module, into the
-// standard library's or a dependency's types, and is no read. A call of a function value reaches
-// every function the value may hold (routePass.resolve), and is a call the walk cannot follow
-// where the value cannot be traced.
+// module declares reads what every implementation the program holds reads, and leaves what they
+// leave unfollowed (routePass.invokeReads); its implementations' viewer sinks are not the route's,
+// since the walk cannot tell which implementation the call reaches. A call of another interface's
+// method goes past the module, into the standard library's or a dependency's types, and is no
+// read. A call of a function value reaches every function the value may hold (routePass.resolve),
+// and is a call the walk cannot follow where the value cannot be traced.
 func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 	common := call.Common()
 	switch {
@@ -642,8 +668,8 @@ func (pass *routePass) call(node *routePassNode, call ssa.CallInstruction) {
 			node.unresolved = append(node.unresolved, pass.site(call, method.FullName()))
 		case routePassAnswerWriter(common.Value, map[ssa.Value]bool{}):
 		case routePassModuleInterface(method) || routePassModuleInterfaceValue(common.Value):
-			// Its answer is the walk's, not the node's: dataFree walks implementations itself, and
-			// a node that kept its answer would keep one that was still being computed.
+			// Its answer is the walk's, not the node's: invokeReads walks implementations itself,
+			// and a node that kept its answer would keep one that was still being computed.
 			node.invokes = append(node.invokes, routePassInvoke{method: method, at: pass.site(call, method.FullName())})
 		}
 	default:
@@ -663,82 +689,83 @@ func (pass *routePass) reachValue(node *routePassNode, at ssa.Instruction, value
 	}
 }
 
-// dataFree is why a call of method, a method of an interface the module declares, may read a
-// project's rows, and empty where every implementation the program holds reads no table outside
-// class N and leaves no call the walk cannot follow. An interface no type of the program
-// implements has its implementations outside what the pass loads, which it cannot read, and one a
-// generic type of the module may implement has implementations the pass does not read.
+// invokeReads is what a call of method, a method of an interface the module declares, reads: the
+// union of what the implementations the program holds read and leave unfollowed, so a store the
+// server command wires behind an interface (cmd/dispatch's mergeBotRecords behind the merge-bot
+// reports) is read as the call's. An interface no type of the program implements has its
+// implementations outside what the pass loads, and one a generic type of the module may implement
+// has implementations the pass does not read; either is a call the walk cannot follow.
 //
 // A computation that meets a method whose own answer is still being computed reads it as nothing
-// and marks the answers assumed. The outermost call then recomputes every answer that reads
-// nothing, pass after pass, and stops after a pass that changes none: an answer only ever moves
-// from nothing to a reason, so that takes at most as many passes as there are methods, and once a
-// pass changes nothing, every assumption it made of a method's answer is that answer. A method whose
-// own implementation calls it (refs.taggedQueryer.Query calls store.Queryer.Query) marks an
-// assumption on every pass, which is why the passes stop on no change, not on no assumption.
-func (pass *routePass) dataFree(method *types.Func) string {
-	if pass.dataFreeBusy[method] {
-		pass.dataFreeAssumed = true
-		return ""
+// and marks the answers assumed. The outermost call then recomputes every answer, pass after pass,
+// and stops after a pass that changes none: an answer only grows as the answers it reads grow, so
+// the passes end, and once a pass changes nothing, every assumption it made of a method's answer
+// is that answer. A method whose own implementation calls it (refs.taggedQueryer.Query calls
+// store.Queryer.Query) marks an assumption on every pass, which is why the passes stop on no
+// change, not on no assumption.
+func (pass *routePass) invokeReads(method *types.Func) *routePassInvokeReads {
+	if pass.invokeBusy[method] {
+		pass.invokeAssumed = true
+		return &routePassInvokeReads{}
 	}
-	if why, ok := pass.dataFreeOf[method]; ok {
-		return why
+	if reads, ok := pass.invokeOf[method]; ok {
+		return reads
 	}
-	outermost := len(pass.dataFreeBusy) == 0
-	pass.readDataFree(method)
-	if outermost && pass.dataFreeAssumed {
+	outermost := len(pass.invokeBusy) == 0
+	pass.readInvoke(method)
+	if outermost && pass.invokeAssumed {
 		for changed := true; changed; {
 			changed = false
-			for _, other := range slices.SortedFunc(maps.Keys(pass.dataFreeOf), func(a, b *types.Func) int {
+			for _, other := range slices.SortedFunc(maps.Keys(pass.invokeOf), func(a, b *types.Func) int {
 				return strings.Compare(a.FullName(), b.FullName())
 			}) {
-				if pass.dataFreeOf[other] == "" {
-					delete(pass.dataFreeOf, other)
-					if pass.readDataFree(other) != "" {
-						changed = true
-					}
+				before := pass.invokeOf[other].size()
+				if pass.readInvoke(other).size() != before {
+					changed = true
 				}
 			}
 		}
-		pass.dataFreeAssumed = false
+		pass.invokeAssumed = false
 	}
-	return pass.dataFreeOf[method]
+	return pass.invokeOf[method]
 }
 
-// readDataFree computes and records dataFree's answer for method.
-func (pass *routePass) readDataFree(method *types.Func) string {
-	pass.dataFreeBusy[method] = true
-	defer delete(pass.dataFreeBusy, method)
-	why := ""
-	implementations := pass.implementationsOf(method)
-	if len(implementations) == 0 {
-		why = "which no type the pass loads implements"
+// readInvoke computes invokeReads's answer for method and records it joined to the answer it had,
+// so an answer never shrinks from one pass of the fixpoint to the next.
+func (pass *routePass) readInvoke(method *types.Func) *routePassInvokeReads {
+	pass.invokeBusy[method] = true
+	defer delete(pass.invokeBusy, method)
+	reads := &routePassInvokeReads{tables: map[string]string{}}
+	unresolved := map[string]bool{}
+	if before, ok := pass.invokeOf[method]; ok {
+		maps.Copy(reads.tables, before.tables)
+		for _, entry := range before.unresolved {
+			unresolved[entry] = true
+		}
+		reads.why = before.why
 	}
-	if pass.genericMethods[method.Name()] {
-		why = "which a generic type of the module may implement, whose implementations the pass does not read"
+	implementations := pass.implementationsOf(method)
+	switch {
+	case pass.genericMethods[method.Name()]:
+		reads.why = "which a generic type of the module may implement, whose implementations the pass does not read"
+	case len(implementations) == 0:
+		reads.why = "which no type the pass loads implements"
 	}
 	for _, fn := range implementations {
 		tables, sinks := map[string]string{}, map[string]string{}
-		unresolved, _ := pass.walk(fn, tables, sinks)
-		var reads []string
-		for table := range tables {
-			if store.RowSecurityClasses[table].Class != store.RowSecurityNone {
-				reads = append(reads, table)
+		left, _ := pass.walk(fn, tables, sinks)
+		for _, table := range slices.Sorted(maps.Keys(tables)) {
+			if _, held := reads.tables[table]; !held {
+				reads.tables[table] = fn.String()
 			}
 		}
-		slices.Sort(reads)
-		switch {
-		case len(reads) > 0:
-			why = "whose implementation " + fn.String() + " reads " + strings.Join(reads, " ")
-		case len(unresolved) > 0:
-			why = "whose implementation " + fn.String() + " leaves " + unresolved[0]
-		}
-		if why != "" {
-			break
+		for _, entry := range left {
+			unresolved[entry] = true
 		}
 	}
-	pass.dataFreeOf[method] = why
-	return why
+	reads.unresolved = slices.Sorted(maps.Keys(unresolved))
+	pass.invokeOf[method] = reads
+	return reads
 }
 
 // routePassAnswerWriter reports whether value is read from an http.ResponseWriter: the writer
