@@ -686,8 +686,18 @@ type premortemConversionPlan struct {
 // planPremortemConversion discovers every node the conversion writes without
 // taking a lock. The locked read below remains the source of validation and of
 // the report. RetirementPreventions is also the retirement's own retraction read.
+// A document it finds no row of is refused as the conversion refuses it: an issue
+// no row holds, in the words the route's hidden-document answer mirrors
+// (missingDocumentAnswer), else a slug the issue holds no document under.
 func planPremortemConversion(ctx context.Context, tx pgx.Tx, key, slug string, actor model.Actor) (premortemConversionPlan, error) {
 	source, err := readPremortemSource(ctx, tx, key, slug)
+	if missing := (*PremortemDocumentError)(nil); errors.As(err, &missing) && missing.Missing {
+		if _, _, issueErr := issueStatus(ctx, key, pooledOwnerRead(tx)); errors.Is(issueErr, pgx.ErrNoRows) {
+			return premortemConversionPlan{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+		} else if issueErr != nil {
+			return premortemConversionPlan{}, fmt.Errorf("read the issue %s: %w", key, issueErr)
+		}
+	}
 	if err != nil {
 		return premortemConversionPlan{}, err
 	}
