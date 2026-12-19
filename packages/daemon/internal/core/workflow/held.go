@@ -36,12 +36,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	}
 	pr := p.PullRequest
 	switch {
-	// LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no
-	// completion; one closed without merging, or merged at another head, ends the hold as the refusal
-	// the completion would have had then. 20:12Z: where the task's work is on main, it ends by
-	// applying the task's step as work on main, so no task on main is sent back.
+	// A pull request that can change no more holds no completion: one closed without merging, or
+	// merged at another head, ends the hold as the refusal the completion would have had then. Where
+	// the task's work is on main, the hold ends by applying the task's step as work on main, so no
+	// task on main is sent back. A task whose steps passed holds no completion to end (standing reads
+	// a passed task at its implementation step as implementing), so its settled pull request changes
+	// nothing more: ending its hold would owe its implementer's start again and leave it passed, which
+	// the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
-		if !s.Lingers {
+		if !s.Lingers && !stepsPassed(t) {
 			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || mergedToMain(pr) {
