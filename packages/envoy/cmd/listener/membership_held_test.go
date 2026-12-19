@@ -121,7 +121,9 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	tokens := heldTestTokens(t, broker, &listenerClock{now: time.Now()})
 	const token = "access-token-of-a-held-box"
-	held := sessionAnswer("ses_box", "", caller.JKT())
+	// A box's token names its fleet's service and no person, as the exchange mints it
+	// (identity/google/machine.go); the broker answers it held through held_for.
+	held := serviceAnswer("ses_box", "box", caller.JKT())
 	held.Held = true
 	broker.Says(token, held)
 	var served int
