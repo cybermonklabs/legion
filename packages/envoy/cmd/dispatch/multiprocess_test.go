@@ -8104,13 +8104,15 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
 		type attemptRead struct{ state, envelope string }
 		var read attemptRead
+		probeStarted := time.Now()
+		t.Cleanup(func() { t.Logf("PROBE-BOUND: wait ended after %v", time.Since(probeStarted)) })
 		testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "attempt 1 of "+gone.what+" to leave pending", func() bool {
 			if err := pair.database.Pool.QueryRow(context.Background(), `
 				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
 			`, message.ID).Scan(&read.state, &read.envelope); err != nil {
 				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
 			}
-			return read.state != "pending"
+			return false // Probe only: the condition never becomes true.
 		})
 		if took := time.Since(started); read.state != "queued" || read.envelope == "" || took > 15*time.Second {
 			t.Fatalf("%s reads attempt 1 %s naming the envelope %q %v after the send was made, want it queued "+
