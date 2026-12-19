@@ -451,8 +451,8 @@ run_public_only_stdout "$root"
 check "a public-only run over a term of the list: exits 0" "$(is "$status" 0)"
 check "its verdict line on stdout says the list was not checked" \
   "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
-check "names private-names.yaml, over a same-repository pull request's head and text" \
-  "$(contains "$out" "workflows/private-names\.yaml over a same-repository pull request's head and text (not a fork's)")"
+check "names private-names.yaml, over a same-repository pull request into main" \
+  "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request into main (not a fork's)")"
 check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the release workflows' names jobs, over each release's changelog entries" \
