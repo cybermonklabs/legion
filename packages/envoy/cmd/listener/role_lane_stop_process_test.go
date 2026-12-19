@@ -462,9 +462,7 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 	if relayed := r.relayedTo(r.holder, unknown.EventID); relayed != 1 {
 		t.Errorf("the holder's relay delivered the stored copy %d times, want once", relayed)
 	}
-	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder); stored != stopRowMessages {
-		t.Errorf("the holder's subject holds %d copies, want %d: the 11 forwards and the one the stream stored of the message whose outcome is unknown", stored, stopRowMessages)
-	}
+	r.requireOneCopyEach(contracts.LegacyAgentSubject(r.holder), items, "the holder's subject, which takes the 11 forwards and the one copy the stream stored of the message whose outcome is unknown,")
 	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != 0 {
 		t.Errorf("the role's kept lane holds %d copies, want none: no message was kept", stored)
 	}
@@ -533,9 +531,7 @@ func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed
 		return delivered, delivered == stopRowMessages
 	})
 	r.relayBarrier(nextHolder)
-	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(nextHolder), nextHolder); stored != stopRowMessages {
-		t.Errorf("the next holder's subject holds %d copies, want one of each of the %d kept", stored, stopRowMessages)
-	}
+	r.requireOneCopyEach(contracts.LegacyAgentSubject(nextHolder), items, "the next holder's subject, which takes one copy of each of the 12 kept,")
 	for _, item := range items {
 		if relayed := r.relayedTo(nextHolder, item.EventID); relayed != 1 {
 			t.Errorf("the next holder's relay delivered message %s %d times, want once", item.EventID, relayed)
@@ -627,4 +623,28 @@ func (r *laneStopRig) relayBarrier(sessionID string) {
 		return n, n == 1
 	})
 	awaitAcked(r.t, observeConsumers(r.t, r.uri), sessionID, ack.Sequence)
+}
+
+// requireOneCopyEach fails the row unless the stream holds exactly one copy of each of items on
+// subject. It counts the copies by event id: relayBarrier stores its marker on the same subject,
+// so a count of every message there would count the barrier too.
+func (r *laneStopRig) requireOneCopyEach(subject string, items []contracts.Envelope, what string) {
+	r.t.Helper()
+	stored, err := readStored(testwait.Context(r.t), r.client, subject)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	copies := make(map[string]int, len(stored))
+	for _, msg := range stored {
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			r.t.Fatalf("decode the message stored at %d on %s: %v", msg.Sequence, subject, err)
+		}
+		copies[item.EventID]++
+	}
+	for _, item := range items {
+		if copies[item.EventID] != 1 {
+			r.t.Errorf("%s holds %d copies of message %s, want one", what, copies[item.EventID], item.EventID)
+		}
+	}
 }
