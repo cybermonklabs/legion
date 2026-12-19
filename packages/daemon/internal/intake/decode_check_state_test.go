@@ -131,6 +131,11 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
 			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 0}},
+		// A head of a SHA-256 repository is 64 lowercase hex digits, and decodes as a 40-digit one.
+		{"the check form at a SHA-256 head", "ACME-1", 47, withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("c7", 32)), DispatchCheckState{
+			Key: "ACME-1", Mark: record.EventMark{Seq: 47, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+			Head: strings.Repeat("c7", 32), PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 1}},
 	}
 	for field := range reflect.TypeFor[DispatchCheckState]().NumField() {
 		if !slices.ContainsFunc(cases, func(tc decodeCase) bool { return !reflect.ValueOf(tc.want).Field(field).IsZero() }) {
@@ -174,6 +179,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	}{
 		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
+		{"a head of 63 digits", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 63)), "head"},
 		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
 		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
 		{"a state outside the three words", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`},

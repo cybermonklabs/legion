@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -198,6 +199,11 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a stored claim of
+	// project in any state, retired claims included, in byte order: the keys a hashed
+	// legion.dev/issue label of the project's issue Sandbox can stand for, which the gateway-class
+	// mark's mapping of such a label reads after the project's records (sandboxIssueKey).
+	LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -206,6 +212,22 @@ type Store interface {
 	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
 	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
+	// fencing counter. Scoped to project, so another project's record of the same key and an issue
+	// with no record read as unrecorded (Recorded false, High false, Seq 0). The read writes
+	// nothing.
+	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
+	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
+	// project, keyed by issue key. The read writes nothing.
+	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
+	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
+	// write of this record could have produced the template's mark: under the row's lock, it sets
+	// the counter to templateSeq + 1 when the stored counter is below templateSeq, or equal to
+	// templateSeq while the stored class differs from templateHigh; otherwise it changes nothing.
+	// It never changes the issue's priority or class, and for a missing record or another
+	// project's record it writes nothing and answers the unrecorded zero value (Recorded false,
+	// High false, Seq 0).
+	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
@@ -348,6 +370,14 @@ type Options struct {
 	// working directory and with the environment Oh My Pi gets — through the start wrapper
 	// (startArgv); Oh My Pi starts only once it exits 0. Nil runs none.
 	Setup []string
+	// Plugins is the plugin pair this daemon pins, with Contract already its own
+	// api.DaemonAPIVersion: internal/daemon's ResolvedPlugins, the pair that daemon's
+	// specs.stalePluginInstall hands a stale claim's launch as runtime.SpawnSpec.Plugins. Nil is a
+	// daemon that knows none (the degraded mode). relaunch installs it into a kept pod
+	// whose template records a contract other than this daemon's, or records none and was built on
+	// another image than Image (anotherContract), for an Oh My Pi Resume that carries no pair of
+	// its own, and its block there says why. Nothing else reads it.
+	Plugins *runtime.PluginInstall
 	// TestPostgres is runtime.kubernetes.test_postgres: every issue pod serves its own PostgreSQL
 	// for tests, started by the roles container's launcher before it accepts a role start and
 	// started again whenever the postmaster exits (launcher.Config.TestPostgres), and every role
@@ -422,6 +452,14 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
+	// MarkClient is the REST client of the gateway-class mark's requests (gateway_class.go): each
+	// read of a Sandbox a write of the mark makes, and each of its patches, is one rest.Request of
+	// it sent once (MaxRetries(0)), outside resend's loop and client-go's own retry of a 429 or a
+	// 5xx with Retry-After, so every answer returns to the writer, which reads afresh before it
+	// sends again. nil in production, where New builds one for Sandboxes over the runtime's
+	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
+	// its own.
+	MarkClient rest.Interface
 	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
@@ -475,6 +513,11 @@ type Options struct {
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
 	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	// GitHubRoute is the rename rule the App-token bundle routes by (appauth.Route): the directory
+	// repo routes to and the configured pairs that resolve, which a role whose GitHub is behind the
+	// broker's proxy writes its forwarder's bundle by. New refuses nil where AgentSecrets names a
+	// role's GitHub secrets.
+	GitHubRoute func(repo ghrepo.Repository) (dir string, pairs []ghrepo.Rename)
 	// PrepushRepositories is the deployment's trusted list (`prepush_repositories`,
 	// config.Config.PrepushRepositories): the repository URLs a push from a pod runs the push step
 	// for. Every launcher role's Secret holds it, rendered one URL a line
@@ -499,6 +542,11 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
+	// configured pair's two names are one repository, so a launch keeps a pod still in
+	// workspace-init that fills the other name of its own repository (relaunch). The zero value
+	// compares names without case alone.
+	RepositoryRenames ghrepo.Renames
 	// Paused is the project's pause flag: the id of the open pause and true while the project is
 	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
 	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
@@ -589,6 +637,29 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// LaunchMarkRefused is the daemon's word that the gateway-class mark of a launch's pod is due:
+	// Kubernetes refused a write of the mark the launch made, or its answer was lost. The writes are
+	// the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and the
+	// write-back of that pass's mark before the write that starts the pod. relaunch calls it once
+	// for each refusal whose line says a fresh write follows: at each of step 3's write-backs that
+	// fails its test and that the try goes on from (setLaunchRunning), after which the try may
+	// still start its pod, and before the try fails with the mark still due, before any pod starts.
+	// It passes the launch's target (the issue's key, or the controller, whose launch names no
+	// issue) and the uid of the Sandbox it wrote, none for a create that left no Sandbox the launch
+	// read. The daemon takes the word at once, without waiting on its store, and queues a
+	// gateway_class row for that target, a fresh write of it that reads the Sandbox and the record,
+	// so the mark lands at the row's pace whatever becomes of the launch and its budget, as
+	// LaunchTook tells it what a launch did. nil tells nobody.
+	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
+	// builds its pod (caseOverlap of scripts/e2e/gateway-class-kind.sh's driver): relaunch calls the
+	// first once its pod template has landed and before the first read of its mark's passes, and
+	// the second once a pass found nothing to write and before the write that sets the Sandbox
+	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call
+	// returns. A change of the record the proof commits in the first hold is one the launch
+	// reads; one it commits in the second is a change of a started pod, which the change's own
+	// row writes. nil in production, which holds no launch.
+	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for
@@ -652,11 +723,19 @@ type DispatchTokens struct {
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience is the audience of a second projected token
 // every enrolled pod carries, or only the controller's pod under ControllerOnlyExchange.
-// Empty, no pod carries an exchange identity.
+// Empty, no pod carries an exchange identity. GitHub is
+// runtime.kubernetes.agent_secrets.github: by role, the secret names whose grant the GitHub access
+// of each slot named for the role goes through (slotRole: the role's own slot and its numbered
+// agents'), by way of the slot's forwarder (proxiesGitHubIn); a slot it names gets no App token,
+// and its forwarder's bundle routes by Options.GitHubRoute. GitHubHosts is
+// runtime.kubernetes.agent_secrets.github_hosts, the hosts the broker's GitHub kind binds, which
+// each forwarder is told (--github-host); the config refuses a GitHub map without them.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration
 	ExchangeAudience string
+	GitHub           map[claim.Role][]string
+	GitHubHosts      []string
 }
 
 // InstallRef names the pieces of Agent Sandbox a cluster must have: the Sandbox CRD, and the

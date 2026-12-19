@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -100,6 +99,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "this staging did not finish within its time limit"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
+	case mergebot.LeftNotReady:
+		reason = "it was not ready when the merge bot read it again"
+	case mergebot.LeftFailedAlone:
+		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
+	case mergebot.LeftLayerBelow:
+		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -107,7 +112,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		body += "Run: none (no commit was built)\n"
+		if left.Detail != "" {
+			body += fmt.Sprintf("A person's order put %s first; this pull request conflicts with it and rejoins once it merges main.\n", left.Detail)
+		}
+		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -122,6 +131,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+	case mergebot.LeftNotReady:
+		body += mergeBotTellRunLine(left) + "Not ready:\n"
+	case mergebot.LeftFailedAlone:
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+	case mergebot.LeftLayerBelow:
+		body += mergeBotTellRunLine(left) + "Layer below:\n"
 	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
@@ -135,7 +150,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
-	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
 }
 
@@ -158,11 +173,11 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 // mergeBotTellEvidence fences the comma-joined paths, labels or work names the
 // staging recorded. Its fence is longer than every retained backtick run.
 // Keep only whole, single-line items, reserving room for the omission count.
-func mergeBotTellEvidence(text string, limit int) string {
+func mergeBotTellEvidence(joined string, limit int) string {
 	var content bytes.Buffer
 	units, width, kept, omitted := 0, 3, 0, 0
-	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(text)+1))
-	for item := range strings.SplitSeq(text, ", ") {
+	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(joined)+1))
+	for item := range strings.SplitSeq(joined, ", ") {
 		if omitted > 0 {
 			omitted++
 			continue
@@ -182,7 +197,7 @@ func mergeBotTellEvidence(text string, limit int) string {
 			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 				continue
 			}
-			itemUnits += utf16.RuneLen(r)
+			itemUnits += text.RuneUnits16(r)
 			if r == '`' {
 				run++
 				itemWidth = max(itemWidth, run+1)

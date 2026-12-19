@@ -7,8 +7,8 @@
 //
 // The rows run only with LEGION_E2E_ENVOY_STACK=1, which the env of the Bazel target
 // //packages/pi-envoy:bun_test_role_topics sets, in the test-arm64 leg: they start the natsd and
-// listener that leg's prepare step builds once (LEGION_ENVOY_STACK_BIN), or build them with Go
-// where that variable is unset.
+// listener of //packages/envoy:envoy_stack_binaries, which that target names in
+// LEGION_ENVOY_STACK_BIN by its runfiles path, or build them with Go where that variable is unset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -20,6 +20,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, span, until } from "@legion/test-fixtures/wait";
@@ -45,8 +46,10 @@ const ROLE_TOPICS = JSON.stringify({
 });
 // How long a registration keeps a claim renewed: a relaunched process under the same session id
 // is granted the role once the killed one's claim lapses, so seconds rather than the deployment's
-// five minutes.
-const LIVE_WINDOW = "5s";
+// five minutes. It is also the budget of the steps a row takes while a claim must still stand, and
+// on a loaded machine those passed 5 s: the last row read the relaunched process's claim where it
+// needed the killed one's.
+const LIVE_WINDOW = "15s";
 const RUN = randomUUID().replaceAll("-", "").slice(0, 12);
 
 /** One line a client answered on its stdout: what every answer carries, and the rest kept. */
@@ -353,6 +356,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   };
 
   beforeAll(async () => {
+    useRowGuard(180_000);
     stack = await startEnvoyStack({
       work: stackDirectory,
       listenerEnv: {
@@ -407,6 +411,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   };
 
   test("a session pod's role keeps its topic when the pod is killed and its session relaunched", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_owner_${RUN}`;
     const launch = {
@@ -474,6 +479,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a claim on a new session after a relaunch follows the role's topic again", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const before = `ses_rt_controller_a_${RUN}`;
     const after = `ses_rt_controller_b_${RUN}`;
@@ -507,6 +513,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a session that resumes while another session holds its role is shown none of the role's backlog", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const holder = `ses_rt_left_${RUN}`;
     const taker = `ses_rt_taker_${RUN}`;
@@ -522,49 +529,65 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     const transcript = await held.branch();
     await held.kill();
 
-    // Another session takes the role, so the resumed one cannot have it back.
+    // Another session takes the role, so the resumed one cannot have it back. It must stay live
+    // until the row ends: a soft claim supersedes a holder past the live window
+    // (packages/envoy/cmd/listener/api.go, decideSoftClaim), so a taker the row left at its one
+    // registration lost the role to the resume whenever the steps below took longer than
+    // LIVE_WINDOW, as they did in a starved pod. Its heartbeat ticks each second meanwhile.
     const other = await start("left-taker", env);
-    await other.send({ op: "start", session: taker });
-    await waitFor(
-      "the other session to hold the controller role",
-      async () => (await roleHolder(live, CONTROLLER_ROLE))?.holder === taker,
-      async () => {
-        await other.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
-      }
-    );
-    // The role's backlog, stored after the killed process's stamp and before the resume: its
-    // holder's to read.
-    const backlog = await post("left-backlog");
-    await waitFor("the role's holder to show the backlog", () => other.shown(backlog));
+    let keepLiveError: unknown;
+    const keepLive = setInterval(() => {
+      other.send({ op: "heartbeat" }).catch((error: unknown) => {
+        keepLiveError ??= error;
+      });
+    }, 1_000);
+    try {
+      await other.send({ op: "start", session: taker });
+      await waitFor(
+        "the other session to hold the controller role",
+        async () => (await roleHolder(live, CONTROLLER_ROLE))?.holder === taker,
+        async () => {
+          await other.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
+        }
+      );
+      // The role's backlog, stored after the killed process's stamp and before the resume: its
+      // holder's to read.
+      const backlog = await post("left-backlog");
+      await waitFor("the role's holder to show the backlog", () => other.shown(backlog));
 
-    // The killed session's id resumes from its whole transcript. This row checks the end state:
-    // its row loses the role's topic, the taker still holds the role, and it was shown none of
-    // the alerts. That the resume opens nothing where another session holds the role is checked
-    // by `envoy.test.ts`'s "a resumed session opens a recorded role's topics before its first
-    // registration only where no other session holds the role", which reads the first
-    // registration's topics; this row passed with that check removed, because the refused claim
-    // closed the topics before the consumer reached the backlog.
-    const resumed = await start("left-2", env);
-    await resumed.send({ op: "start", session: holder, branch: transcript });
-    await waitFor(
-      "the resumed session's row to lose the role's topic",
-      async () => !(await registeredTopics(live, holder)).includes(ALERTS_TOPIC),
-      async () => {
-        await resumed.send({ op: "heartbeat" });
-      }
-    );
-    expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
+      // The killed session's id resumes from its whole transcript. This row checks the end state:
+      // its row loses the role's topic, the taker still holds the role, and it was shown none of
+      // the alerts. That the resume opens nothing where another session holds the role is checked
+      // by `envoy.test.ts`'s "a resumed session opens a recorded role's topics before its first
+      // registration only where no other session holds the role", which reads the first
+      // registration's topics; this row passed with that check removed, because the refused claim
+      // closed the topics before the consumer reached the backlog.
+      const resumed = await start("left-2", env);
+      await resumed.send({ op: "start", session: holder, branch: transcript });
+      await waitFor(
+        "the resumed session's row to lose the role's topic",
+        async () => !(await registeredTopics(live, holder)).includes(ALERTS_TOPIC),
+        async () => {
+          await resumed.send({ op: "heartbeat" });
+        }
+      );
+      expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
 
-    // It was shown neither the backlog nor a post after it resumed; the role's holder is shown
-    // both.
-    const afterResume = await post("after-resume");
-    await waitFor("the role's holder to show the alert", () => other.shown(afterResume));
-    await shownNoAlert(resumed, holder, other);
+      // It was shown neither the backlog nor a post after it resumed; the role's holder is shown
+      // both.
+      const afterResume = await post("after-resume");
+      await waitFor("the role's holder to show the alert", () => other.shown(afterResume));
+      await shownNoAlert(resumed, holder, other);
 
-    await bystanderShownNoAlert(other);
+      await bystanderShownNoAlert(other);
+    } finally {
+      clearInterval(keepLive);
+    }
+    if (keepLiveError !== undefined) throw keepLiveError;
   }, 240_000);
 
   test("a session resumed from its transcript is shown what the stream kept while it was down", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_transcript_${RUN}`;
     const launch = {
@@ -610,6 +633,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_standing_${RUN}`;
     const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
@@ -623,9 +647,13 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
     const transcript = await first.branch();
     const killedClaim = await first.claimRecordedFor(CONTROLLER_ROLE);
+    // The relaunched process is started before the kill, and the killed one registers last
+    // before it goes, so the steps the precondition below needs inside the live window are the
+    // resume and the post alone.
+    const second = await start("standing-2", env);
+    await first.send({ op: "heartbeat" });
     await first.kill();
 
-    const second = await start("standing-2", env);
     await second.send({ op: "start", session: owner, branch: transcript });
     // Posted at once, while the killed process's claim still stands under this id: a resumed
     // process that closed the role's topics at that refusal would drop it.
