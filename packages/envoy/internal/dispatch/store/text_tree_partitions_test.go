@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // otherProcessPool is a pool of the test's own on store's database, holding at most size
@@ -38,6 +40,28 @@ func tracedProcessPool(t *testing.T, store *Store, size int32, tracer pgx.QueryT
 	}
 	t.Cleanup(opened.Close)
 	return NewPool(opened)
+}
+
+// holdUntilWaitedFor returns once a backend of store's database running a statement whose text is
+// ILIKE statement has waited for one lock at least d (pg_locks' waitstart), or once ended reports
+// that the statement's caller has returned. A test that holds a lock its statement must wait out
+// for d calls it before it lets go, so the hold is d of the statement's own wait whenever the
+// statement starts.
+func holdUntilWaitedFor(t *testing.T, store *Store, d time.Duration, statement string, ended func() bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a statement like %q to wait %s for a lock, or to end", statement, d), func() (bool, bool) {
+		if ended() {
+			return true, true
+		}
+		var waited bool
+		if err := store.Pool.QueryRow(context.Background(), `select exists(select from pg_stat_activity a
+			join pg_locks l on l.pid = a.pid and not l.granted
+			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.query ilike $1
+			  and clock_timestamp() - l.waitstart >= make_interval(secs => $2))`, statement, d.Seconds()).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
+		return waited, waited
+	})
 }
 
 // partitionNames is the names of partitions, in their order.
@@ -388,9 +412,10 @@ func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 	}
 }
 
-// A concurrent detach beside a reader that holds text_trees for 4 s waits the reader out and
-// detaches: its lock timeout bounds each wait at 14 s, long since no read or store waits on it. The
-// reader's transaction stays on the test goroutine; the detach runs on a goroutine of its own.
+// A concurrent detach beside a reader that holds text_trees until the detach has waited 4 s for it
+// (holdUntilWaitedFor) waits the reader out and detaches: its lock timeout bounds each wait at 14 s,
+// long since no read or store waits on it; at 2 s it ended such a detach. The reader's transaction
+// stays on the test goroutine; the detach runs on a goroutine of its own.
 func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -415,7 +440,7 @@ func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 		err := detachTextTreePartition(ctx, store.Pool, "text_trees_v9", detachConcurrently)
 		result <- detachResult{err, time.Since(began)}
 	}()
-	time.Sleep(held)
+	holdUntilWaitedFor(t, store, held, `%detach partition%concurrently%`, func() bool { return len(result) > 0 })
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -461,9 +486,9 @@ func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T
 }
 
 // The detach sets its own lock_timeout rather than take its pool's: on a pool whose connections
-// start with a lock_timeout of 500 ms, a concurrent detach beside a reader that holds text_trees for
-// 2 s still waits the reader out and detaches, and its connection reads the pool's 500 ms again
-// afterwards.
+// start with a lock_timeout of 500 ms, a concurrent detach beside a reader that holds text_trees
+// until the detach has waited 2 s for it still waits the reader out and detaches, and its
+// connection reads the pool's 500 ms again afterwards.
 func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -503,7 +528,7 @@ func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
 		err := detachTextTreePartition(ctx, pool, "text_trees_v9", detachConcurrently)
 		result <- detachResult{err, time.Since(began)}
 	}()
-	time.Sleep(held)
+	holdUntilWaitedFor(t, store, held, `%detach partition%concurrently%`, func() bool { return len(result) > 0 })
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -708,9 +733,10 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 // which its DROP locks beside the table: an autovacuum of a detached partition's TOAST holds SHARE
 // UPDATE EXCLUSIVE on it, and Postgres cancels a routine one only after deadlock_timeout (1 s), the
 // guard's lock timeout on the table itself. LOCK TABLE refuses a TOAST relation, so here another
-// session holds it with a read of it in a transaction it keeps open for 2 s; the drop waits for it
-// and drops the table. The drop runs on a goroutine of its own, on the store's pool; the holder's
-// connection stays on the test goroutine, which rolls it back and then reads the drop's result.
+// session holds it with a read of it in a transaction it keeps open until the DROP has waited 2 s
+// for it (holdUntilWaitedFor), past that 1 s; the drop waits for it and drops the table. The drop
+// runs on a goroutine of its own, on the store's pool; the holder's connection stays on the test
+// goroutine, which rolls it back and then reads the drop's result.
 func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -745,7 +771,7 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 		dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
 		result <- dropResult{dropped, err, time.Since(began)}
 	}()
-	time.Sleep(held)
+	holdUntilWaitedFor(t, store, held, `%drop table%`, func() bool { return len(result) > 0 })
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Errorf("end the hold on %s: %v", toast, err)
 	}

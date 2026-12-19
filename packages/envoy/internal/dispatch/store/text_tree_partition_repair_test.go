@@ -114,7 +114,8 @@ func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(
 // naming the partition: it runs no FINALIZE, which waits for every older snapshot in the database,
 // so it holds no connection of its pool. Here a repeatable-read transaction older than any FINALIZE
 // stays open, eight stores at version 12 start on a pool of four connections, and a plain read on
-// that pool a second later answers at once. The partition stays pending for the boot or the fill.
+// that pool, once the stores have returned or hold every connection of it, answers at once. The
+// partition stays pending for the boot or the fill.
 func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,7 +147,12 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 			results <- storeResult{err, time.Since(began)}
 		}()
 	}
-	time.Sleep(time.Second)
+	// The read goes once every store has returned, or once the stores hold every connection of the
+	// pool, as stores that waited on a FINALIZE would.
+	testwait.Until(t, "the stores to return, or to hold every connection of the pool", func() (int32, bool) {
+		held := pool.Stat().AcquiredConns()
+		return held, len(results) == cap(results) || held == pool.Stat().MaxConns()
+	})
 	readBegan := time.Now()
 	_, readErr := pool.Exec(ctx, `select 1`)
 	read := time.Since(readBegan)
@@ -160,7 +166,7 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 		}
 	}
 	if readErr != nil || read > time.Second {
-		t.Errorf("a read on the pool a second after the stores took %s (%v), against %s on the idle pool: the stores held its connections", read, readErr, control)
+		t.Errorf("a read on the pool once the stores had returned or held its connections took %s (%v), against %s on the idle pool: the stores held its connections", read, readErr, control)
 	}
 	if p := partitionNamed(t, store, "text_trees_v12"); !p.DetachPending {
 		t.Errorf("text_trees_v12 is %+v after the stores, want it still pending: no store repairs it", p)
@@ -264,13 +270,10 @@ func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing
 	if err == nil {
 		t.Fatal("a try that answers two columns where one is read succeeded, want its error")
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for partitionKeyHolders(t, store) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("10 s after a failed try of the partition key, %d sessions still hold it: the pool kept the connection", partitionKeyHolders(t, store))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Until(t, "no session to hold the partition key after a failed try of it: the pool closed the connection", func() (int, bool) {
+		holders := partitionKeyHolders(t, store)
+		return holders, holders == 0
+	})
 }
 
 // A hold whose work panics gives the key back before the panic goes on: the pool keeps no
@@ -390,24 +393,18 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 
 	var finalizeErr error
 	finalizeEnded := false
-	for {
+	testwait.Until(t, "an ensure of version 14 beside the FINALIZE to succeed once the FINALIZE ends", func() (bool, bool) {
 		select {
 		case finalizeErr = <-finalized:
 			finalizeEnded = true
 		default:
 		}
 		err := EnsureTextTreePartition(ctx, store.Pool, 14)
-		if err == nil {
-			break
-		}
-		if !isSQLState(err, "55P03") {
+		if err != nil && !isSQLState(err, "55P03") {
 			t.Fatalf("an ensure of version 14 beside the FINALIZE answered %v, want a lock timeout or success", err)
 		}
-		if time.Since(finalizeBegan) > time.Minute {
-			t.Fatalf("an ensure of version 14 still timed out on its lock a minute after the FINALIZE began")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return err == nil, err == nil
+	})
 	if !finalizeEnded {
 		finalizeErr = <-finalized
 	}

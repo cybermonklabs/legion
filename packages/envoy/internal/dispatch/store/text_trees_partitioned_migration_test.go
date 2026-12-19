@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -659,7 +658,7 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 		}
 		rolledBack <- err
 	}()
-	time.Sleep(time.Second)
+	holdUntilWaitedFor(t, store, 0, `%text_trees_legacy%`, func() bool { return len(rolledBack) > 0 })
 	_, readErr := reader.Exec(ctx, `select count(*) from public.text_trees`)
 	rollbackErr := <-rolledBack
 	if readErr != nil {
