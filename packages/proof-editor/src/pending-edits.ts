@@ -829,8 +829,9 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
 /**
  * The person's Apply to this document: saves the rows `keys` names again, in that order, as the
  * rows of one new client of this build's form, at `deleteCount` of the document's deletes (none
- * where it is undefined) and for `login`, and deletes them in the same transaction. A page of the
- * document at that count restores and sends the new rows (`restoreRows`). A row goes only as its
+ * where it is undefined) and for `login`, each of its kind, and deletes them in the same
+ * transaction. A page of the document at that count restores and sends the new rows
+ * (`restoreRows`), a recovery row first, as it does the rows they copy. A row goes only as its
  * new copy is stored: where the store refuses a copy, the transaction aborts and no row changes.
  * A key no row holds is passed over. Rows this tab keeps in memory (`memoryPendingEdits`) are
  * copied and removed the same way, in memory.
@@ -851,6 +852,7 @@ export function applyKeptRows(
       clientId,
       seq,
       update: row.update,
+      ...(row.kind === undefined ? {} : { kind: row.kind }),
       ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
       ...(login === undefined ? {} : { login }),
       ...(row.document === undefined ? {} : { document: row.document }),
