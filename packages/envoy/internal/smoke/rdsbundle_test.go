@@ -19,7 +19,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// rdsBundleInImage is where the Envoy image ships the RDS CA bundle (docker/Dockerfile).
+// rdsBundleInImage is where the Envoy image ships the RDS CA bundle (packages/envoy/image/BUILD.bazel).
 const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 
 // TestRDSBundle checks the RDS CA bundle in the image: the file at rdsBundleInImage is the one the

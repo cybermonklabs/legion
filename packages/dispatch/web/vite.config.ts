@@ -240,7 +240,6 @@ export default defineConfig({
     rollupOptions: { output: sourceMapOutput },
   },
   define: {
-    // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
     // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
     // not always the one built, and over the clock, which differs per build. Its setters:
     // packages/envoy/scripts/build-dispatch-build.sh sets the commit it builds, so one commit builds
