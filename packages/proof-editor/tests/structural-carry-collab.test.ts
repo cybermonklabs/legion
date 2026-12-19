@@ -3701,6 +3701,292 @@ describe("the relay-race guard withholds only the placements of the frame that p
   }
 });
 
+describe("the relay race with a frame that adds nothing pending, which the relay-race guard cannot see: a copy that reaches Bob before an update it was built on, where his page parks nothing after its frame, writes his break a second time, places his deletes on the copies of other writers' letters, and writes his letter in the wrong place", () => {
+  // A frame names an update the page lacks only where the room still held it live when it applied
+  // the copy: a third writer's delete of Carol's whole update that reached the room first leaves
+  // the room's frame naming none of it. A missed delete names nothing the page lacks at all. In
+  // both, Bob's page reads the copy against an element that is not the one the copy was made from:
+  // the copy holds a token no member stands for, or lacks a token Bob still holds live, which the
+  // alignment pairs with the copy of an equal one. Delivered in order, every update the copy was
+  // built on reaches Bob before the copy.
+  const SEED = "by human:seed";
+  const OPTIONS = {
+    author: SEED_AUTHOR,
+    carol: true,
+    clients: { alice: 3, bob: 4, carol: 2 },
+    relay: "room" as const,
+  };
+  const DELIVERIES_HERE = ["after the copy", "before the copy"] as const;
+  /**
+   * Dave, a fourth writer, holding what the room holds, deletes the character `id` names in the
+   * textblock with `unitId` as a page's binding deletes it: the text that holds it whole where it
+   * is that text's only character, else through Yjs's text delete. The room applies his frame;
+   * answers it for the caller to hand on.
+   */
+  const daveDeletes = (server: Y.Doc, unitId: string, id: string): Uint8Array => {
+    const dave = new Y.Doc();
+    dave.clientID = 5;
+    Y.applyUpdate(dave, Y.encodeStateAsUpdate(server), RELAY);
+    const frames: Uint8Array[] = [];
+    dave.on("update", (update: Uint8Array) => {
+      frames.push(update);
+    });
+    const [client, clock] = id.split(":").map(Number);
+    const element = elementById(dave, unitId);
+    const found = element.toArray().some((child, childIndex) => {
+      if (!(child instanceof Y.XmlText)) return false;
+      let index = -1;
+      let live = 0;
+      for (let item = child._start; item !== null; item = item.right) {
+        if (item.deleted || !item.countable) continue;
+        const { id: start, length } = item;
+        if (start.client === client && clock >= start.clock && clock < start.clock + length) {
+          index = live + clock - start.clock;
+        }
+        live += length;
+      }
+      if (index < 0) return false;
+      if (live === 1) element.delete(childIndex, 1);
+      else child.delete(index, 1);
+      return true;
+    });
+    dave.destroy();
+    const [frame] = frames;
+    if (!found || frames.length !== 1) throw new Error("Dave deleted nothing");
+    Y.applyUpdate(server, frame, RELAY);
+    return frame;
+  };
+  /** Whether the room holds deleted every struct of what Carol wrote that Bob lacked. */
+  const roomDeletedAll = (room: Room, carols: Uint8Array): boolean => {
+    const deleted = Y.createDeleteSetFromStructStore(room.server.store);
+    return Y.decodeUpdate(carols).structs.every((struct) => Y.isDeleted(deleted, struct.id));
+  };
+  /** Hands each page what the room holds that it lacks, as a reconnect's SyncStep2 does. */
+  const catchUp = (room: Room): void => {
+    for (const page of room.pages) {
+      const update = Y.encodeStateAsUpdate(room.server, Y.encodeStateVector(page.doc));
+      Y.applyUpdate(page.doc, update, RELAY);
+    }
+  };
+  const ids = (doc: Y.Doc, unitId: string) => liveTokens(doc, unitId).map(({ id }) => id);
+
+  for (const delivery of DELIVERIES_HERE) {
+    const race = delivery === "after the copy";
+    test(`in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break, which Alice gets; Dave deletes Carol's c, which reaches the room before Alice's Tab and Alice after it; Alice Tabs; ${race ? "Carol's c and Dave's delete reach Bob after the copy" : "Carol's c and Dave's delete reach Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, worse than main: his break reads twice, once written by his page" : "his break reads once, Alice's copy of it"}`, async () => {
+      await withRoom(listSeed("c\ny", { last: true }), OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "c\ny");
+        bobWrites(["break", 0])(bob.view, unitId);
+        room.send(bob);
+        await room.settle();
+        bobWrites(["delete", 1, 2])(alice.view, unitId);
+        room.send(alice);
+        await room.settle();
+        typesAs(carol.view, unitId, 0, "c", "human:carol");
+        const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(bob.doc));
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
+        const [typed] = liveTokens(room.server, unitId);
+        expect(describeLook(typed.look)).toBe("c (by human:carol)");
+        const dave = daveDeletes(room.server, unitId, typed.id);
+        expect(roomDeletedAll(room, carols)).toBe(true);
+        if (!race) for (const page of [bob, carol]) Y.applyUpdate(page.doc, dave, RELAY);
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(carryWork.withheld).toEqual([]);
+        await room.settle();
+        catchUp(room);
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "<hardbreak>c<hardbreak>y" : "c<hardbreak>y" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(breakWriters(doc, unitId)).toEqual(race ? [4, 3] : [3]);
+        }
+      });
+    });
+  }
+
+  // The binding writes a letter typed in a run of equal letters after the run, and deletes the
+  // last of such a run (y-prosemirror's `simpleDiff`), so Bob deletes Carol's middle b while q
+  // stands after it, then q, and her later b lands after the run.
+  for (const delivery of DELIVERIES_HERE) {
+    const race = delivery === "after the copy";
+    test(`in xy Carol types bbqb after x, and Bob deletes her second b, then q, which every page has; Carol types b after her b's, which Alice gets; Dave deletes that b, which reaches the room before Alice's Tab and Alice after it; Alice Tabs; ${race ? "Carol's b and Dave's delete reach Bob after the copy" : "Carol's b and Dave's delete reach Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, a wrong delete of her letter that reads as the trace does: xbby, the copy of her earlier b deleted and the copy of the b Dave deleted in its place" : "xbbby, the b Dave deleted back, as at main"}`, async () => {
+      await withRoom(listSeed("xy", { last: true }), OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xy");
+        typesAs(carol.view, unitId, 1, "bbqb", "human:carol");
+        room.send(carol);
+        await room.settle();
+        const [x, first, logged, q, last, y] = liveTokens(bob.doc, unitId);
+        deletesAt(bob.view, unitId, 2);
+        deletesAt(bob.view, unitId, 2);
+        expect(ids(bob.doc, unitId)).toEqual([x, first, last, y].map(({ id }) => id));
+        expect([logged.letter, q.letter]).toEqual(["b", "q"]);
+        room.send(bob);
+        await room.settle();
+        typesAs(carol.view, unitId, 3, "b", "human:carol");
+        const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(bob.doc));
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("xbbby");
+        const typed = liveTokens(room.server, unitId)[3];
+        expect(itemKey(Y.decodeUpdate(carols).structs[0].id)).toBe(typed.id);
+        const dave = daveDeletes(room.server, unitId, typed.id);
+        expect(roomDeletedAll(room, carols)).toBe(true);
+        if (!race) for (const page of [bob, carol]) Y.applyUpdate(page.doc, dave, RELAY);
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        const copy = ids(bob.doc, unitId);
+        expect(copy).toHaveLength(5);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(carryWork.withheld).toEqual([]);
+        expect(carryWork.explained?.map(itemKey)).toEqual(race ? [logged.id] : []);
+        await room.settle();
+        catchUp(room);
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "xbby" : "xbbby" });
+        const [copiedX, copiedFirst, , copiedDaves, copiedY] = copy;
+        expect(ids(bob.doc, unitId)).toEqual(
+          race ? [copiedX, copiedFirst, copiedDaves, copiedY] : copy
+        );
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+            `x (${SEED})`,
+            ...Array.from({ length: race ? 2 : 3 }, () => "b (by human:carol)"),
+            `y (${SEED})`,
+          ]);
+        }
+      });
+    });
+  }
+
+  for (const delivery of DELIVERIES_HERE) {
+    const race = delivery === "after the copy";
+    test(`in c, a break and y, Bob puts a break after the seed's break, which every page has; Carol deletes the seed's break, which Alice gets; Alice Tabs; ${race ? "Carol's delete reaches Bob after the copy" : "Carol's delete reaches Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, worse than main: his break reads twice, once written by his page" : "his break reads once, Alice's copy of it"}`, async () => {
+      await withRoom(listSeed("c\ny", { last: true }), OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "c\ny");
+        bobWrites(["break", 2])(bob.view, unitId);
+        room.send(bob);
+        await room.settle();
+        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak><hardbreak>y");
+        deletesAt(carol.view, unitId, 1);
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(carryWork.withheld).toEqual([]);
+        await room.settle();
+        catchUp(room);
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "c<hardbreak><hardbreak>y" : "c<hardbreak>y" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(breakWriters(doc, unitId)).toEqual(race ? [3, 4] : [3]);
+        }
+      });
+    });
+  }
+
+  // Alice's delete of a keeps Carol's delete on the first b: the binding deletes the last of a run
+  // of equal letters.
+  for (const delivery of DELIVERIES_HERE) {
+    const race = delivery === "after the copy";
+    test(`in xbaby Carol deletes the first b, and Alice, who gets it, deletes a; Bob types q before the last b, which Alice does not get before her Tab; Alice Tabs; ${race ? "Carol's delete reaches Bob after the copy, Alice's before it" : "Carol's delete and Alice's reach Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending: xbqy, his q written after the b left" : "xqby"}`, async () => {
+      await withRoom(listSeed("xbaby", { last: true }), OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xbaby");
+        const [, first, , last] = liveTokens(bob.doc, unitId);
+        deletesAt(carol.view, unitId, 1);
+        expect(ids(carol.doc, unitId)).not.toContain(first.id);
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        deletesAt(alice.view, unitId, 1);
+        room.send(alice);
+        typesAs(bob.view, unitId, ids(bob.doc, unitId).indexOf(last.id), "q", "human:bob");
+        expect(textOf(elementById(bob.doc, unitId))).toBe(race ? "xbqby" : "xqby");
+        expect(textOf(elementById(alice.doc, unitId))).toBe("xby");
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(carryWork.withheld).toEqual([]);
+        room.send(bob);
+        await room.settle();
+        catchUp(room);
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "xbqy" : "xqby" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+            `x (${SEED})`,
+            ...(race ? [`b (${SEED})`, "q (by human:bob)"] : ["q (by human:bob)", `b (${SEED})`]),
+            `y (${SEED})`,
+          ]);
+        }
+      });
+    });
+  }
+
+  // Alice's z, typed and deleted in the frame of her copy, reaches Bob collected, so he builds no
+  // members and the window's count rule decides alone.
+  for (const delivery of DELIVERIES_HERE) {
+    const race = delivery === "after the copy";
+    test(`in x, a, b, a, b, strong a, y Bob deletes the first a, which every page has; Carol deletes the first b, which Alice gets; Bob deletes the second b and the strong a, which Alice does not get before her Tab; Alice types and deletes z, then Tabs, one merged frame; ${race ? "Carol's delete reaches Bob after the copy" : "Carol's delete reaches Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, worse than main: xbay, the copy of the seed's plain a deleted and his later deletes lost" : "xay"}`, async () => {
+      await withRoom("- first\n- xabab**a**y\n- last\n", OPTIONS, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xababay");
+        const [x, firstA, firstB, a, secondB, strongA, y] = liveTokens(bob.doc, unitId);
+        deletesAt(bob.view, unitId, 1);
+        room.send(bob);
+        await room.settle();
+        deletesAt(carol.view, unitId, 1);
+        expect(ids(carol.doc, unitId)).toEqual([x, a, secondB, strongA, y].map(({ id }) => id));
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        deletesAt(bob.view, unitId, ids(bob.doc, unitId).indexOf(secondB.id));
+        deletesAt(bob.view, unitId, ids(bob.doc, unitId).indexOf(strongA.id));
+        expect(ids(bob.doc, unitId)).toEqual(
+          (race ? [x, firstB, a, y] : [x, a, y]).map(({ id }) => id)
+        );
+        typesAs(alice.view, unitId, 1, "z", "human:alice");
+        deletesAt(alice.view, unitId, 1);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("xabay");
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice, true);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        expect(carryWork.withheld).toEqual([]);
+        expect(carryWork.explained?.map(itemKey)).toEqual(
+          race ? [firstA.id] : [secondB.id, strongA.id]
+        );
+        room.send(bob);
+        await room.settle();
+        catchUp(room);
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "xbay" : "xay" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual(
+            race
+              ? [`x (${SEED})`, `b (${SEED})`, `a (${SEED}, strong)`, `y (${SEED})`]
+              : [`x (${SEED})`, `a (${SEED})`, `y (${SEED})`]
+          );
+        }
+      });
+    });
+  }
+});
+
 describe("a hard break Bob deletes and another he inserts are told apart by nothing", () => {
   /** Each row: the steps, the seed, the unit's text, Bob's edits, Alice's writes, and what every
    * surface reads with the seed text unauthored and with it authored. */
