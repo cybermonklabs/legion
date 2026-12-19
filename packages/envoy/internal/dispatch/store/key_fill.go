@@ -77,7 +77,8 @@ var ErrKeyFillsGone = errors.New("the key fills have no key_fills table to recor
 // registers each of its tables here, and the tests over keyFills (TestTheKeyFillFillsEveryStoredRow,
 // TestAnUnfilledRowTakesTheOldWritersUpdates, TestTheKeyFillChangesNothingElse) take it in with
 // them. A keyset column whose type is not text is written `name::type`, the type its cursor's text
-// is read back as.
+// is read back as. An entry may also be a one-time pass over a table already keyed, named for the
+// pass, with no census of its own: key_fills records it by that name, so it runs once.
 var keyFills = []keyFill{
 	keyedFromIssue("check_results", []string{"id::uuid"}, "issue_key", "check_issue_key"),
 	{
@@ -99,6 +100,7 @@ var keyFills = []keyFill{
 	keyedFromIssue("check_state_serials", []string{"issue_key"}, "issue_key", ""),
 	keyedFromIssue("check_state_sets", []string{"issue_key", "repo", "head_sha"}, "issue_key", ""),
 	keyedFromIssue("check_states", []string{"issue_key", "repo", "head_sha", "check_block_id"}, "issue_key", ""),
+	keyedFromIssue("design_gate_publications", []string{"issue"}, "issue", ""),
 	keyedFromIssue("design_gates", []string{"issue", "step"}, "issue", ""),
 	keyedFromIssue("embedding_issue_sources", []string{"key"}, "key", ""),
 	keyedFromIssue("handoffs", []string{"id::uuid"}, "issue_key", ""),
@@ -166,6 +168,7 @@ var keyFills = []keyFill{
 	keyedFromDocument("artifact_deletions", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_retirements", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_reviews", []string{"id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_version_counts", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("artifact_versions", []string{"id::uuid"}, keyFillWideBatch),
 	{
 		Table: "block_refs",
@@ -236,6 +239,14 @@ var keyFills = []keyFill{
 		Batch:  eventKeyFillBatch,
 		Fill:   eventsFill,
 		Census: eventsCensus,
+	},
+	// Not a table: the one-time pass of plan ledger H94 over write_suggestions, after every fill
+	// that places a session or keys a document (writeSuggestionsReread). Its rows are counted by
+	// write_suggestions' own census above.
+	{
+		Table: "write_suggestions_reread",
+		Batch: keyFillBatch,
+		Fill:  writeSuggestionsReread,
 	},
 }
 
@@ -350,6 +361,42 @@ const eventParents = `left join public.issues i on i.key = e.issue_key
 var eventsCensus = `select count(*) from public.events e
 			` + eventParents + `
 			where ` + eventSubjectMismatch("e.subject_project", "e.subject_owner", "e.subject_parties")
+
+// writeSuggestionsReread is a one-time pass over write_suggestions that writes each row's
+// project_key and target_project_key again where they differ from what
+// dispatch_project_of_suggestion_source and dispatch_project_of_item answer now. A row goes stale
+// when the item it names, or the document its source is on, changes after the row was written:
+// a document's removal (api/artifact_removal.go) or rename, or a session's placement
+// (api/broker_token.go). 4k's triggers re-read such rows on every such change from its release
+// on, and write_suggestions' fill writes only rows whose keys are both null, so a row that went
+// stale between 2k's release and 4k's is mended here, once, and the census, which compares each
+// row with those two answers, reads it as keyed.
+//
+// It is a compare-and-set: one statement reads each row of the batch, its stored keys and the
+// keys the two functions answer, and updates a row only where its stored keys are still the ones
+// it read. A trigger that re-keys the row while the pass runs holds the row until it commits;
+// Postgres then checks the update's condition again against the row it wrote, which no longer
+// holds the keys the pass read, so the trigger's newer keys stay.
+const writeSuggestionsReread = `
+	with batch as materialized (
+		select t.id, t.project_key as stored_project, t.target_project_key as stored_target,
+			public.dispatch_project_of_suggestion_source(t.source_issue_key, t.source_artifact_id, t.source_ask_id) as project_key,
+			public.dispatch_project_of_item(t.suggested_kind, t.suggested_id) as target_project_key
+		from public.write_suggestions t
+		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::uuid
+		order by t.id
+		limit $2
+	), reread as (
+		update public.write_suggestions t set project_key = b.project_key, target_project_key = b.target_project_key
+		from batch b
+		where t.id = b.id
+			and (b.project_key, b.target_project_key) is distinct from (b.stored_project, b.stored_target)
+			and (t.project_key, t.target_project_key) is not distinct from (b.stored_project, b.stored_target)
+		returning 1
+	)
+	select (select count(*) from reread),
+		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
+		'{}'::text[]`
 
 // keyedFromIssue is the fill and the census of a table whose project_key is the project of the
 // issue its issueColumn names, and, where targetColumn is not empty, whose target_project_key is

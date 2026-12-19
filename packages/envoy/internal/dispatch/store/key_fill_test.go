@@ -51,9 +51,11 @@ type keyChild struct {
 const keyNull = "<null>"
 
 // keyTablesWithoutRowKey are the tables of keyFills whose rows the key tests write no seed of, each
-// with the reason: their fill places rows rather than keying rows from a parent.
+// with the reason: their fill places rows rather than keying rows from a parent, or the entry is a
+// one-time pass over a table another entry keys and seeds.
 var keyTablesWithoutRowKey = map[string]string{
-	"agent_sessions": "a session's own row is placed from the proven project records, and a null project_key is a session of none",
+	"agent_sessions":           "a session's own row is placed from the proven project records, and a null project_key is a session of none",
+	"write_suggestions_reread": "a one-time pass over write_suggestions, whose seed and census are write_suggestions' own",
 }
 
 // keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
@@ -107,6 +109,13 @@ var issueKeySeeds = []keySeed{
 			values ('PUB-1', 'acme/widgets', repeat('a', 40), 'b1', gen_random_uuid(), 1, 'yes', 1)`,
 		where:  `issue_key = 'PUB-1'`,
 		update: `update check_states set state = 'no', reason = 'seed' where issue_key = 'PUB-1'`,
+	},
+	{
+		table: "design_gate_publications", keys: []string{"project_key"}, want: []string{"PUB"},
+		insert: `insert into design_gate_publications (issue, published_at, open, open_present, published_by)
+			values ('PUB-1', clock_timestamp(), true, true, '{"kind":"session","id":"ses_daemon"}')`,
+		where:  `issue = 'PUB-1'`,
+		update: `update design_gate_publications set published_at = clock_timestamp(), open = false where issue = 'PUB-1'`,
 	},
 	{
 		table: "design_gates", keys: []string{"project_key"}, want: []string{"PUB"},

@@ -65,7 +65,7 @@ type documentTableSeed struct {
 	table, insert, where, update, target string
 }
 
-// documentTableSeeds are a row of each of the 27 tables a document owns, artifact_versions before
+// documentTableSeeds are a row of each of the 28 tables a document owns, artifact_versions before
 // artifact_reviews, whose insert trigger hashes the version the review names. A table main gives
 // no update writer takes an update that writes a column as it stands, which leaves the row as it
 // was. The block rows leave node_kind and node_address null, as a release before the graph
@@ -78,6 +78,17 @@ var documentTableSeeds = []documentTableSeed{
 			values ({DOC}, 1, 'seed', '[{"kind":"user","id":"alice"}]', true, 'seed')`,
 		where:  `artifact_id = {DOC} and number = 1`,
 		update: `update artifact_versions set accepted_from = gen_random_uuid() where artifact_id = {DOC} and number = 1`,
+	},
+	{
+		table: "artifact_version_counts",
+		// artifact_versions_version_count (20261203071001) upserts the row on each insert or delete
+		// of versions, so the artifact_versions seed above already wrote one; this is that writer's
+		// own statement, which takes the row it finds.
+		insert: `insert into artifact_version_counts (artifact_id, version_count)
+			select a.id, 1 from artifacts a where a.id = {DOC}
+			on conflict (artifact_id) do update set version_count = artifact_version_counts.version_count + 1`,
+		where:  `artifact_id = {DOC}`,
+		update: `update artifact_version_counts set version_count = version_count where artifact_id = {DOC}`,
 	},
 	{
 		table: "artifact_reviews",

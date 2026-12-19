@@ -1,4 +1,4 @@
--- 20261216193903_row_security_ci_merged_head_runs.up.sql — row security on public.ci_merged_head_runs, admitting every row.
+-- 20261218150659_row_security_ci_merged_head_runs.up.sql — row security on public.ci_merged_head_runs, admitting every row.
 --
 -- public.ci_merged_head_runs is class R-repo of store.RowSecurityClasses.
 -- Its policies call public.dispatch_rule_r_repo(repo) and

@@ -19,10 +19,15 @@
 -- dispatch_project_of_item and nothing else re-reads; write_suggestions_suggested, 20261219002216).
 -- artifacts_reread_citations_written calls it after each insert and delete of a document, and
 -- artifacts_reread_citations_renamed after an update that moves its ref_key, for the old address
--- and the new. dispatch_rekey_session_documents (20261219002211) calls it for each conversation file
--- of a session placed in a project, whose files' project dispatch_project_of_item reads through the
--- session. A move of the document's issue is re-read by issues_rekey_block_ref_targets
--- (20261218184401).
+-- and the new. Each first takes the name lock exclusive (dispatch_lock_item_names, 20261218184331)
+-- on document:<address> and document:<id>, the old address and the new for a rename, which every
+-- citation's key trigger takes shared, by dispatch_item_name, before it reads its target: a
+-- citation of the document, or of a block of it, written beside the write either commits first,
+-- and the re-read sees it, or waits and reads the target after it.
+-- dispatch_rekey_session_documents (20261219002211) calls the re-read for each conversation file
+-- of a session placed in a project, whose files' project dispatch_project_of_item reads through
+-- the session; a citation beside the placement meets it at the session's key lock instead. A move
+-- of the document's issue is re-read by issues_rekey_block_ref_targets (20261218184401).
 --
 -- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
@@ -55,7 +60,17 @@ grant execute on function public.dispatch_reread_document_citations(text, uuid) 
 create function public.dispatch_reread_artifact_citations() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
+declare
+  item_names text[];
 begin
+  if tg_op = 'INSERT' then
+    item_names := array['document:' || new.ref_key, 'document:' || new.id::text];
+  elsif tg_op = 'DELETE' then
+    item_names := array['document:' || old.ref_key, 'document:' || old.id::text];
+  else
+    item_names := array['document:' || old.ref_key, 'document:' || new.ref_key, 'document:' || new.id::text];
+  end if;
+  perform public.dispatch_lock_item_names(item_names);
   if tg_op in ('UPDATE', 'DELETE') then
     perform public.dispatch_reread_document_citations(old.ref_key, old.id);
   end if;

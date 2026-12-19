@@ -22,7 +22,10 @@
 -- target_project_key, slice 2k's, which its census compares with dispatch_project_of_item and
 -- nothing else re-reads), read through write_suggestions_suggested (20261219002216). Its other
 -- items (asks, comments, messages, results) are named by ids made with them, which no citation
--- holds before they exist; their targets are the key slices' that key those kinds.
+-- holds before they exist; their targets are the key slices' that key those kinds. It first takes
+-- the issue's name lock exclusive (dispatch_lock_item_names on issue:<key>, 20261218184331), which
+-- every citation's key trigger takes shared before it reads its target: a citation written beside
+-- the insert either commits first, and the update here sees it, or waits and reads the new issue.
 --
 -- Both fire after the issue's row is written; the move's fires where project_key changes (its
 -- WHEN), and after the foreign keys' cascades, whose triggers sort before it, so
@@ -58,6 +61,7 @@ create function public.dispatch_reread_issue_citations() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 begin
+  perform public.dispatch_lock_item_names(array['issue:' || new.key]);
   update public.block_refs b set target_project_key = new.project_key
   where b.to_kind = 'issue' and b.to_id = new.key and b.target_project_key is distinct from new.project_key;
   update public.write_suggestions w set target_project_key = new.project_key

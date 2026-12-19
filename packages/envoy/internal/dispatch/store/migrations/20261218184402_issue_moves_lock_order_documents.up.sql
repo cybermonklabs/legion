@@ -9,7 +9,7 @@
 -- closes no cycle that exists now; it holds the document tables to the order
 -- store.TestAnIssueMoveLocksEveryTableAKeyTriggerLocksItsIssueFrom holds every key trigger's table
 -- to, so a writer that comes to take such a lock meets a move at the table, before the move holds
--- an issue row. It takes the ROW EXCLUSIVE lock of artifacts and of each of its 27 tables, in one
+-- an issue row. It takes the ROW EXCLUSIVE lock of artifacts and of each of its 28 tables, in one
 -- fixed order; ROW EXCLUSIVE does not conflict with itself, so an ordinary write of any of them
 -- waits for nothing here.
 --
@@ -25,6 +25,7 @@ begin
     public.artifact_deletions,
     public.artifact_retirements,
     public.artifact_reviews,
+    public.artifact_version_counts,
     public.artifact_versions,
     public.artifacts,
     public.block_refs,
