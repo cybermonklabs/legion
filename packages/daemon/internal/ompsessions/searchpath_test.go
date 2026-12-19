@@ -46,9 +46,9 @@ const (
 const serverReadiness = 60 * time.Second
 
 // noPool is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
-// LEGION_TEST_PGBOUNCER names no PgBouncer (program): a skip outside CI, and a failure on GitHub
-// Actions, whose Bazel run of the package sets it, so a skip there would take the pooled leg out of
-// the one run that holds it.
+// LEGION_TEST_PGBOUNCER names no PgBouncer (program): a skip under go test, and a failure under
+// Bazel or on GitHub Actions, since this package's Bazel targets set it, so a skip there would take
+// the pooled leg out of the runs that hold it.
 const noPool = "the pooled leg cannot start the PgBouncer it runs through. The session database's " +
 	"pods reach it through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter and " +
 	"gives a server connection, with the session settings another client left on it, to the next client, so a pin a " +
@@ -57,15 +57,15 @@ const noPool = "the pooled leg cannot start the PgBouncer it runs through. The s
 
 // program is the path of the pinned program whose runfiles path the variable env names, under
 // RUNFILES_DIR, else TEST_SRCDIR, as Bazel sets them; why is what the test says without it. A run
-// outside Bazel names none: there the test skips with why, and under GITHUB_ACTIONS=true it fails
-// with it, the module's rule for an input CI provides (testbin's binary), since CI runs the test
-// through Bazel, which always sets it. A variable that names no executable file in the runfiles
-// fails the test.
+// outside Bazel names none: there the test skips with why. Under Bazel (TEST_SRCDIR) or with
+// GITHUB_ACTIONS=true it fails with it instead, since this package's Bazel targets always set it,
+// so a missing one is a target that lost it. A variable that names no executable file in the
+// runfiles fails the test.
 func program(t *testing.T, env, why string) string {
 	t.Helper()
 	rel := os.Getenv(env)
 	if rel == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatalf("%s names no pinned program, so %s", env, why)
 		}
 		t.Skipf("%s names no pinned program, so %s", env, why)
@@ -552,14 +552,15 @@ func awaitConnection(t *testing.T, server *ownedServer, address string) {
 //
 // The test starts the pools itself from the pinned PgBouncer 1.25.2 that LEGION_TEST_PGBOUNCER
 // names in its runfiles (poolInFrontOf), which this package's Bazel targets set. A run outside
-// Bazel names none, so there the test skips, saying so, and under GITHUB_ACTIONS=true it fails
-// instead (program). The owned-server opening and left-setting proofs use that same rule for their
-// servers; the other database tests use LEGION_TEST_PG_DSN.
+// Bazel names none, so there the test skips, saying so; under Bazel or with GITHUB_ACTIONS=true it
+// fails instead (program). The owned-server opening and left-setting proofs use that same rule for
+// their servers; the other database tests use LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	t.Parallel()
-	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no pinned PgBouncer, the test skips outside CI and
-	// fails on GitHub Actions (program).
+	// The database first: under go test a host with no LEGION_TEST_PG_DSN skips here, as every
+	// test that needs a database does, and under Bazel it fails (testdb.PlainDatabase). Where there
+	// is one and no pinned PgBouncer, the test skips under go test and fails under Bazel or on
+	// GitHub Actions (program).
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	pgbouncer := program(t, pgbouncerEnv, noPool)
 	ctx := context.Background()

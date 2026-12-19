@@ -27,8 +27,8 @@ import (
 )
 
 // noOwnedServers is what the owned-server tests say where LEGION_TEST_POSTGRES16,
-// LEGION_TEST_POSTGRES18 or LEGION_TEST_PGBOUNCER names no pinned program (program): a skip outside
-// CI, and a failure on GitHub Actions.
+// LEGION_TEST_POSTGRES18 or LEGION_TEST_PGBOUNCER names no pinned program (program): a skip under
+// go test, and a failure under Bazel or on GitHub Actions.
 const noOwnedServers = "the test cannot start its owned PostgreSQL servers and the PgBouncer in front of each. " +
 	"It runs as a Bazel test target of this package (the left-setting matrix as ompsessions_left_settings_test, " +
 	"the other four tests in ompsessions_test), whose env names the pinned PostgreSQL 16.16, PostgreSQL 18.7 and " +
@@ -1517,8 +1517,8 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 //
 // It reads no server's URL: it makes the servers it runs on, from the pinned programs
 // LEGION_TEST_POSTGRES16, LEGION_TEST_POSTGRES18 and LEGION_TEST_PGBOUNCER name in its runfiles. A
-// run outside Bazel names none, so there the test skips, saying so; under GITHUB_ACTIONS=true it
-// fails instead (program).
+// run outside Bazel names none, so there the test skips, saying so; under Bazel or with
+// GITHUB_ACTIONS=true it fails instead (program).
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	t.Parallel()
 	// Each run reads its programs again (startLeftServers, startLeftPool); this skips or fails the
