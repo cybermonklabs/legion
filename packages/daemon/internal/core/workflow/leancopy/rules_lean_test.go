@@ -1101,6 +1101,8 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_held_pass_moves",
 	"Workflow.PullRequestRules.covers_lingers",
 	"Workflow.PullRequestRules.covers_missing",
+	"Workflow.PullRequestRules.covers_merged_other_head",
+	"Workflow.PullRequestRules.covers_closed_after_hold",
 	"Workflow.PullRequestRules.covers_no_task",
 	"Workflow.PullRequestRules.covers_not_own",
 	"Workflow.PullRequestRules.covers_unjudged",
@@ -1122,6 +1124,14 @@ func TestLean_PullRequestRules_covers_lingers(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_missing(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_missing")
+}
+
+func TestLean_PullRequestRules_covers_closed_after_hold(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_closed_after_hold")
+}
+
+func TestLean_PullRequestRules_covers_merged_other_head(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_merged_other_head")
 }
 
 func TestLean_PullRequestRules_covers_no_task(t *testing.T) {
@@ -2108,7 +2118,17 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.Cases.another_head_held_and_told",
 	"Workflow.HeldCompletion.Cases.closed_refused",
 	"Workflow.HeldCompletion.Cases.merged_own_head_applies",
-	"Workflow.HeldCompletion.Cases.merged_other_head_refused")
+	"Workflow.HeldCompletion.Cases.merged_other_head_refused",
+	"Workflow.HeldCompletion.hold_ends_rule",
+	"Workflow.HeldCompletion.enter_nextMove",
+	"Workflow.HeldCompletion.refused_entry",
+	"Workflow.HeldCompletion.refused_next_move",
+	"Workflow.HeldCompletion.ended_hold_next_move",
+	"Workflow.HeldCompletion.Cases.merged_other_head_ends_hold",
+	"Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold",
+	"Workflow.HeldCompletion.Cases.merged_to_main_applies",
+	"Workflow.HeldCompletion.Cases.closed_on_main_applies",
+	"Workflow.HeldCompletion.onMainApplied_passedHead")
 
 func TestLean_HeldCompletion_attestationOf_rule(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.attestationOf_rule")
@@ -2152,6 +2172,46 @@ func TestLean_HeldCompletion_Cases_merged_own_head_applies(t *testing.T) {
 
 func TestLean_HeldCompletion_Cases_merged_other_head_refused(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.merged_other_head_refused")
+}
+
+func TestLean_HeldCompletion_hold_ends_rule(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.hold_ends_rule")
+}
+
+func TestLean_HeldCompletion_enter_nextMove(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.enter_nextMove")
+}
+
+func TestLean_HeldCompletion_refused_entry(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.refused_entry")
+}
+
+func TestLean_HeldCompletion_refused_next_move(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.refused_next_move")
+}
+
+func TestLean_HeldCompletion_ended_hold_next_move(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.ended_hold_next_move")
+}
+
+func TestLean_HeldCompletion_Cases_merged_other_head_ends_hold(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.merged_other_head_ends_hold")
+}
+
+func TestLean_HeldCompletion_Cases_closed_after_hold_ends_hold(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold")
+}
+
+func TestLean_HeldCompletion_Cases_merged_to_main_applies(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.merged_to_main_applies")
+}
+
+func TestLean_HeldCompletion_Cases_closed_on_main_applies(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.closed_on_main_applies")
+}
+
+func TestLean_HeldCompletion_onMainApplied_passedHead(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.onMainApplied_passedHead")
 }
 
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
@@ -2393,4 +2453,117 @@ func TestLean_Faults_GateUnreadableWaits_control(t *testing.T) {
 
 func TestLean_Faults_GateUnreadableWaits_refutes(t *testing.T) {
 	faultsGateUnreadableWaits.Check(t, "Workflow.Faults.GateUnreadableWaits.refutes")
+}
+
+var faultsHeldForever = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldForever",
+	"Workflow.Faults.HeldForever.facts",
+	"Workflow.Faults.HeldForever.controls",
+	"Workflow.Faults.HeldForever.refutes_ends_merged",
+	"Workflow.Faults.HeldForever.refutes_ends_closed",
+	"Workflow.Faults.HeldForever.refutes_rule_merged",
+	"Workflow.Faults.HeldForever.refutes_rule_closed",
+	"Workflow.Faults.HeldForever.refutes_next_move_merged",
+	"Workflow.Faults.HeldForever.refutes_next_move_closed")
+
+func TestLean_Faults_HeldForever_facts(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.facts")
+}
+
+func TestLean_Faults_HeldForever_controls(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.controls")
+}
+
+func TestLean_Faults_HeldForever_refutes_ends_merged(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_ends_merged")
+}
+
+func TestLean_Faults_HeldForever_refutes_ends_closed(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_ends_closed")
+}
+
+func TestLean_Faults_HeldForever_refutes_rule_merged(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_rule_merged")
+}
+
+func TestLean_Faults_HeldForever_refutes_rule_closed(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_rule_closed")
+}
+
+func TestLean_Faults_HeldForever_refutes_next_move_merged(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_next_move_merged")
+}
+
+func TestLean_Faults_HeldForever_refutes_next_move_closed(t *testing.T) {
+	faultsHeldForever.Check(t, "Workflow.Faults.HeldForever.refutes_next_move_closed")
+}
+
+var faultsOnMainHeldForever = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHeldForever",
+	"Workflow.Faults.OnMainHeldForever.facts",
+	"Workflow.Faults.OnMainHeldForever.controls",
+	"Workflow.Faults.OnMainHeldForever.refutes_ends",
+	"Workflow.Faults.OnMainHeldForever.refutes_rule")
+
+func TestLean_Faults_OnMainHeldForever_facts(t *testing.T) {
+	faultsOnMainHeldForever.Check(t, "Workflow.Faults.OnMainHeldForever.facts")
+}
+
+func TestLean_Faults_OnMainHeldForever_controls(t *testing.T) {
+	faultsOnMainHeldForever.Check(t, "Workflow.Faults.OnMainHeldForever.controls")
+}
+
+func TestLean_Faults_OnMainHeldForever_refutes_ends(t *testing.T) {
+	faultsOnMainHeldForever.Check(t, "Workflow.Faults.OnMainHeldForever.refutes_ends")
+}
+
+func TestLean_Faults_OnMainHeldForever_refutes_rule(t *testing.T) {
+	faultsOnMainHeldForever.Check(t, "Workflow.Faults.OnMainHeldForever.refutes_rule")
+}
+
+var faultsEndHoldOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EndHoldOnMain",
+	"Workflow.Faults.EndHoldOnMain.facts",
+	"Workflow.Faults.EndHoldOnMain.controls",
+	"Workflow.Faults.EndHoldOnMain.excepting_admits",
+	"Workflow.Faults.EndHoldOnMain.refutes")
+
+func TestLean_Faults_EndHoldOnMain_facts(t *testing.T) {
+	faultsEndHoldOnMain.Check(t, "Workflow.Faults.EndHoldOnMain.facts")
+}
+
+func TestLean_Faults_EndHoldOnMain_controls(t *testing.T) {
+	faultsEndHoldOnMain.Check(t, "Workflow.Faults.EndHoldOnMain.controls")
+}
+
+func TestLean_Faults_EndHoldOnMain_excepting_admits(t *testing.T) {
+	faultsEndHoldOnMain.Check(t, "Workflow.Faults.EndHoldOnMain.excepting_admits")
+}
+
+func TestLean_Faults_EndHoldOnMain_refutes(t *testing.T) {
+	faultsEndHoldOnMain.Check(t, "Workflow.Faults.EndHoldOnMain.refutes")
+}
+
+var unmergedHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnmergedHeads",
+	"Workflow.UnmergedHeads.unmergedHeads_lists_held",
+	"Workflow.UnmergedHeads.passed_only_agrees",
+	"Workflow.UnmergedHeads.refutes_passed_only",
+	"Workflow.UnmergedHeads.Witness.held_merged_carried",
+	"Workflow.UnmergedHeads.Witness.controls")
+
+func TestLean_UnmergedHeads_unmergedHeads_lists_held(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.unmergedHeads_lists_held")
+}
+
+func TestLean_UnmergedHeads_passed_only_agrees(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.passed_only_agrees")
+}
+
+func TestLean_UnmergedHeads_refutes_passed_only(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.refutes_passed_only")
+}
+
+func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.held_merged_carried")
+}
+
+func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
+	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
 }

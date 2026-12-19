@@ -1161,6 +1161,38 @@ theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
         | (show TaskOK a.s _ _; rw [hidx]; exact TaskOK.unmerged (hr.task ti) hm' rfl rfl rfl)
         | (show Low a.s _; rw [hidx]; exact hlow))
 
+/-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z) of task `ti`, not on main: it
+enters its place again moved back, its count of returns raised. The guard of `pullRequestEvent` keeps it off a task on
+main (LEGION 20:12Z), which `applyOnMain` moves on instead. -/
+theorem KeepsMerged.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMerged a x)
+    (hti : ti < x.s.tasks.length) (hm : onMain (x.s.tasks.getD ti default) = false) :
+    KeepsMerged a (endHold x ti reason w) := by
+  have hidx : (taskIndex a.s.tasks (x.s.tasks.getD ti default).id).1 = ti := by
+    rw [← h.index, Rows.taskIndex_nodup h.nodup hti]
+  have hlow : Low a.s ti := TaskOK.low_of_off (h.task ti) hm
+  ok_unfold [Workflow.endHold]
+  repeat' km_step
+  all_goals first
+    | exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
+    | (refine ⟨?_, ?_⟩ <;> first
+        | (show TaskOK a.s _ _; rw [hidx]; exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl)
+        | (show Low a.s _; rw [hidx]; exact hlow))
+
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z) of task `ti`, at a step of its line,
+which the reference does not hold merged and passed: it moves one place on and writes its passed head, dropping the
+loader's ancestry fact where that head moves, as `passAttested` does (`TaskOK.record`). -/
+theorem KeepsMerged.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hN : (x.s.tasks.getD ti default).line.length < 2 ^ 62) : KeepsMerged a (applyOnMain x at' ti c n w head) := by
+  have hm : KeepsMerged a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    KeepsMerged.moveOn (KeepsMerged.mk h rfl) hti hl hok hN
+  unfold Workflow.applyOnMain
+  refine KeepsMerged.put hm rfl (TaskOK.record (hm.task ti) hl rfl rfl rfl ?_ rfl rfl rfl)
+  intro hf
+  simp only [Bool.and_eq_true, beq_iff_eq] at hf
+  exact ⟨hf.1, hf.2⟩
+
 /-! ### What rule 17 writes before a move: evidence and the joined head -/
 
 /-- `keepAttestations`' first loop: the evidence kept. -/

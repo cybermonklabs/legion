@@ -498,6 +498,7 @@ MODULES = {
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.DropsTasks",
         "Cores.Workflow.Faults.EmptyFailedStays",
+        "Cores.Workflow.Faults.EndHoldOnMain",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FirstStartRejoin",
         "Cores.Workflow.Faults.FlagOutlivesHead",
@@ -507,6 +508,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateUnreadableWaits",
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
+        "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
@@ -526,6 +528,7 @@ MODULES = {
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.NoPullRefused",
+        "Cores.Workflow.Faults.OnMainHeldForever",
         "Cores.Workflow.Faults.OnMainHolds",
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
@@ -617,6 +620,7 @@ MODULES = {
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
+        "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
@@ -796,6 +800,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.NoFailedInputs",
     ],
+    "Cores.Workflow.Faults.EndHoldOnMain": [
+        "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.MergedNeverBackStep",
+    ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -826,6 +834,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HandOffOpensRun": [
         "Cores.Workflow.StartRunOnce",
+    ],
+    "Cores.Workflow.Faults.HeldForever": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
@@ -892,6 +903,9 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.NoPullRefused": [
+        "Cores.Workflow.HeldCompletion",
+    ],
+    "Cores.Workflow.Faults.OnMainHeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.OnMainHolds": [
@@ -1292,6 +1306,9 @@ MODULES = {
     ],
     "Cores.Workflow.Types": [
         "Cores.Core",
+    ],
+    "Cores.Workflow.UnmergedHeads": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
