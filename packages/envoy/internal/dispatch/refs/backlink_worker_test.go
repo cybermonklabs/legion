@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -194,15 +193,12 @@ func storedBacklinkParts(t *testing.T, q store.Queryer, key, definition string) 
 	return refstest.StoredBacklinkParts(t, q, key, definition)
 }
 
-// backlinkPartOf is the part key who's stored read reads, the bound side of the author rule over
-// who's credential.
+// backlinkPartOf is the key of the author part who's stored read reads, the bound side of the
+// author rule over who's credential (refstest.BacklinkReaderParts).
 func backlinkPartOf(t *testing.T, q store.Queryer, who model.Actor) string {
 	t.Helper()
-	var part string
-	if err := q.QueryRow(context.Background(), `select (`+graphstore.BoundAuthorSQL("$1")+`)::text`, VisibilityArg(who)).Scan(&part); err != nil {
-		t.Fatalf("read the part key of %+v: %v", who, err)
-	}
-	return part
+	author, _ := refstest.BacklinkReaderParts(t, q, VisibilityArg(who))
+	return author.Key
 }
 
 // backlinkReads is what refstest's checks read a reader's counts through over q: the credential
