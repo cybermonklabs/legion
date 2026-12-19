@@ -22,7 +22,7 @@ const (
 	KindWrite Kind = iota + 1
 	// KindRead is a SELECT that locks no row.
 	KindRead
-	// KindLock is an advisory lock that the registry builds from a key (Lock, LockEach).
+	// KindLock is an advisory lock that the registry builds from a key (Lock, LockEach, LockEngineKeys).
 	KindLock
 	// KindBatch is a batch that holds no Write (Batch.Kind).
 	KindBatch
@@ -88,7 +88,7 @@ var ErrLockArgument = errors.New("platform/pg: a lock takes bound arguments, not
 var ErrStatementArgument = errors.New("platform/pg: a typed statement refuses query options and non-binding rewriters")
 
 // errNoClass refuses a Statement that no constructor made: its zero value.
-var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock or LockEach")
+var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock, LockEach or LockEngineKeys")
 
 // Write is a statement that writes: INSERT, UPDATE, DELETE or MERGE, or a SELECT that locks rows.
 func Write(sql string, args ...any) Statement { return typed(KindWrite, sql, args) }

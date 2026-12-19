@@ -559,12 +559,12 @@ go_test(
         "working_copy_shell_test.go",
         "workspace_after_release_test.go",
     ],
-    # After its tests pass, check the held-merge-close and workflow-regression cases.
-    check = ":held_merge_close_check",  # keep
     args = [
         "-test.skip",
         anchored(_SOURCE_WALK),
     ],  # keep
+    # After its tests pass, check the held-merge-close and workflow-regression cases.
+    check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep

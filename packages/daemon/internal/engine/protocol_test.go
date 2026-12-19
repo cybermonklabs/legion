@@ -178,27 +178,38 @@ func TestALaterCommitHookCanSubmitOnTheKeyItsTaskHeld(t *testing.T) {
 	}
 }
 
-// A task whose commit outcome the store cannot say hands its key on as its Open returns: the next
-// task on the key runs while the first task's commit hooks still wait for the store's answer.
-func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
-	t.Parallel()
+// layerPool is a layer pool over its own pgx pool of dsn.
+func layerPool(t *testing.T, dsn string) *pg.Pool {
+	t.Helper()
+	raw, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(raw.Close)
+	return pg.Wrap(raw)
+}
+
+// faultRig is a clone with a table fault_marker (v text), the layer pool direct over it, and the
+// layer pool faulted over a proxy whose fault breaks a COMMIT of a transaction that wrote to it.
+func faultRig(t *testing.T) (direct, faulted *pg.Pool, fault *testdb.CommitFault) {
+	t.Helper()
 	dsn := testpg.Clone(t, "legion_engine_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
-	open := func(dsn string) *pg.Pool {
-		raw, err := pgxpool.New(context.Background(), dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(raw.Close)
-		return pg.Wrap(raw)
-	}
-	direct, faulted := open(dsn), open(proxied)
+	direct, faulted = layerPool(t, dsn), layerPool(t, proxied)
 	if err := direct.Write(context.Background(), func(ctx context.Context, tx pg.Tx) error {
 		_, err := tx.Exec(ctx, pg.Write(`create table fault_marker (v text not null)`))
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return direct, faulted, fault
+}
+
+// A task whose commit outcome the store cannot say hands its key on as its Open returns: the next
+// task on the key runs while the first task's commit hooks still wait for the store's answer.
+func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
+	t.Parallel()
+	direct, faulted, fault := faultRig(t)
 	e := newEngine(t, engine.Config{Pool: direct})
 	key := engine.Tree("K")
 	fired := fault.Cut("fault_marker", testdb.CutAfterCommitRefusing)
@@ -229,6 +240,54 @@ func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 	case <-hookRan:
 		t.Fatal("the first task's commit hook ran although the store could not say whether it committed: the test proved nothing")
 	default:
+	}
+}
+
+// A fact task whose commit reply is lost is settled by its transaction's id, which the opening
+// batch read: one the store says committed returns its turn with its mark kept, so its next
+// delivery is a repeat; one the store says never committed returns the commit's error with no mark,
+// so its next delivery applies.
+func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
+	t.Parallel()
+	direct, faulted, fault := faultRig(t)
+	e := newEngine(t, engine.Config{Pool: direct})
+	deliver := func(pool *pg.Pool, event string) (engine.Done, error) {
+		return e.Submit(context.Background(), engine.Task{Name: "fact " + event, Keys: []engine.Key{engine.Tree("K")}, Root: engine.TreeRoot("K"),
+			Fact: &engine.FactMark{Kind: "test.lost", Repeat: engine.Final, Source: "test", EventID: event},
+			Open: engine.Write(pool, func(ctx context.Context, tx pg.Tx, turn engine.Turn) (engine.Outcome, error) {
+				if !turn.Applies {
+					return engine.Outcome{}, nil
+				}
+				return engine.Outcome{}, insert(ctx, tx, "fault_marker", event)
+			})})
+	}
+	for _, c := range []struct {
+		cut       testdb.Cut
+		event     string
+		committed bool
+	}{
+		{testdb.CutAfterCommit, "committed", true},
+		{testdb.CutBeforeCommit, "rolled back", false},
+	} {
+		fired := fault.Cut("fault_marker", c.cut)
+		done, err := deliver(faulted, c.event)
+		testdb.Met(t, fired)
+		switch {
+		case c.committed && (err != nil || !done.Ran || done.Turn != (engine.Turn{Applies: true, FirstSeen: true})):
+			t.Fatalf("%s: Submit = %+v, %v; want the first delivery's turn and no error", c.event, done, err)
+		case !c.committed && (err == nil || errors.Is(err, pg.ErrCommitOutcomeUnknown)):
+			t.Fatalf("%s: Submit = %+v, %v; want the error of a commit the store says did not land", c.event, done, err)
+		}
+		again, err := deliver(direct, c.event)
+		if err != nil || again.Turn.Applies == c.committed {
+			t.Fatalf("%s: the next delivery = %+v, %v; want it to apply only if the first did not commit", c.event, again, err)
+		}
+		var rows int
+		if err := direct.Read(context.Background(), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select count(*) from fault_marker where v = $1`, c.event)).Scan(&rows)
+		}); err != nil || rows != 1 {
+			t.Fatalf("%s: fault_marker holds %d rows of the event (%v), want 1", c.event, rows, err)
+		}
 	}
 }
 
@@ -268,24 +327,20 @@ func TestATaskWhoseRouteMovedRunsOnItsNewKeys(t *testing.T) {
 	}
 }
 
-// Under Alone the task's Body runs its opening statements itself: its key's lock is held in the
-// transaction and its fact is marked.
+// Under Alone the task's Body runs its opening statements itself, in the transaction the layer
+// opened: its key's lock is held there and its fact is marked. A transaction the layer did not
+// open is refused before the Body sends anything.
 func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	t.Parallel()
-	raw := testpg.ClonePool(t, "legion_engine_test")
+	st := storeRig(t, "")
 	var locks int
 	done, err := engine.Alone().Submit(context.Background(), engine.Task{
 		Name: "alone", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
 		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "a1"},
-		Open: func(ctx context.Context) error {
-			return pgx.BeginFunc(ctx, raw, func(raw pgx.Tx) error {
-				tx := pg.FromRaw(raw, pg.ClassFacts)
-				return engine.Body(ctx, tx, func(ctx context.Context, _ engine.Turn) (engine.Outcome, error) {
-					return engine.Outcome{}, tx.QueryRow(ctx, pg.Observe(`select count(*) from pg_locks
-						where locktype = 'advisory' and pid = pg_backend_pid() and granted`)).Scan(&locks)
-				})
-			})
-		},
+		Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+			return engine.Outcome{}, tx.QueryRow(ctx, pg.Observe(`select count(*) from pg_locks
+				where locktype = 'advisory' and pid = pg_backend_pid() and granted`)).Scan(&locks)
+		}),
 	})
 	if err != nil || done.Turn != (engine.Turn{Applies: true, FirstSeen: true}) {
 		t.Fatalf("Alone's task: done %+v, err %v; want it applied and first seen", done, err)
@@ -293,9 +348,29 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	if locks != 1 {
 		t.Fatalf("the task's body held %d advisory locks, want its key's one", locks)
 	}
+	if !marked(t, st, "a1") {
+		t.Fatal("Alone's task left no mark of its fact")
+	}
+
+	raw := testpg.ClonePool(t, "legion_engine_test")
+	_, err = engine.Alone().Submit(context.Background(), engine.Task{
+		Name: "raw", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
+		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "a2"},
+		Open: func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, raw, func(raw pgx.Tx) error {
+				return engine.Body(ctx, pg.FromRaw(raw, pg.ClassFacts), func(context.Context, engine.Turn) (engine.Outcome, error) {
+					t.Error("a task over a transaction the layer did not open ran its handlers")
+					return engine.Outcome{}, nil
+				})
+			})
+		},
+	})
+	if !errors.Is(err, pg.ErrUnrecognizedRawTx) {
+		t.Fatalf("a task over a raw transaction = %v, want %v", err, pg.ErrUnrecognizedRawTx)
+	}
 	var marks int
-	if err := raw.QueryRow(context.Background(), `select count(*) from processed_events where source = 'test' and event_id = 'a1'`).Scan(&marks); err != nil || marks != 1 {
-		t.Fatalf("Alone's task left %d marks (%v), want 1", marks, err)
+	if err := raw.QueryRow(context.Background(), `select count(*) from processed_events where source = 'test' and event_id = 'a2'`).Scan(&marks); err != nil || marks != 0 {
+		t.Fatalf("the refused task left %d marks (%v), want none", marks, err)
 	}
 }
 

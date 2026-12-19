@@ -262,7 +262,7 @@ func holds(held, want []Key) bool {
 func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcome, error)) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		return p.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-			return Body(ctx, tx, func(ctx context.Context, turn Turn) (Outcome, error) { return fn(ctx, tx, turn) })
+			return Body(ctx, tx, func(_ context.Context, turn Turn) (Outcome, error) { return fn(ctx, tx, turn) })
 		})
 	}
 }

@@ -32,16 +32,16 @@ func TestAloneRetriesAMovedRoute(t *testing.T) {
 func TestAloneUsesTheFactsConnectionClass(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
-	var class pg.Class
+	var inFacts int64
 	_, err := engine.Alone().Submit(context.Background(), engine.Task{
 		Name: "alone", Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
 		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "class"},
-		Open: engine.Write(st.PG(), func(_ context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
-			class = tx.Class()
+		Open: engine.Write(st.PG(), func(context.Context, pg.Tx, engine.Turn) (engine.Outcome, error) {
+			inFacts = st.PG().ClassCounts()[pg.ClassFacts].InUse
 			return engine.Outcome{}, nil
 		}),
 	})
-	if err != nil || class != pg.ClassFacts {
-		t.Fatalf("Alone returned %v in class %q, want %q", err, class, pg.ClassFacts)
+	if err != nil || inFacts != 1 {
+		t.Fatalf("Alone returned %v with %d connections in use in class %q, want its one", err, inFacts, pg.ClassFacts)
 	}
 }
