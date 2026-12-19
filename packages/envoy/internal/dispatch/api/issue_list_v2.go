@@ -393,9 +393,11 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 
 // issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
 // /api/v2 read sends once the fills of priority_members and issue_resolved read done
-// (answerIssueListV2): `advancing`, `advances_originating` and `priority_inherited`, which the
-// filter's arms test as the walking texts' (issueListFilterTermsAfterLabel), each the answer of one
-// of three reads, which the reader decides:
+// (answerIssueListV2): `advancing` and `advances_originating`, which the advances arm tests as the
+// walking texts' (issueListAdvancesFilter), and `priority_keys`, every issue whose priority as the
+// reader resolves it is one the request names, or none where it asks for none, which the stored
+// texts' priority arm tests (issuePlainStoredFilterArmsV2). Each is the answer of one of three
+// reads, which the reader decides:
 //
 //   - v2ReaderSeesEveryProject: the stored rows. Such a reader's cut chain is the whole stored
 //     chain, so priority_members (its live priorities, priorityMembersLive) and issue_resolved hold
@@ -410,9 +412,12 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 //     parent is so reached. An inherited priority comes from the nearest issue above with one of
 //     its own, every issue between holding none, so an issue that priority_tainted reaches from a
 //     hidden issue that resolves a priority, through issues with none of their own, resolves none
-//     to the reader: nothing it may read above it holds one.
+//     to the reader: nothing it may read above it holds one. Each test of priority_tainted is a
+//     conjunct of its own arm, which Postgres plans as a hashed join against the walk's rows read
+//     once; under a disjunction it is a subplan that scans the walk again for each row.
 //   - v2ReaderWalks: the cut walks (issueAdvancesFilterTermsNamed, priority_descent), whose seeds of
-//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader).
+//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader), and the
+//     own priorities of the issues of those projects.
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the walks' terms they alone read, read nothing.
@@ -473,18 +478,38 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		select c.key, t.depth + 1
 		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
 		where c.priority is null and t.depth < ` + parentDepthCapSQL + `
-	), priority_inherited as (
-		select r.issue_key as key, r.priority
+	), priority_keys as (
+		select r.issue_key as key
 		from issue_resolved r
-		where ` + v2ReaderSeesEveryProject + ` and r.priority_source is not null and ` + issuePriorityAskedV2 + `
+		where ` + v2ReaderSeesEveryProject + ` and ` + priorityResolvedAskedV2 + `
 		union all
-		select r.issue_key, r.priority
+		select r.issue_key
 		from issue_resolved r
-		where ` + v2ReaderCutsTheStored + ` and r.priority_source is not null and ` + issuePriorityAskedV2 + `
+		where ` + v2ReaderCutsTheStored + ` and r.priority_source is null and ` + priorityResolvedAskedV2 + `
+		union all
+		select r.issue_key
+		from issue_resolved r
+		where ` + v2ReaderCutsTheStored + ` and r.priority_source is not null and r.priority = any($7::smallint[])
 		  and not exists (select 1 from priority_tainted t where t.key = r.issue_key)
 		union all
-		select key, priority from priority_inherited_walk where ` + v2ReaderWalks + `
+		select r.issue_key
+		from issue_resolved r
+		where ` + v2ReaderCutsTheStored + ` and $8::boolean and r.priority_source is not null
+		  and exists (select 1 from priority_tainted t where t.key = r.issue_key)
+		union all
+		select key from priority_inherited_walk where ` + v2ReaderWalks + ` and priority = any($7::smallint[])
+		union all
+		select c.key
+		from issues c
+		where ` + v2ReaderWalks + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		  and (c.priority = any($7::smallint[])
+		       or ($8::boolean and c.priority is null and c.key not in (select key from priority_inherited_walk)))
 	)`
+
+// priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads
+// for a reader who sees the stored rows whole: its resolved priority is a level the request names
+// ($7), or none where it asks for none ($8).
+const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
 
 // issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
 // with the reader's test of an issue ($19, issueSeenV2), so advances= and own= read each row's
@@ -545,6 +570,25 @@ var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
 
+// issuePlainStoredFilterArmsV2 are issuePlainFilterArmsV2 for a stored text
+// (issueChainFilterTermsV2Stored), whose priority arm tests the issue's key against
+// priority_keys, the term computed once that resolves each issue's priority from issue_resolved,
+// rather than the issue's own priority column. A request that names no filter but priority= or
+// advances= then keeps no arm that names a column the list's indexes do not hold, so its count
+// and its pages read issues_list_order or issues_project_list_order alone and probe the term's
+// hash for each issue. The test stands inside the arm's disjunction, which Postgres keeps as a
+// subplan it hashes, never a join it would choose by its estimates.
+var issuePlainStoredFilterArmsV2 = issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListOpenFilter + `
+		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or i.key in (select key from priority_keys))
+		  and ` + issueListClosedFilter + `
+		  and ` + issueListAdvancesFilter + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+
 // issueMovedTypeGuard is an arm over $14 (moved=true, the gate on the move read, issueMovedJoin)
 // for a text that binds $1 to $19 and reads no move: the plain texts and a filtered routes text.
 // Postgres takes a parameter's type from the text it is named in, and refuses to prepare a text
@@ -586,6 +630,9 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
 	if k.stored {
 		terms = issueChainFilterTermsV2Stored
+		from = `issues i
+	where ` + issuePlainProjectFilterV2(k.filters.ProjectScan) + `
+		  and ` + issuePlainStoredFilterArmsV2
 	}
 	read := func(columns string) string {
 		return `with recursive ` + terms + `
@@ -641,8 +688,8 @@ func issuePlainIndexFiltersV2(oneProject bool) string {
 // other filter, the reader's access among them, is a test of each row behind OFFSET 0, so a
 // generic plan, which multiplies the unknown selectivities of those filters down to one row, still
 // reads the order's index to the page's limit instead of sorting every issue. Those filters are an
-// index read's (k.index: the statuses and the reader's access, issuePlainIndexListingV2Query) or
-// the plain ones (issuePlainFilterArmsV2, over a stored read's terms for k.stored), and
+// index read's (k.index: the statuses and the reader's access, issuePlainIndexListingV2Query), a
+// stored read's (issuePlainStoredFilterArmsV2), or the plain ones (issuePlainFilterArmsV2), and
 // k.routed adds the route_status filter against the roster the text binds last
 // (routeStatusPredicate). The page carries the order's columns, so the select sorts no more than
 // the page's rows.
@@ -666,6 +713,7 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 		  and ` + access.ProjectClause("i.project_key", "$3")
 	case k.stored:
 		with = `with recursive ` + issueChainFilterTermsV2Stored + `, `
+		arms = issuePlainStoredFilterArmsV2
 	}
 	if k.routed {
 		arms += `
@@ -1915,20 +1963,20 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // inPlainReadSnapshot runs read in one transaction of readOneSnapshot whose statements Postgres
-// plans for their own values (plan_cache_mode = force_custom_plan, local to the transaction), the
-// transaction of a plain /api/v2 read (answerPlainIssueListV2, answerPlainRouteStatusListV2). Its
-// texts carry an arm for each filter the list takes, and only a plan made for the request's values
-// folds away the arms of the filters it does not name; a connection's generic plan, which it may
-// run from a statement's sixth run, tests every arm on every issue it scans. On Tenfold the count of
-// open=true took 121 ms on its custom plan and 166 ms on the generic one, that of a closed window 61
-// and 141 ms, and the keys of open=true's first page 3 and 204 ms, where planning a filter text took
-// about 4 ms and the page's summaries about 13. A connection whose plan_cache_mode is not the
-// default, auto, keeps the plan it was set to: an operator's choice stands, and a check that holds
-// these texts to a bound on the generic plan (TestNoListingRequestReadsMoreOnTheGenericPlan) reads
-// that plan.
+// plans for their own values (plan_cache_mode = force_custom_plan, local to the transaction),
+// whatever plan_cache_mode the connection runs: the transaction of a plain /api/v2 read
+// (answerPlainIssueListV2, answerPlainRouteStatusListV2) and of a changed_after= read. Its texts
+// carry an arm for each filter the list takes, and only a plan made for the request's values folds
+// away the arms of the filters it does not name; a generic plan tests every arm on every issue it
+// scans and reads each scanned issue's heap tuple for the columns those arms name. On Tenfold the
+// count of open=true took 121 ms on its custom plan and 166 ms on the generic one, the keys of
+// open=true's first page 3 and 204 ms, and the generic plans of a deep page of priority= or
+// advances= 316 to 691 ms, where planning a filter text took about 4 ms and the page's summaries
+// about 13. TestNoListingRequestReadsMoreOnTheGenericPlan holds the setting: on a connection that
+// forces the generic plan, these reads still run plans made for their values.
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true) where current_setting('plan_cache_mode') = 'auto'`); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true)`); err != nil {
 			return err
 		}
 		return read(tx)

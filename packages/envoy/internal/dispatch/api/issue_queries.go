@@ -553,27 +553,28 @@ const issueListFilterTermsAfterLabel = `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListPriorityFilter + `
 		  and ` + issueListClosedFilter + `
-		  and (` + issueListAdvancesUnfiltered + `
-		       or ` + issueListAdvancingFilter + `
-		       or ` + issueListAdvancesOriginatingFilter + `)`
+		  and ` + issueListAdvancesFilter
 
-// issueListPriorityFilter is the priority filter's arm ($7, $8) over `issues i`, which reads
-// `priority_inherited` (issuePriorityFilterTermsOver): every issue where the request names no
-// level and not none. issueListFilterTerms reads it, and so does a first page's key statement that
-// holds the priority terms (issueContinuedListingV2Query).
+// issueListPriorityFilter is the priority arm ($7 the levels, $8 none) over the issue's own
+// priority and the terms that resolve the ones it inherits (`priority_inherited`,
+// issuePriorityFilterTermsOver). issueListFilterTerms reads it, and so does a first page's key
+// statement that holds the priority terms (issueContinuedListingV2Query).
 const issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
 		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))`
 
-// The three disjuncts of the advances filter's arm over `issues i`, which issueListFilterTerms
-// joins in this order: issueListAdvancesUnfiltered, every issue where the request names no
-// `advances` key; issueListAdvancingFilter, the arm without `?own=true`, over `advancing`
-// (issueAdvancingTerms); and issueListAdvancesOriginatingFilter, the arm under `?own=true`, over
-// `advances_originating` (issueAdvancesOriginatingTerms). Each of the last two is false where the
-// other's own=true value is sent, so a first page's key statement holds the one the request's own
-// value needs (issueContinuedListingV2Query).
+// issueListAdvancesFilter is the advances arm ($11 to $13, $15 own) over the terms of the issues
+// that advance a priority, its three disjuncts in this order: issueListAdvancesUnfiltered, every
+// issue where the request names no `advances` key; issueListAdvancingFilter, the arm without
+// `?own=true`, over `advancing` (issueAdvancingTerms); and issueListAdvancesOriginatingFilter, the
+// arm under `?own=true`, over `advances_originating` (issueAdvancesOriginatingTerms). Each of the
+// last two is false where the other's own=true value is sent, so a first page's key statement
+// holds the one the request's own value needs (issueContinuedListingV2Query).
 const (
+	issueListAdvancesFilter = `(` + issueListAdvancesUnfiltered + `
+		       or ` + issueListAdvancingFilter + `
+		       or ` + issueListAdvancesOriginatingFilter + `)`
 	issueListAdvancesUnfiltered = `(cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)`
 	issueListAdvancingFilter    = `(not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
 		           or ($12::boolean and i.key not in (select key from advancing))))`
