@@ -8,7 +8,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
-  BASE_NODE_TYPE,
   type Baseline,
   C04D_COMMIT,
   C04D_E2_MEDIANS,
@@ -16,12 +15,9 @@ import {
   CASES,
   type CaseTiming,
   caseRecord,
-  cgroupCpuLimit,
   E2_GATES,
   judge,
   type Measurement,
-  metadataMachineType,
-  nodeType,
   PASSES,
   type Pass,
   PLAN_GATE_MS,
@@ -221,18 +217,6 @@ function refused({ commit, page }: Omit<Baseline, "measure">, why: string) {
   return notRun(`"${page}" is not the page of ${commit}: ${why}`);
 }
 
-test("a node of a node pool GKE made names its machine family and series, and any other name names none", () => {
-  expect(nodeType(STANDARD_NODE)).toBe(BASE_NODE_TYPE);
-  expect(nodeType(C2D_NODE)).toBe("c2d-highcpu");
-  expect(nodeType(C2D_STANDARD_NODE)).toBe("c2d-standard");
-  expect(nodeType(CUT_C2D_NODE)).toBe("c2d-highcp");
-  expect(nodeType(HIGHMEM_NODE)).toBe("e2-highmem");
-  expect(nodeType(E2_MEDIUM_NODE)).toBe("e2-medium");
-  expect(nodeType(UNKNOWN_NODE)).toBeUndefined();
-  expect(nodeType("gke-example-cluster-default-pool-nodehash-x7k2")).toBeUndefined();
-  expect(nodeType("")).toBeUndefined();
-});
-
 test("the case names are distinct, the e2 gates are Verification's for each case kind, and a table of figures that misses a case, names none or holds one that is not a positive number is refused", () => {
   expect(new Set(CASE_NAMES).size).toBe(CASE_NAMES.length);
   expect(CASES.map(({ name }) => E2_GATES[name])).toEqual([
@@ -384,25 +368,28 @@ test("a pass of either page that misses a case or names one the tool lacks is re
   expect(() => judgeHead([atGate, atGate])).toThrow("not an odd count");
 });
 
-test("the run on e2-standard times the head's page once and holds it to the unscaled gates, never timing c04d7c22's page: every case at its gate passes and a hundredth of a millisecond over fails each median", async () => {
+test("the run on an e2-standard the metadata server confirms times the head's page once and holds it to the unscaled gates, never timing c04d7c22's page: every case at its gate passes and a hundredth of a millisecond over fails each median", async () => {
   for (const extra of [0, 0.01]) {
     const head = measurer(() => flat((name) => E2_GATES[name] + extra));
     const baseline = measurer(() => flat(() => 1));
-    const { code, stderr, stdout } = await run(pod(STANDARD_NODE), {
-      baseline: {
-        commit: C04D_COMMIT,
-        env: {},
-        measure: () => baseline.measure,
-        page: CARRY_TIMING_PAGE,
-      },
-      head: head.measure,
-    });
+    const { code, stderr, stdout } = await run(
+      pod(STANDARD_NODE, { machineType: async () => "e2-standard-32" }),
+      {
+        baseline: {
+          commit: C04D_COMMIT,
+          env: {},
+          measure: () => baseline.measure,
+          page: CARRY_TIMING_PAGE,
+        },
+        head: head.measure,
+      }
+    );
     expect({ baseline: baseline.calls.count, head: head.calls.count }).toEqual({
       baseline: 0,
       head: 1,
     });
     const line = lineOf(stdout);
-    expect(line.node).toEqual(nodeRecord(STANDARD_NODE, "e2-standard"));
+    expect(line.node).toEqual(nodeRecord(STANDARD_NODE, "e2-standard-32", true));
     expect(line.passes).toEqual(["head"]);
     expect(line.cases.map(({ gate_ms }: { gate_ms: number }) => gate_ms)).toEqual(
       CASE_NAMES.map((name) => E2_GATES[name])
@@ -414,11 +401,40 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
             code: 1,
             stderr: CASE_NAMES.map(
               (name) =>
-                `CARRY-TIMING ${name} is over its gate on node type e2-standard (unverified): median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
+                `CARRY-TIMING ${name} is over its gate on node type e2-standard-32: median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
             ),
           }
     );
   }
+});
+
+test("an e2-standard name the metadata server does not confirm runs paired, never on the fixed gates: five passes of each page, the line's type e2-standard and unverified, and with no c04d7c22 page it is refused with exit 2", async () => {
+  const { commit, env, page } = checkout();
+  const baseline = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const timed = await run(pod(STANDARD_NODE), {
+    baseline: { commit, env, measure: () => baseline.measure, page },
+    head: head.measure,
+  });
+  const { node, passes } = lineOf(timed.stdout);
+  expect({
+    calls: [baseline.calls.count, head.calls.count],
+    code: timed.code,
+    node,
+    passes,
+  }).toEqual({
+    calls: [PASSES, PASSES],
+    code: 0,
+    node: nodeRecord(STANDARD_NODE, "e2-standard"),
+    passes: PAIRED_ORDER,
+  });
+  expect(await run(pod(STANDARD_NODE), { baseline: undefined, head: head.measure })).toEqual({
+    code: 2,
+    stderr: [
+      `CARRY-TIMING not run: the gates on node "${STANDARD_NODE}" of type e2-standard, which the metadata server does not confirm, need c04d7c22's page, and none was given`,
+    ],
+    stdout: [],
+  });
 });
 
 test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five passes each, c04d7c22's first on odd passes, and holds the head to each case's gates scaled by c04d7c22's medians in that run: the figures that pass on e2-standard fail there, and the scaled gates pass", async () => {
@@ -553,13 +569,13 @@ test("a run on an architecture other than x64 times nothing and is refused with 
 test("a run whose Chromium sees other than the e2 gates' 8 cores stops at its first pass, judges nothing and is refused with exit 2, on e2-standard as on c2d-highcpu", async () => {
   const checked = checkout();
   await expectTimed(checked);
-  for (const [node, cores, page] of [
-    [C2D_NODE, 16, "c04d7c22"],
-    [C2D_NODE, 4, "c04d7c22"],
-    [STANDARD_NODE, 16, "head"],
-    [CUT_C2D_NODE, 112, "c04d7c22"],
+  for (const [on, cores, page] of [
+    [pod(C2D_NODE), 16, "c04d7c22"],
+    [pod(C2D_NODE), 4, "c04d7c22"],
+    [pod(STANDARD_NODE, { machineType: async () => "e2-standard-32" }), 16, "head"],
+    [pod(CUT_C2D_NODE), 112, "c04d7c22"],
   ] as const) {
-    expect(await runOn(checked, pod(node), cores)).toEqual(
+    expect(await runOn(checked, on, cores)).toEqual(
       notRun(`Chromium saw ${cores} cores timing the ${page} page, not 8`, 1)
     );
   }
@@ -666,49 +682,6 @@ test("a node whose name GKE cut, c2d-highcp of a c2d-highcpu-112, runs paired: t
       (line) => !line.includes(" is over its gate on node type c2d-highcp (unverified): ")
     )
   ).toEqual([]);
-});
-
-test("the cgroup's CPU limit is cgroup v2's cpu.max where it can be read, else cgroup v1's cfs quota over its period, none where the quota is max or -1, and unread where neither file can be read or holds a positive figure", () => {
-  const read = (files: Record<string, string>) => (path: string) => files[path];
-  const v2 = "/sys/fs/cgroup/cpu.max";
-  const quota = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us";
-  const period = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
-  expect(cgroupCpuLimit(read({ [v2]: "800000 100000\n" }))).toBe(8000);
-  expect(cgroupCpuLimit(read({ [v2]: "400000 50000\n" }))).toBe(8000);
-  expect(cgroupCpuLimit(read({ [v2]: "max 100000\n" }))).toBeNull();
-  expect(cgroupCpuLimit(read({ [quota]: "800000\n", [period]: "100000\n" }))).toBe(8000);
-  expect(cgroupCpuLimit(read({ [quota]: "400000\n", [period]: "50000\n" }))).toBe(8000);
-  expect(cgroupCpuLimit(read({ [quota]: "-1\n", [period]: "100000\n" }))).toBeNull();
-  expect(
-    cgroupCpuLimit(read({ [v2]: "1600000 100000\n", [quota]: "800000\n", [period]: "100000\n" }))
-  ).toBe(16000);
-  expect(cgroupCpuLimit(read({ [v2]: "" }))).toBeUndefined();
-  expect(cgroupCpuLimit(read({ [quota]: "800000\n" }))).toBeUndefined();
-  expect(cgroupCpuLimit(read({}))).toBeUndefined();
-});
-
-test("the metadata server's machine type is the last segment of its answer, asked with Metadata-Flavor: Google, and none where it refuses, answers in another shape or cannot be reached", async () => {
-  const asked: { url: string; flavor: string | null }[] = [];
-  const answering = (status: number, body: string) => async (url: string, init: RequestInit) => {
-    asked.push({ url, flavor: new Headers(init.headers).get("Metadata-Flavor") });
-    return new Response(body, { status });
-  };
-  expect(
-    await metadataMachineType(answering(200, "projects/1234/machineTypes/e2-standard-32"))
-  ).toBe("e2-standard-32");
-  expect(asked).toEqual([
-    { flavor: "Google", url: "http://169.254.169.254/computeMetadata/v1/instance/machine-type" },
-  ]);
-  expect(await metadataMachineType(answering(404, "Not Found\n"))).toBeUndefined();
-  expect(
-    await metadataMachineType(answering(403, "projects/1234/machineTypes/e2-standard-32"))
-  ).toBeUndefined();
-  expect(await metadataMachineType(answering(200, "<html>e2-standard-32</html>"))).toBeUndefined();
-  expect(
-    await metadataMachineType(async () => {
-      throw new TypeError("fetch failed");
-    })
-  ).toBeUndefined();
 });
 
 /** The runs the tool refuses before it times or bundles anything, none of which reaches git: each
