@@ -1803,7 +1803,7 @@
       "handoffs.e2e.ts": {
         "a handoff written while the Conversation is open arrives without a reload": 2.94,
         "the Activity list has one line per recorded handoff version": 1.77,
-        "the Conversation lists each handoff version, and expanding one shows its fields and every proof entry @pr": 1.96
+        "the Conversation lists each handoff version, and expanding one shows its fields and every proof entry": 1.96
       },
       "header-only-table.e2e.ts": {
         "a drag across a short row of a table in a priority's description, which its editor holds unrepaired › a drag from b to d across a short row after a full row selects those two cells alone and writes nothing, and Backspace empties them alone": 4.33,
