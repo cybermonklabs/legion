@@ -747,7 +747,7 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
     sorry
   by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid post)
-  · -- The remaining passed-merge case is witnessed by `Stalls.mergeMissingHead_stalls`.
+  · -- A passed merge task can still stall (`Stalls.mergeMissingHead_stalls`); this branch is not narrowed here.
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).

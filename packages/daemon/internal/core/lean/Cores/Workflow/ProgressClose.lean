@@ -216,8 +216,9 @@ def TesterMissingAttestationHead (s : State) : Prop :=
     containsAttestationHeads s t = false
 
 /-- An open attesting merge task implements nothing and its joined head lacks an attestation head.
-A task at the merge gate with a standing read rejoins; the passed-task case needs a separate
-invariant. -/
+With the rows' contract, an attesting, non-lingering tree and an off-main task whose needs are done
+and first attesting place exists, a gate wait with a standing read rejoins. A passed merge task can
+still stall. -/
 def MergeMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ implements t = false ∧ merges t = true ∧ containsAttestationHeads s t = false
 
