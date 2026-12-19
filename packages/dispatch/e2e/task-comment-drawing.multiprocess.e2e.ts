@@ -31,10 +31,9 @@
  * The file runs only where Dispatch B is the pinned build: `DISPATCH_E2E_BINARY_B` names the
  * `envoy-dispatch` that `packages/envoy/scripts/build-dispatch-build.sh --commit
  * f6e969538d9747d457ad3cf40e39593b7e7e07c6` wrote, whose `COMMIT` beside it names that commit,
- * and `DISPATCH_E2E_WEB_DIST_B` its `web/`. With any other B - this tree, or the previous release
- * that dispatch-browser.yaml's multiprocess job and //packages/dispatch:e2e_cross_build_previous
- * give it - there is no pinned main to hold the head to, and every row is skipped naming the
- * build it found (`notPinned`).
+ * and `DISPATCH_E2E_WEB_DIST_B` its `web/`. With any other B - this tree, as CI's multiprocess
+ * job runs it, or another build - there is no pinned main to hold the head to, and every row is
+ * skipped naming the build it found (`notPinned`).
  */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";

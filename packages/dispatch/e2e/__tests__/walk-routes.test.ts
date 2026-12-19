@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 
 import { ROUTES, type RouteEntry } from "../../web/src/route-data";
-import { type WalkRoutePath, walkRoutes } from "../two-builds-routes";
+import { type WalkRoutePath, walkRoutes } from "../walk-routes";
 
-// The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process only
-// for the chunks the routes it visits load, so a page of the router with no row in `walkRoutes`
-// is a page whose chunk a rolling release can fail to serve unseen. These rows hold `walkRoutes`
-// to the router's own route list, `ROUTES` of web/src/route-data.ts: one row for every path,
-// including redirects with their destination page. They import the list and read no source file.
+// The review's route map holds a row for each route of `walkRoutes`
+// (e2e/__tests__/review-routes.test.ts), so a page of the router with no row in `walkRoutes` is a
+// page the review can miss unseen. These rows hold `walkRoutes` to the router's own route list,
+// `ROUTES` of web/src/route-data.ts, which app.tsx maps over: one row for every path, a redirect's
+// with the page its destination renders. They import the list and read no source file.
 
 /** Every entry of ROUTES read through the shape each satisfies, so `redirectTo`, which one entry
  *  has, reads as optional and the count is a number rather than the tuple's length. */

@@ -847,17 +847,6 @@ test("the quote of a first block with a hard break holds one space between its l
   expect(await quoteOf({ text, text_tree: displayTree(text) })).toBe("line one line two");
 });
 
-// An answer with no reading of its text comes from a pod of the build before during a rolling
-// deploy, and the Change still has a quote there: the first paragraph's own markdown, which is
-// all the browser has.
-test("a decision whose answer carried no reading quotes its first paragraph's markdown", async () => {
-  const text = decisionText(
-    "d1",
-    "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow."
-  );
-  expect(await quoteOf({ text, text_tree: undefined })).toBe("A log is enough.");
-});
-
 // R6, R8 and the reading list's `decision-change-quote`: the Change quotes the words it is
 // anchored to as the reader reads the decision - the plain-text projection of its first block,
 // an issue reference in it read, once named, as its key alone - while the change it sends is still

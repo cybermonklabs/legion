@@ -22,13 +22,13 @@ export interface ChangeMarks {
 }
 
 /** The version a change is marked against: its stored text, and the reading Go made of that text
- *  where the answer carried one. A pod of the build before this one answers a version with no
- *  reading for the length of a rollout, and the server builds no tree for an empty text, so the
- *  markdown travels beside the reading all the way here: a baseline with no tree is parsed, as
- *  every other view of a stored text does, rather than leaving the approver's change marks
- *  undrawn. That parse runs on the page's own thread rather than the parse worker, whatever the
- *  baseline's length, and only while the baseline's own answer carries no tree, which a rollout
- *  makes brief. */
+ *  where the answer carried one. The server builds no tree for an empty text (`text_trees.go`),
+ *  and leaves out a tree it could not encode, whose reader falls back to the markdown beside it
+ *  (`pmdoc/display_json.go`'s `encodeDisplayTree`), so the markdown travels beside the reading all
+ *  the way here: a baseline with no tree is parsed, as every other view of a stored text does,
+ *  rather than leaving the approver's change marks undrawn. That parse runs on the page's own
+ *  thread rather than the parse worker, whatever the baseline's length, and only for a baseline
+ *  whose answer carries no tree, which a failed encoding makes rare. */
 export interface ChangeBaseline {
   markdown: string;
   tree: DisplayTree | undefined;

@@ -5,28 +5,25 @@
 // own API between its migrations and this tree's (laneDatabase, seedThroughTheEarlierBuild in
 // twobuild_seed_test.go: the previous build boots on it, which is the SQL half of the rule in
 // cmd/dispatch/README.md) and one NATS server, with one signing key, and drives the surface the
-// other build's clients use: the CLI
-// (twobuild_cli_test.go), the stored documents and the document
-// socket (twobuild_documents_test.go), the messages and subscription settings on the bus
-// (twobuild_messages_test.go), what the page admission does while the previous build's process
-// is live and once it has left the registry (twobuild_transition_test.go), what the previous
-// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
-// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), the
-// block rows each build writes for a comment or a message whose body starts with U+FEFF
-// (twobuild_item_blocks_test.go), and the board moves between equal neighbours beside a release
-// that takes its project's rank lock first (twobuild_ranks_across_projects_test.go). This file is
-// the harness every twobuild_*_test.go starts its builds with.
+// other build's clients use: the CLI (twobuild_cli_test.go), the stored documents
+// (twobuild_documents_test.go), the messages and subscription settings on the bus
+// (twobuild_messages_test.go), what the previous build does with a read-only personal token this
+// tree mints (twobuild_read_token_test.go), the routes a personal token holding p0 keeps on each
+// build (twobuild_p0_token_test.go), the block rows each build writes for a comment or a message
+// whose body starts with U+FEFF (twobuild_item_blocks_test.go), and the board moves between equal
+// neighbours beside a release that takes its project's rank lock first
+// (twobuild_ranks_across_projects_test.go). This file is the harness every twobuild_*_test.go
+// starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
-// that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
-// runs another earlier build instead, the first-rollout build named by
-// DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
-// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
-// side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
-// build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
-// corpus read from the working tree.
+// that lacks a part fails the suite, naming the parts it lacks. The rows of
+// twobuild_ranks_across_projects_test.go run another earlier build instead, the rank-first build
+// named by DISPATCH_RANK_FIRST_BUILD, on the same terms, and fail when that build is of another
+// commit than rankFirstRelease. The current side is this tree: its server from
+// cmdtest.BuildStamped, or from cmdtest.Build where the earlier build is this checkout's commit
+// (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its corpus read from the working
+// tree.
 //
 // The suite has its own build tag, twobuild, and its own CI targets,
 // dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
@@ -72,23 +69,6 @@ import (
 // previousBuildVariable names the directory build-dispatch-build.sh wrote for the previous build.
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 
-// firstRolloutBuildVariable names the directory build-dispatch-build.sh wrote for the first-rollout
-// build, firstRolloutRelease, which TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet
-// runs as its earlier build.
-const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
-
-// firstRolloutRelease is the commit of the first-rollout build, the release tagged
-// legion-envoy-v30.20.2. It is the newest release before the fleet columns (migration
-// 20261101030537_server_processes_schema), which legion-envoy-v30.21.0 is the first to carry and
-// to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
-// 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
-// lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which
-// packages/dispatch/e2e/cross-build-run.sh gives the browser run against the first-rollout build
-// as DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, and the pin of
-// packages/dispatch/e2e/__tests__/first-rollout.test.ts.
-const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
-
 // rankFirstBuildVariable names the directory build-dispatch-build.sh wrote for the rank-first
 // build, rankFirstRelease, which the rows of twobuild_ranks_across_projects_test.go run as their
 // earlier build.
@@ -125,35 +105,22 @@ type previousBuild struct {
 	variable string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD and openRankFirstBuild DISPATCH_RANK_FIRST_BUILD (openBuild).
+// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openRankFirstBuild
+// DISPATCH_RANK_FIRST_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
-// openFirstRolloutBuild and openRankFirstBuild also fail the test when the build's COMMIT is
-// another commit than its pin, firstRolloutRelease or rankFirstRelease, before any server starts
-// (openPinnedBuild).
-func openFirstRolloutBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
-}
-
+// openRankFirstBuild also fails the test when the build's COMMIT is another commit than
+// rankFirstRelease, before any server starts.
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
-}
-
-// openPinnedBuild reads the build variable names (openBuild), and fails the test when its COMMIT
-// is another commit than release: the commit of the build what, which the constant pin holds.
-func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
-	t.Helper()
-	buildArguments := "--commit " + release
-	build := openBuild(t, variable, buildArguments)
-	if build.commit != release {
-		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			variable, build.dir, build.commit, what, release, pin, buildArguments)
+	buildArguments := "--commit " + rankFirstRelease
+	build := openBuild(t, rankFirstBuildVariable, buildArguments)
+	if build.commit != rankFirstRelease {
+		t.Fatalf("%s=%s is a build of commit %s, but the rank-first build is commit %s (rankFirstRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			rankFirstBuildVariable, build.dir, build.commit, rankFirstRelease, buildArguments)
 	}
 	return build
 }
@@ -214,16 +181,10 @@ type twoBuilds struct {
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one, and
-// newRankFirstBuilds with the rank-first build.
+// newRankFirstBuilds is the same with the rank-first build as the earlier one.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
 func newRankFirstBuilds(t *testing.T) *twoBuilds {

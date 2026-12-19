@@ -168,12 +168,6 @@ for (const left of ["stopped", "pressed long ago"] as const) {
   });
 }
 
-// A save of an edit held to the body its editor read is kept as a write Pending changes shows, so
-// that the build before this one, which takes it up in no editor, lists it there
-// (`WriteKind.keptInIndicator`). In this build it is its editor's, as it was before it was kept
-// so: Pending changes lists nothing of it while it is out in the page that pressed it, nor once a
-// reload has taken it up again, out or stopped, while the editor's store holds it, held to the
-// If-Match it was pressed with.
 for (const left of ["out", "stopped"] as const) {
   test(`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`, async () => {
     const send = spyOn(api, "send").mockImplementation((request, bounds) => {
@@ -205,7 +199,6 @@ for (const left of ["out", "stopped"] as const) {
       }
       const pressed = {
         held: heldSends(pressing.client).get(editKey)?.status,
-        kept: "presentation" in kept ? kept.presentation : undefined,
         shown: screen.queryByTestId("pending-writes"),
       };
       // The page goes, and the tab keeps the save as that page left it.
@@ -233,7 +226,7 @@ for (const left of ["out", "stopped"] as const) {
           shown: screen.queryByTestId("pending-writes"),
         },
       }).toEqual({
-        pressed: { held: "sending", kept: "indicator", shown: null },
+        pressed: { held: "sending", shown: null },
         takenUp: {
           held: left === "stopped" ? "refused" : "sending",
           ifMatch: '"3"',

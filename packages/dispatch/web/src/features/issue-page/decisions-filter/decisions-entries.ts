@@ -147,7 +147,7 @@ export function useDecisionsEntries({
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
   // document no decision stands in is not read here. `combine` keeps one value for them,
   // replaced only when a document's own read changes, as the tree's does (`useIssueTree`).
-  const decided = changeDocumentIds(issue, decisions);
+  const decided = changeDocumentIds(decisions);
   const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
   const documents = useQueries({
     combine: (answers): DocumentBlocks[] =>
@@ -200,8 +200,8 @@ export function useDecisionsEntries({
     [refetchAsks, refetchDecisions]
   );
   const changes = useMemo(
-    () => decisionChanges(decisions, comments, issue, documents),
-    [decisions, comments, issue, documents]
+    () => decisionChanges(decisions, comments, documents),
+    [decisions, comments, documents]
   );
   // How this issue addresses a node, which is the one rule the tree was built with, so a
   // `shaped` tie resolves to the node it names (`tree-drafts.ts`).

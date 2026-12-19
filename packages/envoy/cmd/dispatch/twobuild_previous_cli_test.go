@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
 // previousCLISpec is the spec the previous build writes: a paragraph of prose and four asks.
@@ -368,6 +369,57 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s still owes a settlement after 60s", artifactID)
+		}
+	}
+}
+
+// fleetDepartureSlack is what the wait below allows a loaded runner on top of the registry's own
+// window, and fleetPollInterval how often it reads the registry. The wait is never slept through:
+// a process stopped as a deploy stops it deletes its row at the end of its HTTP drain, so the
+// row is usually gone by the first read.
+const (
+	fleetDepartureSlack = 5 * time.Second
+	fleetPollInterval   = 200 * time.Millisecond
+)
+
+// fleetDepartureBound is how long a stopped process's row may still count as live: a live window
+// after its last heartbeat (processes.LiveWindow), which may itself have been one heartbeat
+// before it stopped (processes.HeartbeatInterval), and the slack above. A process that
+// deregisters leaves at once and is well inside it; one killed without deregistering spends it.
+func fleetDepartureBound() time.Duration {
+	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
+}
+
+// liveProcesses is how many rows of the registry (server_processes) are live now: a heartbeat
+// inside the live window (processes.LiveWindow).
+func (b *twoBuilds) liveProcesses(t *testing.T) int {
+	t.Helper()
+	var live int
+	if err := b.database.Pool.QueryRow(context.Background(), `
+		select count(*)
+		from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)`,
+		processes.LiveWindow.Seconds()).Scan(&live); err != nil {
+		t.Fatalf("read the live rows of the registry: %v", err)
+	}
+	return live
+}
+
+// waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
+// the only live row. It polls rather than sleeps, and gives up at fleetDepartureBound. It fails
+// the test when the registry holds no live row, since the current build's process is in it.
+func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	started := time.Now()
+	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
+		switch live := builds.liveProcesses(t); {
+		case live == 1:
+			return
+		case live == 0:
+			t.Fatalf("the registry holds no live server process, though the %s serves", builds.currentName())
+		case time.Now().After(deadline):
+			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
+				builds.previousName(), time.Since(started), live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
 		}
 	}
 }

@@ -695,7 +695,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       const replaceStoppedRow = () => {
         const stopped = writes
           .rows()
-          .find((row) => isStoppedRow(row) && !row.claimed && row.pressedKey === key);
+          .find((row) => isStoppedRow(row) && !row.claimed && row.key === key);
         if (stopped !== undefined) writes.supersede(stopped.id);
       };
       let started: Promise<TData | null>;
@@ -833,7 +833,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   }, [again, mutate, newest]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   // What this surface reads of `drawnFor` beside its own presses: the late state of its newest
-  // press (matched by `Write.pressedKey`), and every write of the subject it did not press.
+  // press (matched by `Write.key`), and every write of the subject it did not press.
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
     drawnFor,
@@ -841,22 +841,16 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onKeptSuccess,
     own: {
       lateName: lateKey ?? "",
-      lateOf: (row) => (lateKey !== undefined && row.pressedKey === lateKey ? true : undefined),
+      lateOf: (row) => (lateKey !== undefined && row.key === lateKey ? true : undefined),
       owns,
     },
   });
 
-  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
-  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
-  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
-  // press made just before the landing, which React has not drawn yet, keeps its own state. The
-  // outcome is known by the key the write was pressed under (`Write.pressedKey`), which the write
-  // its kind made in its place keeps though it went under a key of its own (`WriteKind.fallback`).
   const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const key = outcome.write.pressedKey;
+        const key = outcome.write.key;
         if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();
@@ -973,7 +967,7 @@ export function useSubjectWrites<TData>({
   // when `drawnFor` is unset). Read straight from the store by `subject`.
   const keptOut = (row: Write): boolean =>
     isLive(row) &&
-    !own.owns(row.pressedKey) &&
+    !own.owns(row.key) &&
     (drawnFor === undefined ? row.id === retriedKeptId : row.subject === drawnFor);
 
   // The id of the kept write that is out (`keptOut`), a number, so the host is drawn again only
@@ -997,7 +991,7 @@ export function useSubjectWrites<TData>({
     (rows) => {
       let quiet: Write | undefined;
       for (const row of rows) {
-        if (row.status !== "late" || !own.owns(row.pressedKey)) continue;
+        if (row.status !== "late" || !own.owns(row.key)) continue;
         if (drawnFor !== undefined && row.subject !== drawnFor) continue;
         const live = own.lateOf(row);
         if (live === true) return [row.id, row.stopping, true] as const;
@@ -1042,7 +1036,7 @@ export function useSubjectWrites<TData>({
         row !== undefined &&
         keptRefusal(row, shownRefused) !== undefined &&
         row.subject === drawnFor &&
-        !own.owns(row.pressedKey) &&
+        !own.owns(row.key) &&
         writes.requestOf(row.id) !== undefined
       ) {
         return row;
@@ -1151,7 +1145,7 @@ export function useSubjectWrites<TData>({
           outcome.kind === "landed" &&
           drawnForRef.current !== undefined &&
           outcome.write.subject === drawnForRef.current &&
-          !ownRef.current.owns(outcome.write.pressedKey)
+          !ownRef.current.owns(outcome.write.key)
         ) {
           onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
         }

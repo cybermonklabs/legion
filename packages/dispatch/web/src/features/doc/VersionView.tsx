@@ -111,10 +111,11 @@ export function VersionView({
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
     | DocumentJSON
     | undefined;
-  // The version's own markdown, which draws it where no reading arrived: a pod of the build
-  // before this one answers a version without one for the length of a rollout, and a stored
-  // text with no tree is parsed rather than refused, as every other view of this change does
-  // (`MarkdownBody`, `DecisionsPanel`). Telling a reader the version could not be loaded, where
+  // The version's own markdown, which draws it where no reading arrived: the server builds no
+  // reading of an empty text (`text_trees.go`) and leaves out one it could not encode, whose
+  // reader falls back to the markdown beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`).
+  // A stored text with no tree is parsed rather than refused, as every other view of one is
+  // (`MarkdownBody`, `DecisionsPanel`): telling a reader the version could not be loaded, where
   // the document is right there in the answer, is the one reading this view must not make.
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
@@ -191,13 +192,14 @@ export function VersionView({
         editor.destroy();
         return;
       }
-      // The reading where the answer carried one, and the markdown itself where it carried
-      // none. A highlight is embedded in a tree, so a version drawn from its markdown is drawn
-      // first and the editor's own reading of it is what the quote is embedded in: the reader
-      // who followed a comment's deep link into a past version sees the quote marked either
-      // way, and is told the range is gone only where the text really no longer holds it. That
-      // reading is read back for a highlight alone: a version nobody deep-linked into is drawn
-      // already, and serializing the whole document again would buy nothing.
+      // The reading where the answer carried one, and the markdown itself where it carried none:
+      // an empty version's, or one whose tree failed to encode. A highlight is embedded in a
+      // tree, so a version drawn from its markdown is drawn first and the editor's own reading of
+      // it is what the quote is embedded in: the reader who followed a comment's deep link into a
+      // past version sees the quote marked either way, and is told the range is gone only where
+      // the text really no longer holds it. That reading is read back for a highlight alone: a
+      // version nobody deep-linked into is drawn already, and serializing the whole document
+      // again would buy nothing.
       if (tree === undefined) {
         editor.setMarkdown(markdown);
       }
@@ -228,10 +230,10 @@ export function VersionView({
         }, editor.view.dom);
       }
       if (baseline === undefined) return;
-      // The baseline is drawn - or parsed, where its answer carried no reading - by the shared
-      // headless engine, which the shell warms after the first paint: awaiting that load marks a
-      // version opened straight by its own URL too, rather than racing the warm-up and marking
-      // nothing.
+      // The baseline is drawn - or parsed, where its answer carried no reading (an empty text, or
+      // a tree that failed to encode) - by the shared headless engine, which the shell warms after
+      // the first paint: awaiting that load marks a version opened straight by its own URL too,
+      // rather than racing the warm-up and marking nothing.
       await warmMarkdownRenderer().catch(() => undefined);
       if (!mounted) return;
       editor.setChangeDecorations(changeMarksAgainst(baseline, editor.view.state.doc));

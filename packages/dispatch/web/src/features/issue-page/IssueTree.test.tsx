@@ -13291,9 +13291,9 @@ async function editDecisionHeading(decided: (title: string) => TreeNode): Promis
 // (`drawnWords`), and the read that draws the heading's new words spends the edit's note.
 // A collaborator's edit of the heading then takes the filter's word out, and the read that drops
 // the row is another session's. Noted with the reading's words, the edit was drawn by no read;
-// read by its first block that holds words, as a section of the release before is, the decision
-// was drawn with its heading's words alone. Either way no read spent the note, and the read that
-// dropped the row counted as the reader's.
+// read by its first block that holds words, as a decision whose reading is not that one block is,
+// the decision was drawn with its heading's words alone. Either way no read spent the note, and
+// the read that dropped the row counted as the reader's.
 test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
   await editDecisionHeading((title) => {
     const text = decisionsReadText(title);

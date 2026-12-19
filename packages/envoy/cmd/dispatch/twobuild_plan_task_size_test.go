@@ -17,12 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/reearth/ygo/crdt"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // sizeSession is the session the shared agent bearer writes this file's documents as.
@@ -275,52 +269,18 @@ func TestASizeThisBuildWritesReadsOnThePreviousBuild(t *testing.T) {
 	}
 }
 
-// previousPageSetsSize opens a page of the previous build on the previous build's socket for the
-// document, with the page parameters that build's web app sends (documentSides), once its copy
-// renders want, and sets the size of the top-level plan_task id to minutes, as a person's edit in
-// that page does. The room takes a browser's update with no element check, on every build, so this
-// is how a first size reaches a document while the store creates none.
-func previousPageSetsSize(t *testing.T, builds *twoBuilds, artifactID, want, id string, minutes float64) {
-	t.Helper()
-	page := builds.documentSides(t)[0].page
-	address := "ws://127.0.0.1:" + strconv.Itoa(builds.previous().port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
-	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
-	if scope, err := editor.AwaitAuthentication(t, page.token); err != nil || scope != writableScope {
-		t.Fatalf("the %s's page on its own socket: scope %q, %v; want %q", builds.previousName(), scope, err, writableScope)
-	}
-	if err := editor.AwaitText(t, markdown, want); err != nil {
-		t.Fatal(err)
-	}
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	found := false
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		for _, child := range fragment.Children() {
-			if element, ok := child.(*crdt.YXmlElement); ok && element.NodeName == "plan_task" {
-				if value, _ := element.GetAttributeValue(pmdoc.BlockIDAttr); value == id {
-					element.SetAttributeValue(txn, "size", minutes)
-					found = true
-					return
-				}
-			}
-		}
-	}); err != nil || !found {
-		t.Fatalf("the %s's page setting task %s's size: %v (task found %t)", builds.previousName(), id, err, found)
-	}
-}
-
 // The previous build cannot give a size to a document that holds none once this tree's migrations
 // have made the store create size from 19: its own check refuses the first size of a document
 // (refuseUncreatable), 400 INVALID_MARKDOWN. That is the cost this tree cannot remove, and the row
-// checks it first, for a previous build whose own manifest creates size. A page of the previous
-// build then gives task a of a plan this tree wrote with no size 30 minutes, as a person does, and
-// the previous build uploads the plan with task a spelled 1h30m and task b 90m, which it takes,
-// since the document now holds a size; its text read writes both as 90m. This tree reads the
-// document: its text read writes both as 90m and both reads that list the blocks give each 90
-// minutes. Then this tree takes, 201, each upload a client of the previous build makes of that
-// text: the text as read with another paragraph changed; the text with task a spelled 1h30m again,
-// as its writer spelled it; the text giving task c 45m and changing task b to 2h; and the text as a
-// new document. Each stored version writes every size as its count followed by one `m`, which the
-// previous build reads back.
+// checks it first, for a previous build whose own manifest creates size. This tree then writes a
+// plan whose task a is 30m, and the previous build uploads the plan with task a spelled 1h30m and
+// task b 90m, which it takes, since the document holds a size; its text read writes both as 90m.
+// This tree reads the document: its text read writes both as 90m and both reads that list the
+// blocks give each 90 minutes. Then this tree takes, 201, each upload a client of the previous
+// build makes of that text: the text as read with another paragraph changed; the text with task a
+// spelled 1h30m again, as its writer spelled it; the text giving task c 45m and changing task b to
+// 2h; and the text as a new document. Each stored version writes every size as its count followed
+// by one `m`, which the previous build reads back.
 //
 // A previous build whose own manifest does not create size yet writes a size only as its code
 // does: one with the bridge this tree carries takes the spelling 1h30m, and one without it, such as
@@ -331,8 +291,8 @@ func previousPageSetsSize(t *testing.T, builds *twoBuilds, artifactID, want, id 
 // "size"; any other answer but 200 fails the row.
 //
 // Negative control: a tree that reads size but cannot create it, and writes it only as its store's
-// manifest allows, with no write in the version-16 build's grammar, takes only the first upload,
-// and refuses the other three, 400 INVALID_MARKDOWN.
+// manifest allows, with no write in the version-16 build's grammar, refuses its own plan whose task
+// a is 30m, a first size, 400 INVALID_MARKDOWN.
 func TestASizeThePreviousBuildWritesReadsAndSavesOnThisBuild(t *testing.T) {
 	t.Parallel()
 	builds, previous, current := requireSizeBuilds(t)
@@ -363,17 +323,12 @@ func TestASizeThePreviousBuildWritesReadsAndSavesOnThisBuild(t *testing.T) {
 		}
 	}
 
-	seeded, plan := sizeUpload(t, current, issue, "plan.md", sizedPlan(nil, "Notes."))
+	seeded, plan := sizeUpload(t, current, issue, "plan.md", sizedPlan(map[string]string{"a": "30m"}, "Notes."))
 	if seeded.status != http.StatusCreated {
-		t.Fatalf("the %s's upload of a plan with no size: %s, want 201", builds.currentName(), seeded)
+		t.Fatalf("the %s's upload of a plan whose task a spells 30m: %s, want 201", builds.currentName(), seeded)
 	}
 	waitForNoSettlementOwed(t, context.Background(), builds, plan)
-	previousPageSetsSize(t, builds, plan, newestText(t, builds, plan), "a", 30)
-	testwait.Until(t, "a version holding the size the "+builds.previousName()+"'s page set", func() (string, bool) {
-		stored := newestText(t, builds, plan)
-		return stored, writtenSizes(stored)["a"] == "30m"
-	})
-	waitForNoSettlementOwed(t, context.Background(), builds, plan)
+	requireWrittenSizes(t, "the newest stored version", newestText(t, builds, plan), map[string]string{"a": "30m", "b": ""})
 
 	uploaded, _ := sizeUpload(t, previous, issue, "plan.md", sizedPlan(map[string]string{"a": "1h30m", "b": "90m"}, "Notes."))
 	if uploaded.status != http.StatusCreated {

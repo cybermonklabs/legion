@@ -4,7 +4,6 @@ import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
 declare global {
   interface Window {
-    __dispatchTabAtLoad?: Record<string, string>;
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
@@ -280,47 +279,11 @@ export function pendingWrites(page: Page): Locator {
   return page.getByRole("region", { name: "Pending changes" });
 }
 
-/** The tab's sessionStorage entries whose names begin with `prefix`, as the page wrote them. */
-export function tabEntries(page: Page, prefix: string): Promise<Record<string, string>> {
-  return page.evaluate(
-    (start) =>
-      Object.fromEntries(
-        Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
-      ),
-    prefix
-  );
-}
-
 /** The tab's sessionStorage entry `name`, parsed from the JSON the page wrote, or null where the
  *  tab keeps none. */
 export async function keptEntry(page: Page, name: string): Promise<unknown> {
   const kept = await page.evaluate((key) => window.sessionStorage.getItem(key), name);
   return JSON.parse(kept ?? "null");
-}
-
-/** Keeps, as each document of `page` starts and before any script of its own runs, the tab's
- *  sessionStorage entries whose names begin with `prefix`: what the page before it left in the
- *  tab, what that page wrote as it went included, before this document can read or write any of
- *  it. `tabEntriesAtLoad` reads them from the document that kept them. */
-export async function keepTabEntriesAtLoad(page: Page, prefix: string): Promise<void> {
-  await page.addInitScript((start) => {
-    if (window !== window.top) return;
-    window.__dispatchTabAtLoad = Object.fromEntries(
-      Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
-    );
-  }, prefix);
-}
-
-/** The entries `keepTabEntriesAtLoad` kept as the page's current document started, by name, as
- *  the page before it left them. */
-export function tabEntriesAtLoad(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() => {
-    const kept = window.__dispatchTabAtLoad;
-    if (kept === undefined) {
-      throw new Error("this document kept no entries at its start (keepTabEntriesAtLoad)");
-    }
-    return kept;
-  });
 }
 
 /** Fails every `method` request matching `pattern` at the connection until `end`, as a network

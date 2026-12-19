@@ -190,7 +190,9 @@ GRAPH = {
     # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
         "kind": "sh_test", "tags": ["x86_64", "merge-group-placement", "release-comparison"]},
-    "//packages/dispatch:e2e_cross_build_previous": {
+    # A release-comparison test that runs Playwright on the host: the leg prepares it as it
+    # prepares e2e_ask_card.
+    "//x:release_browser_test": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-placement", "release-comparison"],
         "data": [E2E_DATA]},
@@ -214,9 +216,10 @@ GRAPH = {
     "//x:smoke_name_test": {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["ENVOY_SMOKE_IMAGE_TAG"]},
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
-X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+X86 = ["//packages/dispatch:e2e_ask_card",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:release_browser_test",
+       "//x:smoke_name_test", "//x:x86_test"]
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
@@ -228,9 +231,9 @@ JOBS = ("test-arm64", "test-x86_64", "test-browser")
 # The most legs each test job may take: the counts every run took before the count followed the
 # selection (targets.py's JOBS), written here so that a change to them is a change to this test.
 MOST = {"test-arm64": 12, "test-x86_64": 15, "test-browser": 7}
-PLACED = ["//packages/dispatch:e2e_cross_build_previous",
-          "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-          "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"]
+PLACED = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+          "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+          "//x:release_browser_test"]
 # What a pull request selects of the x86_64 class: every test but the placed ones.
 X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
@@ -664,8 +667,8 @@ class Routes(unittest.TestCase):
     def test_release_selects_exactly_the_release_comparison_set(self):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
-        self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
-                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"], [])
+        self.assertSelected(graph, [], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+                                        "//x:release_browser_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1046,9 +1049,9 @@ class Legs(unittest.TestCase):
                 labels = set(entry["labels"])
                 self.assertEqual(entry["bun_checkout"], bool(labels & {"//a:api_test", "//b:wrapped_test"}), entry)
                 self.assertEqual(entry["playwright"], bool(labels & set(BROWSER + [
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
+                    "//packages/dispatch:e2e_ask_card", "//x:release_browser_test"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
+                    "//packages/dispatch:e2e_ask_card", "//x:release_browser_test"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
@@ -1080,8 +1083,8 @@ class Legs(unittest.TestCase):
 
     def test_dispatch_build_cache_follows_only_selected_rules_declared_inheritance(self):
         cache = "DISPATCH_BUILD_CACHE"
-        consumers = ["//packages/dispatch:e2e_multiprocess",
-                     "//packages/dispatch:e2e_cross_build_previous",
+        consumers = ["//packages/envoy/scripts:dispatch_previous_build",
+                     "//packages/envoy/cmd/dispatch:dispatch_basebuild_test",
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
@@ -1283,7 +1286,7 @@ class Legs(unittest.TestCase):
             E2E_DATA: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e_group_inputs"]},
             "//packages/dispatch:e2e_group_inputs": {"kind": "filegroup", "srcs": ["//packages/dispatch:package.json"]},
             harness: {"kind": "filegroup", "srcs": [E2E_DATA, shared, "//packages/dispatch:web_dist"]},
-            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/own-network.sh"]},
+            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/multiprocess-run.sh"]},
             "//packages/dispatch:web_dist": {"kind": "dispatch_web_dist"},
             "//packages/dispatch:control_inputs": {"kind": "filegroup", "srcs": [shared]},
             control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive"],

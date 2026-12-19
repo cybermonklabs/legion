@@ -165,19 +165,8 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
   addDocumentBlocks(drafts, reads, context);
   addChildren(drafts, reads);
   const asks = addAsks(drafts, reads, context);
-  const placed = decisionChangeComments(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents
-  );
-  const changes = decisionChanges(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents,
-    placed
-  );
+  const placed = decisionChangeComments(reads.decisions, reads.comments, reads.documents);
+  const changes = decisionChanges(reads.decisions, reads.comments, reads.documents, placed);
   addTurns(drafts, reads, context, asks, placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);
@@ -719,8 +708,8 @@ function addDecisions(
       linked.set(ref, { ...context.chipOf(ref), stale });
     }
     if (decision.kind === "person") {
-      // Two sections of the release before can cite one ask (`personDecisionAsk`): its node
-      // carries each target once, stale where any of its links is.
+      // A person's decision is the answered ask's own node (`personDecisionAsk`): it carries each
+      // target once, stale where any of its links is.
       const ask = drafts.get(id);
       if (ask === undefined) return;
       const chips = new Map(ask.chips.map((chip) => [chip.ref, chip]));
@@ -752,12 +741,9 @@ function addDecisions(
     draft.reference = decision.ref;
     draft.replaced = decision.replaced;
     const own = decisionContent(decision);
-    draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
+    draft.source = textSourceOf("artifact", decisionDocumentId(decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
-    // `decisionContent` gives a reading that is one `decision` block as that block's content, a
-    // tree of its own, and says so, and any other reading as the read sent it: a section a server
-    // of the release before read.
     if (own.decisionBlock === true) draft.decisionBlock = true;
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).
@@ -784,7 +770,7 @@ function addDecisions(
  * `addRequirements` reads each one's `shaped` edge from it, so the two name one node.
  */
 function decisionNodeId(
-  decision: Pick<DecisionEntry, "from_ask" | "kind" | "node" | "ref">,
+  decision: Pick<DecisionEntry, "kind" | "node" | "ref">,
   context: TreeContext,
   asks: ReadonlyMap<string, string>
 ): string | undefined {
