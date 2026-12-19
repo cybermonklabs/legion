@@ -511,6 +511,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.LaterStartsKept",
         "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
         "Cores.Workflow.Faults.MergeOnMainOwesMerger",
@@ -842,6 +843,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.LaterStartsKept": [
+        "Cores.Workflow.VersionRules",
     ],
     "Cores.Workflow.Faults.MergeAtClosedPull": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",

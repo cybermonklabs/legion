@@ -6291,6 +6291,31 @@
       "name": "Workflow.Faults.CarriedAttestListed.probe_green",
       "module": "Cores.Workflow.Faults.CarriedAttestListed",
       "test": "TestLean_Faults_CarriedAttestListed_probe_green"
+    },
+    {
+      "name": "Workflow.VersionRules.later_over_kept_starts_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_later_over_kept_starts_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.as_before_but_kept",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_as_before_but_kept"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.later_rule",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_later_rule"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.plant_starts_x",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_plant_starts_x"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.probe_green",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_probe_green"
     }
   ],
   "faults": [
@@ -8240,6 +8265,16 @@
       "test": "TestLean_Faults_CarriedAttestListed_refutes",
       "valid": "Workflow.Faults.CarriedAttestListed.control",
       "valid_test": "TestLean_Faults_CarriedAttestListed_control"
+    },
+    {
+      "id": "later-starts-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "refutes": "Workflow.Faults.LaterStartsKept.later_rule",
+      "witness": "Workflow.Faults.LaterStartsKept.refutes",
+      "test": "TestLean_Faults_LaterStartsKept_refutes",
+      "valid": "Workflow.Faults.LaterStartsKept.control",
+      "valid_test": "TestLean_Faults_LaterStartsKept_control"
     }
   ]
 }
