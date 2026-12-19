@@ -89,6 +89,10 @@ type Intake struct {
 	settings *SettingsCache
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
+	// headCommits is the commit messages the head writes read, by pull request, which an `edited`
+	// envelope at the same head and base takes in place of a read of GitHub
+	// (recordPullRequestHead).
+	headCommits headCommitMessages
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool and its App client,
 	// and its page reads wait between their tries on the intake's clock (the tuning's), as every

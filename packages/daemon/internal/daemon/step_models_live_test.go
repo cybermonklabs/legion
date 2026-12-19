@@ -187,14 +187,20 @@ type stepModelsStandin struct {
 	list               []servedResponse
 	// asking is how many Messages requests this stand-in holds unanswered, and answered when it
 	// last ended an answer of any kind. subagents is how many subagent responses it served, and
-	// notices how many turns of no step of its agent's own conversation. Claude Code runs a step's
-	// subagent in the background and tells the session it ended in a turn of its own after the
-	// step's turn, a background-task notice, some seconds later. They are what tells the driver the
-	// pane has settled (settled).
+	// notices how many of Claude Code's background-task notices (claudeBackgroundNotice) the
+	// requests of its agent's own conversation carried. They are what tells the driver the pane has
+	// settled (settled).
 	asking             int
 	answered           time.Time
 	subagents, notices int
 }
+
+// claudeBackgroundNotice is in each notice Claude Code gives its session when a background
+// subagent ends: "This is an automated background-task event, NOT a message from the user." Claude
+// Code runs a step's subagent in the background. Where the subagent ends after the step's turn,
+// the notice comes some seconds later as a turn of its own, which the stand-in answers like any
+// turn. Where it ends first, the notice may come beside a tool's result inside the turn.
+const claudeBackgroundNotice = "automated background-task event"
 
 // newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
 // also the provider half of its model (standinModel). For a Claude Code pane it is a label alone.
@@ -316,8 +322,8 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	switch {
 	case served.Subagent:
 		s.subagents++
-	case !served.Side && step < 0:
-		s.notices++
+	case !served.Side && s.harness == runtime.BackendClaude:
+		s.notices += strings.Count(turn.text, claudeBackgroundNotice)
 	}
 	s.mu.Unlock()
 	if turnEnded && s.events != nil {
@@ -430,9 +436,9 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 }
 
 // settled says whether this stand-in holds no request and has answered none for at least d, and
-// whether, on a Claude Code pane, each subagent its steps started has had the notice turn that
-// Claude Code starts once that subagent ends. Before that turn the pane is quiet but owes a
-// response, which the stand-in serves stepModelsAnswerDelay after Claude Code asks for it.
+// whether, on a Claude Code pane, each subagent its steps started has had its background-task
+// notice. A notice still to come is a request the stand-in answers stepModelsAnswerDelay later,
+// while the pane is quiet.
 func (s *stepModelsStandin) settled(d time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
