@@ -134,40 +134,55 @@ type headAnswer struct {
 // namesPull reports whether GitHub's answer shows the listener's webhook route of repository
 // owner/repo attributing every one of this head's later check deliveries to its pull request
 // number: the answer holds a check run or a check suite, and each of them names that pull request.
-// A check suite names it where it lists a pull request of that number whose base repository is
-// owner/repo, or where its head branch is refs/pull/<number>/head, a ref only the pull request's
-// own base repository holds; a check run names it where it lists such a pull request, or where its
-// own suite, found by id among the answer's suites, is on that ref (GitHub's listing of check runs
-// names a run's suite by its id alone). That is the listener's attribution rule (contracts'
-// githubCIPullRequests and githubCIHeadBranchPullRequest), narrowed to the repository read: on a
-// fork GitHub lists the parent repository's pull request on the fork's suites, and no delivery of
-// the parent reaches the listener, so only a pull request whose base is the repository the pass
-// read counts. It asks every run and suite, not one: a fork's head can hold a suite on
-// refs/pull/<number>/head beside GitHub Actions' suite on the fork's branch, which names no pull
-// request, so a rerun there reaches the listener attributed to nothing. owner/repo is the name
-// GitHub gives the repository (learnGitHubName); a base is compared with it without letter case,
-// and a pull request with no base repository URL does not count.
+// Each is read in the listener's order (contracts' GithubCIObservations): the pull requests it
+// lists first, and its head branch only where it lists none. A check suite names the pull request
+// where it lists a pull request of that number whose base repository is owner/repo, or where it
+// lists no pull request and its head branch is refs/pull/<number>/head, a ref only the pull
+// request's own base repository holds; a check run names it where it lists such a pull request, or
+// where it lists no pull request and its own suite, found by id among the answer's suites, is on
+// that ref, whatever that suite lists: the listener reads a run's own pull_requests and then its
+// check_suite.head_branch, never its suite's pull requests, and GitHub's listing of check runs
+// names a run's suite by its id alone. A suite or run that lists pull requests, none of them this
+// one, does not name it, whatever its head branch: the listener records its deliveries under the
+// pull requests it lists. That is the listener's attribution rule (contracts' githubCIPullRequests
+// and githubCIHeadBranchPullRequest), narrowed to the repository read: on a fork GitHub lists the
+// parent repository's pull request on the fork's suites, and no delivery of the parent reaches the
+// listener, so only a pull request whose base is the repository the pass read counts. It asks every
+// run and suite, not one: a fork's head can hold a suite on refs/pull/<number>/head beside GitHub
+// Actions' suite on the fork's branch, which names no pull request, so a rerun there reaches the
+// listener attributed to nothing. owner/repo is the name GitHub gives the repository
+// (learnGitHubName); a base is compared with it without letter case, and a pull request with no
+// base repository URL does not count.
 func (a headAnswer) namesPull(owner, repo string, number int) bool {
 	branch := "refs/pull/" + strconv.Itoa(number) + "/head"
-	// onBranch reports whether the answer's suite of that id is on the pull request's ref.
-	onBranch := func(id int64) bool {
+	// names reports whether a run or a suite that lists pulls, on headBranch, names the pull
+	// request, in the listener's order.
+	names := func(pulls []*github.PullRequest, headBranch string) bool {
+		if len(pulls) > 0 {
+			return listsPullOf(pulls, owner, repo, number)
+		}
+		return headBranch == branch
+	}
+	// suiteBranch is the head branch of the answer's suite of that id, and "" where the answer
+	// holds no suite of that id.
+	suiteBranch := func(id int64) string {
 		for i := range a.suites {
 			if a.suites[i].GetID() == id {
-				return a.suites[i].GetHeadBranch() == branch
+				return a.suites[i].GetHeadBranch()
 			}
 		}
-		return false
+		return ""
 	}
 	named, unnamed := 0, 0
 	for i := range a.suites {
-		if a.suites[i].GetHeadBranch() == branch || listsPullOf(a.suites[i].PullRequests, owner, repo, number) {
+		if names(a.suites[i].PullRequests, a.suites[i].GetHeadBranch()) {
 			named++
 		} else {
 			unnamed++
 		}
 	}
 	for i := range a.runs {
-		if listsPullOf(a.runs[i].PullRequests, owner, repo, number) || onBranch(a.runs[i].GetCheckSuite().GetID()) {
+		if names(a.runs[i].PullRequests, suiteBranch(a.runs[i].GetCheckSuite().GetID())) {
 			named++
 		} else {
 			unnamed++

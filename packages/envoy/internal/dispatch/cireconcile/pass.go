@@ -653,9 +653,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // that marks records, where the read was whole and its own answer shows later CI reaching the head
 // without a read: the record under the writes' key, read from the bucket's leader, waits on no end
 // and holds no verify stop, no status GitHub answered is pending, and every check run and suite in
-// the answer names the head's pull request with the repository read as its base (a suite lists it
-// or is on refs/pull/<number>/head; a run lists it or is in such a suite), so the listener's
-// webhooks of that repository bring its later check runs, or GitHub answered nothing at all
+// the answer names the head's pull request of the repository read, in the listener's order (a
+// suite lists it, or lists no pull request and is on refs/pull/<number>/head; a run lists it, or
+// lists no pull request and is in such a suite: headAnswer.namesPull), so the listener's webhooks
+// of that repository bring its later check runs, or GitHub answered nothing at all
 // (takeUpHead). That stamp's deadline is the record's expiry, or where the bucket holds no record
 // the database's now() plus the bucket's MaxAge, seven days where the bucket keeps records for
 // ever (stampAnswered), so such a head costs one read each such time while its pull request stays

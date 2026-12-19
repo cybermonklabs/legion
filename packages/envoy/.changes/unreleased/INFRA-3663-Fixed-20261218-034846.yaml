@@ -5,9 +5,10 @@ body: |-
   marked its record: the read was whole, no commit status in the answer is pending, the record,
   read from the bucket's leader after the read's writes, waits on no end and holds no verify stop,
   and either every check run and check suite in the answer names the head's pull request in the
-  repository read (it lists that pull request with the repository read as its base, or it is or
-  runs in a suite on `refs/pull/<number>/head`), or GitHub answered no check run, no check suite
-  and no commit status.
+  repository read, in the order the listener reads them (it lists that pull request with the
+  repository read as its base, or it lists no pull request and it is, or runs in, a suite on
+  `refs/pull/<number>/head`), or GitHub answered no check run, no check suite and no commit
+  status.
   Before, a read could never stamp such a head, so each open head was read again on an in-process
   wait that every restart forgot: on 17 Dec 20:00-24:00Z the pass read 3,141 heads with 10,594
   REST requests and changed 34 records.

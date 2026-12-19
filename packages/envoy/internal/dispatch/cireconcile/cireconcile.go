@@ -20,12 +20,13 @@
 //     stamps it too, though no webhook marked its record (takeUpHead): the record, read from the
 //     bucket's leader after the writes, waits on no end and holds no verify stop, the read was
 //     whole and holds no pending status, and every check run and suite GitHub answered names the
-//     head's pull request of the repository read (a suite lists it or is on
-//     refs/pull/<number>/head; a run lists it or is in such a suite), so the listener's webhooks of
-//     that repository bring the head's later check runs, or GitHub answered nothing at all. Its
-//     deadline is the record's expiry, or, where the bucket holds no record, the database's now()
-//     plus the bucket's MaxAge, seven days where the bucket keeps records for ever
-//     (stampAnswered), when the pass reads it again. Any other head whose record no webhook has
+//     head's pull request of the repository read in the listener's order (a suite lists it, or
+//     lists no pull request and is on refs/pull/<number>/head; a run lists it, or lists no pull
+//     request and is in such a suite), so the listener's webhooks of that repository bring the
+//     head's later check runs, or GitHub answered nothing at all. Its deadline is the record's
+//     expiry, or, where the bucket holds no record, the database's now() plus the bucket's MaxAge,
+//     seven days where the bucket keeps records for ever (stampAnswered), when the pass reads it
+//     again. Any other head whose record no webhook has
 //     marked (cistore's State.Webhook) -- a fork's head whose answer holds CI that names no pull
 //     request, a head named only by another repository's pull request, a head whose CI still runs
 //     or posts statuses, and a head whose record a listener that does not mark records wrote last,
