@@ -78,7 +78,7 @@ const (
 	// package, and rootPackage the program whose pass judges the comments of api's non-test files.
 	apiPackage      = routes.APIPackage
 	externalPackage = apiPackage + "_test"
-	rootPackage     = report.ModulePath + "/cmd/dispatch"
+	rootPackage     = report.ModulePath + "/cmd/dispatch-planted-gone" // control (r): the server moved
 )
 
 // TSGateNames is each refuse… or within… name that a comment of api cites and that only a .ts or

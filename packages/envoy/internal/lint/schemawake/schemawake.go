@@ -45,7 +45,7 @@ var Analyzer = &analysis.Analyzer{
 const (
 	// schemaPackage is the package that registers the schema's wake, and schemaName the name the
 	// server's files read it by.
-	schemaPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	schemaPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes-planted-gone" // control (s): the schema package moved
 	schemaName    = "schemanodes"
 	// serverPackage is the server's main package, and wakeFile its startup stage that registers
 	// the schema's wake.

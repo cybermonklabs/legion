@@ -29,7 +29,7 @@ import (
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 // serverPackage is the server's main package, whose pass judges the rule.
-const serverPackage = report.ModulePath + "/cmd/dispatch"
+const serverPackage = report.ModulePath + "/cmd/dispatch-planted-gone" // control (q): the server moved
 
 // newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {

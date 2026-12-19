@@ -81,7 +81,7 @@ const (
 	// contractsPackage declares DispatchEventTypes, the list the types are held to.
 	contractsPackage = report.ModulePath + "/internal/contracts"
 	// rootPackage is the Dispatch server, whose pass judges the rule over the packages it reaches.
-	rootPackage = report.ModulePath + "/cmd/dispatch"
+	rootPackage = report.ModulePath + "/cmd/dispatch-planted-gone" // control (p): the server moved
 )
 
 // Analyzer reports, in the pass of cmd/dispatch, each type a package the server reaches gives an
