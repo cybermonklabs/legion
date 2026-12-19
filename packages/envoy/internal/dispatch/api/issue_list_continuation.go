@@ -180,8 +180,9 @@ const (
 // largest list's first page makes long on a slow disk. The transaction writes nothing but the
 // continuation's rows in issue_continuations and issue_continuation_keys: the caller's resolution
 // (a DPoP proof, a token's last_used_at) runs before it begins. A crash can then lose only
-// continuations committed in the last moments, and their readers' next page is refused as for a
-// row that is gone, so they start again from a first page.
+// continuations committed within three times wal_writer_delay before it (PostgreSQL's
+// "Asynchronous Commit"), and their readers' next page is refused as for a row that is gone, so
+// they start again from a first page.
 const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
 
 // keyStatementTakesPins reports whether read's key statement (or its routes form under
