@@ -42,6 +42,7 @@ const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",
+  "//packages/dispatch:e2e_verified_github": "file:e2e/verified-github-run.sh",
   "//packages/dispatch:e2e_visual": "file:e2e/visual-run.sh",
 };
 
@@ -52,8 +53,8 @@ const twoProcessProjects = ["chromium"];
 
 /** The spec files e2e/playwright.config.ts runs only under an environment variable, each with the
  *  assignments that admit it and the text of the config's gate. A target whose data names such a
- *  spec and whose own command sets none of them never runs it, and an index that placed the spec
- *  under it would give the spec a target no run has. */
+ *  spec and whose own command (commandText) sets none of them never runs it, and an index that
+ *  placed the spec under it would give the spec a target no run has. */
 const gatedSpecs: readonly {
   readonly matches: (spec: string) => boolean;
   readonly gate: string;
@@ -87,6 +88,22 @@ function buildBlock(build: string, target: string): string | undefined {
   if (start < 0) return undefined;
   const end = build.indexOf("\n)\n", start);
   return end < 0 ? undefined : build.slice(start, end);
+}
+
+/** What a target's own command sets: its BUILD rule, and the code lines of each script of this
+ *  package the rule's command names (`"e2e/<name>.sh"`), which a host browser target runs once its
+ *  wrappers have exported the built programs. A script's comments are left out, since a header
+ *  that names an assignment sets nothing. A script the rule names that this package does not hold
+ *  throws, rather than leaving the rule alone to be read. */
+function commandText(block: string): string {
+  const scripts = [...block.matchAll(/"(e2e\/[\w./-]+\.sh)"/gu)].map((match) => match[1] ?? "");
+  const code = scripts.map((script) =>
+    readFileSync(join(packageDir, script), "utf8")
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n")
+  );
+  return [block, ...code].join("\n");
 }
 
 /** The index at `path`, refused where it is not the two lists the rule writes: a test that read
@@ -313,9 +330,10 @@ test("a spec the config runs only under an environment variable is in the index 
       if (entry.targets.length === 0) faults.push(`${entry.spec} has no target in the index`);
       for (const label of entry.targets) {
         const block = buildBlock(buildFile, label.split(":")[1] ?? "") ?? "";
-        if (!admits.some((assignment) => block.includes(assignment))) {
+        const command = commandText(block);
+        if (!admits.some((assignment) => command.includes(assignment))) {
           faults.push(
-            `the index places ${entry.spec} under ${label}, whose command in BUILD.bazel sets none of ${admits.join(", ")}, so it never runs the spec`
+            `the index places ${entry.spec} under ${label}, whose command in BUILD.bazel, with the scripts of this package it names, sets none of ${admits.join(", ")}, so it never runs the spec`
           );
         }
       }

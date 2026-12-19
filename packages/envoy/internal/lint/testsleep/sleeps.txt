@@ -14,6 +14,7 @@
 # sleep of seed.txt whose reason is not yet written.
 packages/daemon/cmd/legion/claude_bridge_test.go 1 pending
 packages/daemon/cmd/legion/controller_test.go 1 pending
+packages/daemon/cmd/legion/forwarder_test.go 2 pending
 packages/daemon/cmd/legion/gh_relay_cache_boundary_test.go 2 pending
 packages/daemon/cmd/legion/gh_relay_fixture_test.go 1 pending
 packages/daemon/cmd/legion/gh_relay_keys_test.go 2 pending
@@ -34,6 +35,7 @@ packages/daemon/internal/claudebridge/bridge_test.go 2 pending
 packages/daemon/internal/daemon/admission_liveness_test.go 1 pending
 packages/daemon/internal/daemon/admission_load_live_test.go 12 pending
 packages/daemon/internal/daemon/admission_load_rig_live_test.go 3 pending
+packages/daemon/internal/daemon/adoption_delivery_live_test.go 2 pending
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1 pending
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4 pending
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1 pending
@@ -63,11 +65,16 @@ packages/daemon/internal/daemon/controller_sweep_live_test.go 3 pending
 packages/daemon/internal/daemon/controller_watch_test.go 2 convertible INFRA-7828: 2 waits: TestTheDaemonSaysWhenNoControllerIsRegistered (receive): Negative window over watchController's time.NewTicker(p.orphanSweep), which takes no clock.Clock; with no controller registered no Envoy lookup counts the passes (the registered rows already wait on lookups >= seen+3), so a pass hook is the missing sweep signal.; TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered (receive): Same loop under controller: daemon with the launch unregistered: no lookup happens, the 120 s WorkerBootTimeout dedup (time.Since(logged)) covers the whole window, and only a pass signal can say the further sweeps ran.
 packages/daemon/internal/daemon/daemon_test.go 3 convertible INFRA-7828: 3 waits: TestWorkflowBootLogsItsDependencyOrder (until): The loop polls /healthz for 200 under its own 10 s deadline; the next test in the file already waits for the same fact with awaitHealthz.; TestAnIssueMovedWhileBootListsIsStillAdmitted (until): The loop polls a state route the test can read, under its own 60 s deadline.; TestAnIssueMovedWhileBootListsIsStillAdmitted (until): The loop polls the creates the GitHub stand-in records, under its own 60 s deadline.
 packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go 1 pending
-packages/daemon/internal/daemon/dispatch_broker_live_test.go 2 pending
+packages/daemon/internal/daemon/dispatch_broker_live_test.go 3 pending
 packages/daemon/internal/daemon/dispatchcredential_test.go 1 timing-as-subject TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath: A span of real time is the subject: the call at booted+29 s must land inside the window where boot's 40 s token is due (20 s) and still presented (cipherclient liveMargin, 30 s), and it is judged against the issue time the real broker rig (ciphertest over BROKER_TEST_DATABASE_URL) stamps on its own clock, while dispatchCredential builds the client on the wall clock.
 packages/daemon/internal/daemon/fence_drop_test.go 1 convertible INFRA-7828: Handover (until): It polls a Postgres fact the test can read (the racing fact waiting on the advisory lock), and runner.handOverHolds calls Handover synchronously on the test goroutine, so t can fail there.
 packages/daemon/internal/daemon/first_message_reviewer_wait_live_test.go 1 pending
 packages/daemon/internal/daemon/foreground_test.go 1 convertible INFRA-7828: TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn (until): The 300 ms waits until the job script's INT trap (foreground.go:60 sets it before the subshell) and the launch's ignore are both in place, and the launch is the test's own script, so it can mark that moment.
+packages/daemon/internal/daemon/gateway_class_booted_test.go 2 pending
+packages/daemon/internal/daemon/gateway_class_launch_test.go 1 pending
+packages/daemon/internal/daemon/gateway_class_live_test.go 7 pending
+packages/daemon/internal/daemon/gateway_class_row_test.go 1 pending
+packages/daemon/internal/daemon/gateway_class_turn_test.go 1 pending
 packages/daemon/internal/daemon/handoff_compaction_test.go 2 convertible INFRA-7828: 2 waits: wantTheOwedTaskSentOnceAfter (receive): compactEnded (supervise/compact.go:434) sends the owed task before the compaction's answer reaches the caller, and the rig's machines run on stillClock, so no resend timer can fire; once a later line on the same ordered stream has been read, any second prompt is already recorded.; TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce (receive): Same reason: a duplicate send would come from the compaction-end path before the answer, and stillClock fires no TimerPromptRetry or TimerTurn, so the only lag left is the peer reading the stream.
 packages/daemon/internal/daemon/handoff_records_live_test.go 1 pending
 packages/daemon/internal/daemon/held_merge_close_live_test.go 1 pending
@@ -83,9 +90,11 @@ packages/daemon/internal/daemon/issue_reads_test.go 1 timing-as-subject TestTheR
 packages/daemon/internal/daemon/issue_reconcile_test.go 1 pending
 packages/daemon/internal/daemon/late_completion_live_test.go 1 pending
 packages/daemon/internal/daemon/late_count_fact_turn_test.go 1 pending
+packages/daemon/internal/daemon/left_issue_reads_live_test.go 7 pending
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1 pending
 packages/daemon/internal/daemon/listener_credential_test.go 1 pending
-packages/daemon/internal/daemon/live_agent_proof_test.go 1 pending
+packages/daemon/internal/daemon/live_agent_proof_test.go 2 pending
+packages/daemon/internal/daemon/long_hold_told_live_test.go 3 pending
 packages/daemon/internal/daemon/lost_role_test.go 1 pending
 packages/daemon/internal/daemon/merge_state_batches_test.go 4 convertible INFRA-7828: 4 waits: TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder (receive): The batch has already ended (rig.ended(): nothing is running or waiting), so the window only catches a ladder that keeps reading, on climbBase's time.After or baseFollowWait's time.NewTimer on the wall clock; workflowRuntime takes no clock.Clock and isolatedOutboxPool (Postgres) rules out synctest, and a ladder that has returned can query nothing.; TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery (receive): Same shape as :386: the wait after testwait.Eventually(rig.ended) only guards against a ladder that reads on, on wall-clock timers (no clock.Clock, Postgres pool), and no query can come from a ladder that has returned.; TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed (synctest): readRuntime(nil, """", …) has no pool and no server, and baseFollowWait reads time.Until and time.NewTimer itself with no clock.Clock, so in a bubble the climb arrives at exactly wait/4 and both took checks are exact.; TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit (receive): The installation's minute hold is a wall-clock timer in queryGate.run (no clock.Clock, Postgres rig); once the ladder's next query waits on that hold, a split query or a later chunk sent outside the gate would already be counted.
 packages/daemon/internal/daemon/merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePaced: The handler's 40 ms is the GraphQL stand-in's own query time, which queryGate.settle paces by, and the test's subject is the real gap between real HTTP queries (start - previous end ≥ took); queryGate reads time.Now and time.Since itself with no clock.Clock, and the Postgres pool rules out synctest.; TestAFollowerIsReadNoSoonerThanItIsDue: TestAFollowerIsReadNoSoonerThanItIsDue spaces two real-clock handovers by unit while workflowRuntime stamps due times with time.Now() over real HTTP and Postgres (real time-span subject).
@@ -95,9 +104,10 @@ packages/daemon/internal/daemon/merge_state_review_requests_test.go 1 timing-as-
 packages/daemon/internal/daemon/merge_wait_readable_live_test.go 1 pending
 packages/daemon/internal/daemon/message_refused_live_test.go 1 pending
 packages/daemon/internal/daemon/notice_exceptions_test.go 1 convertible INFRA-7828: TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute (until): The loop polls a store fact it can read (the notice's next_at <= now, written by releaseReadied) under its own 5 s wall bound.
-packages/daemon/internal/daemon/omphome_linux_test.go 3 pending
+packages/daemon/internal/daemon/omphome_linux_test.go 5 pending
 packages/daemon/internal/daemon/outbox_lifecycle_test.go 1 convertible INFRA-7828: TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase (receive): takeTask quietly gives up after 1 s when no task arrives (some run() calls send none), so Until would hang there; the send runs on startSend's goroutine (counted in m.goroutines), and that goroutine handles PromptAcked (markRead) before supervise.Machine.Wait can return.
 packages/daemon/internal/daemon/outbox_provisions_test.go 5 convertible INFRA-7828: 5 waits: storeStep (receive): In-process mutex contention check; an explicit entered/release channel proves non-overlapping store steps deterministically with zero sleep.; TestCheckoutsAreBoundedByTheirConcurrency (synctest): The loop waits for 16 stand-ins to hold places; the test has no I/O, and every goroutine then blocks durably on channels (release, and provisionLocks.slot's slots), so synctest.Wait returns at that moment (on its own this loop would be testwait.Until on running.Load() == provisionConcurrency).; TestCheckoutsAreBoundedByTheirConcurrency (synctest): A negative window for the 17th checkout: once synctest.Wait returns, the 17th is durably blocked sending to the full slots channel in provisionLocks.slot, so running cannot change; this stand-in holds no mutex across a wait (it takes no StoreLock), and provisionLocks reads no clock.; TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreLock (until): It polls a counter the stand-in increments that the test can read; the provisions then block on StoreLock.Lock (sync.Mutex), which rules out synctest.; TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce (receive): In-process per-issue serialization check; channel handoff proves both launches contend on the same issue workspace without a 50 ms sleep.
+packages/daemon/internal/daemon/outbox_stop_cut_backoff_test.go 1 pending
 packages/daemon/internal/daemon/owner_steps_live_test.go 1 pending
 packages/daemon/internal/daemon/parent_waits_live_test.go 2 pending
 packages/daemon/internal/daemon/pause_checks_test.go 3 convertible INFRA-7828: 3 waits: TestResumeReleasesHeldWorkAtThePace (receive): tickWakes runs on a wall-clock time.NewTicker(w.idleTick) and reads the wave clock (clockNow) for the stuck warnings this loop checks, and it writes nothing when nothing is due; the 3-tick sleep waits for a tick at the moved moment, which nothing signals today.; runPacing (until): It polls facts the test can read (the runtime's launches and the daemon state's WakesWaiting) under its own 10-minute wall bound.; TestPauseHoldsAcrossRestart (receive): A negative window for relaunches the boot raises; they run on relaunchUnfinished's goroutine and the machines' goroutines, not on the wave clock, and the boot fact already awaited writes any start row in its own transaction.
@@ -135,11 +145,16 @@ packages/daemon/internal/daemon/sub_architect_live_test.go 1 pending
 packages/daemon/internal/daemon/supervision_test.go 1 convertible INFRA-7828: TestRunReadoptsEveryClaimWithALiveLocatorOnRestart (receive): supervisor.drained (supervisor.go) closes done once the machine has handled every event posted before the mark, the acknowledged drain message_wake_test.go already receives, and the hello and the Alive both reach the claim's inbox by post.
 packages/daemon/internal/daemon/tasks_joined_live_test.go 2 pending
 packages/daemon/internal/daemon/tasks_live_test.go 2 pending
+packages/daemon/internal/daemon/turn_hold_delivery_live_test.go 1 pending
 packages/daemon/internal/daemon/two_tree_live_test.go 1 pending
 packages/daemon/internal/daemon/wake_test.go 1 convertible INFRA-7828: TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps (until): sup.durableState is w.claimDurableState, which calls terminal → applyTerminal synchronously, so the facts are a fact the test can read (likely already there when hook returns); the loop is a plain wait-for with a fixed 10 s bound.
 packages/daemon/internal/ghtool/standin_test.go 1 pending
+packages/daemon/internal/githubproxy/forwarder_test.go 2 pending
+packages/daemon/internal/githubproxy/grant_test.go 6 pending
 packages/daemon/internal/intake/ackprogress_test.go 1 pending
 packages/daemon/internal/intake/cutcontext_test.go 1 pending
+packages/daemon/internal/intake/durable_names_reader_close_test.go 1 pending
+packages/daemon/internal/intake/durable_names_test.go 1 pending
 packages/daemon/internal/intake/giveup_consume_test.go 1 pending
 packages/daemon/internal/intake/intake_test.go 2 pending
 packages/daemon/internal/intake/kept_hold_delivery_test.go 1 pending
@@ -163,6 +178,7 @@ packages/daemon/internal/leakguard/install_scratch_test.go 1 convertible INFRA-7
 packages/daemon/internal/leakguard/prepush_census_test.go 1 pending
 packages/daemon/internal/leakguard/prepush_rig_test.go 1 pending
 packages/daemon/internal/memoryguard/live_test.go 2 pending
+packages/daemon/internal/natsauth/reconnectbuffer_test.go 1 pending
 packages/daemon/internal/natsauth/silentcut_test.go 1 pending
 packages/daemon/internal/omprpc/omprpc_test.go 5 pending
 packages/daemon/internal/ompsessions/left_test.go 1 convertible INFRA-7828: heldAppend (until): The loop polls pg_stat_activity, a readable fact, within the row hold; Holds keeps that bound and answers rather than fails, since the caller reports its own failure through o.fail.
@@ -176,6 +192,7 @@ packages/daemon/internal/procgroup/procgroup_test.go 1 pending
 packages/daemon/internal/record/intake_held_review_test.go 1 pending
 packages/daemon/internal/record/owed_lease_test.go 1 pending
 packages/daemon/internal/repocache/server_test.go 2 pending
+packages/daemon/internal/runtime/sandbox/launch_failing_cache_test.go 1 pending
 packages/daemon/internal/runtime/sandbox/launcher_wait_test.go 1 convertible INFRA-7828: TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning (fakeclock): awaitRoleLauncher takes its deadline from r.clock (relaunch.go:1190-1221) and r.await rechecks on it (sandbox.go:849-862); Runtime.clock is a clock.Clock, and the rig already has the fake and g.step/awaitArmedAt.
 packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go 2 pending
 packages/daemon/internal/runtime/sandbox/live_pod_update_test.go 1 pending
@@ -189,6 +206,7 @@ packages/daemon/internal/runtime/tmux/tmux_real_test.go 1 pending
 packages/daemon/internal/sessionproxy/close_race_test.go 1 pending
 packages/daemon/internal/sessionproxy/connector_test.go 2 pending
 packages/daemon/internal/sessionproxy/sessionproxy_test.go 2 pending
+packages/daemon/internal/shim/forwarder_test.go 1 pending
 packages/daemon/internal/shim/shim_test.go 2 pending
 packages/daemon/internal/shim/stop_test.go 1 pending
 packages/daemon/internal/shimwire/writer_test.go 1 pending
@@ -227,6 +245,7 @@ packages/envoy/cmd/cipherd/named_issuers_hang_routes_test.go 1 pending
 packages/envoy/cmd/cipherd/named_issuers_hang_test.go 1 pending
 packages/envoy/cmd/cipherd/person_subject_test.go 1 pending
 packages/envoy/cmd/cipherd/unreadable_key_set_test.go 1 pending
+packages/envoy/cmd/dev-proxy-stands/github_test.go 1 pending
 packages/envoy/cmd/dispatch-seed/write_lock_steps_test.go 2 pending
 packages/envoy/cmd/dispatch/attribute_removal_test.go 1 pending
 packages/envoy/cmd/dispatch/awareness_flood_multiprocess_test.go 2 pending
@@ -241,7 +260,7 @@ packages/envoy/cmd/dispatch/keyed_kill_multiprocess_test.go 2 pending
 packages/envoy/cmd/dispatch/main_test.go 3 pending
 packages/envoy/cmd/dispatch/memory_harness_test.go 1 pending
 packages/envoy/cmd/dispatch/memory_profile_test.go 5 pending
-packages/envoy/cmd/dispatch/multiprocess_test.go 41 pending
+packages/envoy/cmd/dispatch/multiprocess_test.go 36 pending
 packages/envoy/cmd/dispatch/nats_unreachable_test.go 3 pending
 packages/envoy/cmd/dispatch/one_answer_test.go 6 pending
 packages/envoy/cmd/dispatch/outbox_load_steps_test.go 1 pending
@@ -259,6 +278,8 @@ packages/envoy/cmd/dispatch/twobuild_owner_lock_test.go 3 pending
 packages/envoy/cmd/dispatch/twobuild_previous_cli_test.go 3 pending
 packages/envoy/cmd/dispatch/twobuild_transition_test.go 4 pending
 packages/envoy/cmd/dispatch/write_cost_test.go 1 pending
+packages/envoy/cmd/intake-receiver/cli_test.go 2 pending
+packages/envoy/cmd/intake-receiver/drain_test.go 1 pending
 packages/envoy/cmd/listener/agent_subject_wake_test.go 1 pending
 packages/envoy/cmd/listener/edge_live_test.go 1 pending
 packages/envoy/cmd/listener/listener_durable_names_test.go 1 pending
@@ -275,7 +296,7 @@ packages/envoy/cmd/listener/recipients_followable_test.go 2 pending
 packages/envoy/cmd/listener/relay_socket_live_test.go 1 pending
 packages/envoy/cmd/listener/role_claim_race_test.go 2 pending
 packages/envoy/cmd/listener/role_claim_sweep_route_test.go 2 pending
-packages/envoy/cmd/listener/server_change_test.go 4 pending
+packages/envoy/cmd/listener/server_change_test.go 5 pending
 packages/envoy/cmd/listener/session_delivery_test.go 1 pending
 packages/envoy/cmd/listener/session_relay_resume_test.go 1 pending
 packages/envoy/cmd/listener/starting_health_test.go 2 pending
@@ -296,7 +317,6 @@ packages/envoy/infra/gcp/clusteredhub_live_test.go 3 pending
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2 pending
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2 pending
 packages/envoy/infra/gcp/clusteredhub_routecheck_live_test.go 1 pending
-packages/envoy/infra/host/live_test.go 2 pending
 packages/envoy/internal/bus/connect_background_test.go 2 pending
 packages/envoy/internal/bus/connected_cut_during_hooks_test.go 1 pending
 packages/envoy/internal/bus/connected_flag_test.go 1 pending
@@ -311,8 +331,6 @@ packages/envoy/internal/bus/kv_create_missing_test.go 2 pending
 packages/envoy/internal/bus/lost_stream_wait_test.go 1 pending
 packages/envoy/internal/bus/marker_gate_test.go 2 pending
 packages/envoy/internal/bus/reconnect_writes_test.go 1 pending
-packages/envoy/internal/bus/request_lost_disconnect_line_test.go 1 pending
-packages/envoy/internal/bus/request_lost_test.go 4 pending
 packages/envoy/internal/bus/rooms_test.go 1 pending
 packages/envoy/internal/bus/send_core_reconnect_test.go 1 pending
 packages/envoy/internal/bus/socks5_dialer_test.go 1 pending
@@ -357,6 +375,8 @@ packages/envoy/internal/dispatch/api/removal_indexed_check_test.go 1 pending
 packages/envoy/internal/dispatch/api/rewrite_define_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_items_test.go 1 pending
+packages/envoy/internal/dispatch/api/search_items_workers_measure_test.go 1 pending
+packages/envoy/internal/dispatch/api/search_items_workers_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_meaning_bound_test.go 1 pending
 packages/envoy/internal/dispatch/api/store_writer_lock_steps_test.go 1 pending
 packages/envoy/internal/dispatch/api/test_model_test.go 1 pending
@@ -364,7 +384,6 @@ packages/envoy/internal/dispatch/delivery/intake_burst_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/intake_consumer_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/intake_hold_test.go 1 pending
 packages/envoy/internal/dispatch/delivery/intake_takeover_cutoff_test.go 1 pending
-packages/envoy/internal/dispatch/delivery/intake_takeover_lost_test.go 6 pending
 packages/envoy/internal/dispatch/delivery/intake_takeover_replay_test.go 2 pending
 packages/envoy/internal/dispatch/delivery/retry_held_loss_test.go 1 pending
 packages/envoy/internal/dispatch/deliveryaudit/deliveryaudit_test.go 1 pending
@@ -406,7 +425,6 @@ packages/envoy/internal/dispatch/docs/upload_memory_test.go 1 pending
 packages/envoy/internal/dispatch/docs/xid_window_load_linux_test.go 2 pending
 packages/envoy/internal/dispatch/docs/xid_window_test.go 2 pending
 packages/envoy/internal/dispatch/envoy/identity_unchecked_test.go 1 pending
-packages/envoy/internal/dispatch/events/horizon_test.go 1 pending
 packages/envoy/internal/dispatch/graphcensus/priority_members_test.go 1 pending
 packages/envoy/internal/dispatch/horizontest/horizontest.go 1 pending
 packages/envoy/internal/dispatch/mergewindow/conflicts/worker_test.go 1 pending
@@ -424,15 +442,17 @@ packages/envoy/internal/dispatch/store/storetest/traced.go 2 pending
 packages/envoy/internal/dispatch/store/storetest/xidwindow_measure.go 1 pending
 packages/envoy/internal/dispatch/store/storetest/xidwindow_tracepages_linux_test.go 1 pending
 packages/envoy/internal/goroutinetest/goroutinetest_test.go 1 pending
+packages/envoy/internal/intake/receiver/firstbyte_test.go 1 pending
+packages/envoy/internal/intake/receiver/pipeline_test.go 1 pending
+packages/envoy/internal/intake/receiver/server_test.go 1 pending
 packages/envoy/internal/mcpbridge/http_server_test.go 2 pending
 packages/envoy/internal/oidc/keys_test.go 25 pending
-packages/envoy/internal/pgmigrate/lock_test.go 2 pending
+packages/envoy/internal/pgmigrate/lock_test.go 1 pending
 packages/envoy/internal/session/expiry_test.go 1 pending
 packages/envoy/internal/session/reaper_forms_test.go 1 pending
 packages/envoy/internal/session/reaper_test.go 4 pending
 packages/envoy/internal/session/registry_test.go 1 pending
 packages/envoy/internal/session/stopwatch_test.go 1 pending
-packages/envoy/internal/smoke/subject_not_deployed_test.go 1 pending
 packages/envoy/internal/testnats/closed_address_test.go 1 pending
 packages/envoy/internal/testnats/cmd/natsimage/helper/helper_test.go 4 pending
 packages/envoy/internal/testnats/hooktest/hooks_test.go 1 pending

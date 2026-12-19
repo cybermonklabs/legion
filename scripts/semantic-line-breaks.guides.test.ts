@@ -49,7 +49,7 @@ function e2eDocFiles() {
 
 /** Every Dispatch server page is checked, including pages added after this test was written. */
 function dispatchGuideFiles() {
-  const files = markdownFiles(DISPATCH_GUIDES);
+  const files = markdownFiles(REPO_ROOT, DISPATCH_GUIDES);
   if (files.length === 0) throw new Error(`${DISPATCH_GUIDES} has no Markdown guides`);
   return files;
 }

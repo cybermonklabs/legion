@@ -105,7 +105,6 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
@@ -523,7 +522,6 @@ go_test(
         "registration_causes_wire_test.go",
         "registration_fields_test.go",
         "registration_known_record_test.go",
-        "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_memory_test.go",
@@ -765,6 +763,12 @@ go_test(
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
     # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
+    # The writers' inventory (production_terms_test.go) type-checks the listener's packages with
+    # go list -export, run with the declared go and module proxy in the tree of the declared files.
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

@@ -49,6 +49,10 @@ const args = [
   "example.com/class=stand-in",
   "--storage-class",
   "stand-in-scratch",
+  "--label",
+  "owner=spec-tester",
+  "--label",
+  "project=infra",
   "--out",
   "gs://example-bucket/spec-test",
 ];

@@ -136,7 +136,7 @@ A smoke requires one such line of each arm that ran with the patch.
   scale 1, `LOAD_LIVE_ISSUES_SLEEP=0.158s`, `LOAD_PASS_READ_SLEEP=1.5s`, and a stated GitHub rate of nine times (`c-keeps-up-9x`) or once (`c-hot-tree`) the mix's rate.
   `LOAD_GITHUB_MIX_FILE` is refused in every other mode.
 
-  Make the measured mix just before the run with `python3 scripts/e2e/github_mix.py --project <project> --to <T>`, where `<project>` is the Google Cloud project that holds the production listener's logs and `<T>` is the run's start in UTC.
+  Make the measured mix just before the run with `python3 scripts/e2e/github_mix.py --to <T>`, where `<T>` is the run's start in UTC.
   The script counts the Envoy listener's `github published ...
   result=stored` lines and its `checks settlement published` lines in `[T-24h, T)`.
   It writes the window, the two log queries, the subject filters, each kind's count, the total, the shares and the rate.

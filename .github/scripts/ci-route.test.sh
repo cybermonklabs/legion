@@ -661,14 +661,16 @@ def quality_kind(job, step):
     return None
 
 
-def walked_steps(document, case, name, *, failed=(), cancelled=False):
-    """Evaluate the real step conditions in order; only the named external operations fail."""
+def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=None):
+    """Evaluate the real step conditions in order; only the named external operations fail.
+    variables are the repository variables (vars) the run reads; None reads every one as unset."""
     results = started(document, case, case.refusal is not None)
     if results[name] == "skipped":
         return [], False
     history, active, failure = {}, [], False
     for index, step in enumerate(document["jobs"][name].get("steps") or []):
-        evaluator = Evaluator({**case.context(document), "steps": history},
+        evaluator = Evaluator({**case.context(document), "steps": history,
+                               **({"vars": variables} if variables is not None else {})},
                               failure=failure, cancelled=cancelled)
         condition = str(step.get("if", ""))
         admitted = (evaluator.status["success"] or STATUS.search(condition)) and runs(
@@ -696,6 +698,19 @@ class QualityReport(unittest.TestCase):
 
     def trace(self, document, case, name, **kwargs):
         return [kind for _, kind, _ in walked_steps(document, case, name, **kwargs)[0] if kind]
+
+    def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
+        # QUALITY_REPORT=off runs no report, so the quality job uploads no artifact, and
+        # quality-report-post.yaml, finding none, posts no check.
+        document = load(CI_TEXT)
+        for name in ("pull request", "draft pull request"):
+            case = next(case for case in CASES if case.name == name)
+            with self.subTest(case=name, variables="off"):
+                self.assertEqual(self.trace(document, case, "quality", variables={"QUALITY_REPORT": "off"}),
+                                 [kind for kind in self.REPORT if kind != "upload"])
+            for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+                with self.subTest(case=name, variables=variables):
+                    self.assertEqual(self.trace(document, case, "quality", variables=variables), self.REPORT)
 
     def assert_placement(self, document, case):
         # The report's steps are the quality job's alone, and pr-title holds the text check and the
@@ -2089,6 +2104,8 @@ class StagingSetupSteps(unittest.TestCase):
         # targets: the route, the base and the selection.
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
+        # A changed jj pin's archives, held offline to the attestations the change commits.
+        "Verify the attestation of each archive a changed jj pin names",
         "Check the graph, its inputs, the image triggers and the Go test name lists",
         # private-names.
         "Check no file names the private deployment repository, company or internal host",

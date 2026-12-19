@@ -31,8 +31,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
-## [adopt-large-checkout-job.sh](docs/adopt-large-checkout-job.md)
-
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
@@ -94,10 +92,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
-
-## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
-
-## [gateway-class-kind.sh](docs/gateway-class-kind.md)
 
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
@@ -183,16 +177,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [provider-error-retry.sh](docs/provider-error-retry.md)
 
-## [adoption-delivery.sh](docs/adoption-delivery.md)
-
-## [turn-hold-delivery.sh](docs/turn-hold-delivery.md)
-
-## [long-hold-told.sh](docs/long-hold-told.md)
-
-## [relaunch-plugin-contract.sh](docs/relaunch-plugin-contract.md)
-
-## [silent-worker-stopped.sh](docs/silent-worker-stopped.md)
-
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
@@ -265,8 +249,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
 
-## [left-issue-reads.sh](docs/left-issue-reads.md)
-
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -278,8 +260,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
-
-## [pod-airlock.sh](docs/pod-airlock.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
@@ -361,12 +341,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
-## [lib/github-verified-store.sh](docs/lib/github-verified-store.md)
-
-## [lib/port-range.sh](docs/lib/port-range.md)
-
-## [lib/url-query.ts](docs/lib/url-query.md)
-
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
 ## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
@@ -404,8 +378,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
-
-## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 

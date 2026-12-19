@@ -125,7 +125,6 @@ filegroup(
         "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
-        "//packages/envoy/contractshape:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -534,7 +533,6 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
-        "//packages/envoy/internal/testnats/cmd/cilanehub:all_files",
         "//packages/envoy/internal/testnats/cmd/clickhouserig:all_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
@@ -665,7 +663,6 @@ filegroup(
         "//packages/envoy/commitid:context_files",
         "//packages/envoy/consumernames:context_files",
         "//packages/envoy/consumernames/pgstore:context_files",
-        "//packages/envoy/contractshape:context_files",
         "//packages/envoy/deploy/scripts:context_files",
         "//packages/envoy/dispatchblocks:context_files",
         "//packages/envoy/dispatchbody:context_files",
@@ -1074,7 +1071,6 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
-        "//packages/envoy/internal/testnats/cmd/cilanehub:context_files",
         "//packages/envoy/internal/testnats/cmd/clickhouserig:context_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:context_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:context_files",
@@ -1584,7 +1580,6 @@ go_vet(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
-        "//packages/envoy/contractshape",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -1962,7 +1957,6 @@ go_vet(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
-        "//packages/envoy/internal/testnats/cmd/cilanehub",
         "//packages/envoy/internal/testnats/cmd/clickhouserig",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
@@ -2082,7 +2076,6 @@ go_vet(
         "//packages/envoy/commitid:commitid_test_vet",
         "//packages/envoy/consumernames:consumernames_test_vet",
         "//packages/envoy/consumernames/pgstore:pgstore_test_vet",
-        "//packages/envoy/contractshape:contractshape_test_vet",
         "//packages/envoy/dispatchblocks:dispatchblocks_test_vet",
         "//packages/envoy/dispatchbody:dispatchbody_test_vet",
         "//packages/envoy/envoybus:envoybus_test_vet",
@@ -2387,7 +2380,6 @@ go_vet(
         "//packages/envoy/internal/testcleanup:testcleanup_test_vet",
         "//packages/envoy/internal/testnats:testnats_test_vet",
         "//packages/envoy/internal/testnats/cmd/calloutd:calloutd_test_vet",
-        "//packages/envoy/internal/testnats/cmd/cilanehub:cilanehub_test_vet",
         "//packages/envoy/internal/testnats/cmd/clickhouserig:clickhouserig_test_vet",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_vet",
         "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_vet",
@@ -2513,7 +2505,6 @@ go_vet(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
-        "//packages/envoy/contractshape",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -2891,7 +2882,6 @@ go_vet(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
-        "//packages/envoy/internal/testnats/cmd/cilanehub",
         "//packages/envoy/internal/testnats/cmd/clickhouserig",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
@@ -3177,6 +3167,20 @@ go_code_rules_vet(
     name = "code_rules_vet",
     command = ":go_vet_command",
     tags = ["exclusive"],
+)
+
+# The command code_rules_vet runs: checkout.sh in the tree of its declared files (source_tree), the
+# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+# keep
+sh_binary(
+    name = "go_vet_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//:go_work",
+    ],
 )
 
 # The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
@@ -3573,7 +3577,6 @@ go_srcs(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
-        "//packages/envoy/contractshape",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -3951,7 +3954,6 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
-        "//packages/envoy/internal/testnats/cmd/cilanehub",
         "//packages/envoy/internal/testnats/cmd/clickhouserig",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
@@ -4080,7 +4082,6 @@ filegroup(
         "//packages/envoy/commitid:go_files",
         "//packages/envoy/consumernames:go_files",
         "//packages/envoy/consumernames/pgstore:go_files",
-        "//packages/envoy/contractshape:go_files",
         "//packages/envoy/deploy/scripts:go_files",
         "//packages/envoy/dispatchblocks:go_files",
         "//packages/envoy/dispatchbody:go_files",
@@ -4467,7 +4468,6 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
-        "//packages/envoy/internal/testnats/cmd/cilanehub:go_files",
         "//packages/envoy/internal/testnats/cmd/clickhouserig:go_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:go_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:go_files",

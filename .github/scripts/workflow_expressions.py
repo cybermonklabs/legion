@@ -358,10 +358,12 @@ class Evaluator:
 
     def lookup(self, path):
         parts = path.split(".")
-        # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
-        # unset one as empty.
+        # A repository variable reads from the context's vars where the caller gives them, and
+        # otherwise as unset, as on a repository that sets none: GitHub reads an unset one as empty.
         if parts[0].lower() == "vars":
-            return ""
+            given = (self.context.get("vars") or {}) if isinstance(self.context, dict) else {}
+            name = ".".join(parts[1:]).lower()
+            return next((str(value) for key, value in given.items() if str(key).lower() == name), "")
         value = self.context
         for at, part in enumerate(parts):
             if isinstance(value, Unknown):

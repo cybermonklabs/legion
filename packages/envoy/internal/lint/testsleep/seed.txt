@@ -4,6 +4,7 @@
 # file only gets shorter.
 packages/daemon/cmd/legion/claude_bridge_test.go 1
 packages/daemon/cmd/legion/controller_test.go 1
+packages/daemon/cmd/legion/forwarder_test.go 2
 packages/daemon/cmd/legion/gh_relay_cache_boundary_test.go 2
 packages/daemon/cmd/legion/gh_relay_fixture_test.go 1
 packages/daemon/cmd/legion/gh_relay_keys_test.go 2
@@ -24,6 +25,7 @@ packages/daemon/internal/claudebridge/bridge_test.go 2
 packages/daemon/internal/daemon/admission_liveness_test.go 1
 packages/daemon/internal/daemon/admission_load_live_test.go 12
 packages/daemon/internal/daemon/admission_load_rig_live_test.go 3
+packages/daemon/internal/daemon/adoption_delivery_live_test.go 2
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1
@@ -53,11 +55,16 @@ packages/daemon/internal/daemon/controller_sweep_live_test.go 3
 packages/daemon/internal/daemon/controller_watch_test.go 2
 packages/daemon/internal/daemon/daemon_test.go 3
 packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go 1
-packages/daemon/internal/daemon/dispatch_broker_live_test.go 2
+packages/daemon/internal/daemon/dispatch_broker_live_test.go 3
 packages/daemon/internal/daemon/dispatchcredential_test.go 1
 packages/daemon/internal/daemon/fence_drop_test.go 1
 packages/daemon/internal/daemon/first_message_reviewer_wait_live_test.go 1
 packages/daemon/internal/daemon/foreground_test.go 1
+packages/daemon/internal/daemon/gateway_class_booted_test.go 2
+packages/daemon/internal/daemon/gateway_class_launch_test.go 1
+packages/daemon/internal/daemon/gateway_class_live_test.go 7
+packages/daemon/internal/daemon/gateway_class_row_test.go 1
+packages/daemon/internal/daemon/gateway_class_turn_test.go 1
 packages/daemon/internal/daemon/handoff_compaction_test.go 2
 packages/daemon/internal/daemon/handoff_records_live_test.go 1
 packages/daemon/internal/daemon/held_merge_close_live_test.go 1
@@ -72,9 +79,11 @@ packages/daemon/internal/daemon/issue_reads_test.go 2
 packages/daemon/internal/daemon/issue_reconcile_test.go 1
 packages/daemon/internal/daemon/late_completion_live_test.go 1
 packages/daemon/internal/daemon/late_count_fact_turn_test.go 1
+packages/daemon/internal/daemon/left_issue_reads_live_test.go 7
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1
 packages/daemon/internal/daemon/listener_credential_test.go 1
-packages/daemon/internal/daemon/live_agent_proof_test.go 1
+packages/daemon/internal/daemon/live_agent_proof_test.go 2
+packages/daemon/internal/daemon/long_hold_told_live_test.go 3
 packages/daemon/internal/daemon/lost_role_test.go 1
 packages/daemon/internal/daemon/merge_state_batches_test.go 6
 packages/daemon/internal/daemon/merge_state_gate_test.go 1
@@ -83,9 +92,10 @@ packages/daemon/internal/daemon/merge_state_review_requests_test.go 1
 packages/daemon/internal/daemon/merge_wait_readable_live_test.go 1
 packages/daemon/internal/daemon/message_refused_live_test.go 1
 packages/daemon/internal/daemon/notice_exceptions_test.go 1
-packages/daemon/internal/daemon/omphome_linux_test.go 3
+packages/daemon/internal/daemon/omphome_linux_test.go 5
 packages/daemon/internal/daemon/outbox_lifecycle_test.go 1
 packages/daemon/internal/daemon/outbox_provisions_test.go 5
+packages/daemon/internal/daemon/outbox_stop_cut_backoff_test.go 1
 packages/daemon/internal/daemon/owner_steps_live_test.go 1
 packages/daemon/internal/daemon/parent_waits_live_test.go 2
 packages/daemon/internal/daemon/pause_checks_test.go 3
@@ -123,11 +133,16 @@ packages/daemon/internal/daemon/sub_architect_live_test.go 1
 packages/daemon/internal/daemon/supervision_test.go 1
 packages/daemon/internal/daemon/tasks_joined_live_test.go 2
 packages/daemon/internal/daemon/tasks_live_test.go 2
+packages/daemon/internal/daemon/turn_hold_delivery_live_test.go 1
 packages/daemon/internal/daemon/two_tree_live_test.go 1
 packages/daemon/internal/daemon/wake_test.go 1
 packages/daemon/internal/ghtool/standin_test.go 1
+packages/daemon/internal/githubproxy/forwarder_test.go 2
+packages/daemon/internal/githubproxy/grant_test.go 6
 packages/daemon/internal/intake/ackprogress_test.go 1
 packages/daemon/internal/intake/cutcontext_test.go 1
+packages/daemon/internal/intake/durable_names_reader_close_test.go 1
+packages/daemon/internal/intake/durable_names_test.go 1
 packages/daemon/internal/intake/giveup_consume_test.go 1
 packages/daemon/internal/intake/intake_test.go 2
 packages/daemon/internal/intake/kept_hold_delivery_test.go 1
@@ -148,6 +163,7 @@ packages/daemon/internal/leakguard/install_scratch_test.go 1
 packages/daemon/internal/leakguard/prepush_census_test.go 1
 packages/daemon/internal/leakguard/prepush_rig_test.go 1
 packages/daemon/internal/memoryguard/live_test.go 2
+packages/daemon/internal/natsauth/reconnectbuffer_test.go 1
 packages/daemon/internal/natsauth/silentcut_test.go 1
 packages/daemon/internal/omprpc/omprpc_test.go 5
 packages/daemon/internal/ompsessions/left_test.go 3
@@ -160,6 +176,7 @@ packages/daemon/internal/procgroup/procgroup_test.go 1
 packages/daemon/internal/record/intake_held_review_test.go 1
 packages/daemon/internal/record/owed_lease_test.go 1
 packages/daemon/internal/repocache/server_test.go 2
+packages/daemon/internal/runtime/sandbox/launch_failing_cache_test.go 1
 packages/daemon/internal/runtime/sandbox/launcher_wait_test.go 1
 packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go 2
 packages/daemon/internal/runtime/sandbox/live_pod_update_test.go 1
@@ -173,6 +190,7 @@ packages/daemon/internal/runtime/tmux/tmux_real_test.go 1
 packages/daemon/internal/sessionproxy/close_race_test.go 1
 packages/daemon/internal/sessionproxy/connector_test.go 2
 packages/daemon/internal/sessionproxy/sessionproxy_test.go 2
+packages/daemon/internal/shim/forwarder_test.go 1
 packages/daemon/internal/shim/shim_test.go 2
 packages/daemon/internal/shim/stop_test.go 1
 packages/daemon/internal/shimwire/writer_test.go 1
@@ -211,6 +229,7 @@ packages/envoy/cmd/cipherd/named_issuers_hang_routes_test.go 1
 packages/envoy/cmd/cipherd/named_issuers_hang_test.go 1
 packages/envoy/cmd/cipherd/person_subject_test.go 1
 packages/envoy/cmd/cipherd/unreadable_key_set_test.go 1
+packages/envoy/cmd/dev-proxy-stands/github_test.go 1
 packages/envoy/cmd/dispatch-seed/write_lock_steps_test.go 2
 packages/envoy/cmd/dispatch/attribute_removal_test.go 1
 packages/envoy/cmd/dispatch/awareness_flood_multiprocess_test.go 2
@@ -225,7 +244,7 @@ packages/envoy/cmd/dispatch/keyed_kill_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/main_test.go 3
 packages/envoy/cmd/dispatch/memory_harness_test.go 1
 packages/envoy/cmd/dispatch/memory_profile_test.go 5
-packages/envoy/cmd/dispatch/multiprocess_test.go 41
+packages/envoy/cmd/dispatch/multiprocess_test.go 36
 packages/envoy/cmd/dispatch/nats_unreachable_test.go 3
 packages/envoy/cmd/dispatch/one_answer_test.go 6
 packages/envoy/cmd/dispatch/outbox_load_steps_test.go 1
@@ -243,6 +262,8 @@ packages/envoy/cmd/dispatch/twobuild_owner_lock_test.go 3
 packages/envoy/cmd/dispatch/twobuild_previous_cli_test.go 3
 packages/envoy/cmd/dispatch/twobuild_transition_test.go 4
 packages/envoy/cmd/dispatch/write_cost_test.go 1
+packages/envoy/cmd/intake-receiver/cli_test.go 2
+packages/envoy/cmd/intake-receiver/drain_test.go 1
 packages/envoy/cmd/listener/agent_subject_wake_test.go 1
 packages/envoy/cmd/listener/edge_live_test.go 1
 packages/envoy/cmd/listener/listener_durable_names_test.go 1
@@ -259,7 +280,7 @@ packages/envoy/cmd/listener/recipients_followable_test.go 2
 packages/envoy/cmd/listener/relay_socket_live_test.go 1
 packages/envoy/cmd/listener/role_claim_race_test.go 2
 packages/envoy/cmd/listener/role_claim_sweep_route_test.go 2
-packages/envoy/cmd/listener/server_change_test.go 4
+packages/envoy/cmd/listener/server_change_test.go 5
 packages/envoy/cmd/listener/session_delivery_test.go 1
 packages/envoy/cmd/listener/session_relay_resume_test.go 1
 packages/envoy/cmd/listener/starting_health_test.go 2
@@ -280,7 +301,6 @@ packages/envoy/infra/gcp/clusteredhub_live_test.go 3
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2
 packages/envoy/infra/gcp/clusteredhub_routecheck_live_test.go 1
-packages/envoy/infra/host/live_test.go 2
 packages/envoy/internal/bus/connect_background_test.go 2
 packages/envoy/internal/bus/connected_cut_during_hooks_test.go 1
 packages/envoy/internal/bus/connected_flag_test.go 1
@@ -295,8 +315,6 @@ packages/envoy/internal/bus/kv_create_missing_test.go 2
 packages/envoy/internal/bus/lost_stream_wait_test.go 1
 packages/envoy/internal/bus/marker_gate_test.go 2
 packages/envoy/internal/bus/reconnect_writes_test.go 1
-packages/envoy/internal/bus/request_lost_disconnect_line_test.go 1
-packages/envoy/internal/bus/request_lost_test.go 4
 packages/envoy/internal/bus/rooms_test.go 1
 packages/envoy/internal/bus/send_core_reconnect_test.go 1
 packages/envoy/internal/bus/socks5_dialer_test.go 1
@@ -341,6 +359,8 @@ packages/envoy/internal/dispatch/api/removal_indexed_check_test.go 1
 packages/envoy/internal/dispatch/api/rewrite_define_test.go 1
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1
 packages/envoy/internal/dispatch/api/search_items_test.go 1
+packages/envoy/internal/dispatch/api/search_items_workers_measure_test.go 1
+packages/envoy/internal/dispatch/api/search_items_workers_test.go 1
 packages/envoy/internal/dispatch/api/search_meaning_bound_test.go 1
 packages/envoy/internal/dispatch/api/store_writer_lock_steps_test.go 1
 packages/envoy/internal/dispatch/api/test_model_test.go 1
@@ -348,7 +368,6 @@ packages/envoy/internal/dispatch/delivery/intake_burst_test.go 1
 packages/envoy/internal/dispatch/delivery/intake_consumer_test.go 1
 packages/envoy/internal/dispatch/delivery/intake_hold_test.go 1
 packages/envoy/internal/dispatch/delivery/intake_takeover_cutoff_test.go 1
-packages/envoy/internal/dispatch/delivery/intake_takeover_lost_test.go 6
 packages/envoy/internal/dispatch/delivery/intake_takeover_replay_test.go 2
 packages/envoy/internal/dispatch/delivery/retry_held_loss_test.go 1
 packages/envoy/internal/dispatch/deliveryaudit/deliveryaudit_test.go 1
@@ -390,7 +409,6 @@ packages/envoy/internal/dispatch/docs/upload_memory_test.go 1
 packages/envoy/internal/dispatch/docs/xid_window_load_linux_test.go 2
 packages/envoy/internal/dispatch/docs/xid_window_test.go 2
 packages/envoy/internal/dispatch/envoy/identity_unchecked_test.go 1
-packages/envoy/internal/dispatch/events/horizon_test.go 1
 packages/envoy/internal/dispatch/graphcensus/priority_members_test.go 1
 packages/envoy/internal/dispatch/horizontest/horizontest.go 1
 packages/envoy/internal/dispatch/mergewindow/conflicts/worker_test.go 1
@@ -408,15 +426,17 @@ packages/envoy/internal/dispatch/store/storetest/traced.go 2
 packages/envoy/internal/dispatch/store/storetest/xidwindow_measure.go 1
 packages/envoy/internal/dispatch/store/storetest/xidwindow_tracepages_linux_test.go 1
 packages/envoy/internal/goroutinetest/goroutinetest_test.go 1
+packages/envoy/internal/intake/receiver/firstbyte_test.go 1
+packages/envoy/internal/intake/receiver/pipeline_test.go 1
+packages/envoy/internal/intake/receiver/server_test.go 1
 packages/envoy/internal/mcpbridge/http_server_test.go 2
 packages/envoy/internal/oidc/keys_test.go 25
-packages/envoy/internal/pgmigrate/lock_test.go 2
+packages/envoy/internal/pgmigrate/lock_test.go 1
 packages/envoy/internal/session/expiry_test.go 1
 packages/envoy/internal/session/reaper_forms_test.go 1
 packages/envoy/internal/session/reaper_test.go 4
 packages/envoy/internal/session/registry_test.go 1
 packages/envoy/internal/session/stopwatch_test.go 1
-packages/envoy/internal/smoke/subject_not_deployed_test.go 1
 packages/envoy/internal/testnats/closed_address_test.go 1
 packages/envoy/internal/testnats/cmd/natsimage/helper/helper_test.go 4
 packages/envoy/internal/testnats/hooktest/hooks_test.go 1

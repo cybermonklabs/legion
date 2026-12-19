@@ -53,8 +53,8 @@ var v2BrokerCalls = map[string][]brokerCall{
 // refusal's body carries there beside code and error is one brokerRefusalV2 carries, so /api/v2
 // keeps it; answer_id, which the broker's answer middleware adds to every 4xx refusal
 // (internal/cipher/answer) rather than its route's writer, is outside the reference and
-// brokerRefusalV2 carries it too. It opens no database, so it runs with the module's source scans
-// (MODULE_SOURCE_GUARDS in BUILD.bazel), whose target declares the cipher-refgen.
+// brokerRefusalV2 carries it too. It runs the cipher-refgen api_test's env names (CIPHER_REFGEN in
+// BUILD.bazel).
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)

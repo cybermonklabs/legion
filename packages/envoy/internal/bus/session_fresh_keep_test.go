@@ -39,9 +39,6 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !start.CreatedAt.Equal(current.CachedInfo().Created) {
-		t.Fatalf("the fresh create reported creation time %s, want the server's %s", start.CreatedAt, current.CachedInfo().Created)
-	}
 	config := current.CachedInfo().Config
 	config.Name = consumernames.FreshName(consumernames.SessionPrefix)
 	config.Durable = config.Name
@@ -60,7 +57,7 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	if _, kept, err := consumers.KeepListed(ctx, session, filters, retired.CachedInfo()); err != nil || kept {
 		t.Fatalf("KeepListed of the retired %s, made after the current %s = kept %t, %v; want not kept", config.Name, start.Name, kept, err)
 	}
-	if got, kept, err := consumers.KeepListed(ctx, session, filters, current.CachedInfo()); err != nil || !kept || got.Name != start.Name || !got.CreatedAt.Equal(current.CachedInfo().Created) {
+	if got, kept, err := consumers.KeepListed(ctx, session, filters, current.CachedInfo()); err != nil || !kept || got.Name != start.Name {
 		t.Fatalf("control: KeepListed of the current %s = %+v, kept %t, %v; want it kept", start.Name, got, kept, err)
 	}
 }

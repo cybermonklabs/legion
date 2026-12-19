@@ -24,7 +24,7 @@
 -- Adding a column whose default is stable writes the catalog alone, so each statement holds its
 -- table's ACCESS EXCLUSIVE lock for milliseconds. The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series
--- (cmd/dispatch/README.md, "Database migrations").
+-- (packages/envoy/migrationid).
 alter table agent_tokens
   add column expires_at timestamptz not null default (now() + interval '90 days');
 alter table agent_read_tokens

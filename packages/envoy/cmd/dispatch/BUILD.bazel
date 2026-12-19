@@ -7,6 +7,7 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags e2e
+# gazelle:build_tags failover
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags taskprogressroll
@@ -406,6 +407,7 @@ go_test(
         "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -414,6 +416,7 @@ go_test(
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",

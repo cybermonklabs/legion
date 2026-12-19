@@ -60,6 +60,9 @@ export const KEY_DIR_VAR = "AGENT_SECRETS_KEY_DIR";
 /** The key in {@link KEY_DIR_VAR}'s directory: the PKCS#8 P-256 PEM `agent-secrets keygen`
  *  writes (Go's `RoleKeyFile`). */
 export const ROLE_KEY_FILE = "key.pem";
+/** How long a box's client waits while its launcher is still setting it up, as a Go duration
+ *  (Go's `AGENT_SECRETS_ENROLL_WAIT`, `packages/envoy/cmd/cipher/identity.go`). */
+export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
 /** The session a trade writes under for a caller that acts as no session of its own, which a
  *  daemon, a command and a helper are ({@link tradeSession}). */
 export const SESSION_VAR = "AGENT_SECRETS_SESSION";
@@ -110,6 +113,7 @@ export const BROKER_VARIABLES = [
   IDENTITY_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
+  ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   SESSION_VAR,
   PROJECTS_VAR,
@@ -293,10 +297,6 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
       : await readKeyFile(dir).then((read) => read ?? missingKey());
   return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
 }
-
-/** How long a box's client waits while its launcher is still setting it up, as a Go duration
- *  (Go's `AGENT_SECRETS_ENROLL_WAIT`, `packages/envoy/cmd/cipher/identity.go`). */
-export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
 
 /** {@link ENROLL_WAIT_VAR} in milliseconds, else {@link ENROLL_WAIT_MS}. A value that is no Go
  *  duration of zero or more throws naming the variable and its rule, never the value, as Go's

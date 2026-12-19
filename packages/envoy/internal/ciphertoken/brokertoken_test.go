@@ -1319,8 +1319,9 @@ func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *test
 
 // TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace: a verifier given a WaitArm hands it the
 // introspection's context and the five-second bound, waits as the arm says with no Timeout of
-// its own client beside it, and releases the arm once the introspection returns, answered or
-// not. An earlier deadline of the caller's context, which the arm keeps, still ends it.
+// its own client or five-second bound of its flight beside it, and releases the arm once the
+// introspection returns, answered or not. An earlier deadline of the caller's context still ends
+// the caller's wait, while the introspection runs on in its flight (join) until the broker answers.
 func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 	t.Parallel()
 	type arming struct {
@@ -1379,11 +1380,11 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
 			t.Fatalf("a caller's deadline passing while the broker held its answer answered %v, want ErrBrokerUnreachable and no refusal", err)
 		}
-		arm.mu.Lock()
-		defer arm.mu.Unlock()
-		if arm.released != 1 {
-			t.Fatalf("the arm was released %d times after the introspection failed, want once", arm.released)
-		}
+		testwait.Until(t, "the arm's release once the held broker answered the introspection", func() (string, bool) {
+			arm.mu.Lock()
+			defer arm.mu.Unlock()
+			return fmt.Sprintf("the arm was released %d times, want once", arm.released), arm.released == 1
+		})
 	})
 }
 

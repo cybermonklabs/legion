@@ -163,6 +163,8 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindForwardMergeRead:      keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
+	record.OutboxKindAgentMessage:          keptByLeave,
+	record.OutboxKindGatewayClass:          keptByLeave,
 }
 
 // projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
@@ -267,6 +269,8 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "t1", Steps: []string{string(claim.RoleImplementer)}}}},
+		record.AgentMessage{Role: claim.RoleImplementer, Session: "ses_released", Text: "A message for the released implementer."},
+		record.GatewayClass{Issue: waitRoot},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {

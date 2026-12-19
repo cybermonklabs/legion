@@ -4,9 +4,10 @@
 // key under the box's session name. The broker admits a machine's trade under that name only
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { calculateJwkThumbprint, type JWK } from "jose";
@@ -38,6 +39,9 @@ const makeDirectory = temporaryDirectories("box-key");
 const PENDING_MARKER = "enrollment.pending";
 /** The file the launcher writes once the broker made the box's enrollment (Go's `enrollmentFile`). */
 const ENROLLMENT_FILE = "enrollment";
+/** How often the factory looks at the key dir again while it waits (environment.ts's
+ *  `ENROLL_POLL_MS`). */
+const ENROLL_POLL_MS = 100;
 
 /** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
@@ -108,29 +112,47 @@ describe("an agent box's machine trade", () => {
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    // The fake clock holds the factory's poll: each look it takes at the key dir past the first is
+    // one the row lets it take by moving the clock one poll, and a look that found a file missing
+    // ends parked on its poll's timer. The marker's real mtime is no older than the fake clock's
+    // start, so it reads fresh throughout. Without its wait the factory would have made its own key
+    // at the first look, and with a wait for the key alone it would have resolved at the look after
+    // the key came.
+    jest.useFakeTimers();
     try {
+      let settled = false;
       const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
-      // Real delays on purpose: the factory polls the real file system and compares the marker's
-      // real mtime with the clock, and exposes no signal that it has looked, so only waits show
-      // it was still waiting when each file arrived. Without its wait it would have made its own
-      // key at once, and with a wait for the key alone it would have resolved once the key came.
-      await Bun.sleep(300);
+      void making.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      const looked = (what: string) =>
+        turnsUntil(what, () => settled || jest.getTimerCount() > 0, {
+          state: () => `${jest.getTimerCount()} timers`,
+        });
+      await looked("the factory's first look, with neither file there");
+      expect(settled).toBe(false);
       const enrolled = await writeRoleKey(keyDir);
-      const early = await Promise.race([
-        making.then(() => "made"),
-        Bun.sleep(300).then(() => "waiting"),
-      ]);
-      expect(early).toBe("waiting");
+      jest.advanceTimersByTime(ENROLL_POLL_MS);
+      await looked("the factory's look with the key and no enrollment");
+      expect(settled).toBe(false);
       // The client reads only that the file is there; its id is random, as every fixture value is.
       await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enroll")}\n`, {
         mode: 0o600,
       });
+      jest.advanceTimersByTime(ENROLL_POLL_MS);
       const made = await making;
+      jest.useRealTimers();
       if (made === undefined) throw new Error("the factory made no client for a box");
       await made.client.token();
       made.client.close();
       expect(await provedKeys(broker.trades)).toEqual([enrolled]);
     } finally {
+      jest.useRealTimers();
       broker.stop();
     }
   });
