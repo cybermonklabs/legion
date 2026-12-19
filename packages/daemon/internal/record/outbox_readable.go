@@ -190,12 +190,82 @@ func jsonType(t reflect.Type) string {
 	return ""
 }
 
+// readableFieldTypes is the JSON type of each key encoding/json decodes into the struct type t
+// (jsonType), except that a scalar field tagged `,string` reads a JSON string, as encoding/json
+// decodes it. A key whose value no single JSON type holds is absent.
+func readableFieldTypes(t reflect.Type) map[string]string {
+	fields := fieldsOf(t).byName
+	types := make(map[string]string, len(fields))
+	for name, field := range fields {
+		if typ := jsonType(field); typ != "" {
+			types[name] = typ
+		}
+	}
+	for name := range quotedFields(t) {
+		if _, kept := fields[name]; kept {
+			types[name] = "string"
+		}
+	}
+	return types
+}
+
+// quotedFields is the keys of t's fields, an untagged embedded struct's promoted ones among them,
+// that encoding/json reads from a JSON string: a bool, number or string field (or a pointer to
+// one) whose tag carries the `string` option. A field of t shadows a promoted one of its name.
+func quotedFields(t reflect.Type) map[string]bool {
+	quoted := map[string]bool{}
+	own := map[string]bool{}
+	var embedded []reflect.Type
+	for i := range t.NumField() {
+		field := t.Field(i)
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "-" && options == "" {
+			continue
+		}
+		if field.Anonymous && name == "" {
+			inner := field.Type
+			if inner.Kind() == reflect.Pointer {
+				inner = inner.Elem()
+			}
+			if inner.Kind() == reflect.Struct {
+				embedded = append(embedded, inner)
+				continue
+			}
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		own[name] = true
+		kind := field.Type.Kind()
+		if kind == reflect.Pointer {
+			kind = field.Type.Elem().Kind()
+		}
+		scalar := kind == reflect.Bool || kind == reflect.String || (kind >= reflect.Int && kind <= reflect.Float64)
+		if scalar && slices.Contains(strings.Split(options, ","), "string") {
+			quoted[name] = true
+		}
+	}
+	for _, inner := range embedded {
+		for name := range quotedFields(inner) {
+			if !own[name] {
+				quoted[name] = true
+			}
+		}
+	}
+	return quoted
+}
+
 func readableRows() builtSQL {
 	var arms []string
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
-			// Decode only the JSON shape, not its semantic validation, to obtain this kind's type.
-			payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":""}`)})
+			// Decode only the JSON shape, not its semantic validation, to obtain this kind's type. The
+			// probe holds each key the shape decode itself requires: a dispatch_message's body and a
+			// wait_due's id; every other kind ignores the key it does not declare.
+			payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":"","id":"probe"}`)})
 			if unreadable != nil {
 				panic(fmt.Sprintf("cannot derive outbox payload type for %s: %s", kind, unreadable))
 			}
@@ -207,11 +277,9 @@ func readableRows() builtSQL {
 				allowed = []byte("[]")
 			}
 			clauses := []string{"(not (outbox.payload ? 'crit') or (jsonb_typeof(outbox.payload->'crit') = 'array' and outbox.payload->'crit' <@ " + sqlLiteral(string(allowed)) + "::jsonb))", string(requiredKeysClause(kind))}
-			fields := fieldsOf(reflect.TypeOf(payload)).byName
-			for _, name := range slices.Sorted(maps.Keys(fields)) {
-				if typ := jsonType(fields[name]); typ != "" {
-					clauses = append(clauses, "coalesce(jsonb_typeof(outbox.payload->"+sqlLiteral(name)+"), 'null') in ("+sqlLiteral(typ)+", 'null')")
-				}
+			types := readableFieldTypes(reflect.TypeOf(payload))
+			for _, name := range slices.Sorted(maps.Keys(types)) {
+				clauses = append(clauses, "coalesce(jsonb_typeof(outbox.payload->"+sqlLiteral(name)+"), 'null') in ("+sqlLiteral(types[name])+", 'null')")
 			}
 			for _, entry := range enumeratedFields {
 				if entry.Kind != kind {
