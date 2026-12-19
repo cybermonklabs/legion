@@ -56,7 +56,7 @@ const backlinkFillRankSQL = backlinkIssueLinksSQL + `
 // again (backlinkFillRankSQL), and the issues it skipped are held by count passes that store their
 // counts. While the process holds no definition it fills nothing. A failed round is logged and
 // tried again at the next registration or tick.
-func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
+func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()
 	var worker *BacklinkWorker
@@ -67,7 +67,7 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
 			}
-			round, err := worker.fill(ctx)
+			round, err := worker.fill(ctx, passes)
 			if ctx.Err() != nil {
 				return
 			}
@@ -97,13 +97,16 @@ type backlinkFillRound struct {
 	ended   bool
 }
 
+// backlinkFillBackOff is how long a fill pass that found no free slot waits before it looks again.
+const backlinkFillBackOff = 250 * time.Millisecond
+
 // fill is one round of the definition's fill. Where the fill has ended it does nothing. Otherwise
 // it records the fill's start where no round did before, reads once the issues the definition
 // holds no stored count of, in the fill's order (backlinkFillRankSQL), counts each in that order
 // that holds none still, one count pass each, and then ends the fill where its own snapshot finds
 // no issue without a stored count (endFill). An issue whose claim another worker holds, or that
 // the issue hold holds, is left for a later round.
-func (w *BacklinkWorker) fill(ctx context.Context) (backlinkFillRound, error) {
+func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRound, error) {
 	var round backlinkFillRound
 	switch err := w.Pool.QueryRow(ctx, `
 		select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1
