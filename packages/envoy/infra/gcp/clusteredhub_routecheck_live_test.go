@@ -364,11 +364,15 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a refused route login from another address", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr417")
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before the login; findings: %v", report.Findings)
 		require.Equal(t, "-ERR 'Authorization Violation'", refusedRouteLogin(t, "127.0.0.5", h.servers[0].route), "the credential refuses the login")
 		within(t, 10*time.Second, "the refusal in the log", func() error {
+			if forcedNotYet("fr417", "the refusal in the log", 11*time.Second) {
+				return fmt.Errorf("forcing: not yet")
+			}
 			if !strings.Contains(h.servers[0].proc.Output.String(), "] 127.0.0.5:") {
 				return fmt.Errorf("%s has not logged the login yet", h.servers[0].name)
 			}
@@ -382,6 +386,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a bare connection held open while the log is read", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr417")
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		bare := &bareOnLog{stagedHub: h, t: t, pod: s.name, from: "127.0.0.9"}
@@ -400,6 +405,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			`1 route connection(s) with "127.0.0.9" since it loaded authorization that were still open when the log was read`), "findings: %v", report.Findings)
 
 		within(t, 15*time.Second, "the auth timeout closing the bare connection", func() error {
+			if forcedNotYet("fr417", "the auth timeout closing the bare connection", 16*time.Second) {
+				return fmt.Errorf("forcing: not yet")
+			}
 			if !strings.Contains(s.proc.Output.String(), " - rid:"+rid+" - Router connection closed: Authentication Timeout") {
 				return fmt.Errorf("%s has not closed the bare connection yet", s.name)
 			}
