@@ -512,7 +512,7 @@ echo "case: a check posted on a merge group alone sets no condition for the othe
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
-on: [pull_request, merge_group]
+on: [pull_request, merge_group, push]
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}
@@ -532,7 +532,7 @@ jobs:
       - run: echo notes
 YAML
 }
-merge_group_if="github.event_name == 'merge_group' && github.run_attempt == '1'"
+merge_group_if="(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
 merge_group_job_if="($merge_group_if) || github.event_name == 'schedule'"
 root=$(fixture merge-group-check)
 merge_group_file "$root" "$merge_group_if" "$merge_group_job_if"
@@ -565,15 +565,15 @@ for drift in widened merge-group-only; do
 done
 
 echo "case: a required check's name of four arms, beside the if: of its three conditions"
-# ci.yaml's private-names job runs on a merge group's first attempt, on the scheduled run and on
-# the merge bot's dispatch, named for each: rule 9 reads any number of conditioned arms, and the
-# three-arm form above still passes.
+# A private-names job may run on a merge group's first attempt, on the scheduled run and on a
+# dispatch, named for each: rule 9 reads any number of conditioned arms, and the three-arm form
+# above still passes.
 dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
 four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_if"
 four_arm_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
-on: [pull_request, merge_group, workflow_dispatch]
+on: [pull_request, merge_group, push, workflow_dispatch]
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}

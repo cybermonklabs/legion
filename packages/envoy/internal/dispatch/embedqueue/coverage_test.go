@@ -64,6 +64,16 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// syncVersionCountsSQL stores each artifact's count of versions in artifact_version_counts after
+// a write of artifact_versions with its triggers off, which store no count, as a restore or a
+// loader closes with.
+const syncVersionCountsSQL = `
+	insert into artifact_version_counts as kept (artifact_id, version_count)
+	select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
+	  from artifacts a
+	    on conflict (artifact_id) do update set version_count = excluded.version_count
+	 where kept.version_count is distinct from excluded.version_count`
+
 // The fixture mimics text restored without user triggers. It needs no elevated session role.
 func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 	t.Helper()
@@ -93,6 +103,9 @@ func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string,
 		mustExec(t, tx, "alter table "+table+" disable trigger user")
 	}
 	fn(tx)
+	if slices.Contains(tables, "artifact_versions") {
+		mustExec(t, tx, syncVersionCountsSQL)
+	}
 	for _, table := range tables {
 		mustExec(t, tx, "alter table "+table+" enable trigger user")
 	}
