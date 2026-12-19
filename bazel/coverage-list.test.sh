@@ -174,6 +174,10 @@ list=$(python3 "$tool" --from-run "$run" --root "$work/root-no-smoke" 2> /dev/nu
 check "the smoke package's key has its tag" \
   "$(has "$list" "go${tab}packages/envoy/internal/smoke tags=smoke race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
 
+# The configuration reader's cases, over checkouts of an rc file alone.
+# shellcheck source=bazel/coverage-list-rc.sh
+source "$script_dir/coverage-list-rc.sh"
+
 echo "case: a package no module of the checkout holds stays its import path"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-run/packages/envoy/internal" 2> /dev/null) || true
 check "the import path is the test" \
