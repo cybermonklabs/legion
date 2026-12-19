@@ -787,6 +787,11 @@ R13; the owner's answer to D7), and keeps the round's wait on GitHub as one obli
 def CauseReview : String := "review"
 def CauseMergeState : String := "merge_state"
 
+/-- The summary of the fact `by_` in a round's notice: the engine's words for a read of GitHub's merge state
+(`byMergeState`), any other summary as it is. Used only for the summary: `roundAfter` reads the cause itself to end a
+deferred technical read. -/
+def summaryOf (by_ : String) : String := if by_ == CauseMergeState then byMergeState else by_
+
 /-- Ten seconds between GitHub's clock and the daemon's (INFRA-3570 spec v109, R27, "A review of an earlier run"; the
 engine's `answerSkew`), in runner milliseconds. -/
 def answerSkew : Int64 := 10000
@@ -1011,7 +1016,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id place Reviewer
     let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
-    st := settleRound st ti row by_ st.«at»
+    st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return waitOnGitHub st ti

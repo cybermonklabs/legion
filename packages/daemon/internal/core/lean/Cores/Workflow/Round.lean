@@ -21,8 +21,8 @@ states of `Witnesses/Round.lean`.
   event (a merge of main, a change of base) keeps it. The forward-merge comparison and its read are gone, and with them
   the read's guarantees. The step-level statements are `ApprovalBool.lean`'s.
 - G3 `SettleTellsOnce` (`settleRound_tells_once`): a stuck round is told once for each head and cause.
-- G4 `ResetOwesRerun`, `WaitingRoundHasLimit` (`resetApproval_owes_rerun`, `settleRound_waiting_round_has_limit`):
-  no wait forever at an approval that reads no, nor on GitHub.
+- G4 `ResetOwesRerun`, `RoundNamesNoLimit` (`resetApproval_owes_rerun`, `settleRound_round_names_no_limit`): no wait
+  forever at an approval that reads no; a round waiting on GitHub names no program wait (the owner's ask d5dc55fd).
 - G5 `SettleKeepsMergedWork` (`settleRound_keeps_merged_work`, with N4's exact equation `settleRound_onMain`): work
   merged to main is never sent back by the round.
 
@@ -478,7 +478,7 @@ theorem roundOpens_new (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord
   · split at hf
     · simp only [emit, List.drop_left, List.mem_singleton] at hf
       rw [hf]
-      split <;> rfl
+      rfl
     · simp at hf
   · simp at hf
 
@@ -601,22 +601,17 @@ def MovesNothing (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) : P
     r.outcome = .roundApproved ∧ reviewRerun t = false ∧ (approveAttestation st t row).1 = false ∨
     r.outcome = .roundRejected ∧ onMain t = false ∧ (rejectedAttestation st t row).1 = false
 
-/-- G4, the round's wait on GitHub (INFRA-6532 R7's row "a review round waits on GitHub's merge state": 30 minutes,
-the issue's architect; LEGION 2026-12-18 07:39Z: the round effect is the one obligation of a waiting round, and N1's own
-obligation went). At every exit of the reviewer's completion that moves no task (`MovesNothing`), each round effect the
-settle emits names R7's limit as its work limit wherever the round waits on GitHub (`roundWaits`).
-
-`roundWaits` is read of the state the settle leaves, which is the state `openRound` reads: its emit is each exit's last
-write and changes only `LastEffect`. It is not read of the input state, since the stuck exits write rows first:
-`stuckRound` drops a deferral that is not for the pull request the round is stuck on (a linked one) and marks the
-cause told, `tellStuckMergeState` marks its findings told, so the round may wait on GitHub before the settle and not
-after it (a deferral of the task's own pull request dropped at a linked pull request's undecided round). -/
-def WaitingRoundHasLimit
+/-- G4, the round's wait on GitHub (the owner's ask d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge
+state; it replaces S3's R7 row "a review round waits on GitHub's merge state" and its 30-minute limit). At every exit of
+the reviewer's completion that moves no task (`MovesNothing`), each round effect the settle emits is the round's own
+obligation and names no work limit, whether or not the round waits on GitHub (`roundWaits`): a waiting round's next
+move is GitHub's answer, which it asks (`waitOnGitHub`), and the round that answers nothing keeps the start limit of
+its own obligation. -/
+def RoundNamesNoLimit
     (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
   ∀ st ti row «at» c n w, MovesNothing st ti row «at» →
     let out := settle st ti row byCompletion «at» c n w
-    ∀ f ∈ out.effects.drop st.effects.length, f.kind = EffectRound →
-      roundWaits out.s (out.s.tasks.getD ti default) = true → f.«open».workLimit = Core.ReviewWaitBound
+    ∀ f ∈ out.effects.drop st.effects.length, f.kind = EffectRound → f.«open».workLimit = ""
 
 /-- `settleRound` on a round that is open. -/
 theorem settleRound_open (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at_ : Core.Time) (c : Handoff)
@@ -630,17 +625,17 @@ theorem settleRound_open (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (
   simp only [Id.run, ho, e1, e2, e3, Bool.false_eq_true, ↓reduceIte]
   rfl
 
-/-- The open round at the reviewer's completion, due a round and waiting on GitHub, emits its round effect, with R7's
-limit. -/
-theorem settleRound_open_names_limit (st : Stepping) (ti : Nat) (row : Row) (at_ : Core.Time) (c : Handoff)
+/-- The open round at the reviewer's completion, due a round, emits its round effect, which names no work limit,
+whether or not it waits on GitHub. -/
+theorem settleRound_open_emits_round (st : Stepping) (ti : Nat) (row : Row) (at_ : Core.Time) (c : Handoff)
     (n : Notice) (w : StepRecord)
     (ho : (reviewRound st.s (st.s.tasks.getD ti default) row at_).outcome = .roundOpen)
-    (hdue : roundDue st ti = true) (hwait : roundWaits st.s (st.s.tasks.getD ti default) = true) :
+    (hdue : roundDue st ti = true) :
     ∃ f ∈ (settleRound st ti row byCompletion at_ c n w).effects.drop st.effects.length,
-      f.kind = EffectRound ∧ f.«open».workLimit = Core.ReviewWaitBound := by
+      f.kind = EffectRound ∧ f.«open».workLimit = "" := by
   rw [settleRound_open st ti row byCompletion at_ c n w ho]
   unfold roundOpens openRound
-  simp only [beq_self_eq_true, ↓reduceIte, hdue, hwait, emit, List.drop_left]
+  simp only [beq_self_eq_true, ↓reduceIte, hdue, emit, List.drop_left]
   exact ⟨_, List.mem_singleton_self _, rfl, rfl⟩
 
 /-- `settleRound` on a round stuck on the merge state. -/
@@ -1576,43 +1571,40 @@ theorem NoRound.approveAttestation {a x : Stepping} {t : Task} {row : Row} (h : 
   repeat' frame_step
 
 /-- The round `roundOpens` opens at the reviewer's completion, on a stepping that added no round effect to `st`'s,
-names R7's limit wherever the round waits on GitHub in the state it leaves. -/
-theorem roundOpens_limit (st X : Stepping) (ti : Nat) (w : StepRecord) (hX : NoRound st X) (f : Effect)
-    (hf : f ∈ (roundOpens X ti byCompletion w).effects.drop st.effects.length) (hk : f.kind = EffectRound)
-    (hw : roundWaits (roundOpens X ti byCompletion w).s
-      ((roundOpens X ti byCompletion w).s.tasks.getD ti default) = true) :
-    f.«open».workLimit = Core.ReviewWaitBound := by
+names no work limit. -/
+theorem roundOpens_no_limit (st X : Stepping) (ti : Nat) (w : StepRecord) (hX : NoRound st X) (f : Effect)
+    (hf : f ∈ (roundOpens X ti byCompletion w).effects.drop st.effects.length) (hk : f.kind = EffectRound) :
+    f.«open».workLimit = "" := by
   obtain ⟨l, hl, hn⟩ := hX
-  unfold roundOpens openRound at hf hw
-  simp only [beq_self_eq_true, ↓reduceIte] at hf hw
+  unfold roundOpens openRound at hf
+  simp only [beq_self_eq_true, ↓reduceIte] at hf
   by_cases hd : roundDue X ti = true
-  · simp only [hd, ↓reduceIte] at hf hw
-    have hw' : roundWaits X.s (X.s.tasks.getD ti default) = true := hw
+  · simp only [hd, ↓reduceIte] at hf
     simp only [emit, hl, List.append_assoc, List.drop_left, List.mem_append, List.mem_singleton] at hf
     rcases hf with hf | hf
     · exact absurd hk (hn f hf)
     · subst hf
-      simp only [hw', ↓reduceIte]
+      rfl
   · simp only [hd, Bool.false_eq_true, ↓reduceIte, hl, List.drop_left] at hf
     exact absurd hk (hn f hf)
 
-/-- G4's round effect: at every exit of the reviewer's completion that moves no task, the round effect names R7's
-limit wherever the round waits on GitHub (`WaitingRoundHasLimit`). -/
-theorem settleRound_waiting_round_has_limit : WaitingRoundHasLimit settleRound := by
+/-- G4's round effect: at every exit of the reviewer's completion that moves no task, the round effect names no work
+limit (`RoundNamesNoLimit`). -/
+theorem settleRound_round_names_no_limit : RoundNamesNoLimit settleRound := by
   intro st ti row at_ c n w hm
   dsimp only
   rcases hm with ho | ho | ⟨ho, hrr, ha⟩ | ⟨ho, hon, hr⟩
   · rw [settleRound_open st ti row byCompletion at_ c n w ho]
-    exact roundOpens_limit st st ti w (NoRound.refl st)
+    exact roundOpens_no_limit st st ti w (NoRound.refl st)
   · by_cases hc : (reviewRound st.s (st.s.tasks.getD ti default) row at_).cause = .stuckMergeState
     · rw [settleRound_stuck_merge st ti row byCompletion at_ c n w ho hc]
-      exact roundOpens_limit st _ ti w (NoRound.tellStuckMergeState (NoRound.refl st))
+      exact roundOpens_no_limit st _ ti w (NoRound.tellStuckMergeState (NoRound.refl st))
     · rw [settleRound_stuck st ti row byCompletion at_ c n w ho hc]
-      exact roundOpens_limit st _ ti w (NoRound.stuckRound (NoRound.refl st))
+      exact roundOpens_no_limit st _ ti w (NoRound.stuckRound (NoRound.refl st))
   · rw [settleRound_unapproved st ti row byCompletion at_ c n w ho hrr ha]
-    exact roundOpens_limit st _ ti w (NoRound.approveAttestation (NoRound.refl st))
+    exact roundOpens_no_limit st _ ti w (NoRound.approveAttestation (NoRound.refl st))
   · rw [settleRound_unreturned st ti row byCompletion at_ c n w ho hon hr]
-    exact roundOpens_limit st _ ti w (NoRound.tellRejection (NoRound.rejectedAttestation (NoRound.refl st)))
+    exact roundOpens_no_limit st _ ti w (NoRound.tellRejection (NoRound.rejectedAttestation (NoRound.refl st)))
 
 /-! ### The count of returns through an entry -/
 
@@ -1870,7 +1862,7 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms stuckRound_effects
 /-- info: 'Workflow.Round.settleRound_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_stuck
-/-- info: 'Workflow.Round.roundOpens_new' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Round.roundOpens_new' depends on axioms: [propext] -/
 #guard_msgs in #print axioms roundOpens_new
 /-- info: 'Workflow.Round.settleRound_tells_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_tells_once
@@ -1892,8 +1884,8 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms resetApproval_owes_rerun
 /-- info: 'Workflow.Round.settleRound_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_open
-/-- info: 'Workflow.Round.settleRound_open_names_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleRound_open_names_limit
+/-- info: 'Workflow.Round.settleRound_open_emits_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleRound_open_emits_round
 /-- info: 'Workflow.Round.settleRound_stuck_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_stuck_merge
 /-- info: 'Workflow.Round.settleRound_unapproved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -2108,10 +2100,10 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms NoRound.rejectedAttestation
 /-- info: 'Workflow.Round.NoRound.approveAttestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoRound.approveAttestation
-/-- info: 'Workflow.Round.roundOpens_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms roundOpens_limit
-/-- info: 'Workflow.Round.settleRound_waiting_round_has_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleRound_waiting_round_has_limit
+/-- info: 'Workflow.Round.roundOpens_no_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms roundOpens_no_limit
+/-- info: 'Workflow.Round.settleRound_round_names_no_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleRound_round_names_no_limit
 /-- info: 'Workflow.Round.Only.refl' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Only.refl
 /-- info: 'Workflow.Round.Only.of_eq' depends on axioms: [propext] -/

@@ -2,16 +2,16 @@ import Cores.Workflow.Round
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# RoundEndedWaits: a wait at the merge, or on GitHub, with no time limit
+# RoundEndedWaits: a wait at the merge with no time limit, and a program wait on GitHub
 
-Two planted faults of G4 (INFRA-6532 R7, "Every wait has a time limit"):
+Two planted faults of G4 (INFRA-6532 R7, "Every wait has a time limit"; the owner's ask d5dc55fd):
 
 - `resetApproval` resets the approval and owes nothing (#9524's B3): it drops the rerun of the first stale step
   (`oweRerun`). The task waits at its merge for a step nobody starts. `ResetOwesRerun` refuses it (`refutes_owes`;
   R13: "That step runs again at the new head while the task stays at its merge").
-- `openRound` emits the round effect with no work limit where the round waits on GitHub: the round's wait has no due
-  time. `WaitingRoundHasLimit` refuses the settle that reaches it (`refutes_limit`; R7's row "a review round waits on
-  GitHub's merge state", 30 minutes, LEGION 2026-12-18 07:39Z).
+- `openRound` names a program wait on GitHub's merge state as the work limit of a waiting round's effect (S3's removed
+  `review_wait` bound). `RoundNamesNoLimit` refuses the settle that reaches it (`refutes_limit`; the owner's ask
+  d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge state).
 
 Each `control` is the copy's theorem; each `control_*_here` reads the copy on the same state.
 -/
@@ -28,9 +28,15 @@ def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64)
   let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t stale } }
   return tellMerger st ti
 
-/-- The copy's `openRound`, its round effect naming no work limit. -/
+/-- The copy's `openRound` before the owner's ask d5dc55fd: where the round waits on GitHub, its round effect names
+S3's removed `review_wait` bound as its work limit. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
-  if roundDue st ti then (emit st (roundEffect (st.s.tasks.getD ti default) worked)).2 else st
+  if roundDue st ti then
+    let t := st.s.tasks.getD ti default
+    let f := roundEffect t worked
+    (emit st (if roundWaits st.s t then { f with «open» := { (default : Core.Open) with workLimit := "review_wait" } }
+              else f)).2
+  else st
 
 def roundOpens (st : Stepping) (ti : Nat) (by_ : String) (worked : StepRecord) : Stepping :=
   if by_ == byCompletion then openRound st ti worked else st
@@ -111,15 +117,15 @@ def waiting : Stepping := stepping (withRow (at_ 2 1 "") approved)
 
 def row : Row := reviewRow approved
 
-/-- A round effect with R7's limit of a round that waits on GitHub, among `effects`. -/
+/-- A round effect naming a program wait on GitHub as its work limit, among `effects`. -/
 def Bounded (effects : List Effect) : Prop :=
-  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit = Core.ReviewWaitBound
+  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit ≠ ""
 
 instance (effects : List Effect) : Decidable (Bounded effects) := by unfold Bounded; infer_instance
 
-/-- A round effect that names no limit of R7's, among `effects`. -/
+/-- A round effect that names no work limit, among `effects`. -/
 def Unbounded (effects : List Effect) : Prop :=
-  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit ≠ Core.ReviewWaitBound
+  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit = ""
 
 instance (effects : List Effect) : Decidable (Unbounded effects) := by unfold Unbounded; infer_instance
 
@@ -127,23 +133,23 @@ instance (effects : List Effect) : Decidable (Unbounded effects) := by unfold Un
 def settled : Stepping := settleRound waiting 0 row byCompletion 300 default default default
 
 /-- The fault fires: the round is open, it waits on GitHub after the settle, and the planted settle emits its round
-effect with no work limit. -/
+effect naming a program wait on GitHub. -/
 theorem fires_limit :
     (reviewRound waiting.s (waiting.s.tasks.getD 0 default) row 300).outcome = .roundOpen ∧
     roundWaits settled.s (settled.s.tasks.getD 0 default) = true ∧
-    Unbounded (settled.effects.drop waiting.effects.length) := by
+    Bounded (settled.effects.drop waiting.effects.length) := by
   decide +kernel
 
-/-- CLOSED: `WaitingRoundHasLimit` refuses a round effect with no limit where the round waits on GitHub. -/
-theorem refutes_limit : ¬ WaitingRoundHasLimit settleRound := fun h => by
-  obtain ⟨h1, h2, f, hf, hk, hl⟩ := fires_limit
-  exact hl (h waiting 0 row 300 default default default (by unfold MovesNothing; exact Or.inl h1) f hf hk h2)
+/-- CLOSED: `RoundNamesNoLimit` refuses a round effect that names a program wait on GitHub. -/
+theorem refutes_limit : ¬ RoundNamesNoLimit settleRound := fun h => by
+  obtain ⟨h1, -, f, hf, hk, hl⟩ := fires_limit
+  exact hl (h waiting 0 row 300 default default default (by unfold MovesNothing; exact Or.inl h1) f hf hk)
 
-theorem control_limit : WaitingRoundHasLimit Workflow.settleRound := settleRound_waiting_round_has_limit
+theorem control_limit : RoundNamesNoLimit Workflow.settleRound := settleRound_round_names_no_limit
 
-/-- The control on the same round: the copy's round effect names R7's limit. -/
+/-- The control on the same round, which waits on GitHub: the copy's round effect names no work limit. -/
 theorem control_limit_here :
-    Bounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
+    Unbounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
       waiting.effects.length) := by
   decide +kernel
 

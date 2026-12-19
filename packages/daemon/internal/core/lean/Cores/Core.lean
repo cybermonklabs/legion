@@ -19,10 +19,6 @@ abbrev Bound := String
 
 def StartBound : Bound := "start"
 def DeliverBound : Bound := "deliver"
-/-- S3: R7's row "a review round waits on GitHub's merge state", 30 minutes, the issue's architect: the work limit the
-round's obligation (site ii's round effect) names where the round waits on GitHub (LEGION 2026-12-17 23:05Z, N1; and
-2026-12-18 07:39Z: the round is the one obligation of a waiting round). -/
-def ReviewWaitBound : Bound := "review_wait"
 
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is

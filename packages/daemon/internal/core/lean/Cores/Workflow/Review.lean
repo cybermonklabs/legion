@@ -109,9 +109,11 @@ def stuckRoleMessageWords (reason : String) : String :=
 /-! ## S3's words: what caused a notice, and what the merger and the reviewer are told -/
 
 /-- The summary of a round's notice: the fact that caused it (INFRA-3570 spec v109, R27; the engine's `by`). A
-pull-request event's own cause is its summary; these two are the round's own. -/
+pull-request event's own cause is its summary, but for a read of GitHub's merge state, whose words are the engine's
+`byMergeState` (`internal/workflow/review.go:1337` at 0d2156a2); these two are the round's own. -/
 def byAnswer : String := "the reviewer's review"
 def byOtherReview : String := "a review that is not the reviewer's answer"
+def byMergeState : String := "GitHub's merge state for the head"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=
@@ -556,16 +558,11 @@ def roundDue (st : Stepping) (ti : Nat) : Bool :=
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
 nothing, its task running at its review, waiting for nothing and owed to no one, emits the round effect
 (`roundEffect`); the composed route opens an obligation on it to tell the reviewer, the architect told at its deadline.
-`settleRound` calls it at each exit that moves no task, through `roundOpens`. Where the round waits on GitHub
-(`roundWaits`), the effect names R7's row "a review round waits on GitHub's merge state" as its work limit
-(`Core.ReviewWaitBound`, 30 minutes): LEGION 2026-12-18 07:39Z made the round the one obligation of a waiting round, and
-N1's own obligation went. -/
+`settleRound` calls it at each exit that moves no task, through `roundOpens`. The round effect names no work limit of
+its own, whether or not the round waits on GitHub (`roundWaits`): the owner's ask d5dc55fd (INFRA-6532, 2026-12-19)
+removed the program wait on GitHub's merge state, so a waiting round's next move is GitHub's answer, which it asks
+(`waitOnGitHub`), and its obligation keeps the start limit. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
-  if roundDue st ti then
-    let t := st.s.tasks.getD ti default
-    let f := roundEffect t worked
-    (emit st (if roundWaits st.s t then { f with «open» := { (default : Core.Open) with workLimit := Core.ReviewWaitBound } }
-              else f)).2
-  else st
+  if roundDue st ti then (emit st (roundEffect (st.s.tasks.getD ti default) worked)).2 else st
 
 end Workflow

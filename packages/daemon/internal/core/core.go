@@ -23,9 +23,6 @@ const (
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the
 	// task still owed.
 	DeliverBound Bound = "deliver"
-	// ReviewWaitBound: a review round waits on GitHub's merge state (R7's row, 30 minutes; S3, LEGION
-	// 2026-12-18 07:39Z). The round effect names it where the round waits on GitHub.
-	ReviewWaitBound Bound = "review_wait"
 )
 
 // Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound

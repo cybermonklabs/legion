@@ -22,10 +22,9 @@ open Core
   busy with another task: the held start", with the start limit, owed by the issue's architect
   (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2). When the worker is free the task
   starts at its place, which opens the `step` row.
-- R7's row "a review round waits on GitHub's merge state" (S3, `ReviewWaitBound`, 30 minutes, the issue's architect)
-  is no kind of its own: it is the work limit of the round's obligation where the round waits on GitHub, and the round's
-  obligation is the composed route's, on site ii's round effect (LEGION 2026-12-18 07:39Z: "One obligation for a
-  waiting round: the round, with the 30-minute deadline of R7's row"; N1's own `review_wait` kind went).
+- R7's row "a review round waits on GitHub's merge state" is gone (the owner's ask d5dc55fd, INFRA-6532 2026-12-19: no
+  program wait on GitHub's merge state): a round waiting on GitHub opens no obligation of its own and names no work
+  limit; the round effect of a round that answers nothing is the composed route's obligation with the start limit.
 
 The workflow core opens no other kind (`doc.go:304-309`; C5's `Workflow.expects`), and since INFRA-3570 spec v117 R13
 (the owner's answer to D7) no comparison of a forward merge either: with no stopped task

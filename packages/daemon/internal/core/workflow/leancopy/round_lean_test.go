@@ -56,7 +56,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.oweRerun_put",
 	"Workflow.Round.resetApproval_owes_rerun",
 	"Workflow.Round.settleRound_open",
-	"Workflow.Round.settleRound_open_names_limit",
+	"Workflow.Round.settleRound_open_emits_round",
 	"Workflow.Round.settleRound_stuck_merge",
 	"Workflow.Round.settleRound_unapproved",
 	"Workflow.Round.settleRound_unreturned",
@@ -164,10 +164,10 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.NoRound.tellRejection",
 	"Workflow.Round.NoRound.rejectedAttestation",
 	"Workflow.Round.NoRound.approveAttestation",
-	"Workflow.Round.roundOpens_limit",
+	"Workflow.Round.roundOpens_no_limit",
 	"Workflow.Round.Adds.rerunPassed",
 	"Workflow.Round.rerunPassed_pass",
-	"Workflow.Round.settleRound_waiting_round_has_limit",
+	"Workflow.Round.settleRound_round_names_no_limit",
 	"Workflow.Round.Only.refl",
 	"Workflow.Round.Only.of_eq",
 	"Workflow.Round.Only.trans",
@@ -370,8 +370,8 @@ func TestLean_Round_settleRound_open(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.settleRound_open")
 }
 
-func TestLean_Round_settleRound_open_names_limit(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.settleRound_open_names_limit")
+func TestLean_Round_settleRound_open_emits_round(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.settleRound_open_emits_round")
 }
 
 func TestLean_Round_settleRound_stuck_merge(t *testing.T) {
@@ -802,8 +802,8 @@ func TestLean_Round_NoRound_approveAttestation(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.NoRound.approveAttestation")
 }
 
-func TestLean_Round_roundOpens_limit(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.roundOpens_limit")
+func TestLean_Round_roundOpens_no_limit(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.roundOpens_no_limit")
 }
 
 func TestLean_Round_Adds_rerunPassed(t *testing.T) {
@@ -814,8 +814,8 @@ func TestLean_Round_rerunPassed_pass(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.rerunPassed_pass")
 }
 
-func TestLean_Round_settleRound_waiting_round_has_limit(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.settleRound_waiting_round_has_limit")
+func TestLean_Round_settleRound_round_names_no_limit(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.settleRound_round_names_no_limit")
 }
 
 func TestLean_Round_Only_refl(t *testing.T) {

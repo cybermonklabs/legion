@@ -1659,15 +1659,12 @@ theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ok_step
 
-/-- The round effect (`EffectRound`, quiet), with R7's limit where the round waits on GitHub (LEGION 2026-12-18
-07:39Z). -/
+/-- The round effect (`EffectRound`, quiet), which names no work limit (the owner's ask d5dc55fd). -/
 theorem Ok.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ok s e A st) :
     Ok s e A (openRound st ti w) := by
   unfold Workflow.openRound
   split
-  · refine ok_emit h (quiet_kind (k := EffectRound) ?_ (by decide))
-    try dsimp only
-    split <;> rfl
+  · exact ok_emit h (quiet_kind (k := EffectRound) rfl (by decide))
   · exact h
 
 /-- N2: a stuck round is told once for each head and cause, by a mark on the decision it is stuck on. -/
