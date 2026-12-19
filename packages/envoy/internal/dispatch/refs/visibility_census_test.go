@@ -147,11 +147,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (the code-rule analyzer storereads holds it to the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AsksOwedByBlockIndex": serverWork + " - the write whose block index added or dropped an ask block reads, in its own " +
-		"transaction, which asks of that document the index owes a new index of their own, to give them it in the same " +
-		"commit (ReindexOwedIn); it answers owed rows of the queue and no node",
-	"ReindexOwedIn": serverWork + " - the same write re-indexes each of those asks as the forms drain does, under the " +
-		"source's owner lock, and queues its statements on the caller's own write batch",
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",

@@ -254,36 +254,8 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	if won {
-		if err := s.indexAsksOwedByTheBlockIndex(ctx, tx, artifactID); err != nil {
-			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-		}
-	}
 	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
 	return changes, stated, err
-}
-
-// indexAsksOwedByTheBlockIndex re-indexes, in tx, each ask of the document whose block the index
-// this transaction just wrote added or dropped (refs.AsksOwedByBlockIndex, migration
-// 20261219031708's triggers): a block that left the document gives its ask's question back to the
-// ask, and a block that came gives it to the document (refs.AskBlockHeld). The ask's edges then
-// stand as soon as this transaction commits, rather than at the forms drain's next pass, which an
-// idle server runs within its 30 s interval. The forms drain stays the one that finishes the work:
-// an ask this leaves owed, because another writer moved its owed row between the read and the
-// settle (refs.StillOwed), is its next pass's.
-func (s *Service) indexAsksOwedByTheBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	owed, err := refs.AsksOwedByBlockIndex(ctx, tx, artifactID)
-	if err != nil || len(owed) == 0 {
-		return err
-	}
-	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for _, source := range owed {
-			if _, err := refs.ReindexOwedIn(ctx, tx, batch, source, s.origins); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
