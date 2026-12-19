@@ -115,6 +115,11 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+/-- What an attesting step at `place` attests. An implementing task attests its own work from its last implementation
+on; any other task attests its implementation inputs, but a task carried from an ended change whose work did not merge
+(`endedUnmerged`, LEGION 2026-12-19 07:25:55Z): it attests what it joined, and no join reads such a task as an input
+once its steps passed (`joinIds`), so a tester the version adds attests the base it joined and is covered without it.
+Where the join is ready the two agree on every implementation input (`VersionRules.attested_agrees_join`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -122,7 +127,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key

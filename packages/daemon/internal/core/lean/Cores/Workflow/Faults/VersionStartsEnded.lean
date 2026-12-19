@@ -10,8 +10,9 @@ change ended with no pull request: ClassifyB's test `TestAVersionAfterANextChang
 running at step 1 at the old generation, its join reading nothing of `a`'s empty head.
 
 - `VersionRule takeFn`: rule (1) over a take: a version over a recorded issue in verifying that adds a task opens one
-  next change at the next generation, where each added task waits at no act.
-- `version_rule`: the copy's `take` meets it (`VersionRules.opens_one_change`).
+  next change at the next generation, where each added task waits at no act: now, or at the judge's start of its kept
+  request where the issue does not start its change in place (ruling (A)).
+- `version_rule`: the copy's `take` meets it (`VersionRules.starts_one_change`).
 - `plant_starts_old`: today's take starts `x` at generation 4, the issue's old one, waiting for a join that is never
   ready (`a` at an empty head). `refutes`: `version_rule`'s statement refuses the plant.
 - `plant_starts_out`: rule (3)'s case: over an issue out of the workflow today's take starts `x`; the copy's starts
@@ -24,17 +25,18 @@ namespace Workflow.Faults.VersionStartsEnded
 
 open Workflow Workflow.VersionRules
 
-/-- Rule (1) over a take. -/
+/-- Rule (1) over a take: the change opens now, or the judge's start of the kept request opens it. -/
 def VersionRule (takeFn : Given → Version → VersionRules.Taken) : Prop :=
   ∀ (g : Given) (v : Version), v.number ≠ g.inForce → g.s.lingers = false → g.s.outOfWorkflow = false →
     verifying g.s = true → added g.s v ≠ [] →
-    ∃ s', takeFn g v = .change s' ∧ s'.generation = g.s.generation + 1 ∧
+    ∃ s', (takeFn g v = .change s' ∨ ∃ k, takeFn g v = .kept k ∧ judgeStart k = s') ∧
+      s'.generation = g.s.generation + 1 ∧
       ∀ u ∈ s'.tasks, g.s.tasks.any (·.id == u.id) = false → unstarted u = true
 
 /-- The copy's take meets rule (1). -/
 theorem version_rule : VersionRule take := fun g v hv hl ho hver ha =>
-  have h := opens_one_change g v hv hl ho hver ha
-  ⟨_, h.1, h.2.1, h.2.2.1⟩
+  have h := starts_one_change g v hv hl ho hver ha
+  ⟨_, h.1.elim Or.inl fun hk => Or.inr ⟨_, hk.1, hk.2⟩, h.2.1, h.2.2⟩
 
 /-- Today's state after version 2 over ClassifyB's ended change. -/
 def todayWritten : State :=
@@ -49,13 +51,15 @@ theorem plant_starts_old :
       xToday.«at» = 1 ∧ xToday.wait = WaitJoin ∧ joinInputs todayWritten.tasks xToday = ([], false) := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- `version_rule`'s statement refuses the plant: it opens no change. -/
+/-- `version_rule`'s statement refuses the plant: it opens no change, now or later. -/
 theorem refutes : ¬ VersionRule takeToday := by
   intro h
   obtain ⟨s', hs, -⟩ :=
     h (endedGiven (aEnded "")) version2 (by decide) rfl rfl (by decide +kernel) (by decide +kernel)
   rw [plant_starts_old.1] at hs
-  exact VersionRules.Taken.noConfusion hs
+  rcases hs with hs | ⟨k, hk, -⟩
+  · exact VersionRules.Taken.noConfusion hs
+  · exact VersionRules.Taken.noConfusion hk
 
 /-- The issue after a member's done-status leave: out of the workflow, `a` done. -/
 def outState : State :=

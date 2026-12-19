@@ -2947,7 +2947,12 @@ var versionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.VersionRul
 	"Workflow.VersionRules.probe_case",
 	"Workflow.VersionRules.unmerged_control",
 	"Workflow.VersionRules.merged_control",
-	"Workflow.VersionRules.in_change_control")
+	"Workflow.VersionRules.in_change_control",
+	"Workflow.VersionRules.kept_starts_as_change",
+	"Workflow.VersionRules.starts_one_change",
+	"Workflow.VersionRules.judge_as_today",
+	"Workflow.VersionRules.attested_not_carried",
+	"Workflow.VersionRules.attested_agrees_join")
 
 func TestLean_VersionRules_identical_writes_nothing(t *testing.T) {
 	versionRules.Check(t, "Workflow.VersionRules.identical_writes_nothing")
@@ -2995,6 +3000,26 @@ func TestLean_VersionRules_merged_control(t *testing.T) {
 
 func TestLean_VersionRules_in_change_control(t *testing.T) {
 	versionRules.Check(t, "Workflow.VersionRules.in_change_control")
+}
+
+func TestLean_VersionRules_kept_starts_as_change(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.kept_starts_as_change")
+}
+
+func TestLean_VersionRules_starts_one_change(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.starts_one_change")
+}
+
+func TestLean_VersionRules_judge_as_today(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.judge_as_today")
+}
+
+func TestLean_VersionRules_attested_not_carried(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.attested_not_carried")
+}
+
+func TestLean_VersionRules_attested_agrees_join(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.attested_agrees_join")
 }
 
 var faultsVersionStartsEnded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.VersionStartsEnded",
@@ -3049,4 +3074,58 @@ func TestLean_Faults_CarriedJoinReadsHead_refutes(t *testing.T) {
 
 func TestLean_Faults_CarriedJoinReadsHead_control(t *testing.T) {
 	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.control")
+}
+
+var faultsKeptStartsBare = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.KeptStartsBare",
+	"Workflow.Faults.KeptStartsBare.kept_rule",
+	"Workflow.Faults.KeptStartsBare.plant_bare",
+	"Workflow.Faults.KeptStartsBare.probe_green",
+	"Workflow.Faults.KeptStartsBare.refutes",
+	"Workflow.Faults.KeptStartsBare.control")
+
+func TestLean_Faults_KeptStartsBare_kept_rule(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.kept_rule")
+}
+
+func TestLean_Faults_KeptStartsBare_plant_bare(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.plant_bare")
+}
+
+func TestLean_Faults_KeptStartsBare_probe_green(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.probe_green")
+}
+
+func TestLean_Faults_KeptStartsBare_refutes(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.refutes")
+}
+
+func TestLean_Faults_KeptStartsBare_control(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.control")
+}
+
+var faultsCarriedAttestListed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CarriedAttestListed",
+	"Workflow.Faults.CarriedAttestListed.attest_rule",
+	"Workflow.Faults.CarriedAttestListed.plant_listed",
+	"Workflow.Faults.CarriedAttestListed.probe_green",
+	"Workflow.Faults.CarriedAttestListed.refutes",
+	"Workflow.Faults.CarriedAttestListed.control")
+
+func TestLean_Faults_CarriedAttestListed_attest_rule(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.attest_rule")
+}
+
+func TestLean_Faults_CarriedAttestListed_plant_listed(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.plant_listed")
+}
+
+func TestLean_Faults_CarriedAttestListed_probe_green(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.probe_green")
+}
+
+func TestLean_Faults_CarriedAttestListed_refutes(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.refutes")
+}
+
+func TestLean_Faults_CarriedAttestListed_control(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.control")
 }

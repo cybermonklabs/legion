@@ -29,8 +29,13 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ carriedUnmerged u = carriedUnmerged v := by
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
   simpa [view] using h
+
+theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
+  obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
+  unfold carriedUnmerged
+  rw [hs, he]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -118,7 +123,7 @@ theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) 
   unfold joinIds
   rw [implementationInputs_view h t]
   refine List.filter_congr fun id _ => ?_
-  rw [(view_eq (taskOf_view h id).2).2.2.2.2.2.2]
+  rw [carriedUnmerged_view (taskOf_view h id).2]
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
@@ -150,7 +155,7 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
   unfold finished
   split
   · rename_i h
-    simp [view, stepsPassed, carriedUnmerged, h.1]
+    simp [view, stepsPassed, h.1]
   · rfl
 
 theorem incomplete_iff (s : State) (t : Task) :
@@ -1825,6 +1830,11 @@ theorem attestedInputs_view {s s' : State} (ha : s.attests = s'.attests) (h : s.
     (t : Task) (p : Int64) : attestedInputs s t p = attestedInputs s' t p := by
   unfold attestedInputs
   rw [ha, implementationInputs_view h t]
+  dsimp only
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  exact List.filter_congr fun id _ => by rw [(view_eq (taskOf_view h id).2).2.2.2.2.2.2]
 
 /-- What `ownEvidenceStale` answers depends on the plan's attests, the evidence, and the tasks' `view` alone. -/
 theorem ownEvidenceStale_congr {s s' : State} (ha : s.attests = s'.attests) (he : s.evidence = s'.evidence)

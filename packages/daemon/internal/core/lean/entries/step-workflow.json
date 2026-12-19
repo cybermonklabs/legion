@@ -6236,6 +6236,61 @@
       "name": "Workflow.Faults.CarriedJoinReadsHead.unmerged_red",
       "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
       "test": "TestLean_Faults_CarriedJoinReadsHead_unmerged_red"
+    },
+    {
+      "name": "Workflow.VersionRules.kept_starts_as_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_kept_starts_as_change"
+    },
+    {
+      "name": "Workflow.VersionRules.starts_one_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_starts_one_change"
+    },
+    {
+      "name": "Workflow.VersionRules.judge_as_today",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_judge_as_today"
+    },
+    {
+      "name": "Workflow.VersionRules.attested_not_carried",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_attested_not_carried"
+    },
+    {
+      "name": "Workflow.VersionRules.attested_agrees_join",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_attested_agrees_join"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.kept_rule",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_kept_rule"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.plant_bare",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_plant_bare"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.probe_green",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_probe_green"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.attest_rule",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_attest_rule"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.plant_listed",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_plant_listed"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.probe_green",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_probe_green"
     }
   ],
   "faults": [
@@ -8165,6 +8220,26 @@
       "test": "TestLean_Faults_CarriedJoinReadsHead_refutes",
       "valid": "Workflow.Faults.CarriedJoinReadsHead.control",
       "valid_test": "TestLean_Faults_CarriedJoinReadsHead_control"
+    },
+    {
+      "id": "kept-starts-bare",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "refutes": "Workflow.Faults.KeptStartsBare.kept_rule",
+      "witness": "Workflow.Faults.KeptStartsBare.refutes",
+      "test": "TestLean_Faults_KeptStartsBare_refutes",
+      "valid": "Workflow.Faults.KeptStartsBare.control",
+      "valid_test": "TestLean_Faults_KeptStartsBare_control"
+    },
+    {
+      "id": "carried-attest-listed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "refutes": "Workflow.Faults.CarriedAttestListed.attest_rule",
+      "witness": "Workflow.Faults.CarriedAttestListed.refutes",
+      "test": "TestLean_Faults_CarriedAttestListed_refutes",
+      "valid": "Workflow.Faults.CarriedAttestListed.control",
+      "valid_test": "TestLean_Faults_CarriedAttestListed_control"
     }
   ]
 }

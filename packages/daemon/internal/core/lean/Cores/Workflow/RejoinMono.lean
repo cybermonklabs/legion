@@ -281,10 +281,21 @@ structure Rej (sa sb : State) : Prop where
   attests : sb.attests = sa.attests
   evidence : sb.evidence = sa.evidence
 
+/-- A rejoin keeps the carried mark (`endedUnmerged`) of every task. -/
+theorem RejoinLe.taskOf_ended {a b : List Task} (h : RejoinLe a b) (id : String) :
+    (Workflow.taskOf b id).1.endedUnmerged = (Workflow.taskOf a id).1.endedUnmerged := by
+  rcases (h.taskOf id).2 with hv | hv <;> rw [hv]
+  rfl
+
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
   unfold attestedInputs
   rw [h.attests, implementationInputs_rej h.tasks t]
+  dsimp only
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  exact List.filter_congr fun id _ => by rw [h.tasks.taskOf_ended id]
 
 /-- The stale-evidence read (`ownEvidenceStale`) reads alike on `sa` and `sb`: a rejoin keeps every task's id and
 passed head, the plan's attests and the evidence. -/
