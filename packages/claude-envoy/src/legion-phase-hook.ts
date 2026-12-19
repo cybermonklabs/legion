@@ -104,33 +104,48 @@ const hookArguments = z.object({
   prompt: z.string().optional(),
 })
 
-/** The `${background_tasks}` payload: one entry per task of the session, of which only the status
- * decides anything here. Claude Code 2.1.310 writes each as
+/** The `${background_tasks}` payload: one entry per task of the session, of which the status and
+ * the id decide anything here. Claude Code 2.1.310 writes each as
  * `{ id, type, status, description, command }`. */
-const backgroundTaskList = z.array(z.object({ status: z.string() }).loose())
+const backgroundTaskList = z.array(
+  z.object({ status: z.string(), id: z.string().optional() }).loose(),
+)
+
+/** What a `Stop`'s `${background_tasks}` shows of this session's own background work: whether a
+ * task still runs, and the ids of those that do. */
+interface BackgroundTasks {
+  readonly running: boolean
+  readonly runningIds: ReadonlySet<string>
+}
 
 /**
  * Whether the turn now ending leaves background work of this session's own still running, from
- * `${background_tasks}` in the `Stop` hook's input. Claude Code substitutes it as that JSON array
- * rendered to text, and as `[]` when there are none; measured on 2.1.310 against a `Bash` call
- * with `run_in_background: true`, whose task reads `"status":"running"` at the `Stop` of the turn
- * that started it.
+ * `${background_tasks}` in the `Stop` hook's input, and which tasks those are. Claude Code
+ * substitutes it as that JSON array rendered to text, and as `[]` when there are none; measured
+ * on 2.1.310 against a `Bash` call with `run_in_background: true`, whose task reads
+ * `"status":"running"` at the `Stop` of the turn that started it.
  *
  * A task that finished inside the turn is gone from the list (measured on 2.1.311), so this reads
  * only what still runs; what the worker is still owed of a finished task is the launch's reading
  * (`BackgroundReading.unreported`). An argument an older binary does not substitute at all is read
  * as no background work, which is the behaviour before this field existed.
  */
-function backgroundWorkRunning(tasks: string | undefined): boolean {
-  if (tasks === undefined || tasks.trim() === "") return false
+function readBackgroundTasks(tasks: string | undefined): BackgroundTasks {
+  const none: BackgroundTasks = { running: false, runningIds: new Set() }
+  if (tasks === undefined || tasks.trim() === "") return none
   let parsed: unknown
   try {
     parsed = JSON.parse(tasks)
   } catch {
-    return false
+    return none
   }
   const list = backgroundTaskList.safeParse(parsed)
-  return list.success && list.data.some((task) => task.status === "running")
+  if (!list.success) return none
+  const running = list.data.filter((task) => task.status === "running")
+  return {
+    running: running.length > 0,
+    runningIds: new Set(running.flatMap((task) => (task.id === undefined ? [] : [task.id]))),
+  }
 }
 
 export function phaseHookToolDefinition() {
@@ -215,6 +230,10 @@ export interface PhaseHookDeps {
    * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
    * where nothing can reach the worker between its turns. */
   readonly inbox: ((text: string) => Promise<void>) | undefined
+  /** The clock an owed task's bound reads (`UNREPORTED_TASK_BOUND_MS`); `Date.now` when absent. */
+  readonly now?: () => number
+  /** The bound itself, `UNREPORTED_TASK_BOUND_MS` when absent; a test sets it short. */
+  readonly unreportedTaskBoundMs?: number
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
   readonly publish: EnvoyPublish | undefined
@@ -291,18 +310,39 @@ export interface BackgroundReading {
    * The background tasks the worker's own calls started whose result has not yet reached it. A
    * task that ends inside the turn that started it is gone from that turn's `${background_tasks}`,
    * and Claude Code hands its result over afterwards, as a `<task-notification>` prompt that
-   * starts a turn of its own (measured on 2.1.311): until that prompt, the worker has a turn to
-   * come that no `Stop` shows. A task `TaskStop` ended earns no such prompt, so it leaves the list
-   * too. Absent from the file when empty.
+   * starts a turn of its own, or inside the turn when one more model call follows, depending on
+   * when the task ends (both measured on 2.1.311): until that prompt, the worker may have a turn
+   * to come that no `Stop` shows. A task `TaskStop` ended earns no such prompt, so it leaves the
+   * list too, and so does one owed past its bound (`UNREPORTED_TASK_BOUND_MS`). Absent from the
+   * file when empty.
    */
-  readonly unreported: readonly string[]
+  readonly unreported: readonly UnreportedTask[]
 }
+
+/** One task of `BackgroundReading.unreported`: its id, which the `<task-id>` of its notification
+ * names, and the moment a turn end first found it no longer running (`owedSince`), absent while
+ * it may still run. */
+export interface UnreportedTask {
+  readonly id: string
+  readonly owedSince?: number
+}
+
+/** How long a task whose result the worker is owed may hold the working copy after a turn end
+ * first found it no longer running. Its result reaches the worker about 5 s after that `Stop` on
+ * Claude Code 2.1.311; the bound is the limit of a result whose hook call the worker never made,
+ * as across a restart of this server, so a missed removal holds the working copy for this long,
+ * not until the next launch. */
+export const UNREPORTED_TASK_BOUND_MS = 10 * 60_000
+
+/** A `<task-notification>` block that starts the prompt or a line of it, as Claude Code writes
+ * one (`<task-notification>`, then `<task-id>` on the next line), with the task id it names. */
+const TASK_NOTIFICATION = /(?:^|\n)<task-notification>\s*\n<task-id>([^<\n]+)<\/task-id>/g
 
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
-  unreported: z.array(z.string()).optional(),
+  unreported: z.array(z.object({ id: z.string(), owedSince: z.number().optional() })).optional(),
 })
 
 const NO_RECORD: PhaseStallRecord = {
@@ -365,7 +405,14 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
     entry,
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
     backgroundReading: reading.success
-      ? { ...reading.data, unreported: reading.data.unreported ?? [] }
+      ? {
+          ...reading.data,
+          unreported: (reading.data.unreported ?? []).map((task) =>
+            task.owedSince === undefined
+              ? { id: task.id }
+              : { id: task.id, owedSince: task.owedSince },
+          ),
+        }
       : undefined,
   }
 }
@@ -510,6 +557,57 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         : undefined
     saveRecord(entry)
   }
+  /** What a report says of the launch's background work: a task its last turn end left running,
+   * or may have, and a task whose result the worker is still owed. */
+  const reportedWork = (r: Omit<BackgroundReading, "generation">): boolean =>
+    r.backgroundWork || r.unreported.length > 0
+  const now = deps.now ?? Date.now
+  const unreportedBound = deps.unreportedTaskBoundMs ?? UNREPORTED_TASK_BOUND_MS
+  /** `tasks` less each one owed past the bound since a turn end found it no longer running
+   * (`UNREPORTED_TASK_BOUND_MS`), each of which it logs. */
+  const expired = (tasks: readonly UnreportedTask[], at: number): readonly UnreportedTask[] => {
+    const kept = tasks.filter(
+      (task) => task.owedSince === undefined || at - task.owedSince < unreportedBound,
+    )
+    for (const task of tasks) {
+      if (kept.includes(task)) continue
+      deps.log.warn(
+        "legion: a background task's result never reached this worker within its bound; the task no longer holds the working copy",
+        { task: task.id, boundMs: unreportedBound },
+      )
+    }
+    return kept
+  }
+  let owedTimer: ReturnType<typeof setTimeout> | undefined
+  const dropOwedBound = (): void => {
+    if (owedTimer === undefined) return
+    clearTimeout(owedTimer)
+    owedTimer = undefined
+  }
+  /** Arms the one timer that ends the earliest owed task's bound, and answers it: what the task
+   * held is dropped and a report goes, since no turn may come whose `Stop` would carry it. */
+  const armOwedBound = (): void => {
+    dropOwedBound()
+    const due = reading?.unreported.flatMap((task) =>
+      task.owedSince === undefined ? [] : [task.owedSince + unreportedBound],
+    )
+    if (closed || due === undefined || due.length === 0) return
+    owedTimer = setTimeout(
+      () => {
+        owedTimer = undefined
+        const claim = deps.claim()
+        if (closed || claim === undefined) return
+        const before = readingOf(claim)
+        const unreported = expired(before.unreported, now())
+        if (unreported.length !== before.unreported.length) {
+          keepReading(claim, { ...before, unreported })
+          void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+        }
+        armOwedBound()
+      },
+      Math.max(0, Math.min(...due) - now()),
+    )
+  }
   const reminder = createPhaseReminder({
     // The bridge turns one inbox line into a user turn, which is what every reminder after the
     // `Stop` continuation is.
@@ -534,7 +632,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     wakeChanged: () => {
       const claim = deps.claim()
       if (claim === undefined) return
-      void sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+      void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     },
     // The server's own listener client, so the notice reaches the one this session already talks
     // to; Envoy off for the session leaves it undefined, the runner says so once at debug, and
@@ -626,7 +724,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
       // timer needs a boot report of its own, so a quiet claim is not left unreported.
       if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
-        await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
+        await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
       }
     }
   })
@@ -635,11 +733,18 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   // A tool since the previous reading may have started a task that survives the turn.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
-    const backgroundWork = before.backgroundWork || before.toolSince || before.unreported.length > 0
-    keepReading(claim, { backgroundWork, toolSince: false, unreported: before.unreported })
-    return backgroundWork
+    const next = {
+      backgroundWork: before.backgroundWork || before.toolSince,
+      toolSince: false,
+      unreported: before.unreported,
+    }
+    keepReading(claim, next)
+    return reportedWork(next)
   }
   let closed = false
+  // A server Claude Code restarted inside the same `claude` process reads the owed tasks its
+  // predecessor recorded, and their bounds run on from the moment that predecessor started them.
+  armOwedBound()
 
   return {
     bridgeStopSettled(outcome) {
@@ -660,6 +765,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     stop() {
       closed = true
       dropTimer()
+      dropOwedBound()
     },
     handle: async (input) => {
       const parsed = hookArguments.safeParse(input)
@@ -705,18 +811,30 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // roles of its issue, and the daemon adopts that copy for no other claim while the
           // report says background work.
           const before = readingOf(claim)
-          const backgroundWork =
-            backgroundWorkRunning(event.backgroundTasks) || before.unreported.length > 0
+          const tasks = readBackgroundTasks(event.backgroundTasks)
+          // An owed task this `Stop` finds no longer running starts its bound here; one still
+          // running has none yet, since its result is not due until it ends.
+          const at = now()
+          const unreported = expired(
+            before.unreported.map((task) =>
+              tasks.runningIds.has(task.id)
+                ? { id: task.id }
+                : { id: task.id, owedSince: task.owedSince ?? at },
+            ),
+            at,
+          )
           // The launch's reading is what this `Stop` read, with no tool since, and it is on disk
           // before the settle, so a server Claude Code restarts after this turn end repeats it
           // rather than reading a fresh launch's no background work.
-          keepReading(claim, { backgroundWork, toolSince: false, unreported: before.unreported })
+          keepReading(claim, { backgroundWork: tasks.running, toolSince: false, unreported })
+          armOwedBound()
+          const backgroundWork = tasks.running || unreported.length > 0
           deps.log.debug("legion: a Claude Code phase worker's turn is settling", {
             issue: claim.issue,
             role: claim.role,
             stopHookActive: event.stopHookActive ?? "",
             backgroundWork,
-            unreported: before.unreported,
+            unreported: unreported.map((task) => task.id),
           })
           const reminded = await reminder.settle({
             kind: "settle",
@@ -781,12 +899,15 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
                 : ""
           const stopped = event.toolName === "TaskStop" ? (event.stoppedTaskId ?? "") : ""
           let unreported = before.unreported
-          if (workers && started !== "" && !unreported.includes(started)) {
-            unreported = [...unreported, started]
+          if (workers && started !== "" && !unreported.some((task) => task.id === started)) {
+            unreported = [...unreported, { id: started }]
           }
-          if (workers && stopped !== "") unreported = unreported.filter((id) => id !== stopped)
+          // A stopped task gets no notification, whoever stopped it: task ids are unique, so a
+          // helper agent's stop of the worker's own task ends what the worker was owed of it.
+          if (stopped !== "") unreported = unreported.filter((task) => task.id !== stopped)
           if (!before.toolSince || unreported !== before.unreported) {
             keepReading(claim, { ...before, toolSince: true, unreported })
+            armOwedBound()
           }
           // The worker is working, whatever it is working on, and an attempted call that failed
           // is work too. A helper agent's call is not this worker answering its reminder.
@@ -807,16 +928,18 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           const prompt = event.prompt ?? ""
           // A background task's result, which ends what the worker owed itself for that task.
           // Claude Code may hand one task's result over more than once (a subagent resumed later
-          // notifies again), so a task id that is not owed is passed over.
-          const handedOver = prompt.includes("<task-notification>")
-            ? [...prompt.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map((match) =>
-                (match[1] ?? "").trim(),
-              )
-            : []
+          // notifies again), so a task id that is not owed is passed over. Only a notification
+          // block that starts the prompt or a line of it counts, so a message that quotes one
+          // ends nothing.
+          const handedOver = [...prompt.matchAll(TASK_NOTIFICATION)].map((match) =>
+            (match[1] ?? "").trim(),
+          )
           const before = readingOf(claim)
-          const unreported = before.unreported.filter((id) => !handedOver.includes(id))
-          if (unreported.length !== before.unreported.length)
+          const unreported = before.unreported.filter((task) => !handedOver.includes(task.id))
+          if (unreported.length !== before.unreported.length) {
             keepReading(claim, { ...before, unreported })
+            armOwedBound()
+          }
           if (prompt === lastReminder) return {}
           reminder.apply({ kind: "inbound" })
           return {}

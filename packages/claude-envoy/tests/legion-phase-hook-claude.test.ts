@@ -854,13 +854,16 @@ test.skipIf(skipped)(
   180_000,
 )
 
-// A background task that ends while the turn that started it is still waiting on a model call is
-// gone from that turn's `${background_tasks}`, yet its result has still to reach the worker: on
-// Legion's launch, Claude Code hands it over after the `Stop`, as a prompt that starts a turn of
-// its own (measured on 2.1.311, also when a tool call follows inside the turn). So the worker has a
-// turn to come, in the working copy it shares with the other roles of its issue, and its turn end
-// must report background work, as a task still running does: the daemon adopts no working copy
-// for another claim while a report says so (`claimBackgroundWork`,
+// A background task that ends while the turn that started it is still waiting on its last model
+// call is gone from that turn's `${background_tasks}`, yet its result has still to reach the
+// worker: Claude Code hands it over after the `Stop`, as a prompt that starts a turn of its own
+// (measured on 2.1.311). Where one more model call of the turn follows, the result can instead go
+// into the running turn, its `UserPromptSubmit` firing before the turn's `Stop`; which of the two
+// a tool call gets depends on when the task ends against that call, so no real-binary case here
+// holds it, and the endpoint's unit test of a result handed over inside its turn covers that
+// path. So the worker may have a turn to come, in the working copy it shares with the other roles
+// of its issue, and its turn end must report background work, as a task still running does: the
+// daemon adopts no working copy for another claim while a report says so (`claimBackgroundWork`,
 // packages/daemon/internal/daemon/supervisor.go). The turn the result starts is the control: its
 // task has finished and been handed over, and it reports no background work. Each case holds the
 // turn's last model call until Claude Code has queued the task's result, which it marks with a

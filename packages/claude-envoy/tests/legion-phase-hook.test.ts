@@ -118,6 +118,8 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** What the daemon answers `claims/activity`: the empty 204, unless given. */
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    /** The bound of a task whose result is owed (`UNREPORTED_TASK_BOUND_MS` when absent). */
+    readonly unreportedTaskBoundMs?: number
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -186,6 +188,9 @@ async function harness(
     },
     env: { LEGION_PROJECT: "legion", ...QUICK_LIMITS, ...options.env },
     log: paneReminderLog((line) => lines.push(line)),
+    ...(options.unreportedTaskBoundMs === undefined
+      ? {}
+      : { unreportedTaskBoundMs: options.unreportedTaskBoundMs }),
   })
   return {
     endpoint,
@@ -711,7 +716,7 @@ for (const [kind, launch, taskId] of [
       })
       // A server Claude Code restarts before the result arrives still knows the task is owed.
       expect(await record()).toMatchObject({
-        backgroundReading: { generation: implementer.generation, unreported: [taskId] },
+        backgroundReading: { generation: implementer.generation, unreported: [{ id: taskId }] },
       })
 
       await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification(taskId) })
@@ -820,7 +825,7 @@ test("a relaunch owes no result of a task the launch before it started", async (
         generation: implementer.generation,
         backgroundWork: true,
         toolSince: false,
-        unreported: ["b8k2m4q1x"],
+        unreported: [{ id: "b8k2m4q1x", owedSince: 1 }],
       },
     }),
     claim: relaunched,
@@ -828,6 +833,154 @@ test("a relaunch owes no result of a task the launch before it started", async (
   })
   try {
     await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a helper agent's stop of the worker's own background task ends what the worker was owed of it", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    // Claude Code's `TaskStop` takes any task of the session, and a stopped task earns no result.
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "TaskStop",
+      agentId: "a1d33537539ac42d6",
+      stoppedTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a message that quotes a task notification ends nothing the worker is owed", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: "[]",
+    })
+    await endpoint.handle({
+      event: "UserPromptSubmit",
+      prompt: `The reviewer pasted this into its message: ${taskNotification("b8k2m4q1x")}`,
+    })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: "[]",
+    })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+  } finally {
+    await close()
+  }
+})
+
+// The bound is the limit of a result whose hook call never came: past it, the task holds the
+// working copy no more, and the endpoint tells the daemon so at once, since no turn may come whose
+// `Stop` would. The control is a task still running at the turn end, whose bound does not start.
+test("a task owed past its bound since a turn end found it ended no longer holds the working copy", async () => {
+  const bound = 50
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: bound,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b3running",
+    })
+    // The first task ended inside the turn; the second still runs at its end.
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: JSON.stringify([{ id: "b3running", type: "local_bash", status: "running" }]),
+    })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    const before = reports.length
+    await Bun.sleep(bound * 4)
+    // The ended task's bound passed and a report went (the reminder's own timer may send one
+    // too); the running one is still owed, with no bound running, so the report still names
+    // background work.
+    expect(reports.length).toBeGreaterThan(before)
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(
+      lines.filter((line) => line.includes("never reached this worker within its bound")),
+    ).toHaveLength(1)
+    // The running task then ends inside a later turn: its bound starts at that turn's end.
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: "[]",
+    })
+    await Bun.sleep(bound * 4)
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a server Claude Code restarts runs on the bound of a task its predecessor recorded", async () => {
+  const { reports, lines, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: false,
+        toolSince: false,
+        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+      },
+    }),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+  })
+  try {
+    await Bun.sleep(200)
+    expect(
+      lines.filter((line) => line.includes("never reached this worker within its bound")),
+    ).toHaveLength(1)
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()

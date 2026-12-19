@@ -8,8 +8,9 @@ body: |-
   the worker was about to take a turn in it. The `PostToolUse` hook entry now passes the task a call
   started or stopped (`${tool_response.backgroundTaskId}`, the `async_launched` subagent's
   `${tool_response.agentId}`, a `TaskStop` call's `${tool_response.task_id}`), and the endpoint
-  keeps each task the worker's own calls started until a `<task-notification>` prompt names it or
-  `TaskStop` ends it.
+  keeps each task the worker's own calls started until a `<task-notification>` prompt names it,
+  `TaskStop` ends it, or ten minutes have passed since a turn end first found it ended, the bound
+  of a result whose hook call never came.
 time: 2026-12-18T22:00:10Z
 custom:
     Issue: INFRA-7852
