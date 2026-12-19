@@ -35,8 +35,9 @@ const PersonalAgentTokenPrefix = "dsp_"
 const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at, expires_at`
 
 // Each statement of the mint and of a token's last use names its table in its own text, so the
-// census of item-row writers (item_writer_census_test.go) reads the table it writes, and takes
-// what follows the table from one of these, so the statements of the two tables stay one text:
+// census of item-row writers (the code-rule analyzer itemwriters) reads the table it writes, and
+// takes what follows the table from one of these, so the statements of the two tables stay one
+// text:
 //
 //   - agentTokenInsert is the mint of a body that names no expires_at: its columns, their values
 //     and the row it answers (createAgentTokenFrom). It names no expires_at either, so the column's
