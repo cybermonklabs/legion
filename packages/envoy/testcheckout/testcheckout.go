@@ -10,10 +10,13 @@
 // source_tree tool (bazel/tools/defs.bzl), joined with the package of the test target Bazel runs
 // ($TEST_TARGET). Such a target runs in the sandbox, and a file it does not declare is absent from
 // the tree. A target that names no source_tree reads the live checkout instead: the directory of
-// the checkout's .bazelversion, which every test's runfiles link to (//:bazel_pins). Every Envoy
-// target that reads its sources names source_tree; the daemon's targets that still read the
-// checkout run outside the sandbox until they do. A copy of the test binary the test starts
-// inherits the variables, wherever it runs.
+// the checkout's .bazelversion, which every test's runfiles link to (//:bazel_pins). Every target
+// that reads its sources names source_tree, except the daemon targets that read the live checkout
+// on purpose: api_test, which runs in the sandbox and whose check of the contract fixture tree
+// needs the checkout's real entries (a copy turns a link into a file and holds no empty
+// directory), and pg_source_walk_test and storetext_source_walk_test, which run outside the
+// sandbox (no-sandbox). A copy of the test binary the test starts inherits the variables, wherever
+// it runs.
 package testcheckout
 
 import (

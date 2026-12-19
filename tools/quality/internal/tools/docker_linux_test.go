@@ -6,16 +6,36 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. A test leg of ci.yaml runs it
-// on GitHub Actions as //tools/quality/internal/tools:tools_test, which needs
-// no-sandbox/requires-network.
-// Real Docker proof runs only there, not in local pods or external compilation Jobs.
+// shellcheckImageEnv names the tag tools_docker_test's Docker holds ShellCheckImage under, which
+// its target passes from bazel/images/tags.bzl: that Docker cannot pull, and a loaded tarball
+// records no registry digest, so a container of ShellCheckImage's digest reference would pull.
+const shellcheckImageEnv = "LEGION_TEST_SHELLCHECK_IMAGE"
+
+// loadedShellCheckImage returns value, shellcheckImageEnv's value, as the image the cancellation
+// proof starts. A loaded tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl),
+// so it refuses an empty value, a target that loads no image, and one that ends otherwise, which
+// names another image than ShellCheckImage, whose pass would say nothing of the image the report runs.
+func loadedShellCheckImage(value string) (string, error) {
+	if value == "" {
+		return "", fmt.Errorf("%s is unset: the target passes the tag its loader loads ShellCheckImage under (bazel/images/tags.bzl), since its Docker cannot pull %s", shellcheckImageEnv, ShellCheckImage)
+	}
+	if want := "-" + ShellCheckImage[strings.LastIndex(ShellCheckImage, ":")+1:][:8]; !strings.HasSuffix(value, want) {
+		return "", fmt.Errorf("%s is %s, which does not end in %s, the start of ShellCheckImage's digest: the target loads another image than %s", shellcheckImageEnv, value, want, ShellCheckImage)
+	}
+	return value, nil
+}
+
+// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. It runs on GitHub Actions, in
+// tools_docker_test, the part of tools_test that starts containers on the test Docker, into which
+// its loader puts ShellCheckImage before the test. Real Docker proof runs only there, not in local
+// pods or external compilation Jobs.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" {
 		t.Skip("real Docker cancellation proof runs only on GitHub Actions")
@@ -30,12 +50,12 @@ func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	if err != nil || info.Exit != 0 || strings.TrimSpace(string(info.Stdout)) == "" {
 		t.Fatalf("Docker daemon is unavailable on the required CI surface: %+v, %v", info, err)
 	}
-	pull, err := command(ctx, root, nil, "docker", "pull", ShellCheckImage)
-	if err != nil || pull.Exit != 0 {
-		t.Fatalf("pull the pinned cancellation fixture image: %+v, %v", pull, err)
+	image, err := loadedShellCheckImage(os.Getenv(shellcheckImageEnv))
+	if err != nil {
+		t.Fatal(err)
 	}
-	target := startDockerContainer(t, ctx, root)
-	sibling := startDockerContainer(t, ctx, root)
+	target := startDockerContainer(t, ctx, root, image)
+	sibling := startDockerContainer(t, ctx, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -66,7 +86,7 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent context.Context, root string) *dockerContainer {
+func startDockerContainer(t *testing.T, parent context.Context, root, image string) *dockerContainer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
@@ -82,7 +102,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
@@ -287,6 +307,40 @@ func TestDockerInspectReportsContainerAbsent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := dockerInspectReportsContainerAbsent(tc.out, tc.err, id); got != tc.want {
 				t.Fatalf("inspect absence = %t, want %t: %+v, %v", got, tc.want, tc.out, tc.err)
+			}
+		})
+	}
+}
+
+func TestLoadedShellCheckImageRefusesATagOfAnotherImage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{
+			name:  "the tag of the actionlint row, which its loader loads ShellCheckImage under",
+			value: "ghcr.io/cybermonklabs/legion/ci:actionlint-1.7.12-b1934ee5",
+			want:  "ghcr.io/cybermonklabs/legion/ci:actionlint-1.7.12-b1934ee5",
+		},
+		{name: "unset"},
+		{name: "ShellCheckImage's digest reference, which the test Docker would pull", value: ShellCheckImage},
+		{name: "the tag of another row", value: "ghcr.io/cybermonklabs/legion/ci:sqruff-v0.44.0-15cd95b8"},
+		{name: "a tag that holds the digest's start but does not end in it", value: "ghcr.io/cybermonklabs/legion/ci:actionlint-b1934ee5-1.7.12"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := loadedShellCheckImage(tc.value)
+			if tc.want != "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("loadedShellCheckImage(%q) = %q, %v, want %q", tc.value, got, err, tc.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("loadedShellCheckImage(%q) = %q, want a refusal", tc.value, got)
+			}
+			if !strings.Contains(err.Error(), shellcheckImageEnv) {
+				t.Fatalf("refusal of %q names no %s: %v", tc.value, shellcheckImageEnv, err)
 			}
 		})
 	}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The package's main test target, `//packages/claude-envoy:bun_test`, inherits `LEGION_ID_USER`,
+  the digest of the uids and gids CI's tests run as, since two of its files branch on whether they
+  run as root. A cached result of it is no longer served to a job that runs as another account.
+time: 2026-12-18T22:03:06Z
+custom:
+    Issue: INFRA-8857
