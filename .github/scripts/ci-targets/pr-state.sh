@@ -18,14 +18,14 @@
 #                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
 #                   conclusion; and each other run of runs.json at that head with its status, its
 #                   gate decision, read from the gate.json of the gate job its current attempt
-#                   carries (decision, below), else null, for a run that ended cancelled with no
-#                   such record how its jobs ended (gate_jobs, below), else null, and whether both
+#                   carries (decision, below), else null, for a run that ended, not skipped, with
+#                   no such record how its jobs ended (gate_jobs, below), else null, and whether both
 #                   reads answered (`read`); or {"unread": true, "why": ...}.
 # Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
 # head, the download of its ci-gate-* artifacts (one call where it has none, two where it has one:
 # a run holds one at most, since GitHub deletes a re-run job's artifacts of the attempt before),
-# and one read of the jobs of a run that ended cancelled with no record. What a completed attempt
-# recorded does not change, so it is kept under <dir>/gate-cache and not fetched again.
+# and one read of the jobs of a run that ended, not skipped, with no record. What a completed
+# attempt recorded does not change, so it is kept under <dir>/gate-cache and not fetched again.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
 # pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
@@ -141,9 +141,11 @@ verdicts=$(jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_ru
 # a run that ended holds is its gate's (#10525: run 50378409354's attempt 2 re-ran only ci-ok, kept
 # attempt 1's gate, which decided unapproved, and uploaded no ci-gate-2). A run that has not ended
 # reads its current attempt's alone: its gate may upload that yet. A record of another run, or of
-# another attempt than its artifact, is none. Fails where the download fails three times for any
-# other reason than gh's "no valid artifacts found to download", so an unread record is never read
-# as no record.
+# another attempt than its artifact, is none. gh says there is none in one of two lines: "no valid
+# artifacts found to download" for a run with no artifact at all, and "no artifact matches any of
+# the names or patterns provided" for a run with others (ci-targets, say) and no ci-gate-*. Fails
+# where the download fails three times for any other reason, so an unread record is never read as
+# no record.
 decision() {
   local cache="$out/gate-cache/$1-$2.json" made=null dir err try found='' n
   if [ -f "$cache" ]; then
@@ -157,7 +159,7 @@ decision() {
       found=yes
       break
     fi
-    if grep -q 'no valid artifacts found to download' "$err"; then
+    if grep -q -e 'no valid artifacts found to download' -e 'no artifact matches any of the names or patterns provided' "$err"; then
       found=no
       break
     fi
@@ -187,10 +189,11 @@ decision() {
 # gate_jobs <run> <attempt>: how that attempt's gate and targets jobs ended, null for a job it does
 # not list, and how many of its test-* jobs started (took a runner or ran a step),
 # {"gate": <conclusion>, "targets": <conclusion>, "tests_started": <n>}; fails where GitHub does
-# not answer. Read only for a run that ended cancelled with no gate record, to show it tested
-# nothing: a gate job that ended `cancelled` decided nothing, but one cut at its timeout ends so
-# too while the run goes on and its test jobs run as with no gate, so the test jobs are counted;
-# and targets skips on a draft's event and another label's, whose new attempt would skip it again.
+# not answer. Read only for a run that ended, not skipped, with no gate record, to show whether it
+# tested: its gate cancelled or failed before its record (a gate cut at its timeout ends
+# `cancelled`, and a failed one lets the tests run as with no gate, so the test jobs are counted),
+# or its record's upload failed; and targets skips on a draft's event and another label's, whose
+# new attempt would skip it again.
 gate_jobs() {
   local cache="$out/gate-cache/$1-$2.jobs.json" answer
   if [ ! -f "$cache" ]; then
@@ -216,7 +219,7 @@ while IFS=$'\t' read -r id attempt status conclusion; do
     made=null readable=false
   fi
   ended=null
-  if [ "$readable" = true ] && [ "$status" = completed ] && [ "$made" = null ] && [ "$conclusion" = cancelled ]; then
+  if [ "$readable" = true ] && [ "$status" = completed ] && [ "$made" = null ] && [ "$conclusion" != skipped ]; then
     if ! ended=$(gate_jobs "$id" "$attempt"); then
       echo "::warning::pr-state.sh: head-runs.json: GitHub did not answer the read of run $id's jobs" >&2
       ended=null readable=false

@@ -58,18 +58,19 @@ RERUN = ("unapproved", "held")
 def reruns(run):
     """Whether an approval re-runs this run of the head: its new attempt's gate decides again, from
     the pull request as it is then, and tests the head. A run whose gate tested nothing for want of
-    an approval or for a hold (RERUN); and a run cancelled before its gate decided, as its jobs show
-    (pr-state.sh reads them for a run that ended cancelled with no record): its gate job ended
-    `cancelled` and no test job started, so it tested nothing (a gate cut at its timeout also ends
-    `cancelled`, while the run goes on and its tests run as with no gate); and its targets job did
-    not skip, so its event is no draft's and no other label's, whose new attempt would test nothing
-    again (on #10405, the ready run that a re-run of the draft's run cancelled in their concurrency
-    group). Never a run that decided `test`, a draft's run, or a run with no record whose jobs do
-    not show that cancel: a gate that fails before its record lets the tests run as with no gate."""
+    an approval or for a hold (RERUN); and a run that ended with no record that tested nothing, as
+    its jobs show (pr-state.sh reads them for a run that ended, not skipped, with no record): its
+    gate job ended `cancelled` or `failure` (cancelled before it decided, cut at its timeout, failed
+    before its record, or its record's upload failed) and no test job started, so it tested nothing
+    (a gate cut or failed lets the tests run as with no gate, so the test jobs are counted); and its
+    targets job did not skip, so its event is no draft's and no other label's, whose new attempt
+    would test nothing again (on #10405, the ready run that a re-run of the draft's run cancelled in
+    their concurrency group). Never a run that decided `test`, a draft's run, or a run with no
+    record whose jobs do not show that it tested nothing."""
     if run["decision"] is None:
         jobs = run["jobs"] or {}
-        return (run["status"] == "completed" and jobs.get("gate") == "cancelled" and jobs.get("tests_started") == 0
-                and jobs.get("targets") not in (None, "skipped"))
+        return (run["status"] == "completed" and jobs.get("gate") in ("cancelled", "failure")
+                and jobs.get("tests_started") == 0 and jobs.get("targets") not in (None, "skipped"))
     return run["decision"] in RERUN
 
 
@@ -140,7 +141,7 @@ def read_head_runs(path):
     each run of this pull request's ci.yaml (the newest attempt's: GitHub's `filter=latest`), with
     its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status, its gate
     decision, null where the gate job its current attempt carries recorded none, for a run that
-    ended cancelled with no record how its gate and targets jobs ended and how many test jobs
+    ended, not skipped, with no record how its gate and targets jobs ended and how many test jobs
     started, else null, and `read`, false where that record or those jobs could not be read: such
     a run may test, so an approval waits for it or starts nothing, and a hold's end that would test
     counts it as testing while it runs (`unread_going`) (`runs`). Unread as a whole,
@@ -353,7 +354,7 @@ def approved(args):
         return answer("none", f"no run of {head} can test it on a re-run: GitHub starts no pull_request run for a head "
                       "that conflicts with its base, a draft's run tests nothing on a re-run, and another label's run "
                       "skips every job; a push starts the head's run")
-    what = f"decided {gated[0]['decision']}" if gated[0]["decision"] else "was cancelled before its gate decided"
+    what = f"decided {gated[0]['decision']}" if gated[0]["decision"] else "ended with no gate record and no test job started"
     if gated[0]["status"] != "completed":
         return answer("cancel-rerun", f"run {gated[0]['id']} {what} at {head} and has not ended", gated[0]["id"])
     return answer("rerun", f"run {gated[0]['id']} {what} at {head}, before the approval", gated[0]["id"])

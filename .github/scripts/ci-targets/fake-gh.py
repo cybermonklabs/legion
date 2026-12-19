@@ -70,7 +70,10 @@ elif args[:2] == ["run", "download"]:
         source = os.path.join(root, args[args.index("--name") + 1])
         sources = [(source, into)] if os.path.isdir(source) else []
     if not sources:
-        sys.stderr.write("no valid artifacts found to download\n")
+        # As gh 2.106.0 says it: one line for a run with no artifact, another for a run with others.
+        held = os.listdir(root) if os.path.isdir(root) else []
+        sys.stderr.write("no artifact matches any of the names or patterns provided\n" if held
+                         else "no valid artifacts found to download\n")
         sys.exit(1)
     for source, target in sources:
         shutil.copytree(source, target, dirs_exist_ok=True)

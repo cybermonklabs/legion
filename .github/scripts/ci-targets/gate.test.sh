@@ -57,7 +57,7 @@ def state(head=EVENT_HEAD, labels=(), review="APPROVED", draft=False, open_state
 def head_runs(verdicts=(), *runs):
     """The head's verdicts, (run, conclusion) each, and its other runs, (id, status, decision), or
     with (gate job's end, targets job's end, test jobs started), the jobs pr-state.sh reads for a
-    run that ended cancelled with no gate record (else null), and then whether its record was read."""
+    run that ended, not skipped, with no gate record (else null), and then whether its record was read."""
     return {"verdicts": [{"run": run, "conclusion": conclusion} for run, conclusion in verdicts],
             "runs": [{"id": run_id, "status": status, "decision": decision,
                       "jobs": dict(zip(("gate", "targets", "tests_started"), rest[0])) if rest and rest[0] else None,
@@ -386,14 +386,20 @@ class Approved(unittest.TestCase):
         # no gate; that run, cancelled later, tested.
         ("a run whose gate timed out and whose tests started", state(),
          head_runs((), (5, "completed", None, ("cancelled", "success", 2))), "none", None),
-        # A gate that failed before its record lets the tests run as with no gate, so a run then
-        # cancelled may have tested.
-        ("a run cancelled after its gate failed with no record", state(),
-         head_runs((), (5, "completed", None, ("failure", "success", 0))), "none", None),
+        # A gate that failed before its record lets the tests run as with no gate: where none
+        # started, the run tested nothing and is re-run; where they ran, it tested.
+        ("a run whose gate failed before its record, with no test started", state(),
+         head_runs((), (5, "completed", None, ("failure", "success", 0))), "rerun", 5),
+        ("a run whose gate failed before its record and whose tests ran", state(),
+         head_runs((), (5, "completed", None, ("failure", "success", 3))), "none", None),
+        # A gate that succeeded wrote its record; a run read with none (its record expired) is not
+        # read as one that tested nothing.
+        ("a run whose gate succeeded and whose record is gone", state(),
+         head_runs((), (5, "completed", None, ("success", "success", 0))), "none", None),
         ("a run cancelled with no targets job listed", state(),
          head_runs((), (5, "completed", None, ("cancelled", None, 0))), "none", None),
-        # No record and no jobs read: another label's run, or one that ended other than cancelled.
-        ("a run that ended with no record and no cancel", state(), head_runs((), (5, "completed", None)), "none", None),
+        # No record and no jobs read: another label's run, which skipped every job.
+        ("another label's run, its jobs not read", state(), head_runs((), (5, "completed", None)), "none", None),
         # A run whose record or jobs could not be read may have tested: the job fails, to be re-run.
         ("a run whose record could not be read", state(),
          head_runs((), (5, "completed", "unapproved"), (6, "completed", None, None, False)), "fail", None),
@@ -430,13 +436,16 @@ class Approved(unittest.TestCase):
                 # main's rule before #10405: a run with no decision is never re-run.
                 ('        return (run["status"] == "completed" and', '        return False and (run["status"] == "completed" and',
                  "a ready run cancelled before its gate decided, after a draft's run"),
-                ('jobs.get("gate") == "cancelled" and ', "", "a run cancelled after its gate failed with no record"),
+                ('jobs.get("gate") in ("cancelled", "failure")', 'jobs.get("gate") == "cancelled"',
+                 "a run whose gate failed before its record, with no test started"),
+                ('jobs.get("gate") in ("cancelled", "failure")', "True", "a run whose gate succeeded and whose record is gone"),
                 (' and jobs.get("tests_started") == 0', "", "a run whose gate timed out and whose tests started"),
+                (' and jobs.get("tests_started") == 0', "", "a run whose gate failed before its record and whose tests ran"),
                 ('jobs.get("targets") not in (None, "skipped")', "True", "a draft's run cancelled before its gate decided"),
                 ('jobs.get("targets") not in (None, "skipped")', 'jobs.get("targets") != "skipped"',
                  "a run cancelled with no targets job listed"),
                 ('        jobs = run["jobs"] or {}\n', '        return run["status"] == "completed"\n',
-                 "a run that ended with no record and no cancel"),
+                 "another label's run, its jobs not read"),
                 ("    if unread:\n", "    if False:\n", "a run whose record could not be read")):
             with self.subTest(row=row):
                 self.assertNotEqual(self.answers(planted(old, new))[row], want[row], row)
@@ -566,14 +575,21 @@ class Scripts(unittest.TestCase):
                 self.assertEqual([call.split()[call.split().index("--pattern") + 1] for call in self.made()
                                   if call.startswith("run download")], ["ci-gate-*"])
 
-    def test_a_cancelled_run_with_no_record_reads_its_jobs_and_a_failed_read_is_unread(self):
-        # A run that ended cancelled with no gate record: one read of its current attempt's jobs,
-        # which tells a cancel before its gate decided from a run that may have tested: a test job
-        # that took a runner or ran a step started. Another label's run (skipped) reads none.
+    def test_an_ended_run_with_no_record_reads_its_jobs_and_a_failed_read_is_unread(self):
+        # A run that ended with no gate record and did not skip (cancelled, failed): one read of its
+        # current attempt's jobs, which tells a run that tested nothing from one that may have
+        # tested: a test job that took a runner or ran a step started. Another label's run
+        # (skipped) reads none.
         runs = [{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
                 {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "cancelled", "run_attempt": 2},
-                {"id": 8, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "skipped", "run_attempt": 1}]
+                {"id": 8, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "skipped", "run_attempt": 1},
+                {"id": 9, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "failure", "run_attempt": 1}]
         self.answers(runs=runs, checks=[])
+        (self.fake / "jobs-9-1.json").write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "failure", "steps": [{"name": "x"}]},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}]}]}))
+        failed = {"id": 9, "status": "completed", "decision": None, "read": True,
+                  "jobs": {"gate": "failure", "targets": "success", "tests_started": 0}}
         for name, tests, started in (
                 ("no test job started", [{"name": "test-arm64", "conclusion": "cancelled", "steps": [], "runner_name": ""}], 0),
                 ("test jobs started", [{"name": "test-arm64 (1)", "conclusion": "cancelled", "steps": [{"name": "x"}]},
@@ -590,9 +606,10 @@ class Scripts(unittest.TestCase):
                 self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"], [
                     {"id": 7, "status": "completed", "decision": None, "read": True,
                      "jobs": {"gate": "cancelled", "targets": "cancelled", "tests_started": started}},
-                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}])
+                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}, failed])
                 self.assertEqual([call for call in self.made() if "/jobs?" in call],
-                                 ["api repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100"])
+                                 ["api repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100",
+                                  "api repos/o/r/actions/runs/9/attempts/1/jobs?per_page=100"])
         # A download that fails other than for want of an artifact, and a jobs read that fails, mark
         # that run unread, never a run with no record, since it may have tested; the head's other
         # runs stay read for the gate.
@@ -605,7 +622,7 @@ class Scripts(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"], [
                     {"id": 7, "status": "completed", "decision": None, "jobs": None, "read": False},
-                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}])
+                    {"id": 8, "status": "completed", "decision": None, "jobs": None, "read": True}, failed])
                 self.assertIn("::warning::pr-state.sh: head-runs.json: GitHub did not answer", result.stderr)
 
     def test_a_read_that_fails_or_answers_less_is_unread(self):
@@ -793,18 +810,63 @@ class Scripts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call for call in self.made() if call.startswith("api -X POST")], [])
 
-    def approve(self, *, runs, checks=(), artifacts=(), **extra):
+    def approve(self, *, runs, checks=(), artifacts=(), others=(), **extra):
+        """start-approved-tests.sh over runs, their gate records (run, attempt, decision) and other
+        artifacts (run, name), which hold no gate record."""
         self.answers(runs=runs, checks=list(checks))
         shutil.rmtree(self.fake / "artifacts")
         (self.fake / "artifacts").mkdir()
         for run, attempt, decision in artifacts:
             self.gate_artifact(run, attempt, decision)
+        for run, name in others:
+            (self.fake / "artifacts" / str(run) / name).mkdir(parents=True)
         result = self.script("start-approved-tests.sh", payload={
             "action": "submitted", "review": {"state": "approved"},
             "pull_request": {"number": 42, "head": {"sha": EVENT_HEAD, "ref": "feature/x"}}},
             WAIT_MINUTES="0", WAIT_SECONDS="0", END_SECONDS="0", **extra)
         writes = [tuple(call.split()[3].split("/")[-2:]) for call in self.made() if call.startswith("api -X POST")]
         return result, writes
+
+    def test_a_run_holding_other_artifacts_and_no_gate_record_has_no_record(self):
+        # gh says "no artifact matches any of the names or patterns provided" for a run that holds
+        # other artifacts and no ci-gate-* (its gate failed or was cut before its upload, after
+        # targets uploaded ci-targets): no record, as for a run with no artifact, never unread, so
+        # the approval reads it by its jobs and re-runs the newer run that decided unapproved,
+        # rather than failing its job. Here run 7's gate failed before its record and its tests ran
+        # as with no gate, so run 7 tested, under no plain ci-ok.
+        failed = {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+        gated = {"id": 8, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success", "run_attempt": 1}
+        jobs = self.fake / "jobs-7-1.json"
+        ran = {"name": "test-arm64 (1)", "conclusion": "failure", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 3"}
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "failure", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 1"},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"}, ran]}))
+        result, writes = self.approve(runs=[failed, gated], artifacts=[(8, 1, "unapproved")], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, [("8", "rerun")]), result.stdout + result.stderr)
+        self.assertEqual(len([call for call in self.made() if call.startswith("run download 7 ")]), 1)
+        # #10405 with a longer wait: a ready run cancelled before its gate decided, after targets
+        # uploaded ci-targets, tested nothing and is re-run.
+        cut = {**failed, "conclusion": "cancelled"}
+        unstarted = {"name": "test-arm64", "conclusion": "cancelled", "steps": [], "runner_name": ""}
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "cancelled", "steps": [], "runner_name": ""},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"},
+            unstarted]}))
+        result, writes = self.approve(runs=[cut], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, [("7", "rerun")]), result.stdout + result.stderr)
+        # The control: that run cancelled after its gate was cut at its timeout, with its tests
+        # started, tested: nothing is re-run.
+        jobs.write_text(json.dumps({"jobs": [
+            {"name": "gate", "conclusion": "cancelled", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 1"},
+            {"name": "targets", "conclusion": "success", "steps": [{"name": "x"}], "runner_name": "GitHub Actions 2"},
+            {**ran, "conclusion": "cancelled"}]}))
+        result, writes = self.approve(runs=[cut], others=[(7, "ci-targets")])
+        self.assertEqual((result.returncode, writes), (0, []), result.stdout + result.stderr)
+        self.assertIn("nothing to start", result.stdout)
+        # The fake answers gh's own line for that run (read from gh 2.106.0 on run 50404337824).
+        made = subprocess.run([str(self.dir / "bin/gh"), "run", "download", "7", "--repo", "o/r", "--pattern", "ci-gate-*",
+                               "--dir", str(self.dir / "probe")], env=self.env(), capture_output=True, text=True)
+        self.assertEqual((made.returncode, made.stderr), (1, "no artifact matches any of the names or patterns provided\n"))
 
     def test_an_approval_re_runs_the_heads_run_that_tested_nothing(self):
         done = {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "conclusion": "success", "run_attempt": 1}
@@ -856,7 +918,7 @@ class Scripts(unittest.TestCase):
         result, writes = self.approve(runs=[ready, draft], artifacts=[(50387876538, 2, "draft")])
         self.assertEqual((result.returncode, writes), (0, [("50396545481", "rerun")]), result.stdout + result.stderr)
         self.assertIn("re-ran run 50396545481", result.stdout)
-        self.assertIn("cancelled before its gate decided", result.stdout)
+        self.assertIn("ended with no gate record and no test job started", result.stdout)
         # The controls: in the ready run's place, a draft's run cancelled before its gate decided
         # (targets skipped on its draft event), or another label's run (skipped, no jobs read): the
         # new attempt of either would test nothing, so nothing is re-run.
