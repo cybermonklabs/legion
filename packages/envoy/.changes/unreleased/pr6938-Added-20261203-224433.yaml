@@ -35,9 +35,10 @@ body: |-
   sees every project, and from them less what an issue it may not read cuts for a reader whose
   hidden projects hold fewer issues than its readable ones, in place of a walk of every issue's
   chain; other readers walk down from the issues they may read that state the priority. Its plain
-  reads plan for their own values. `issues` carries its own autovacuum settings
-  (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`), since with the
-  defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
+  reads plan every statement for its own values whatever the connection's `plan_cache_mode`, since
+  a generic plan cannot leave out the filters a request does not name. `issues` carries its own
+  autovacuum settings (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`),
+  since with the defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
   its pages were not all-visible the planner left those indexes for a sequential scan and a sort.
   The unpaged `GET /api/v1/issues` of the present (no `as_of`)
   and with no judged `route_status` (`live`, `holder_unresponsive` or `no_holder`) streams its
