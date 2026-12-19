@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",

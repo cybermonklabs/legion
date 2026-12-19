@@ -1,0 +1,487 @@
+// Package capabilitycensus holds the capability route (POST /api/v2/me/capability-checks) to every
+// rule a write it answers for runs. It covers each route a step can be planned for: each binding of
+// the going catalogue's goingToolRoutesV2, and each mounted /api/v2 route other than a GET with a
+// CLI binding (a GET binding plans a NO_DECLARATION gap). For each, every rule the walk reaches
+// from the route's handler (inventory says what a rule and the walk are) must be reached from the
+// judge declareCapabilityJudge names for that route, and every rule it reaches from routeLayers
+// must be reached from judgeStep; a covered route that no judge names, and a judge's route that is
+// not covered, are reported too. Each rule a judge does not name at-call must have a state in the
+// verdict matrix (matrix.go).
+//
+// The comparison is per route and static. A predicate that a shared helper runs for some calls of
+// a route counts for every call of it, and a rule the handler makes inline is reached from the
+// handler alone, so it is reported until it moves into a predicate that the handler and the judge
+// both call. It counts no not-found: a read that finds no row (pgx.ErrNoRows, answered 404) is a
+// target's answer, which judgeStep reads itself, so the census leaves that error out of the
+// refusals of other packages too; an access predicate's not-found counts as a rule except where it
+// is the read of a target readStepTargets judges, and a function's own 404 for a body-named row
+// readStepTargets judges is left out too, each a site stop of Stops with that reason.
+//
+// The rule is judged in the pass of package api whose files hold its test files: that pass holds
+// the package's non-test files, which the census reads from their syntax, and the verdict matrix's
+// files. Every other package of the program is read from its summary (package program), which
+// keeps what the census reads of each function of the module (program.CensusSite) and the codes
+// apicode declares; the route table is package routes'. The package's plain pass reports nothing.
+//
+// Stops is the census of where the rule stops, each entry with its reason; an entry that names a
+// function the program does not hold, or a route the census does not cover, is reported at the
+// package clause of the package it names, so a rename cannot leave one behind.
+package capabilitycensus
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+)
+
+// Analyzer reports, in the test pass of package api, each rule a write the capability route
+// answers for runs that the route's judge does not reach, each covered route no judge names, each
+// fault of an at-call name or of a stop, and each such rule with no state in the verdict matrix.
+var Analyzer = newAnalyzer(Stops)
+
+func newAnalyzer(table Census) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "capabilitycensus",
+		Doc: "reports, in the test pass of internal/dispatch/api, each rule a write the capability route answers for runs (a refusal of 403, 409, 410, " +
+			"or of another 4xx over a stored row, reached from the route's handler or from routeLayers) that the route's judge (declareCapabilityJudge) " +
+			"or judgeStep does not reach and no stop of capabilitycensus.Stops names, each covered route no judge names, each fault of an at-call name " +
+			"(ruleAtCallOf) or a stop, and each such rule with no state in a capabilityMatrixStates literal",
+		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer},
+		Run:      func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
+	}
+}
+
+// census is the reading of package api's test pass the rule judges.
+type checker struct {
+	*reader
+	files, tests []*ast.File
+	read         *routes.Result
+}
+
+// finding is one thing the rule reports: at a place of the pass's own files, or at site, a place
+// of another package's file, or at the package clause where it names neither.
+type finding struct {
+	at      token.Pos
+	site    report.Site
+	message string
+}
+
+func judgePass(pass *analysis.Pass, table Census) error {
+	if pass.Pkg.Path() != apiPath {
+		return nil
+	}
+	var files, tests []*ast.File
+	for _, file := range pass.Files {
+		if _, ok := report.SiteOf(pass, file.Package); !ok {
+			continue
+		}
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			tests = append(tests, file)
+		} else {
+			files = append(files, file)
+		}
+	}
+	if len(tests) == 0 {
+		return nil
+	}
+	result := pass.ResultOf[program.Analyzer].(*program.Result)
+	c := &checker{
+		reader: newReader(pass, result.Program(), files),
+		files:  files, tests: tests,
+		read: pass.ResultOf[routes.Analyzer].(*routes.Result),
+	}
+	c.report(c.judge(table))
+	return nil
+}
+
+// judge is everything the rule finds under census.
+func (c *checker) judge(table Census) []finding {
+	var findings []finding
+	for _, problem := range c.problems {
+		findings = append(findings, finding{message: problem})
+	}
+	resolved, faults := c.stops(table)
+	findings = append(findings, faults...)
+	rows, unread := c.rows()
+	findings = append(findings, unread...)
+	judges, faults := c.judges()
+	findings = append(findings, faults...)
+	r := &run{c: c, stops: resolved, beneath: map[*node][]maker{}}
+	layers := c.apiNode(routeLayersName)
+	if layers == nil {
+		findings = append(findings, finding{message: "the census finds no " + routeLayersName + ", whose wrappers every route's request meets: point it at the function that applies them"})
+	}
+	step := c.apiNode(judgeStepName)
+	if step == nil {
+		findings = append(findings, finding{message: "the census finds no " + judgeStepName + ", which judges a step as routeLayers' wrappers judge a request: point it at the function that does"})
+	}
+	inventory := r.inventory(rows, layers)
+	reaches, faults := r.judgeReach(judges, step)
+	findings = append(findings, faults...)
+	findings = append(findings, r.unknown(inventory)...)
+	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
+	findings = append(findings, c.matrix(inventory, reaches)...)
+	return findings
+}
+
+// apiNode is package api's declared function of name ("api.server.judgeStep").
+func (c *checker) apiNode(name string) *node {
+	for _, n := range c.named[name] {
+		if n.api {
+			return n
+		}
+	}
+	return nil
+}
+
+// stops resolves census over the program: the writers' walk stops, the file and type stops as walk
+// stops of the functions they hold, and each literal stop as a site stop of the one literal that
+// makes its code; and the faults of a form or a literal stop the program no longer holds.
+func (c *checker) stops(table Census) (stops, []finding) {
+	var faults []finding
+	for _, name := range append(append(slices.Sorted(maps.Keys(codeWriters)), fixedWriters...), program.AccessPredicates...) {
+		if len(c.named[name]) == 0 && !c.declaredElsewhere(name) {
+			faults = append(faults, c.staleAt(name, name+", a function the census reads a refusal by, is gone: point the census at its replacement"))
+		}
+	}
+	walk := map[string]string{}
+	for _, name := range c.errorWriters {
+		walk[name] = "it answers an error made elsewhere, whose maker the census counts"
+	}
+	for _, name := range slices.Sorted(maps.Keys(codeWriters)) {
+		if len(c.named[name]) > 0 && name != "api.refusalPair" {
+			walk[name] = "it writes the code it is given, so its caller makes the refusal"
+		}
+	}
+	for _, name := range fixedWriters {
+		if len(c.named[name]) > 0 {
+			walk[name] = "it writes one refusal of its own on every call, so its caller makes the refusal"
+		}
+	}
+	for _, n := range c.all {
+		if !n.api {
+			continue
+		}
+		if reason, stopped := table.Files[n.file]; stopped && n.object != nil {
+			walk[n.name] = reason
+		}
+		if parts := strings.Split(n.name, "."); n.object != nil && len(parts) == 3 {
+			if reason, stopped := table.Types[parts[1]]; stopped {
+				walk[n.name] = reason
+			}
+		}
+	}
+	for name, reason := range table.Walk {
+		walk[name] = reason
+	}
+	site := map[string]map[string]string{}
+	for name, codes := range table.Sites {
+		site[name] = make(map[string]string, len(codes))
+		for key, reason := range codes {
+			site[name][key] = reason
+		}
+	}
+	for _, stop := range table.Literals {
+		var named []string
+		for _, n := range c.all {
+			if !n.api || n.lit == nil || n.declaring == nil || n.declaring.name != stop.In {
+				continue
+			}
+			if slices.ContainsFunc(n.refusals, func(refusal made) bool {
+				return slices.ContainsFunc(refusal.codes, func(each code) bool { return each.key() == stop.Code })
+			}) {
+				named = append(named, n.name)
+			}
+		}
+		if len(named) != 1 {
+			at := token.NoPos
+			if in := c.apiNode(stop.In); in != nil {
+				at = in.at
+			}
+			faults = append(faults, finding{at: at, message: "the site stop of " + stop.In + "'s function literal that makes " + stop.Code + " names " +
+				strconv.Itoa(len(named)) + " literals, want 1: point it at the literal that makes it"})
+			continue
+		}
+		site[named[0]] = map[string]string{stop.Code: stop.Reason}
+	}
+	return stops{walk: walk, site: site, route: table.Routes}, faults
+}
+
+// declaredElsewhere reports whether a function of another package the census names, such as an
+// access predicate, is declared by a package of the pass's imports, though the program keeps none
+// of it: one no write calls refuses nothing.
+func (c *checker) declaredElsewhere(name string) bool {
+	pkg, member, ok := strings.Cut(name, ".")
+	if !ok || pkg == c.pass.Pkg.Name() {
+		return false
+	}
+	seen := map[string]bool{}
+	var search func(imports []*types.Package) bool
+	search = func(imports []*types.Package) bool {
+		for _, imported := range imports {
+			if seen[imported.Path()] {
+				continue
+			}
+			seen[imported.Path()] = true
+			if imported.Name() == pkg && imported.Scope().Lookup(member) != nil {
+				return true
+			}
+			if search(imported.Imports()) {
+				return true
+			}
+		}
+		return false
+	}
+	return search(c.pass.Pkg.Imports())
+}
+
+// staleAt is a finding of a census entry that names name, a function by its package's name and its
+// name there, at the clause of the package of that name the program holds, or at api's.
+func (c *checker) staleAt(name, message string) finding {
+	pkg, _, _ := strings.Cut(name, ".")
+	if pkg != "" && pkg != c.pass.Pkg.Name() {
+		for _, held := range c.prog.Packages {
+			if held.Name == pkg {
+				return finding{site: held.Site(held.Clause), message: message}
+			}
+		}
+	}
+	return finding{message: message}
+}
+
+// findingAt is a finding at n's declaration.
+func (c *checker) findingAt(n *node, message string) finding {
+	switch {
+	case n.api:
+		return finding{at: n.at, message: message}
+	case n.fn != nil:
+		return finding{site: n.fn.Package.Site(n.fn.Function.At), message: message}
+	}
+	return finding{message: message}
+}
+
+// report reports each finding once, at its place.
+func (c *checker) report(findings []finding) {
+	type key struct {
+		at      token.Pos
+		site    report.Site
+		message string
+	}
+	seen := map[key]bool{}
+	for _, each := range findings {
+		k := key{each.at, each.site, each.message}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		switch {
+		case each.at.IsValid():
+			report.Reportf(c.pass, each.at, "%s", each.message)
+		case each.site != report.Site{}:
+			program.Report(c.pass, each.site, "%s", each.message)
+		default:
+			report.Absence(c.pass, token.NoPos, "%s", each.message)
+		}
+	}
+}
+
+// row is one covered route: its name, the declaration that mounts it and its handler.
+type row struct {
+	name    string
+	at      token.Pos
+	handler *node
+}
+
+// judge is the judge a declareCapabilityJudge call names for a route, and where it names it.
+type judge struct {
+	node *node
+	at   token.Pos
+}
+
+// rows is the table's row of each route the census covers: each /api/v2 binding of
+// goingToolRoutesV2, and each mounted non-GET /api/v2 route with a CLI binding; with the faults of
+// a binding or a declaration the census cannot read.
+func (c *checker) rows() ([]row, []finding) {
+	var findings []finding
+	for unread := range c.read.Table.Unread(routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldVersions, routes.FieldTestHook, routes.FieldOfINFRA979) {
+		if unread.Field == "" {
+			findings = append(findings, finding{at: unread.Pos(), message: "the route reader cannot read a declaration of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
+			continue
+		}
+		findings = append(findings, finding{at: unread.Pos(), message: "the route reader cannot read the " + unread.Field + " of a route of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
+	}
+	covered := map[string]token.Pos{}
+	bindings, faults := c.bindings()
+	findings = append(findings, faults...)
+	for _, each := range bindings {
+		if _, held := covered[each.route]; !held {
+			covered[each.route] = each.at
+		}
+	}
+	commands := map[*routes.Declaration]bool{}
+	for _, declared := range c.read.Declared {
+		value, named := declared.Fields["CLI"]
+		if !named {
+			continue
+		}
+		literal, ok := ast.Unparen(value).(*ast.CompositeLit)
+		if !ok {
+			findings = append(findings, finding{at: value.Pos(), message: "the census cannot read this route's CLI bindings: write them as a []cliBinding literal, so it can tell whether a step can be planned for the route"})
+			continue
+		}
+		commands[declared.Declaration] = len(literal.Elts) > 0
+	}
+	handlers := map[*routes.Declaration]*node{}
+	calls := map[*routes.Declaration]token.Pos{}
+	for _, declared := range c.read.Declared {
+		calls[declared.Declaration] = declared.Call.Pos()
+		if declared.Handler != nil {
+			handlers[declared.Declaration] = c.nodeOf(declared.Handler)
+		}
+	}
+	var rows []row
+	read := map[string]bool{}
+	for _, route := range c.read.Table.Routes() {
+		name := route.Name()
+		if route.Method != "GET" && strings.HasPrefix(route.Pattern, "/api/v2/") && commands[route.Declaration] {
+			if _, held := covered[name]; !held {
+				covered[name] = calls[route.Declaration]
+			}
+		}
+	}
+	for _, route := range c.read.Table.Routes() {
+		name := route.Name()
+		if _, held := covered[name]; !held || read[name] {
+			continue
+		}
+		read[name] = true
+		handler := handlers[route.Declaration]
+		if handler == nil {
+			findings = append(findings, finding{at: calls[route.Declaration], message: "the census cannot read the handler of " + name + ", which a step can be planned for"})
+		}
+		rows = append(rows, row{name: name, at: calls[route.Declaration], handler: handler})
+	}
+	for _, name := range slices.Sorted(maps.Keys(covered)) {
+		if !read[name] {
+			findings = append(findings, finding{at: covered[name], message: "the census reads no row off the route table for " + name + ", which a step can be planned for"})
+		}
+	}
+	return rows, findings
+}
+
+// binding is one /api/v2 row of goingToolRoutesV2: the tool, the route it writes, and where.
+type binding struct {
+	tool, route string
+	at          token.Pos
+}
+
+// bindings reads goingToolRoutesV2, the going catalogue's /api/v2 rows, and the faults of a row
+// the census cannot read.
+func (c *checker) bindings() ([]binding, []finding) {
+	value := astread.Value(c.files, "goingToolRoutesV2")
+	if value == nil {
+		return nil, []finding{{message: "the census finds no goingToolRoutesV2, the going catalogue's /api/v2 rows: point it at the table a step is planned from"}}
+	}
+	literal, ok := ast.Unparen(value).(*ast.CompositeLit)
+	if !ok {
+		return nil, []finding{{at: value.Pos(), message: "goingToolRoutesV2 is no composite literal, so the census cannot read the routes a step can be planned for"}}
+	}
+	var bindings []binding
+	var faults []finding
+	unread := func(at token.Pos, what string) {
+		faults = append(faults, finding{at: at, message: "the census cannot read " + what + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
+	}
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			unread(element.Pos(), "an entry")
+			continue
+		}
+		tool, ok := astread.StringValue(c.pass, pair.Key)
+		if !ok {
+			unread(pair.Key.Pos(), "a tool")
+			continue
+		}
+		if ident, isNil := ast.Unparen(pair.Value).(*ast.Ident); isNil && ident.Name == "nil" {
+			continue
+		}
+		rows, ok := ast.Unparen(pair.Value).(*ast.CompositeLit)
+		if !ok {
+			unread(pair.Value.Pos(), "the rows of "+tool)
+			continue
+		}
+		for _, each := range rows.Elts {
+			fields, ok := ast.Unparen(each).(*ast.CompositeLit)
+			if !ok {
+				unread(each.Pos(), "a row of "+tool)
+				continue
+			}
+			var method, pattern string
+			var methodRead, patternRead bool
+			for _, field := range fields.Elts {
+				keyed, ok := field.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				switch key, _ := keyed.Key.(*ast.Ident); {
+				case key == nil:
+				case key.Name == "Method":
+					method, methodRead = astread.StringValue(c.pass, keyed.Value)
+				case key.Name == "Pattern":
+					pattern, patternRead = astread.StringValue(c.pass, keyed.Value)
+				}
+			}
+			if !methodRead || !patternRead {
+				unread(each.Pos(), "the method or the pattern of a row of "+tool)
+				continue
+			}
+			bindings = append(bindings, binding{tool: tool, route: method + " " + pattern, at: each.Pos()})
+		}
+	}
+	return bindings, faults
+}
+
+// judges reads each declareCapabilityJudge("<METHOD> /api/v2<pattern>", (*server).<judge>) call of
+// package api's non-test files, and the faults of a call the census cannot read.
+func (c *checker) judges() (map[string]judge, []finding) {
+	judges := map[string]judge{}
+	var faults []finding
+	for _, file := range c.files {
+		ast.Inspect(file, func(visited ast.Node) bool {
+			call, ok := visited.(*ast.CallExpr)
+			if !ok || c.calledName(call) != judgeDeclarationName {
+				return true
+			}
+			fault := func(message string) { faults = append(faults, finding{at: call.Pos(), message: message}) }
+			if len(call.Args) != 2 {
+				fault("declareCapabilityJudge takes a route and a judge")
+				return true
+			}
+			route, readable := astread.StringValue(c.pass, call.Args[0])
+			held := c.functionValue(call.Args[1])
+			switch {
+			case !readable:
+				fault("declareCapabilityJudge names a route the census cannot read: write it as a string")
+			case held == nil:
+				fault("declareCapabilityJudge names for " + route + " a judge the census cannot read: name it as (*server).<judge>")
+			case judges[route].node != nil:
+				fault("declareCapabilityJudge names a second judge for " + route)
+			default:
+				judges[route] = judge{node: held, at: call.Pos()}
+			}
+			return true
+		})
+	}
+	return judges, faults
+}

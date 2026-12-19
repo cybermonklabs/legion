@@ -45,6 +45,9 @@ type Func struct {
 	// Declaring is the declared function whose body holds a literal; nil for a declared
 	// function and for a literal of a package-level declaration.
 	Declaring *Func
+	// Within is a literal's holder (Function.Within): the function whose own body holds it; nil
+	// for a declared function and for a literal of a package-level declaration no literal holds.
+	Within *Func
 	// Calls is each call of its body, in Function.Calls' order.
 	Calls []*CallSite
 }
@@ -175,6 +178,9 @@ func newProgram(packages []*Package) *Program {
 			fn.Name = p.name(fn, nodes)
 			if declaring := fn.Function.Declaring; declaring > 0 && declaring <= len(nodes) {
 				fn.Declaring = nodes[declaring-1]
+			}
+			if within := fn.Function.Within; within > 0 && within <= len(nodes) {
+				fn.Within = nodes[within-1]
 			}
 			if fn.Function.Name != "" {
 				ref := Ref{Path: pkg.Path, Name: fn.Function.Name}
@@ -423,13 +429,18 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 
 // String renders the program, one package after another, " | " between two: "<path in the
 // module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
-// <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
+// <Bodies, each less the module's path>, codes <each of Codes as <variable>=<function>(<its
+// arguments quoted>)>): <function>; …", then each type of Types as "type <name>
 // {<the names of the methods a call runs something through>}" and each store as "store <variable
 // or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
-// literal named "<declaring name>.func@<line>"; a statement sent through an interface is "iface
-// <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
+// literal named "<declaring name>.func@<line>", and "in <holder>" and "goes" first where its holder
+// is another literal and where a go statement holds it; a statement sent through an interface is
+// "iface <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
 // <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
-// "unfollowed" are its parameters (Function.Assigned, Function.Uses). A call is "<index> <what it
+// "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
+// "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
+// conversion", "refusal var", "tests type", "tests var", "code", "reads" or "access" with what it
+// names, less the module's path. A call is "<index> <what it
 // names>"; then, for a call of an interface method or through a variable or field, "-> <what it
 // runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
 // <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
@@ -474,6 +485,17 @@ func (p *Program) String() string {
 		if len(pkg.Bodies) > 0 {
 			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
 		}
+		if len(pkg.Codes) > 0 {
+			var codes []string
+			for _, code := range pkg.Codes {
+				var args []string
+				for _, argument := range code.Args {
+					args = append(args, strconv.Quote(argument))
+				}
+				codes = append(codes, code.Var+"="+code.Form+"("+strings.Join(args, " ")+")")
+			}
+			header += ", codes " + strings.Join(codes, " ")
+		}
 		header += ")"
 		if len(functions) > 0 {
 			header += ": " + strings.Join(functions, "; ")
@@ -499,6 +521,12 @@ func short(fn *Func) string {
 func (p *Program) render(fn *Func) string {
 	f := fn.Function
 	var items []string
+	if fn.Within != nil && fn.Within != fn.Declaring {
+		items = append(items, "in "+short(fn.Within))
+	}
+	if f.Goes {
+		items = append(items, "goes")
+	}
 	for _, statement := range f.Statements {
 		for _, kind := range []struct {
 			kind StatementKind
@@ -569,6 +597,24 @@ func (p *Program) render(fn *Func) string {
 	}
 	for range f.DecisionChecks {
 		items = append(items, "decisioncheck")
+	}
+	for _, mark := range []struct {
+		shape Shape
+		name  string
+	}{{Renders, "renders"}, {TakesWriter, "takes writer"}, {TakesCode, "takes code"}} {
+		if f.Shape&mark.shape != 0 {
+			items = append(items, mark.name)
+		}
+	}
+	if f.Unwraps > 0 {
+		items = append(items, "unwraps "+strings.TrimPrefix(fn.Package.Strings[f.Unwraps-1], report.ModulePath+"/"))
+	}
+	kinds := map[CensusKind]string{
+		ErrorLiteral: "refusal literal", ErrorConversion: "refusal conversion", ErrorVar: "refusal var", TestsType: "tests type",
+		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access",
+	}
+	for _, site := range f.Census {
+		items = append(items, kinds[site.Kind]+" "+strings.TrimPrefix(fn.Package.Strings[site.Name], report.ModulePath+"/"))
 	}
 	for index, site := range fn.Calls {
 		name := site.Name

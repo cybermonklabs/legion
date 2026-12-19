@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
+	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
+	"github.com/sjawhar/envoy/internal/lint/judgelayers"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
 	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
@@ -72,6 +74,7 @@ var Analyzers = []*analysis.Analyzer{
 	approvalreaders.Analyzer,
 	askedofexpr.Analyzer,
 	boardreadpath.Analyzer,
+	capabilitycensus.Analyzer,
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
@@ -95,6 +98,7 @@ var Analyzers = []*analysis.Analyzer{
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
+	judgelayers.Analyzer,
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
 	lockorderdoc.Analyzer,

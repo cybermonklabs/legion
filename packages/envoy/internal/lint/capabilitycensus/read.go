@@ -1,0 +1,1575 @@
+package capabilitycensus
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/copylockorder"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+)
+
+// The packages and functions the census reads a refusal by, named as the program names them.
+const (
+	apiPath   = routes.APIPackage
+	codePath  = program.CodePackage
+	modelPath = report.ModulePath + "/internal/dispatch/model"
+	storePath = report.ModulePath + "/internal/dispatch/store"
+
+	routeLayersName      = "api.server.routeLayers"
+	judgeStepName        = "api.server.judgeStep"
+	ruleAtCallOfName     = "api.ruleAtCallOf"
+	judgeDeclarationName = "api.declareCapabilityJudge"
+	writerListName       = "handlerErrorWriters"
+	handlerErrorName     = "api.server.writeHandlerError"
+	apiErrorName         = apiPath + ".apiError"
+	notFoundName         = "github.com/jackc/pgx/v5.ErrNoRows"
+
+	fromHandler = "its handler"
+	fromLayers  = "routeLayers"
+)
+
+// codeWriters are refusalPair and the writers that write the code they are given: the index of the
+// argument that holds the code, and of the one that holds a status that overrides the code's own
+// (-1 for none, and a 0 there leaves the code's own).
+var codeWriters = map[string][2]int{
+	"api.writeError":          {2, -1},
+	"api.writeErrorAt":        {2, 3},
+	"api.writeVersionedError": {2, 3},
+	"api.refusalPair":         {1, -1},
+}
+
+// fixedWriters write one refusal of their own on every call, so the function that calls one makes
+// that refusal. handlerErrorWriters' writers that take no error join them.
+var fixedWriters = []string{"api.refuseMissingScope"}
+
+// rowTypes are the types of package model a read of the stored rows returns: a function that takes
+// one decides on what a read loaded.
+var rowTypes = []string{
+	"Artifact", "ArtifactReview", "Ask", "Comment", "Handoff", "Issue", "IssueClaim", "Message",
+	"Project", "SpecCheckResult", "Version",
+}
+
+// storeParameters are the parameter types a function reads the stored rows through.
+var storeParameters = []string{apiPath + ".queryer", storePath + ".Queryer", "github.com/jackc/pgx/v5.Tx"}
+
+// readReceivers are the types whose Query, QueryRow and SendBatch read the stored rows.
+var readReceivers = []string{
+	apiPath + ".queryer", storePath + ".Queryer", storePath + ".Pool",
+	"github.com/jackc/pgx/v5.Tx", "github.com/jackc/pgx/v5.Conn",
+	"github.com/jackc/pgx/v5/pgxpool.Pool", "github.com/jackc/pgx/v5/pgxpool.Conn", "github.com/jackc/pgx/v5/pgxpool.Tx",
+}
+
+// code is one code a refusal answers, as apicode declares it: its /api/v2 and /api/v1 names and
+// its status; access names the access predicate whose false the write answers not found (404).
+type code struct {
+	v2, v1 string
+	status int
+	access string
+}
+
+// unreadable is a code held in a local or a field, whose status the census cannot read.
+var unreadable = code{}
+
+func (c code) key() string {
+	switch {
+	case c.access != "":
+		return c.access
+	case c.v2 != "":
+		return c.v2
+	}
+	return c.v1
+}
+
+func (c code) String() string {
+	switch {
+	case c.access != "":
+		return "404 (" + c.access + ")"
+	case c.key() == "":
+		return "a code it cannot read"
+	case c.status == 0:
+		return c.key() + " (status from its call)"
+	}
+	return strconv.Itoa(c.status) + " " + c.key()
+}
+
+// refuses reports whether a code is a refusal: a 4xx, or one whose status the census cannot read.
+func (c code) refuses() bool {
+	return c.status == 0 || (c.status >= 400 && c.status < 500)
+}
+
+func unionCodes(codes, more []code) []code {
+	for _, each := range more {
+		if !slices.Contains(codes, each) {
+			codes = append(codes, each)
+		}
+	}
+	return codes
+}
+
+func sortedCodes(codes []code) []code {
+	return slices.SortedFunc(slices.Values(codes), func(x, y code) int {
+		if x.status != y.status {
+			return x.status - y.status
+		}
+		return strings.Compare(x.key(), y.key())
+	})
+}
+
+// node is one function the walk can run: a function of package api, read from the pass's own
+// syntax, with its summary where the program keeps it; or a function of another package, read from
+// its summary alone.
+type node struct {
+	name string
+	fn   *program.Func
+	api  bool
+	// object, lit, body, at and file are an api function's syntax: object for a declared one, lit
+	// for a literal, the base name of its file.
+	object *types.Func
+	lit    *ast.FuncLit
+	body   *ast.BlockStmt
+	at     token.Pos
+	file   string
+	// declaring is the declared function of package api that holds a literal.
+	declaring  *node
+	params     []*types.Var
+	paramTypes []types.Type
+	calls      []*call
+	literals   []*node
+	refusals   []made
+	// inherits marks a constructor (a refusal returned on every path) or a fixed writer: the
+	// function that calls one makes its refusal, and it decides nothing itself.
+	inherits bool
+	// reads marks a function that reaches a read of the stored rows; readAt is where its own body
+	// calls one that does, and readLocals the locals such a call assigns, by where.
+	reads                                          bool
+	readAt                                         []token.Pos
+	readLocals                                     map[*types.Var]token.Pos
+	takesStore, takesRow, takesWriter, callsAccess bool
+	renders                                        bool
+	unwraps                                        string
+}
+
+// call is one call a function's own body makes on its own goroutine and the functions it may run.
+// A ruleAtCallOf call runs ruleAtCallOf alone: the rule it names counts as reached and is not
+// entered.
+type call struct {
+	expr    *ast.CallExpr
+	called  *types.Func
+	site    *program.CallSite
+	callees []*node
+	atCall  bool
+}
+
+// made is one refusal a function's own body makes: its codes, or the index of the function's
+// parameter that holds the code, read at each call site.
+type made struct {
+	at    token.Pos
+	codes []code
+	param int
+}
+
+func (n *node) readBefore(at token.Pos) bool {
+	return slices.ContainsFunc(n.readAt, func(read token.Pos) bool { return read < at })
+}
+
+// exported reports whether another package names n: an exported function, or an exported method
+// of an exported type.
+func (n *node) exported() bool {
+	name := n.name[strings.Index(n.name, ".")+1:]
+	if strings.HasPrefix(n.name, "the function literal at ") {
+		return false
+	}
+	for part := range strings.SplitSeq(name, ".") {
+		if !token.IsExported(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// reader reads the program as the census does, the same for every set of stops.
+type reader struct {
+	pass  *analysis.Pass
+	prog  *program.Program
+	nodes map[*program.Func]*node
+	// api are package api's functions, by declaration, by literal and by site.
+	byObject map[*types.Func]*node
+	byLit    map[*ast.FuncLit]*node
+	all      []*node
+	named    map[string][]*node
+	codes    map[string]code
+	// held are the literals each function of the program holds in its own body (Func.Within), and
+	// declares each declared function's literals at any depth (Func.Declaring).
+	held, declares map[*program.Func][]*program.Func
+	// mappedTypes and mappedVars are the error types and package-level errors that
+	// writeHandlerError or a forwarding writer maps to a 4xx code, by "<path>.<name>";
+	// refusalVars adds the package-level errors of package api whose initializer makes a refusal.
+	mappedTypes  map[string][]code
+	mappedVars   map[string][]code
+	refusalVars  map[string][]code
+	errorWriters []string
+	problems     []string
+}
+
+func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *reader {
+	r := &reader{
+		pass: pass, prog: prog, nodes: map[*program.Func]*node{}, byObject: map[*types.Func]*node{},
+		byLit: map[*ast.FuncLit]*node{}, named: map[string][]*node{}, codes: map[string]code{},
+		held: map[*program.Func][]*program.Func{}, declares: map[*program.Func][]*program.Func{},
+		mappedTypes: map[string][]code{}, mappedVars: map[string][]code{}, refusalVars: map[string][]code{},
+	}
+	for _, fn := range prog.Functions {
+		if fn.Within != nil {
+			r.held[fn.Within] = append(r.held[fn.Within], fn)
+		}
+		if fn.Declaring != nil {
+			r.declares[fn.Declaring] = append(r.declares[fn.Declaring], fn)
+		}
+	}
+	r.declare(files)
+	r.readCodes()
+	r.readErrorWriters(files)
+	for _, n := range r.all {
+		r.readCalls(n)
+	}
+	r.readMappings()
+	r.readReads()
+	for _, n := range r.all {
+		r.readShape(n)
+	}
+	r.readRefusals(files)
+	return r
+}
+
+func (r *reader) add(n *node) {
+	r.all = append(r.all, n)
+	r.named[n.name] = append(r.named[n.name], n)
+}
+
+// declare makes a node of each function and literal of package api's files and of each function
+// of the program, a function of api one node with its summary.
+func (r *reader) declare(files []*ast.File) {
+	bySite := map[report.Site]*node{}
+	for _, file := range files {
+		base := r.pass.Fset.File(file.Pos()).Name()
+		base = base[strings.LastIndex(base, "/")+1:]
+		var literals func(root ast.Node, declaring *node, where string)
+		literals = func(root ast.Node, declaring *node, where string) {
+			ast.Inspect(root, func(visited ast.Node) bool {
+				lit, ok := visited.(*ast.FuncLit)
+				if !ok {
+					return true
+				}
+				site, _ := report.SiteOf(r.pass, lit.Pos())
+				n := &node{
+					name: fmt.Sprintf("the function literal at %s:%d in %s", site.Path, site.Line, where),
+					api:  true, lit: lit, body: lit.Body, at: lit.Pos(), file: base, declaring: declaring,
+				}
+				if signature, ok := r.pass.TypesInfo.TypeOf(lit).(*types.Signature); ok {
+					n.params, n.paramTypes = parameters(signature)
+				}
+				r.byLit[lit] = n
+				bySite[site] = n
+				r.add(n)
+				return true
+			})
+		}
+		for _, declared := range file.Decls {
+			switch decl := declared.(type) {
+			case *ast.GenDecl:
+				literals(decl, nil, "package "+r.pass.Pkg.Name())
+			case *ast.FuncDecl:
+				object, ok := r.pass.TypesInfo.Defs[decl.Name].(*types.Func)
+				if !ok || decl.Body == nil {
+					continue
+				}
+				site, _ := report.SiteOf(r.pass, decl.Pos())
+				n := &node{name: funcName(object), api: true, object: object, body: decl.Body, at: decl.Pos(), file: base}
+				n.params, n.paramTypes = parameters(object.Signature())
+				r.byObject[object] = n
+				bySite[site] = n
+				r.add(n)
+				literals(decl.Body, n, n.name)
+			}
+		}
+	}
+	for _, fn := range r.prog.Functions {
+		if fn.Package.Path == apiPath {
+			if n := bySite[fn.Package.Site(fn.Function.At)]; n != nil {
+				n.fn = fn
+				r.nodes[fn] = n
+				continue
+			}
+		}
+		n := &node{name: fn.Name, fn: fn}
+		n.renders = fn.Function.Shape&program.Renders != 0
+		n.takesWriter = fn.Function.Shape&program.TakesWriter != 0
+		if fn.Function.Unwraps > 0 {
+			n.unwraps = fn.Package.Strings[fn.Function.Unwraps-1]
+		}
+		r.nodes[fn] = n
+		r.add(n)
+	}
+}
+
+func parameters(signature *types.Signature) ([]*types.Var, []types.Type) {
+	var params []*types.Var
+	var kinds []types.Type
+	for param := range signature.Params().Variables() {
+		params = append(params, param)
+		kinds = append(kinds, param.Type())
+	}
+	return params, kinds
+}
+
+// funcName is a function's name as the program names it: "<package name>.<name>", a method's
+// "<package name>.<receiver type>.<name>".
+func funcName(fn *types.Func) string {
+	name := fn.Name()
+	if receiver := fn.Signature().Recv(); receiver != nil {
+		if named := namedOf(receiver.Type()); named != nil {
+			name = named.Obj().Name() + "." + name
+		}
+	}
+	if fn.Pkg() == nil {
+		return name
+	}
+	return fn.Pkg().Name() + "." + name
+}
+
+// namedOf is the named type t is or points to.
+func namedOf(t types.Type) *types.Named {
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	if named, ok := t.(*types.Named); ok {
+		return named.Origin()
+	}
+	return nil
+}
+
+// namedKey names the named type t is or points to by its package path and name.
+func namedKey(t types.Type) string {
+	named := namedOf(t)
+	if named == nil || named.Obj().Pkg() == nil {
+		return ""
+	}
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
+}
+
+func objectKey(object types.Object) string {
+	if object == nil || object.Pkg() == nil {
+		return ""
+	}
+	return object.Pkg().Path() + "." + object.Name()
+}
+
+func isRowType(t types.Type) bool {
+	for {
+		switch inner := t.(type) {
+		case *types.Pointer:
+			t = inner.Elem()
+			continue
+		case *types.Slice:
+			t = inner.Elem()
+			continue
+		}
+		break
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == modelPath &&
+		slices.Contains(rowTypes, named.Obj().Name())
+}
+
+var errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+
+func isErrorType(t types.Type) bool {
+	return t != nil && types.Implements(t, errorInterface)
+}
+
+func packageLevel(variable *types.Var) bool {
+	return variable != nil && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+}
+
+// calledFunc is the function or method call names, nil for a call through a value or a conversion.
+func (r *reader) calledFunc(c *ast.CallExpr) *types.Func {
+	info := r.pass.TypesInfo
+	var object types.Object
+	switch fun := ast.Unparen(c.Fun).(type) {
+	case *ast.Ident:
+		object = info.Uses[fun]
+	case *ast.SelectorExpr:
+		if selection, ok := info.Selections[fun]; ok {
+			object = selection.Obj()
+		} else {
+			object = info.Uses[fun.Sel]
+		}
+	case *ast.IndexExpr:
+		if ident, ok := ast.Unparen(fun.X).(*ast.Ident); ok {
+			object = info.Uses[ident]
+		}
+	case *ast.IndexListExpr:
+		if ident, ok := ast.Unparen(fun.X).(*ast.Ident); ok {
+			object = info.Uses[ident]
+		}
+	}
+	fn, _ := object.(*types.Func)
+	if fn == nil || fn.Pkg() == nil {
+		return nil
+	}
+	return fn
+}
+
+func (r *reader) calledName(c *ast.CallExpr) string {
+	if fn := r.calledFunc(c); fn != nil {
+		return funcName(fn)
+	}
+	return ""
+}
+
+// objectVar is the variable an identifier or a qualified or selected name denotes.
+func (r *reader) objectVar(expression ast.Expr) *types.Var {
+	switch e := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		variable, _ := r.pass.TypesInfo.Uses[e].(*types.Var)
+		return variable
+	case *ast.SelectorExpr:
+		variable, _ := r.pass.TypesInfo.Uses[e.Sel].(*types.Var)
+		return variable
+	}
+	return nil
+}
+
+// typeName is the named type a type expression names.
+func (r *reader) typeName(expression ast.Expr) *types.TypeName {
+	value, ok := r.pass.TypesInfo.Types[expression]
+	if !ok || !value.IsType() {
+		return nil
+	}
+	if named := namedOf(value.Type); named != nil {
+		return named.Obj()
+	}
+	return nil
+}
+
+func (r *reader) intConstant(expression ast.Expr) int {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil || value.Kind() != constant.Int {
+		return 0
+	}
+	number, _ := constant.Int64Val(value)
+	return int(number)
+}
+
+// functionValue is the node a function value names: a literal, or a function or method named
+// in place, instantiated or not; nil for a variable or any other value.
+func (r *reader) functionValue(value ast.Expr) *node {
+	expression := ast.Unparen(value)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		expression = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		expression = ast.Unparen(generic.X)
+	}
+	if lit, ok := expression.(*ast.FuncLit); ok {
+		return r.byLit[lit]
+	}
+	var object types.Object
+	switch e := expression.(type) {
+	case *ast.Ident:
+		object = r.pass.TypesInfo.Uses[e]
+	case *ast.SelectorExpr:
+		if selection, ok := r.pass.TypesInfo.Selections[e]; ok {
+			if selection.Kind() == types.FieldVal {
+				return nil
+			}
+			object = selection.Obj()
+		} else {
+			object = r.pass.TypesInfo.Uses[e.Sel]
+		}
+	}
+	fn, ok := object.(*types.Func)
+	if !ok {
+		return nil
+	}
+	return r.nodeOf(fn)
+}
+
+// nodeOf is the node of a declared function: package api's from its syntax, any other's from the
+// summary; a function of another package the summary does not keep, which runs no refusal, is a
+// node of its name alone.
+func (r *reader) nodeOf(fn *types.Func) *node {
+	fn = fn.Origin()
+	if n := r.byObject[fn]; n != nil {
+		return n
+	}
+	if fn.Pkg() == nil {
+		return nil
+	}
+	name := funcName(fn)
+	if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
+		return r.nodes[found]
+	}
+	if held := r.named[name]; len(held) > 0 {
+		return held[0]
+	}
+	n := &node{name: name, renders: program.Rendering(fn)}
+	for param := range fn.Signature().Params().Variables() {
+		if namedKey(param.Type()) == "net/http.ResponseWriter" {
+			n.takesWriter = true
+		}
+	}
+	r.add(n)
+	return n
+}
+
+// readCodes reads each code apicode declares, with its names and its status.
+func (r *reader) readCodes() {
+	if pkg := r.prog.Package(codePath); pkg != nil {
+		for _, declared := range pkg.Codes {
+			arg := func(index int) string {
+				if index < len(declared.Args) {
+					return declared.Args[index]
+				}
+				return ""
+			}
+			status := func(index int) int {
+				number, _ := strconv.Atoi(arg(index))
+				return number
+			}
+			var each code
+			switch declared.Form {
+			case "both":
+				each = code{v2: arg(0), v1: arg(0), status: status(1)}
+			case "renamed":
+				each = code{v2: arg(2), v1: arg(0), status: status(1)}
+			case "v2Only":
+				each = code{v2: arg(0), status: status(1)}
+			case "v1Only":
+				each = code{v1: arg(0), status: status(1)}
+			case "statusFromCall":
+				each = code{v2: arg(0), v1: arg(0)}
+			default:
+				continue
+			}
+			r.codes[codePath+"."+declared.Var] = each
+		}
+	}
+	if len(r.codes) == 0 {
+		r.problems = append(r.problems, "the census reads no code off package apicode: point it at the functions that declare a code (both, renamed, v2Only, v1Only, statusFromCall)")
+	}
+}
+
+func (r *reader) codeOf(variable *types.Var) (code, bool) {
+	if variable == nil {
+		return code{}, false
+	}
+	each, ok := r.codes[objectKey(variable)]
+	return each, ok
+}
+
+// readErrorWriters reads writeHandlerError and its forwarding writers off the list that registers
+// them (handlerErrorWriters), so a writer added there is a writer here.
+func (r *reader) readErrorWriters(files []*ast.File) {
+	for _, file := range files {
+		for _, declared := range file.Decls {
+			fn, ok := declared.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || !mentions(fn.Body, writerListName) {
+				continue
+			}
+			ast.Inspect(fn.Body, func(visited ast.Node) bool {
+				literal, ok := visited.(*ast.CompositeLit)
+				if !ok {
+					return true
+				}
+				if _, list := literal.Type.(*ast.ArrayType); !list {
+					return true
+				}
+				for _, element := range literal.Elts {
+					if writer := r.functionValue(element); writer != nil {
+						r.errorWriters = append(r.errorWriters, writer.name)
+					}
+				}
+				return false
+			})
+		}
+	}
+	if !slices.Contains(r.errorWriters, handlerErrorName) {
+		r.problems = append(r.problems, "the census reads no "+handlerErrorName+" off the list "+writerListName+": point it at the list that names writeHandlerError and its forwarding writers")
+	}
+}
+
+func mentions(root ast.Node, name string) bool {
+	found := false
+	ast.Inspect(root, func(visited ast.Node) bool {
+		if ident, ok := visited.(*ast.Ident); ok && ident.Name == name {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// readCalls reads the calls each function's own body makes on its own goroutine and the literals
+// the walk enters with it: an api function's from its syntax, any other's from its summary.
+func (r *reader) readCalls(n *node) {
+	if n.api {
+		r.readOwnCalls(n)
+		return
+	}
+	if n.fn == nil {
+		return
+	}
+	detached := map[*program.Func]bool{}
+	for _, site := range n.fn.Calls {
+		if site.Call.Flags&program.InGo != 0 {
+			continue
+		}
+		if async(site) {
+			for _, argument := range site.Arguments {
+				for _, passed := range argument.Funcs {
+					detached[passed] = true
+				}
+			}
+		}
+		c := &call{site: site}
+		for callee := range copylockorder.Callees(site) {
+			if each := r.nodes[callee]; each != nil && !each.renders {
+				c.callees = append(c.callees, each)
+			}
+		}
+		n.calls = append(n.calls, c)
+	}
+	for _, fn := range r.held[n.fn] {
+		if !fn.Function.Goes && !detached[fn] {
+			n.literals = append(n.literals, r.nodes[fn])
+		}
+	}
+}
+
+// async reports whether a call hands the functions it is passed to another goroutine
+// (copylockorder.Callees): work a refusal of the request's never comes from.
+func async(site *program.CallSite) bool {
+	name := site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:]
+	return name == "Go" || (name == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, site.Callee.Path))
+}
+
+// readOwnCalls reads an api function's calls from its syntax, each matched to the call the
+// summary keeps at its place, and the literals its body declares that the walk enters with it:
+// each but one a go statement or an asynchronous call is handed.
+func (r *reader) readOwnCalls(n *node) {
+	var sites map[report.Site][]*program.CallSite
+	if n.fn != nil {
+		sites = map[report.Site][]*program.CallSite{}
+		for _, site := range n.fn.Calls {
+			sites[site.Site()] = append(sites[site.Site()], site)
+		}
+	}
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit, *ast.GoStmt:
+			return false
+		case *ast.CallExpr:
+			n.calls = append(n.calls, r.callOf(x, sites))
+		}
+		return true
+	})
+	var visit func(visited ast.Node) bool
+	visit = func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.GoStmt:
+			return false
+		case *ast.FuncLit:
+			if lit := r.byLit[x]; lit != nil {
+				n.literals = append(n.literals, lit)
+			}
+			return false
+		case *ast.CallExpr:
+			if r.asyncCall(x) {
+				ast.Inspect(x.Fun, visit)
+				for _, argument := range x.Args {
+					if _, literal := ast.Unparen(argument).(*ast.FuncLit); !literal {
+						ast.Inspect(argument, visit)
+					}
+				}
+				return false
+			}
+		}
+		return true
+	}
+	ast.Inspect(n.body, visit)
+}
+
+func (r *reader) asyncCall(c *ast.CallExpr) bool {
+	fn := r.calledFunc(c)
+	return fn != nil && (fn.Name() == "Go" || (fn.Name() == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, fn.Pkg().Path())))
+}
+
+// callOf is c with the functions it may run: those of the call the summary keeps at its place, but
+// a method that renders or unwraps a value, which answers for no refusal. A call of ruleAtCallOf
+// runs ruleAtCallOf alone.
+func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSite) *call {
+	fn := r.calledFunc(c)
+	each := &call{expr: c, called: fn}
+	if site, ok := report.SiteOf(r.pass, c.Pos()); ok {
+		name := ""
+		if fn != nil {
+			name = funcName(fn)
+		}
+		for _, held := range sites[site] {
+			if held.Name == name && held.Call.Arity == len(c.Args) {
+				each.site = held
+				break
+			}
+		}
+	}
+	if fn != nil && program.Rendering(fn) {
+		return each
+	}
+	if each.site == nil {
+		return each
+	}
+	if fn != nil && funcName(fn) == ruleAtCallOfName {
+		each.atCall = true
+		for _, callee := range each.site.Named {
+			each.callees = append(each.callees, r.nodes[callee])
+		}
+		return each
+	}
+	for callee := range copylockorder.Callees(each.site) {
+		if node := r.nodes[callee]; node != nil && !node.renders {
+			each.callees = append(each.callees, node)
+		}
+	}
+	return each
+}
+
+// readMappings reads which error types and package-level errors writeHandlerError and the
+// forwarding writers map to a 4xx code: each branch of theirs, and of the helpers of package api
+// they call, that tests an error with errors.As or errors.Is, directly or through a helper
+// (refusalWords[T], widerThanParentWords, docs.IsTooLarge), maps what it tests to the codes it
+// writes, read in the branch and in the helpers it calls (editPreconditionBody,
+// preconditionBody).
+func (r *reader) readMappings() {
+	mappers := map[*node]bool{}
+	for _, name := range r.errorWriters {
+		for _, writer := range r.named[name] {
+			if !writer.api {
+				continue
+			}
+			mappers[writer] = true
+			for _, c := range writer.calls {
+				if helper := r.helper(c.expr); helper != nil && helper.api {
+					mappers[helper] = true
+				}
+			}
+		}
+	}
+	for mapper := range mappers {
+		ast.Inspect(mapper.body, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.IfStmt:
+				tests := r.errorTests(x.Init, 0)
+				r.mapBranch(append(tests, r.errorTests(x.Cond, 0)...), x.Body)
+			case *ast.SwitchStmt:
+				for _, clause := range x.Body.List {
+					var tests []tested
+					for _, expression := range clause.(*ast.CaseClause).List {
+						tests = append(tests, r.errorTests(expression, 0)...)
+					}
+					r.mapBranch(tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+				}
+			case *ast.TypeSwitchStmt:
+				for _, clause := range x.Body.List {
+					var tests []tested
+					for _, expression := range clause.(*ast.CaseClause).List {
+						if name := r.typeName(expression); name != nil {
+							tests = append(tests, tested{name: objectKey(name), isType: true})
+						}
+					}
+					r.mapBranch(tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+				}
+			}
+			return true
+		})
+	}
+}
+
+// tested is a type or a package-level variable an error is tested for, by "<path>.<name>".
+type tested struct {
+	name   string
+	isType bool
+}
+
+func (r *reader) mapBranch(tests []tested, body ast.Node) {
+	if len(tests) == 0 {
+		return
+	}
+	var codes []code
+	for _, each := range r.branchCodes(body, 0, map[*node]bool{}) {
+		if each.refuses() && !slices.Contains(codes, each) {
+			codes = append(codes, each)
+		}
+	}
+	if len(codes) == 0 {
+		return
+	}
+	for _, test := range tests {
+		if test.isType {
+			r.mappedTypes[test.name] = unionCodes(r.mappedTypes[test.name], codes)
+		} else {
+			r.mappedVars[test.name] = unionCodes(r.mappedVars[test.name], codes)
+		}
+	}
+}
+
+// errorTests is what root tests an error for: the type errors.As reads into, the package-level
+// error errors.Is compares with, and, for any other call, its type arguments, its package-level
+// error arguments and the tests of the helper it calls, to two helpers deep.
+func (r *reader) errorTests(root ast.Node, depth int) []tested {
+	if root == nil {
+		return nil
+	}
+	var tests []tested
+	ast.Inspect(root, func(visited ast.Node) bool {
+		c, ok := visited.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fn := r.calledFunc(c)
+		switch {
+		case fn != nil && fn.Pkg().Path() == "errors" && fn.Name() == "As" && len(c.Args) == 2:
+			if target, ok := ast.Unparen(c.Args[1]).(*ast.UnaryExpr); ok {
+				if variable := r.objectVar(target.X); variable != nil {
+					if key := namedKey(variable.Type()); key != "" && key != apiErrorName {
+						tests = append(tests, tested{name: key, isType: true})
+					}
+				}
+			}
+		case fn != nil && fn.Pkg().Path() == "errors" && fn.Name() == "Is" && len(c.Args) == 2:
+			if variable := r.objectVar(c.Args[1]); packageLevel(variable) && objectKey(variable) != notFoundName {
+				tests = append(tests, tested{name: objectKey(variable)})
+			}
+		default:
+			var arguments []ast.Expr
+			switch generic := ast.Unparen(c.Fun).(type) {
+			case *ast.IndexExpr:
+				arguments = []ast.Expr{generic.Index}
+			case *ast.IndexListExpr:
+				arguments = generic.Indices
+			}
+			for _, argument := range arguments {
+				if name := r.typeName(argument); name != nil {
+					tests = append(tests, tested{name: objectKey(name), isType: true})
+				}
+			}
+			for _, argument := range c.Args {
+				if variable := r.objectVar(argument); packageLevel(variable) && isErrorType(variable.Type()) && objectKey(variable) != notFoundName {
+					tests = append(tests, tested{name: objectKey(variable)})
+				}
+			}
+			if depth < 2 {
+				if helper := r.helper(c); helper != nil {
+					tests = append(tests, r.helperTests(helper, depth+1)...)
+				}
+			}
+		}
+		return true
+	})
+	return tests
+}
+
+// helperTests is errorTests of helper's whole body: package api's from its syntax, any other's
+// from the summaries of it and of the literals it declares.
+func (r *reader) helperTests(helper *node, depth int) []tested {
+	if helper.api {
+		return r.errorTests(helper.body, depth)
+	}
+	var tests []tested
+	for _, held := range r.bodyOf(helper) {
+		for _, site := range held.Function.Census {
+			name := held.Package.Strings[site.Name]
+			switch {
+			case site.Kind == program.TestsType && name != apiErrorName:
+				tests = append(tests, tested{name: name, isType: true})
+			case site.Kind == program.TestsVar && name != notFoundName:
+				tests = append(tests, tested{name: name})
+			}
+		}
+		if depth >= 2 {
+			continue
+		}
+		for _, site := range held.Calls {
+			if callee := r.summaryHelper(site); callee != nil {
+				tests = append(tests, r.helperTests(callee, depth+1)...)
+			}
+		}
+	}
+	return tests
+}
+
+// bodyOf is the summary of n, a function of another package, and of each literal it declares: what
+// its whole body holds.
+func (r *reader) bodyOf(n *node) []*program.Func {
+	if n.fn == nil {
+		return nil
+	}
+	return append([]*program.Func{n.fn}, r.declares[n.fn]...)
+}
+
+// helper is the body a call runs as a helper: the function or concrete method it names, and none
+// for an interface method or a method that renders a value, whose implementations map nothing of
+// the writer's.
+func (r *reader) helper(c *ast.CallExpr) *node {
+	fn := r.calledFunc(c)
+	if fn == nil || program.Rendering(fn) {
+		return nil
+	}
+	if receiver := fn.Signature().Recv(); receiver != nil && types.IsInterface(receiver.Type()) {
+		return nil
+	}
+	return r.nodeOf(fn)
+}
+
+// summaryHelper is helper for a call of another package's function, read from its summary.
+func (r *reader) summaryHelper(site *program.CallSite) *node {
+	if site.Call.Names.Func == 0 || site.Call.Var > 0 || len(site.Named) != 1 {
+		return nil
+	}
+	callee := r.nodes[site.Named[0]]
+	if callee == nil || callee.renders {
+		return nil
+	}
+	return callee
+}
+
+// branchCodes is every code body names, and the helpers it calls name, but the writers that write
+// the code they are given, whose code is their argument, and the error writers, which write every
+// code.
+func (r *reader) branchCodes(body ast.Node, depth int, seen map[*node]bool) []code {
+	var codes []code
+	ast.Inspect(body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.Ident:
+			if variable, ok := r.pass.TypesInfo.Uses[x].(*types.Var); ok {
+				if each, ok := r.codeOf(variable); ok {
+					codes = append(codes, each)
+				}
+			}
+		case *ast.CallExpr:
+			name := r.calledName(x)
+			if spec, writes := codeWriters[name]; writes {
+				if spec[0] < len(x.Args) {
+					if _, known := r.codeOf(r.objectVar(x.Args[spec[0]])); !known {
+						codes = append(codes, unreadable)
+					}
+				}
+				return true
+			}
+			if depth >= 2 || slices.Contains(r.errorWriters, name) {
+				return true
+			}
+			if helper := r.helper(x); helper != nil && !seen[helper] {
+				seen[helper] = true
+				codes = append(codes, r.helperCodes(helper, depth+1, seen)...)
+			}
+		}
+		return true
+	})
+	return codes
+}
+
+// helperCodes is branchCodes of helper's whole body: package api's from its syntax, any other's
+// from the codes its summaries name.
+func (r *reader) helperCodes(helper *node, depth int, seen map[*node]bool) []code {
+	if helper.api {
+		return r.branchCodes(helper.body, depth, seen)
+	}
+	var codes []code
+	for _, held := range r.bodyOf(helper) {
+		for _, site := range held.Function.Census {
+			if site.Kind != program.NamesCode {
+				continue
+			}
+			if each, ok := r.codes[held.Package.Strings[site.Name]]; ok {
+				codes = append(codes, each)
+			}
+		}
+		if depth >= 2 {
+			continue
+		}
+		for _, site := range held.Calls {
+			if callee := r.summaryHelper(site); callee != nil && !seen[callee] && !slices.Contains(r.errorWriters, callee.name) {
+				seen[callee] = true
+				codes = append(codes, r.helperCodes(callee, depth+1, seen)...)
+			}
+		}
+	}
+	return codes
+}
+
+// readReads marks each function that reaches a read of the stored rows, through the program, and
+// where each api body calls one.
+func (r *reader) readReads() {
+	callers := map[*node][]*node{}
+	var queue []*node
+	for _, n := range r.all {
+		for _, c := range n.calls {
+			for _, callee := range c.callees {
+				callers[callee] = append(callers[callee], n)
+			}
+		}
+		if r.readsItself(n) {
+			n.reads = true
+			queue = append(queue, n)
+		}
+	}
+	for len(queue) > 0 {
+		reached := queue[0]
+		queue = queue[1:]
+		for _, caller := range callers[reached] {
+			if !caller.reads {
+				caller.reads = true
+				queue = append(queue, caller)
+			}
+		}
+	}
+	for _, n := range r.all {
+		if !n.api {
+			continue
+		}
+		n.readLocals = map[*types.Var]token.Pos{}
+		for _, c := range n.calls {
+			if r.reaches(c) {
+				n.readAt = append(n.readAt, c.expr.Pos())
+			}
+		}
+		ast.Inspect(n.body, func(visited ast.Node) bool {
+			var targets, values []ast.Expr
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.AssignStmt:
+				targets, values = x.Lhs, x.Rhs
+			case *ast.ValueSpec:
+				for _, name := range x.Names {
+					targets = append(targets, name)
+				}
+				values = x.Values
+			default:
+				return true
+			}
+			if !slices.ContainsFunc(values, func(value ast.Expr) bool { return r.readsIn(n, value) }) {
+				return true
+			}
+			for _, target := range targets {
+				ident, ok := target.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				variable, _ := r.pass.TypesInfo.Defs[ident].(*types.Var)
+				if variable == nil {
+					variable, _ = r.pass.TypesInfo.Uses[ident].(*types.Var)
+				}
+				if variable == nil || packageLevel(variable) || isErrorType(variable.Type()) {
+					continue
+				}
+				if at, seen := n.readLocals[variable]; !seen || ident.Pos() < at {
+					n.readLocals[variable] = ident.Pos()
+				}
+			}
+			return true
+		})
+	}
+}
+
+// readsItself reports whether n's own body reads the stored rows.
+func (r *reader) readsItself(n *node) bool {
+	if n.api {
+		return slices.ContainsFunc(n.calls, func(c *call) bool { return r.readCall(c.expr) })
+	}
+	if n.fn == nil {
+		return false
+	}
+	return slices.ContainsFunc(n.fn.Function.Census, func(site program.CensusSite) bool {
+		return site.Kind == program.ReadsRows && slices.Contains(readReceivers, n.fn.Package.Strings[site.Name])
+	})
+}
+
+// readCall reports whether c reads the stored rows itself.
+func (r *reader) readCall(c *ast.CallExpr) bool {
+	fn := r.calledFunc(c)
+	if fn == nil || fn.Signature().Recv() == nil {
+		return false
+	}
+	switch fn.Name() {
+	case "Query", "QueryRow", "SendBatch":
+		return slices.Contains(readReceivers, namedKey(fn.Signature().Recv().Type()))
+	}
+	return false
+}
+
+func (r *reader) reaches(c *call) bool {
+	if c.expr != nil && r.readCall(c.expr) {
+		return true
+	}
+	return slices.ContainsFunc(c.callees, func(callee *node) bool { return callee.reads })
+}
+
+// readsIn reports whether expression, of n's body, holds a call that reaches a read of the
+// stored rows.
+func (r *reader) readsIn(n *node, expression ast.Expr) bool {
+	found := false
+	ast.Inspect(expression, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if c := n.callAt(x); c != nil && r.reaches(c) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// callAt is n's call of expression.
+func (n *node) callAt(expression *ast.CallExpr) *call {
+	for _, c := range n.calls {
+		if c.expr == expression {
+			return c
+		}
+	}
+	return nil
+}
+
+func (r *reader) readShape(n *node) {
+	if !n.api {
+		return
+	}
+	for _, kind := range n.paramTypes {
+		if kind == nil {
+			continue
+		}
+		key := namedKey(kind)
+		n.takesStore = n.takesStore || slices.Contains(storeParameters, key)
+		n.takesWriter = n.takesWriter || key == "net/http.ResponseWriter"
+		n.takesRow = n.takesRow || isRowType(kind)
+	}
+	for _, c := range n.calls {
+		n.callsAccess = n.callsAccess || r.accessPredicate(c.expr) != ""
+	}
+	if n.object != nil {
+		n.renders = program.Rendering(n.object)
+		if n.renders && n.object.Name() == "Unwrap" {
+			n.unwraps = namedKey(n.object.Signature().Recv().Type())
+		}
+	}
+}
+
+func (r *reader) accessPredicate(c *ast.CallExpr) string {
+	fn := r.calledFunc(c)
+	if fn == nil {
+		return ""
+	}
+	if name := funcName(fn); slices.Contains(program.AccessPredicates, name) {
+		return name
+	}
+	return ""
+}
+
+// readRefusals reads the refusals each body makes. A constructor is found only once the
+// constructors it returns are, and a type whose Unwrap returns a refusal is mapped as that refusal
+// only once the refusal is read, so the bodies are read again until neither changes.
+func (r *reader) readRefusals(files []*ast.File) {
+	for _, name := range r.fixedWriters() {
+		for _, n := range r.named[name] {
+			if n.api {
+				n.inherits = true
+			}
+		}
+	}
+	for {
+		r.refusalVars = maps.Clone(r.mappedVars)
+		r.readRefusalVars(files)
+		for _, n := range r.all {
+			n.refusals = r.madeBy(n)
+		}
+		changed := false
+		for _, n := range r.all {
+			if !n.inherits && n.api && r.constructs(n) {
+				n.inherits, changed = true, true
+			}
+			if n.unwraps == "" {
+				continue
+			}
+			for _, refusal := range n.refusals {
+				for _, each := range refusal.codes {
+					if !slices.Contains(r.mappedTypes[n.unwraps], each) {
+						r.mappedTypes[n.unwraps] = append(r.mappedTypes[n.unwraps], each)
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			return
+		}
+	}
+}
+
+// fixedWriters is fixedWriters and each writer of handlerErrorWriters that takes no error.
+func (r *reader) fixedWriters() []string {
+	writers := slices.Clone(fixedWriters)
+	for _, name := range r.errorWriters {
+		for _, writer := range r.named[name] {
+			if writer.api && !slices.ContainsFunc(writer.paramTypes, isErrorType) {
+				writers = append(writers, name)
+			}
+		}
+	}
+	return writers
+}
+
+// readRefusalVars adds each package-level error of package api whose initializer makes a refusal.
+func (r *reader) readRefusalVars(files []*ast.File) {
+	for _, file := range files {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || general.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Names) != len(value.Values) {
+					continue
+				}
+				for index, name := range value.Names {
+					variable, ok := r.pass.TypesInfo.Defs[name].(*types.Var)
+					if !ok {
+						continue
+					}
+					var codes []code
+					for _, refusal := range r.madeIn(nil, value.Values[index]) {
+						codes = unionCodes(codes, refusal.codes)
+					}
+					if len(codes) > 0 {
+						key := objectKey(variable)
+						r.refusalVars[key] = unionCodes(r.refusalVars[key], codes)
+					}
+				}
+			}
+		}
+	}
+}
+
+// madeBy is every refusal n's own body makes: an api function's read from its syntax, any other's
+// from its summary, where a value of a type a writer maps, a conversion to one, and a use of a
+// package-level error a writer maps are its refusals.
+func (r *reader) madeBy(n *node) []made {
+	if n.api {
+		return r.madeIn(n, n.body)
+	}
+	if n.fn == nil {
+		return nil
+	}
+	var refusals []made
+	for _, site := range n.fn.Function.Census {
+		name := n.fn.Package.Strings[site.Name]
+		var codes []code
+		switch site.Kind {
+		case program.ErrorLiteral, program.ErrorConversion:
+			codes = r.mappedTypes[name]
+		case program.ErrorVar:
+			codes = r.refusalVars[name]
+		}
+		var kept []code
+		for _, each := range codes {
+			if each.refuses() && !slices.Contains(kept, each) {
+				kept = append(kept, each)
+			}
+		}
+		if len(kept) > 0 {
+			refusals = append(refusals, made{codes: kept, param: -1})
+		}
+	}
+	return refusals
+}
+
+// codeRef is what the census reads off a code expression: its codes, the index of the parameter
+// that holds it, or skip for a code read off the value a constructor returned in the same
+// function, which that constructor's refusal already holds.
+type codeRef struct {
+	codes []code
+	param int
+	skip  bool
+}
+
+func (c codeRef) withStatus(status int) codeRef {
+	codes := make([]code, len(c.codes))
+	for index, each := range c.codes {
+		if each.key() != "" {
+			each.status = status
+		}
+		codes[index] = each
+	}
+	c.codes = codes
+	return c
+}
+
+// madeIn is every refusal root makes, in n's own body (nil for a package-level initializer of
+// package api).
+func (r *reader) madeIn(n *node, root ast.Node) []made {
+	info := r.pass.TypesInfo
+	excluded := map[*ast.Ident]bool{}
+	exclude := func(expression ast.Expr) {
+		switch e := ast.Unparen(expression).(type) {
+		case *ast.Ident:
+			excluded[e] = true
+		case *ast.SelectorExpr:
+			excluded[e.Sel] = true
+		}
+	}
+	ast.Inspect(root, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.BinaryExpr:
+			if x.Op == token.EQL || x.Op == token.NEQ {
+				exclude(x.X)
+				exclude(x.Y)
+			}
+		case *ast.CaseClause:
+			for _, expression := range x.List {
+				exclude(expression)
+			}
+		case *ast.CallExpr:
+			if fn := r.calledFunc(x); fn != nil && fn.Pkg().Path() == "errors" && (fn.Name() == "Is" || fn.Name() == "As") {
+				for _, argument := range x.Args {
+					exclude(argument)
+				}
+			}
+		}
+		return true
+	})
+	var refusals []made
+	record := func(at token.Pos, ref codeRef) {
+		if ref.skip {
+			return
+		}
+		var codes []code
+		for _, each := range ref.codes {
+			if each.refuses() && !slices.Contains(codes, each) {
+				codes = append(codes, each)
+			}
+		}
+		if len(codes) > 0 || ref.param >= 0 {
+			refusals = append(refusals, made{at: at, codes: codes, param: ref.param})
+		}
+	}
+	ast.Inspect(root, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CompositeLit:
+			if ref, ok := r.literalRefusal(n, x); ok {
+				record(x.Pos(), ref)
+			}
+		case *ast.Ident:
+			if variable, ok := info.Uses[x].(*types.Var); ok && !excluded[x] {
+				if codes, refusal := r.refusalVars[objectKey(variable)]; refusal && packageLevel(variable) {
+					record(x.Pos(), codeRef{codes: codes, param: -1})
+				}
+			}
+		case *ast.CallExpr:
+			fn := r.calledFunc(x)
+			if fn == nil {
+				if name := r.typeName(x.Fun); name != nil {
+					if codes, ok := r.mappedTypes[objectKey(name)]; ok {
+						record(x.Pos(), codeRef{codes: codes, param: -1})
+					}
+				}
+				return true
+			}
+			name := funcName(fn)
+			if spec, writes := codeWriters[name]; writes && fn.Pkg().Path() == apiPath {
+				if spec[0] < len(x.Args) {
+					ref := r.classify(n, x.Args[spec[0]])
+					if spec[1] >= 0 && spec[1] < len(x.Args) {
+						if status := r.intConstant(x.Args[spec[1]]); status != 0 {
+							ref = ref.withStatus(status)
+						}
+					}
+					record(x.Pos(), ref)
+				}
+				return true
+			}
+			if predicate := r.accessPredicate(x); predicate != "" {
+				record(x.Pos(), codeRef{codes: []code{{access: predicate, status: http.StatusNotFound}}, param: -1})
+				return true
+			}
+			if callee := r.byObject[fn.Origin()]; callee != nil && callee.inherits {
+				for _, inherited := range callee.refusals {
+					if inherited.param < 0 {
+						record(x.Pos(), codeRef{codes: inherited.codes, param: -1})
+					} else if inherited.param < len(x.Args) {
+						record(x.Pos(), r.classify(n, x.Args[inherited.param]))
+					}
+				}
+			}
+		}
+		return true
+	})
+	return refusals
+}
+
+// literalRefusal reads a composite literal: an apiError with a code, or a value of a type a writer
+// maps.
+func (r *reader) literalRefusal(n *node, literal *ast.CompositeLit) (codeRef, bool) {
+	if literal.Type == nil {
+		return codeRef{}, false
+	}
+	name := r.typeName(literal.Type)
+	if name == nil {
+		return codeRef{}, false
+	}
+	if objectKey(name) == apiErrorName {
+		for _, element := range literal.Elts {
+			pair, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			if key, isIdent := pair.Key.(*ast.Ident); isIdent && key.Name == "code" {
+				return r.classify(n, pair.Value), true
+			}
+		}
+		return codeRef{}, false
+	}
+	if codes, ok := r.mappedTypes[objectKey(name)]; ok {
+		return codeRef{codes: codes, param: -1}, true
+	}
+	return codeRef{}, false
+}
+
+// classify reads a code expression of n's body (nil for a package-level initializer): a code of
+// apicode, a parameter of n, the code of a value a constructor returned in n, or one it cannot
+// read.
+func (r *reader) classify(n *node, expression ast.Expr) codeRef {
+	if variable := r.objectVar(expression); variable != nil {
+		if each, ok := r.codeOf(variable); ok {
+			return codeRef{codes: []code{each}, param: -1}
+		}
+		if n != nil {
+			if index := slices.Index(n.params, variable); index >= 0 {
+				return codeRef{param: index}
+			}
+		}
+	}
+	if selector, ok := ast.Unparen(expression).(*ast.SelectorExpr); ok && n != nil && n.api {
+		if base := r.objectVar(selector.X); base != nil && r.constructed(n, base) {
+			return codeRef{skip: true, param: -1}
+		}
+	}
+	return codeRef{codes: []code{unreadable}, param: -1}
+}
+
+// constructed reports whether n's own body assigns local from a call of a constructor.
+func (r *reader) constructed(n *node, local *types.Var) bool {
+	found := false
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		assign, ok := visited.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return !found
+		}
+		for index, target := range assign.Lhs {
+			ident, ok := target.(*ast.Ident)
+			if !ok || (r.pass.TypesInfo.Defs[ident] != local && r.pass.TypesInfo.Uses[ident] != local) {
+				continue
+			}
+			if c, ok := ast.Unparen(assign.Rhs[index]).(*ast.CallExpr); ok {
+				if fn := r.calledFunc(c); fn != nil {
+					if callee := r.byObject[fn.Origin()]; callee != nil && callee.inherits {
+						found = true
+					}
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// constructs reports whether n makes a refusal and returns one on every path: its error result is
+// a refusal at each of its returns.
+func (r *reader) constructs(n *node) bool {
+	if n.object == nil || len(n.refusals) == 0 {
+		return false
+	}
+	results := n.object.Signature().Results()
+	errorAt := -1
+	for index := range results.Len() {
+		if isErrorType(results.At(index).Type()) {
+			errorAt = index
+		}
+	}
+	if errorAt < 0 {
+		return false
+	}
+	returns, every := 0, true
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			returns++
+			if len(x.Results) != results.Len() || !r.refusalExpression(n, x.Results[errorAt]) {
+				every = false
+			}
+		}
+		return every
+	})
+	return every && returns > 0
+}
+
+func (r *reader) refusalExpression(n *node, expression ast.Expr) bool {
+	switch e := ast.Unparen(expression).(type) {
+	case *ast.UnaryExpr:
+		return e.Op == token.AND && r.refusalExpression(n, e.X)
+	case *ast.CompositeLit:
+		ref, ok := r.literalRefusal(n, e)
+		return ok && !ref.skip && (ref.param >= 0 || slices.ContainsFunc(ref.codes, code.refuses))
+	case *ast.CallExpr:
+		fn := r.calledFunc(e)
+		if fn == nil {
+			name := r.typeName(e.Fun)
+			if name == nil {
+				return false
+			}
+			_, mapped := r.mappedTypes[objectKey(name)]
+			return mapped
+		}
+		callee := r.byObject[fn.Origin()]
+		return callee != nil && callee.inherits
+	case *ast.Ident, *ast.SelectorExpr:
+		variable := r.objectVar(e)
+		if !packageLevel(variable) {
+			return false
+		}
+		_, refusal := r.refusalVars[objectKey(variable)]
+		return refusal
+	}
+	return false
+}

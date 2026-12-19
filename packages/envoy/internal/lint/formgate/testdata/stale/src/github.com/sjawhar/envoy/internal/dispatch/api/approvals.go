@@ -26,6 +26,10 @@ func (s *server) carryBreaksForm() error { return s.approvalDocuments() }
 
 func (s *server) approvalDocuments() error { return s.refuseSpecForm() }
 
+func (s *server) judgeAskAnswer() error { return s.approvalDocuments() }
+
+func (s *server) judgeApprovalRequest() error { return s.refuseSpecForm() }
+
 func (s *server) prepareRestoration(ids, requests []string) {
 	docs.WriteRestoredAsks(ids)
 	s.openRestoredRequests(requests)
@@ -38,7 +42,9 @@ func (s *server) openRestoredRequests(requests []string) {
 
 func (s *server) getArtifactSpecForm() error { return s.specFormOf() }
 
-func (s *server) refuseSpecForm() error { return s.specFormOf() }
+func (s *server) refuseSpecForm() error { return s.specFormUnder() }
+
+func (s *server) specFormUnder() error { return nil }
 
 func (s *server) specFormOf() error { return nil }
 

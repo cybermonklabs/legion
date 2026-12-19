@@ -25,7 +25,8 @@ package api
 //     the OIDC issuer and the tracer, which records only a traced case's check.
 //
 //   - cases are one slice literal of capabilityMatrixCase, each with tool and state written as
-//     string literals, which TestEveryCensusRuleHasAMatrixState reads from source. A case asks tool
+//     string constants, which the census (internal/lint/capabilitycensus) reads from this package's
+//     test files. A case asks tool
 //     about one state: targets and policy are what the check sends and, merged, the arguments the
 //     call sends, but for policy's actor, which the check puts in the step's body and the call
 //     sends only through added, the members only the call's body carries (an actor, prose, a
@@ -56,7 +57,7 @@ package api
 //     whose fixed body no planned step's inputs reach it from. A reason keyed by the rule alone
 //     holds on every route of the rule; one keyed "<METHOD> <pattern> <rule>" holds on that route
 //     alone, and takes precedence there. A rule another family's routes run too takes an entry in
-//     each family's literal, which the test merges. routeLayers' rules need none: the classes are
+//     each family's literal, which the census merges. routeLayers' rules need none: the classes are
 //     their states.
 
 import (
@@ -189,8 +190,9 @@ func (want matrixWant) String() string {
 
 // capabilityMatrixStates are a family's census states, by the name the census gives each rule
 // (api.claimBlockedBy, api.server.readIssueCreate), declared as var _ = capabilityMatrixStates{...}
-// and read from source (TestEveryCensusRuleHasAMatrixState). A rule another family's routes run too
-// takes an entry in each family's literal, each naming its own cases.
+// and read from this package's test files by the census (internal/lint/capabilitycensus). A rule
+// another family's routes run too takes an entry in each family's literal, each naming its own
+// cases.
 type capabilityMatrixStates map[string]capabilityMatrixState
 
 // capabilityMatrixState is one rule's census state: the cases, "<tool>/<state>", whose state makes

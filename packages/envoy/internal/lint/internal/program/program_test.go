@@ -61,9 +61,10 @@ func TestAPackageOfAnotherModuleHasNoSummary(t *testing.T) {
 // the pool, a read-only and a plain begin, a batch, the SQL named to the parameter, a call of an
 // interface method its implementation in docs answers, a call of a store writer, writes whose
 // table is built at run time, a write of a projected table, a writer built, and a go statement's
-// copy. A route handler that does nothing a rule reads, and the two checks, are kept all the same.
-// Of api's route table the summary names the request that carries a body string, the comment
-// route's, and not the idle route's, whose body is no string.
+// copy, with the writer each handler takes, the rows each pool's read reads and the go statement
+// that holds the literal. A route handler that does nothing a rule reads, and the two checks, are
+// kept all the same. Of api's route table the summary names the request that carries a body
+// string, the comment route's, and not the idle route's, whose body is no string.
 func TestEachEffectIsReadAtItsPlace(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
@@ -84,6 +85,20 @@ func TestEachEffectIsReadAtItsPlace(t *testing.T) {
 func TestWhatAPathToAnInterfaceStatementReads(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/queries")
+}
+
+// What the capability census reads of a function of any package, at its place: an error built,
+// converted to, used and tested, an API code named or taken, the rows read, an access predicate
+// called, a writer taken, a method that renders an error and the type an Unwrap unwraps, and a
+// literal's holder and go statement; the codes apicode declares; and a function kept for a
+// literal it holds, whose call another package's summary keeps.
+func TestWhatTheCapabilityCensusReadsIsKeptAtItsPlace(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/api/apicode",
+		"github.com/sjawhar/envoy/internal/dispatch/access",
+		"github.com/sjawhar/envoy/internal/refusals",
+		"github.com/sjawhar/envoy/internal/gated")
 }
 
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at

@@ -23,8 +23,10 @@ import (
 // names declared with one value, keyed by both, and one a map literal of statements a function
 // runs through an index), a method of a writer's name, a function of the store's package its
 // writers' list leaves out, a read, another table whose name starts the same way, a comment, a
-// constant outside any function, a test file, a package outside internal/dispatch and cmd and the
-// rule's own pattern are not.
+// constant outside any function, a test file, a package outside internal/dispatch and cmd, the
+// rule's own pattern, and a writer a capability judge names at call time (ruleAtCallOf's rule,
+// which it never runs, beside the same writer handed to another function, which is reported) are
+// not.
 func TestAnUnlistedIndexPassIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), indexwriters.Analyzer,

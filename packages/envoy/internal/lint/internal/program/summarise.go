@@ -34,7 +34,19 @@ const (
 	// own. The summaries keep both functions, so a rule can tell one gone.
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	// CodePackage is the package that declares each API code (Package.Codes), whose type Code a
+	// refusal's code is.
+	CodePackage = report.ModulePath + "/internal/dispatch/api/apicode"
 )
+
+// AccessPredicates are the functions that decide whether a caller reads a project, each named as
+// a Func's Name names it: a write answers their false as not found, so the capability census reads
+// a call of one as a refusal (CallsAccess), and the summaries keep each function that calls one.
+var AccessPredicates = []string{"access.CredentialCovers", "api.viewerReads"}
+
+// readMethods are the methods that read the stored rows on a receiver that holds them, which the
+// capability census tells by the receiver's type (ReadsRows).
+var readMethods = []string{"Query", "QueryRow", "SendBatch"}
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
 // folds to no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+
@@ -111,7 +123,12 @@ type node struct {
 	name      string // a declared function's Function.Name
 	receiver  string
 	declaring *node // a literal's declared function; nil for a literal of a package-level declaration
-	calls     []*call
+	// within is a literal's holder, the function whose own body holds it (Function.Within), and
+	// goes whether a go statement of that body holds it; sig is the function's signature.
+	within *node
+	goes   bool
+	sig    *types.Signature
+	calls  []*call
 	// assigned is each parameter of a declared function its body assigns or takes the address of
 	// (Function.Assigned), and uses how it uses each of its parameters of a function type.
 	assigned map[int]bool
@@ -121,6 +138,10 @@ type node struct {
 	carries map[int]bool
 	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
 	interfaceMethods []string
+	// census is each of function.Census, and unwraps function.Unwraps, before record names them in
+	// Strings.
+	census  []censusSite
+	unwraps string
 	// effects is whether the body holds an effect a rule reads; handler and check whether it
 	// serves a route or is one of the checks a rule names; live whether it holds an effect or a
 	// call that can run one; recorded whether the summary keeps it, and index its place there.
@@ -189,13 +210,14 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		return nil
 	}
 	for _, pkg := range closure {
+		live := carriedLive(pkg)
 		for index := range pkg.Functions {
 			fn := &pkg.Functions[index]
 			if fn.Name == "" {
 				continue
 			}
 			ref := Ref{Path: pkg.Path, Name: fn.Name}
-			b.live[ref] = holds(fn)
+			b.live[ref] = live[index]
 			if len(fn.Carries) > 0 {
 				b.carriers[ref] = fn.Carries
 			}
@@ -228,7 +250,26 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 func holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0
+		len(fn.DecisionChecks) > 0 || len(fn.Census) > 0 || fn.Shape&TakesCode != 0
+}
+
+// carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
+// run something a rule reads: it holds a call or an effect, or it holds a literal that can and that
+// runs where it does, one of no go statement, which the census walks with it.
+func carriedLive(pkg *Package) []bool {
+	live := make([]bool, len(pkg.Functions))
+	for index := range pkg.Functions {
+		live[index] = holds(&pkg.Functions[index])
+	}
+	// A literal comes after its holder, so one pass from the last carries each literal's
+	// liveness up its holders.
+	for index := len(pkg.Functions) - 1; index >= 0; index-- {
+		fn := &pkg.Functions[index]
+		if live[index] && !fn.Goes && fn.Within > 0 && fn.Within <= len(live) {
+			live[fn.Within-1] = true
+		}
+	}
+	return live
 }
 
 // declare adds a node for every function and method with a body and every function literal of
@@ -247,7 +288,7 @@ func (b *builder) declare() {
 				if !ok {
 					continue
 				}
-				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
+				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl), sig: object.Signature()}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
 				b.addLiterals(decl.Body, n)
@@ -256,16 +297,29 @@ func (b *builder) declare() {
 	}
 }
 
-// addLiterals adds a node for every function literal under root, which declaring's body holds.
+// addLiterals adds a node for every function literal under root, which declaring's body holds: each
+// with its holder, the literal or declaring whose own body holds it, and whether a go statement of
+// that body holds it.
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
-	ast.Inspect(root, func(visited ast.Node) bool {
-		if lit, ok := visited.(*ast.FuncLit); ok {
-			n := &node{body: lit.Body, at: lit.Pos(), declaring: declaring}
-			b.nodes = append(b.nodes, n)
-			b.literals[lit] = n
-		}
-		return true
-	})
+	var visit func(root ast.Node, within *node, goes bool)
+	visit = func(root ast.Node, within *node, goes bool) {
+		ast.Inspect(root, func(visited ast.Node) bool {
+			switch x := visited.(type) {
+			case *ast.FuncLit:
+				n := &node{body: x.Body, at: x.Pos(), declaring: declaring, within: within, goes: goes}
+				n.sig, _ = b.pass.TypesInfo.TypeOf(x).(*types.Signature)
+				b.nodes = append(b.nodes, n)
+				b.literals[x] = n
+				visit(x.Body, n, false)
+				return false
+			case *ast.GoStmt:
+				visit(x.Call, within, true)
+				return false
+			}
+			return true
+		})
+	}
+	visit(root, declaring, false)
 }
 
 // functionName is a function's name in its package as astread.FuncName names its declaration:
@@ -559,7 +613,8 @@ func (b *builder) readEffects(n *node) {
 	for _, c := range n.calls {
 		b.readCall(n, c, projections)
 	}
-	n.effects = holds(fn)
+	b.readCensus(n)
+	n.effects = holds(fn) || len(n.census) > 0
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -691,8 +746,9 @@ func (b *builder) markHandlers() {
 
 // keep decides what the summary keeps: every function that holds an effect or a call that can
 // run one (a call of an interface method, through a variable or a field, or of a function that
-// holds one, here or in a package the closure holds), every route handler and every check a rule
-// names, and the declared function whose body holds a literal it keeps.
+// holds one, here or in a package the closure holds), or a literal that can and that runs where it
+// does (one of no go statement, which the census walks with it), every route handler and every
+// check a rule names, and the functions whose bodies hold a literal it keeps.
 func (b *builder) keep() {
 	for _, n := range b.nodes {
 		n.live = n.effects
@@ -716,14 +772,23 @@ func (b *builder) keep() {
 			if !n.live && slices.ContainsFunc(n.calls, func(c *call) bool { return c.live }) {
 				n.live, changed = true, true
 			}
+			if n.live && !n.goes && n.within != nil && !n.within.live {
+				n.within.live, changed = true, true
+			}
 		}
 	}
 	for _, n := range b.nodes {
 		n.recorded = n.live || n.handler || n.check
 	}
 	for _, n := range b.nodes {
-		if n.recorded && n.declaring != nil {
+		if !n.recorded {
+			continue
+		}
+		if n.declaring != nil {
 			n.declaring.recorded = true
+		}
+		for holder := n.within; holder != nil && !holder.recorded; holder = holder.within {
+			holder.recorded = true
 		}
 	}
 }
@@ -773,6 +838,14 @@ func (b *builder) record() {
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1
 		}
+		if n.within != nil {
+			fn.Within = n.within.index + 1
+		}
+		fn.Goes = n.goes
+		fn.Census = b.recordCensus(n)
+		if n.unwraps != "" {
+			fn.Unwraps = b.str(n.unwraps) + 1
+		}
 		// The path walk's order is read only by the calls the summary keeps.
 		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
@@ -793,6 +866,7 @@ func (b *builder) record() {
 			}
 		}
 	}
+	b.recordCodes()
 	if b.pass.Pkg.Path() == docsPackage {
 		if lock, ok := b.pass.Pkg.Scope().Lookup(copyLockConstant).(*types.Const); ok && b.inSource(lock.Pos()) &&
 			lock.Val().Kind() == constant.String {

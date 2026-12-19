@@ -257,6 +257,18 @@ func writerSites(pass *analysis.Pass, relative string, file *ast.File) []writerN
 		var visit func(node ast.Node) bool
 		visit = func(node ast.Node) bool {
 			switch node := node.(type) {
+			case *ast.CallExpr:
+				// A judge's at-call names the store's writer whose write refuses, and runs
+				// nothing: only what the call itself and its other arguments name is read on.
+				if rule := astread.AtCallRule(pass.TypesInfo, node); rule != nil {
+					ast.Inspect(node.Fun, visit)
+					for _, argument := range node.Args {
+						if argument != rule {
+							ast.Inspect(argument, visit)
+						}
+					}
+					return false
+				}
 			case *ast.SelectorExpr:
 				if x, ok := node.X.(*ast.Ident); ok && qualifier != "" && x.Name == qualifier && slices.Contains(writeFunctions, node.Sel.Name) {
 					record(node.Sel)

@@ -87,19 +87,21 @@ var AskOpeningChangeCensus = map[string]string{
 // (docs.Ledger), which hands the review's warning to the logger of the ledger's service; both
 // count as docs.QueueReview(person). approvalDocuments is the one function that gives the
 // documents an approval in a person's name covers and judges each, so a person's review and the
-// carry's gate each call it, and nothing else judges such an approval. The reopen writes the asks
-// it opens again twice, the asks that are no approval request and then the requests that its
-// judgment passes: the issue's reopen and the repair pass (prepareRestoration) write the first
-// themselves, and hand the requests to openRestoredRequests, which judges them (specFormOf) before
-// it writes the second.
+// carry's gate each call it, and nothing else judges such an approval; the capability check's
+// judges of an answer and of an approval request (judgeAskAnswer, judgeApprovalRequest) call it
+// and refuseSpecForm as the writes do, on a read-only transaction that writes no ask. The reopen
+// writes the asks it opens again twice, the asks that are no approval request and then the
+// requests that its judgment passes: the issue's reopen and the repair pass (prepareRestoration)
+// write the first themselves, and hand the requests to openRestoredRequests, which judges them
+// (specFormOf) before it writes the second.
 var ApprovalCallers = map[string][]string{
 	"openApprovalAsk":           {"requestApproval"},
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
-	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
-	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
+	"approvalDocuments":         {"carryBreaksForm", "judgeAskAnswer", "queueApprovalReviews"},
+	"refuseSpecForm":            {"approvalDocuments", "judgeApprovalRequest", "requestApproval"},
+	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
 }

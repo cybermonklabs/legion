@@ -1,8 +1,9 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
 // route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
-// the projected tables a store write covers, and the fixture writers the server
-// imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
+// the projected tables a store write covers, the fixture writers the server imports, and the
+// refusals a write runs that the capability route must judge. Those rules read one call graph of
+// each root (IsRoot) from its source: every function,
 // method and function literal of the module's packages in the root's closure, read from their
 // non-test files. The closure of a main package is every package its non-test files import,
 // directly or through another; the closure of a package's test variant or external test package
@@ -17,10 +18,11 @@
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
-// function value, or serves a route, so it grows with what the rules read rather than with the
-// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
-// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
-// names the literal. A file whose name ends _test.go adds nothing to a
+// function value, serves a route, or holds a literal it keeps that runs where the function does
+// (one of no go statement), so it grows with what the rules read rather than with the package; it
+// keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so a rule can
+// tell one gone, and the functions whose bodies hold a literal it keeps, which name the literal.
+// A file whose name ends _test.go adds nothing to a
 // summary, since the rules about the program judge non-test files alone, and a package of another
 // module has none.
 //
@@ -177,6 +179,11 @@ type Package struct {
 	// writes it, sorted: what the decision-block rule reads a route's body off, since the table
 	// names each type alone. Empty in every other summary.
 	Bodies []string
+	// Codes are, in the summary of CodePackage, the package-level variables its non-test files
+	// declare with a call of a function of the package, in the order of the files and of each
+	// file's source: what the capability census reads each API code's names and status off.
+	// Empty in every other summary.
+	Codes []Code
 	// Functions is each function the summary keeps, in the order of the files and of each
 	// file's source, a function literal after the function whose body holds it.
 	Functions []Function
@@ -274,6 +281,81 @@ type Function struct {
 	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
 	// shared check of a body's decision block.
 	DecisionChecks []Pos
+	// Census is each place of the body the capability census reads a refusal, a test of one or a
+	// read of the stored rows at (CensusSite), in the order of the body's source.
+	Census []CensusSite
+	// Shape is what the capability census reads of the function's signature.
+	Shape Shape
+	// Unwraps is, for an Unwrap method that Shape marks Renders, the index + 1 in Strings of its
+	// receiver's named type, "<path>.<name>"; 0 for any other function.
+	Unwraps int
+	// Within is, for a literal, the index + 1 in Functions of the function whose own body holds
+	// it, the declared function or another literal; 0 for a declared function and for a literal of
+	// a package-level declaration that no other literal holds. Goes marks a literal that a go
+	// statement of that body holds, which runs on a goroutine of its own.
+	Within int
+	Goes   bool
+}
+
+// CensusSite is one place of a function's own body the capability census reads.
+type CensusSite struct {
+	At   Pos
+	Kind CensusKind
+	// Name is Strings[Name], what the site names, "<path>.<name>": the type, the variable, the
+	// receiver or the predicate CensusKind says.
+	Name int
+}
+
+// CensusKind is what a CensusSite is.
+type CensusKind uint8
+
+const (
+	// ErrorLiteral is a composite literal of a named type whose value or pointer is an error, by
+	// the type.
+	ErrorLiteral CensusKind = iota + 1
+	// ErrorConversion is a conversion to such a type, by the type.
+	ErrorConversion
+	// ErrorVar is a use of a package-level variable of an error type, by the variable, but one
+	// that is an operand of == or !=, a case of a switch, or an argument of errors.Is or
+	// errors.As: a comparison or a test of an error is no use of it.
+	ErrorVar
+	// TestsType is a named type an error is tested for, by the type: the type of errors.As's
+	// target, or a type argument written at a call.
+	TestsType
+	// TestsVar is a package-level variable an error is tested for, by the variable: errors.Is's
+	// target, or a package-level variable of an error type passed to any other call.
+	TestsVar
+	// NamesCode is a use of a package-level variable of CodePackage, by the variable.
+	NamesCode
+	// ReadsRows is a call of a method Query, QueryRow or SendBatch that takes a context.Context
+	// first, as a pool's, a connection's and a transaction's do, by the type of its receiver.
+	ReadsRows
+	// CallsAccess is a call of one of AccessPredicates, by its name there.
+	CallsAccess
+)
+
+// Shape marks what the capability census reads of a function's signature.
+type Shape uint8
+
+const (
+	// Renders marks a method that renders or unwraps a value: an Error or a String that takes
+	// nothing and returns a string, an Unwrap that takes nothing and returns one value, and an Is
+	// or an As that takes one value and returns a bool.
+	Renders Shape = 1 << iota
+	// TakesWriter marks a function with a parameter of net/http's ResponseWriter.
+	TakesWriter
+	// TakesCode marks a function with a parameter of CodePackage's Code, which a refusal's code is.
+	TakesCode
+)
+
+// Code is one package-level variable of CodePackage that a call of a function of the package
+// declares: the variable, the function, and each argument's constant value, a string's value or
+// an integer's in decimal, and "" for an argument with no constant value of either kind.
+type Code struct {
+	At   Pos
+	Var  string
+	Form string
+	Args []string
 }
 
 // Value is what a call names or a value is: a function (Func), or an interface method

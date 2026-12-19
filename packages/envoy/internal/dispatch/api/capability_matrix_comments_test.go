@@ -533,8 +533,8 @@ func matrixWithProvingSession(byClass map[string]matrixWant) map[string]matrixWa
 	return merged
 }
 
-// The comments family's census states. Each reason is a string literal, the one form the census's
-// reader of this literal takes (capabilityMatrixSource).
+// The comments family's census states. Each reason is a string constant, the one form the census
+// reads (internal/lint/capabilitycensus).
 var _ = capabilityMatrixStates{
 	"api.sessionActorOf": {cases: []string{"dispatch_comment/actor-of-another-session", "dispatch_edit_comment/actor-of-another-session",
 		"dispatch_delete_comment/actor-of-another-session", "dispatch_resolve_comment/actor-of-another-session"}},
