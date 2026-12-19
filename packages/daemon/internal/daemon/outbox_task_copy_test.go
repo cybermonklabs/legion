@@ -84,6 +84,8 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 				return nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		now: time.Now,
 	}
 	return rig
 }

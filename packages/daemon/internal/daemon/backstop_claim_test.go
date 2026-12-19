@@ -163,7 +163,7 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	// The entry belongs to the numbered agent's stored run.
 	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, numbered)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)

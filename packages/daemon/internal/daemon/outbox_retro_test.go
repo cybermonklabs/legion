@@ -122,6 +122,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 			},
 			remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	return r
 }
@@ -992,6 +993,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	run := func(what string) {
 		t.Helper()

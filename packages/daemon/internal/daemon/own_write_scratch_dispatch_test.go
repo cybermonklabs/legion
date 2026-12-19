@@ -269,7 +269,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: fencingDispatch{fake}, now: func() time.Time { return now }, log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: fencingDispatch{fake}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the hand-over: %v", err)
 	}

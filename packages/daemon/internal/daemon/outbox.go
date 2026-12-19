@@ -142,13 +142,11 @@ type outbox struct {
 	alerts *alertline.Route
 	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
 	// at at, the moment the outbox saw it delivered on the core's clock (coreTime), which is the
-	// event's source time (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand,
-	// tells nothing.
+	// event's source time (workflowRuntime.owedTaskDelivered).
 	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	// corePoint applies the point a core_point row carries in the workflow core's runner, which
 	// takes it once its time has come on the runner's clock (workflowRuntime.deliverCorePoint,
-	// corerun.Runner.DeliverPoint); nil, an outbox a test builds by hand, refuses the row, which
-	// retries on its backoff.
+	// corerun.Runner.DeliverPoint).
 	corePoint func(ctx context.Context, issue string, point record.CorePoint) error
 	// coreNow is the workflow core's clock, the daemon's one (workflowRuntime.clockNow), which the
 	// engine and the core's runner read too: the core-point lane runs on it, since a point's row is
@@ -410,18 +408,21 @@ type outboxTrees interface {
 
 // newOutbox builds the outbox. controllerLaunched is `controller: daemon` (config.ControllerLaunch),
 // which decides whether the launched controller claim holds the controller's role topic back
-// (heldTopic).
+// (heldTopic). owedDelivered and corePoint are the workflow core's doors (outbox.owedDelivered,
+// outbox.corePoint).
 //
 // acts is how every act on a workspace of this host is made — in this process where the
 // deployment names no pane user, and in that user's own helper where it names one — over the git
 // and jj boot resolved (newPaneActs, daemonTools).
-func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
+func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler,
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error, corePoint func(ctx context.Context, issue string, point record.CorePoint) error,
+	gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &outbox{
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
-		handlers: handlers, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
+		handlers: handlers, owedDelivered: owedDelivered, corePoint: corePoint, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
 	}
@@ -1428,9 +1429,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
-		if r.corePoint == nil {
-			return fmt.Errorf("outbox row %d: no workflow core takes the point it carries", row.ID)
-		}
 		return r.corePoint(ctx, row.Issue, value)
 	case record.SuperviseRequest:
 		if err := r.supervise(ctx, row, value); err != nil {
@@ -4289,7 +4287,7 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // claim has the task (supervise's own report), and none of these rows did. A row that carries no
 // owed effect tells the core nothing.
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
-	if payload.OwedEffect == 0 || r.owedDelivered == nil {
+	if payload.OwedEffect == 0 {
 		return nil
 	}
 	if err := r.owedDelivered(ctx, issue, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
@@ -5124,7 +5122,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The core waits for the task it owed until the claim has it: given here, held already for
 		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
 		// earlier entry's task has not been given this one.
-		if payload.OwedEffect != 0 && r.owedDelivered != nil && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
+		if payload.OwedEffect != 0 && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
 			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}

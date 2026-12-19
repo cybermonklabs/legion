@@ -96,6 +96,8 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(workingCopyIssue)}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			now: time.Now,
 		},
 	}
 }

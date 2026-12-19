@@ -105,7 +105,7 @@ func TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook(t *testing.T) {
 	first.Generation, first.LookOpen, first.BoundAt = root.Generation, false, time.Now().Add(-time.Minute)
 	second := twoOpenChecks(t, pool, records, root, first)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	row := mustOutboxRow(t, root.Key, record.CheckBound{OpenedAt: first.OpenedAt}, time.Now())
 	row.ID = 62
 	if err := runner.execute(t.Context(), row); err != nil {
@@ -129,7 +129,7 @@ func TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
+		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: first.Role, Generation: root.Generation,
 		CheckLook: 1, CheckOpenedAt: first.OpenedAt, LookID: first.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
 	start.ID = 58
@@ -152,7 +152,7 @@ func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
 	first.Generation = root.Generation
 	second := twoOpenChecks(t, pool, records, root, first)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	for i, check := range []record.ProductionCheck{first, second} {
 		row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
 		row.ID = int64(61 + i)
@@ -228,7 +228,7 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if err := runner.execute(ctx, checkStart(t, root, 1)); err != nil {
 		t.Fatalf("check start under the lingering root = %v, want the implementer resumed", err)
@@ -292,7 +292,7 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 			var logged testlog.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now}
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			task := "Production check of " + root.Key + ": root.\n" + intake.LookIDLine(tc.lookID)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
 				Generation: root.Generation, CheckLook: tc.look, CheckOpenedAt: check.OpenedAt, LookID: tc.lookID, Task: task}, time.Now()))
@@ -347,7 +347,7 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 			putProductionCheck(t, pool, records, tc.check(openCheck(root, "a1b2c3d4")))
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 			if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 				t.Fatalf("check start of a look that is not open = %v, want finished without acting", err)
@@ -373,7 +373,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 		t.Fatalf("check start of an issue running again = %v, want finished without acting", err)
@@ -402,7 +402,7 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -443,7 +443,7 @@ func TestACheckStartOnAHeldImplementerEndsTheLook(t *testing.T) {
 			machine, _ := suspendedImplementer(t, sup, root, tc.by)
 			facts := &outboxFactHandler{}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+				handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 			if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 				t.Fatalf("check start on the %s's hold = %v, want finished without acting", tc.by, err)
@@ -580,7 +580,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			facts := &outboxFactHandler{}
 			clock := time.Now()
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				handlers: []intake.Handler{facts}, log: quietLogger(), now: func() time.Time { return clock }}
+				handlers: []intake.Handler{facts}, log: quietLogger(), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			id := bootOpenChecks(t, pool, records, clock, root.Key)
 			row := reissueRow(t, pool, root.Key)
 
@@ -653,7 +653,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			row := reissueRow(t, pool, root.Key)
 			var logged testlog.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return booted.Add(time.Minute) }}
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return booted.Add(time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the two start rows: %v", err)
@@ -699,7 +699,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	var logged testlog.Buffer
 	clock := time.Now()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return clock }}
+		log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	id := bootOpenChecks(t, pool, records, clock, root.Key)
 	reissueRow(t, pool, root.Key)
 
@@ -736,7 +736,7 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	facts := &outboxFactHandler{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+		handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	stale := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Generation: root.Generation,
 		CheckLook: 1, CheckOpenedAt: first.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
@@ -780,7 +780,7 @@ func TestCheckLookAndCheckBoundRowsApplyTheirFacts(t *testing.T) {
 	check := openCheck(root, "a1b2c3d4")
 	putProductionCheck(t, pool, records, check)
 	facts := &outboxFactHandler{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	look := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
 	look.ID = 61
@@ -871,7 +871,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger())
 			clock := now
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
-				log: quietLogger(), now: func() time.Time { return clock }}
+				log: quietLogger(), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			rowsOf := func(kind record.OutboxKind) int {
 				t.Helper()
 				var n int
@@ -989,7 +989,7 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound)))
 	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }}
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run once: %v", err)
@@ -1055,7 +1055,7 @@ func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) 
 	}
 	t.Cleanup(traced.Close)
 	runner := &outbox{pool: store.NewPool(traced), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }}
+		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
 	err = runner.lookBoundAfterPause(ctx, row, 1, check)
 	if due, waits := wait.UntilAt(err); !waits || !due.Equal(ended.Add(workflow.CheckLookBound)) {
@@ -1123,7 +1123,7 @@ func TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing(t *testing.T) {
 				named = named.Add(-24 * time.Hour)
 			}
 			facts := &outboxFactHandler{}
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: named}, time.Now())
 			row.ID = 61
 			if err := runner.execute(context.Background(), row); err != nil {
@@ -1150,7 +1150,7 @@ func TestACheckLookRowOfALaterCheckEndsThatChecksLook(t *testing.T) {
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	first := openCheck(root, "a1b2c3d4")
 	putProductionCheck(t, pool, records, first)
@@ -1201,7 +1201,7 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 			records := record.NewStore()
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.LingerClose{Generation: 1}, now))
 			waiting := &outboxFactHandler{err: wait.Until(tc.at, "tree LEGION-208 lingers past its deadline; member LEGION-209's production check is open")}
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{waiting}, log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run once: %v", err)
@@ -1235,7 +1235,7 @@ func TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh(t *testing.T) {
 	check.LookOpen = false
 	putProductionCheck(t, pool, records, check)
 	facts := &outboxFactHandler{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{facts}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	due := record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, WakeAt: check.OpenedAt.Add(2 * time.Hour), Reason: "the deploy has not carried the merge"}
 	row := mustOutboxRow(t, root.Key, due, time.Now())
@@ -1277,7 +1277,7 @@ func TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone(t *testing.T
 	check.LookOpen, check.Role = false, claim.RoleTester
 	putProductionCheck(t, pool, records, check)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Linger: 24 * time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger())
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	orphan := mustOutboxRow(t, root.Key, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt.Add(-24 * time.Hour), Reason: "an earlier check's wake"}, time.Now())
 	orphan.ID = 73
@@ -1357,7 +1357,7 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	sup.deps.LookHolds, sup.deps.StepStands = answers.lookHolds, answers.stepStands
 	logged := &testlog.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
-		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now}
+		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	return &lookRetirement{t: t, ctx: context.Background(), pool: pool, records: records, root: root, check: check, sup: sup, rt: rt,
 		runner: runner, token: mustClaimToken(t, root.Key, claim.RoleTester), logged: logged}
 }

@@ -162,7 +162,7 @@ func newSeedRig(t *testing.T) *seedRig {
 		clock: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: r.client,
-		handlers: []intake.Handler{engine, r.recorded}, now: func() time.Time { return r.clock }}
+		handlers: []intake.Handler{engine, r.recorded}, now: func() time.Time { return r.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	r.issue(seedRoot, "in_progress")
 	return r
 }

@@ -207,7 +207,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}

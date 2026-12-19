@@ -47,7 +47,7 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-			runner := &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}}
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 
 			lingered := time.Now().Add(-time.Hour)
 			parent := "LEGION-208"
@@ -114,7 +114,7 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	racing := &factPutsTheFenceAgain{Store: records, pool: pool}
-	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}}
+	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 
 	lingered := time.Now().Add(time.Hour)
 	parent := "LEGION-208"

@@ -71,7 +71,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	t.Cleanup(base.CloseIdleConnections)
 	reads := &detailRefusing{issue: issue, base: base}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, reads)),
-		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 		setDispatchStatus(t, baseURL, issue, "done")
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 		setDispatchStatus(t, baseURL, issue, "needs_review")
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}

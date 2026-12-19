@@ -75,6 +75,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 			}
 
 			// The start as the re-admission writes it, with no slot for the issue: one row, which

@@ -96,7 +96,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			}
 			board := &boardDispatch{status: "needs_review"}
 			runner := &outbox{pool: pool, records: records, dispatch: board, dispatchProject: "LEGION",
-				handlers: []intake.Handler{engine, admission}, log: quietLogger()}
+				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 			apply := func(id string, fact intake.DispatchIssue) {
 				t.Helper()
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {

@@ -121,6 +121,7 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	openTree(t, pool, "LEGION", reconcileRoot)
 	// The root stands in reviewing until a case records it where it needs it: its gate row needs

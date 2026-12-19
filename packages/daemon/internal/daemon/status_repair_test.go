@@ -43,7 +43,7 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	openStatusRepairLifecycle(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: stranded.Key, Status: "todo"}, statusApplied: true}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)
@@ -107,7 +107,7 @@ func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	putStatusRepairSlot(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "in_progress"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	for _, turn := range []string{"tick-1", "tick-2"} {
 		if _, err := intake.ApplyFact(ctx, pool, "controller", turn, intake.ControllerTick{}, engine); err != nil {
@@ -146,7 +146,7 @@ func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) 
 	putStatusRepairSlot(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "testing"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)
@@ -182,7 +182,7 @@ func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	putStatusRepairSlot(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 
 	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)

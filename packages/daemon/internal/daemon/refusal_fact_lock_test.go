@@ -160,7 +160,7 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 // is, so a transaction that settles runs the settle a fact runs.
 func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now}
+	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 }
 
 // lingeringTree records root as a done root lingering at generation 1 and member as its testing

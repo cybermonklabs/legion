@@ -70,7 +70,7 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 		blocks:   map[int][]dispatch.DocumentBlock{1: blocks},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }}
+		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)
@@ -220,7 +220,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"diverged"}`))
 			}})
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: github}
+				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: github, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)

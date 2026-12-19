@@ -25,7 +25,7 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	conn := testnats.Connect(t, testnats.URL(t))
 	failed := make(chan error, 1)
 	sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
@@ -73,7 +73,7 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold: %v", err)
@@ -102,7 +102,7 @@ func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T)
 			pool := isolatedOutboxPool(t)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold: %v", err)

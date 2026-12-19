@@ -139,6 +139,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	run := func(what string) {
 		t.Helper()
@@ -324,7 +325,7 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the architect's launch never reached the runtime")
 	}
-	runner := &outbox{log: quietLogger(), supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 	checked := make(chan error, 1)
 	go func() {
 		checked <- runner.stopElsewhere(context.Background(), record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1"})

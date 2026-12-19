@@ -113,7 +113,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
+	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 	if err := runner.execute(ctx, rows[0]); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	for run := range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %d: %v", run, err)
@@ -230,7 +230,7 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
+	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 	if err := runner.execute(ctx, rows[0]); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}

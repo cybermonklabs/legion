@@ -85,6 +85,8 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+				now: time.Now,
 			}
 			start := func(issue record.Issue, role claim.Role, task string) *supervise.Machine {
 				t.Helper()
@@ -228,6 +230,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-209"}, nil
 				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 			}
 			start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Key, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "Plan it."}, time.Now())
 			if err := runner.execute(ctx, start); err != nil {
@@ -280,7 +283,8 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
-		acts: outboxActs{},
+		acts:          outboxActs{},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 
 	// A person moves the waiting root to backlog: it leaves the line and lingers.
@@ -349,6 +353,7 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	return fixture
 }
@@ -784,7 +789,7 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
-		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 	second, err := claim.AgentToken("legion", root.Key, "implementer-2")
 	if err != nil {
 		t.Fatal(err)

@@ -749,7 +749,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: upgradeProject, records: record.NewStore(),
 		supervisor: sup, trees: st, tokens: outboxTokens{}, project: project, stateDir: t.TempDir(),
-		now: time.Now}
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the start row %d %s still owed its tester: %v", owed, issue.Key, err)
 	}

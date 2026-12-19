@@ -229,6 +229,8 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 					acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
 					}},
+					owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+					now: time.Now,
 				}
 				if err := runner.execute(ctx, start.row); err != nil {
 					t.Fatalf("run the owed-entry start row: %v", err)

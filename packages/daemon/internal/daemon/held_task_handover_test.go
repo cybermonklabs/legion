@@ -343,6 +343,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	rig.put(rig.root)
 	rig.put(rig.child)

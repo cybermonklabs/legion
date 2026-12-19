@@ -47,7 +47,7 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logged, nil)), pool: pool, dispatchProject: "LEGION",
-		records: record.NewStore(), notices: notify.New(server.URL, ""), project: "legion", now: now}
+		records: record.NewStore(), notices: notify.New(server.URL, ""), project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	return runner, listener
 }
 

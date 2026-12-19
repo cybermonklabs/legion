@@ -181,7 +181,7 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger())
 	rig.admission = admit.New(records, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	return rig
 }
 

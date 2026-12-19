@@ -124,7 +124,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	handler := &outboxFactHandler{}
 	readAt := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, handlers: []intake.Handler{handler},
-		now: func() time.Time { return readAt }}
+		now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	run := func(id int64) error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
@@ -264,7 +264,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
 			localHandler := &outboxFactHandler{}
 			executor := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: localBoard,
-				handlers: []intake.Handler{localHandler}, now: func() time.Time { return readAt }, tokens: roleTokens{}}
+				handlers: []intake.Handler{localHandler}, now: func() time.Time { return readAt }, tokens: roleTokens{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			serving := merge.Repo
 			if tc.servingRepo != "" {
 				serving = tc.servingRepo
@@ -407,7 +407,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 				atHead:         dispatch.IssueResults{Issue: results.Issue},
 				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
-			runner := &outbox{dispatch: board}
+			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
 				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
 			if err != nil {
@@ -479,7 +479,7 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
 				Clock: func() time.Time { return now }}, quietLogger())
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }}
+				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			done := make(chan error, 1)
 			if tc.inFlight {
 				go func() { done <- runner.execute(t.Context(), row) }()
@@ -586,7 +586,7 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: dispatch.PassStandsReasonReadFailed},
 				}}}}
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{engine}, now: clock}
+				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			execute := func(row record.OutboxRow) {
 				t.Helper()
 				if err := runner.execute(ctx, row); err != nil {

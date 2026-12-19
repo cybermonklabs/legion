@@ -224,7 +224,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 // answering each publish and sup supervising the owner's claim.
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now}
+		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 }
 
 // architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.
@@ -246,7 +246,7 @@ func (r *acceptanceRig) release() { r.releaseWith(time.Hour) }
 func (r *acceptanceRig) releaseWith(backstop time.Duration) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", trees: r.st,
-		log: quietLogger(), backstop: backstop, now: time.Now}
+		log: quietLogger(), backstop: backstop, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	if err := runner.armBackstops(r.ctx, r.issue); err != nil {
 		r.t.Fatalf("arm the release's backstops: %v", err)
 	}

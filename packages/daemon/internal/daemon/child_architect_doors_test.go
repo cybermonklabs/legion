@@ -124,6 +124,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 				},
 			},
+			corePoint: refuseCorePoint,
 		},
 	}
 }

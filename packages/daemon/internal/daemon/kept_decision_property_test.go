@@ -1217,6 +1217,7 @@ func (r *keptRun) restart() {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 	}
 	if len(unfinished) > 0 {
 		boot := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}

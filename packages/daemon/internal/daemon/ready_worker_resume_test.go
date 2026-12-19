@@ -113,6 +113,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 		},
 	}
 	rig.token = token
