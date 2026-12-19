@@ -7,10 +7,13 @@
 -- (cmd/dispatch/README.md); this script takes the table away as well.
 --
 -- It refuses, changing nothing, while schema_migrations records 20261217042206, 20261217042207 or
--- 20261217042208. The function 20261217042206 makes reads this table, and the deferred triggers of
+-- 20261217042208, and while the function task_progress_owe(), which 20261217042206 makes, exists
+-- whatever schema_migrations records. That function reads this table, and the deferred triggers of
 -- the other two run it at the commit of every insert into issues and artifact_versions, so with the
--- table gone each such commit would fail. Their rollback scripts run first: 20261217042208's, then
--- 20261217042207's, then 20261217042206's.
+-- table gone each such commit would fail; a trigger cannot outlive the function it runs, so the
+-- function's presence covers the triggers too. Postgres tracks no dependency of a PL/pgSQL body on
+-- the tables it reads, so the script checks the function by name. Their rollback scripts run first:
+-- 20261217042208's, then 20261217042207's, then 20261217042206's.
 --
 -- It drops the table, and with it 20261217042205's index on the table, and deletes the version rows
 -- of 20261209152803, 20261217042205 and the seed, 20261217042209. So the next boot of a release that
@@ -27,6 +30,9 @@ begin
 	where version in (20261217042206, 20261217042207, 20261217042208);
 	if readers is not null then
 		raise exception 'schema_migrations records %, the task progress triggers and the function they run, which reads issue_task_progress_rules: run the rollback scripts 20261217042208_task_progress_owe_issues.down.sql, then 20261217042207_task_progress_owe_versions.down.sql, then 20261217042206_task_progress_owe.down.sql first', readers;
+	end if;
+	if to_regprocedure('task_progress_owe()') is not null then
+		raise exception 'the function task_progress_owe(), which reads issue_task_progress_rules, still exists though schema_migrations records none of 20261217042206, 20261217042207 and 20261217042208: run the rollback scripts 20261217042208_task_progress_owe_issues.down.sql, then 20261217042207_task_progress_owe_versions.down.sql, then 20261217042206_task_progress_owe.down.sql first';
 	end if;
 	drop table issue_task_progress_rules;
 	delete from schema_migrations where version in (20261209152803, 20261217042205, 20261217042209);
