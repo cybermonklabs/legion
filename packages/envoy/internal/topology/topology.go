@@ -83,10 +83,6 @@ func write(ctx context.Context, conn Requester, subject string, body []byte) err
 	requestCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	err := request(requestCtx, conn, subject, body, nil)
-	var refusal *APIError
-	if errors.As(err, &refusal) {
-		return nil // planted fault: hide the hub's error
-	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("request %s unanswered; the write may have been applied: %w", subject, err)
 	}
