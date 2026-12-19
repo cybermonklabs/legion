@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -386,8 +388,9 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	}
 }
 
-// The timer reads no merged or closed parent row, no row read less than an hour ago, and no row
-// with no read_via; the row read 61 minutes ago is the control that the stand-in sees a read.
+// The timer reads no merged or closed parent row a read has stamped, no row read less than an
+// hour ago, and no row with no read_via; the row read 61 minutes ago is the control that the
+// stand-in sees a read.
 //
 // Mutants: no state test (9 and 10 read), no period (11 read), no read_via test (12 read).
 func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
@@ -499,7 +502,8 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 // again.
 //
 // Mutants: the step returns the move's failures (the pass fails, last_reconcile_at does not
-// advance); the move's failure is logged at no level (no WARN line).
+// advance); the move's failure is logged at no level (no WARN line); it is not noted on the pass's
+// attempt (the attempt holds no failure, so the reconcile's record shows none).
 func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -525,8 +529,12 @@ func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	if err := reconcile.ReadParentPullRequests(ctx, time.Now()); err != nil {
+	attemptCtx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	if err := reconcile.ReadParentPullRequests(attemptCtx, time.Now()); err != nil {
 		t.Fatalf("the pass answered %v; want no error: one row's move failed, which is the row's failure, not the pass's", err)
+	}
+	if _, failed, cause := attempt.Outcome(); !failed || !strings.Contains(cause, fmt.Sprintf("move %s#95", forkRepo)) {
+		t.Errorf("the pass's attempt holds failed %v, cause %q; want the move of %s#95 noted as its failure", failed, cause, forkRepo)
 	}
 	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: move a parent's pull request to its own repository")
 	if len(refused) != 1 || refused[0]["number"] != float64(95) || refused[0]["level"] != "WARN" {
@@ -648,6 +656,94 @@ func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
 				t.Errorf("(%s, 96) is under the fork: %v, want %v", forkRepo, underFork, wantUnderFork)
 			}
 		})
+	}
+}
+
+// A read-through of a fork's commit that learns a merged pull request of the fork's parent while
+// GitHub fails to return that pull request's commits stores the parent's row merged, attribution
+// incomplete and unread (checked_at null), as it stores any incomplete answer (ReadCommitPulls).
+// The head pass offers no row with a read_via, so the parent pull requests step reads such a row:
+// once GitHub answers again, one delivery reconcile pass reads it, with the fork's installation,
+// and credits the issue its commit trailer names. The step stamps the read, so it reads the row
+// once. This is acceptance's probe of cybermonklabs/legion#10389 at 20ba1723
+// (https://github.com/cybermonklabs/legion/pull/10389#issuecomment-7867674427).
+//
+// Mutant: the step's due query takes open rows only (the merged row is read 0 times and keeps no
+// issue).
+func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 67)
+	const sha = "9696969696969696969696969696969696969601"
+	merged := parentPullJSON(96, "Tidy the popup", "fix", sha, "closed")
+	merged["merged"], merged["merged_at"], merged["merge_commit_sha"] = true, "2026-12-11T09:00:00Z", "9696969696969696969696969696969696969602"
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{merged})
+	})
+	var healthy atomic.Bool
+	fake.handle("GET /repos/upstream/widgets/pulls/96/commits", func(w http.ResponseWriter, _ *http.Request) {
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
+	})
+	reads := &parentReads{}
+	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#96": merged})
+
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	row, held := readParentRow(t, ctx, pool, parentRepo, 96)
+	if !held || row.state != "merged" || row.readViaText() != forkRepo || row.complete || row.checkedAt != nil {
+		t.Fatalf("premise: the read-through stored (%s, 96) = %+v (held %v); want merged, read via %s, incomplete and unread", parentRepo, row, held, forkRepo)
+	}
+
+	healthy.Store(true)
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.runOnce(ctx)
+	row, _ = readParentRow(t, ctx, pool, parentRepo, 96)
+	if got := reads.of(parentRepo + "#96"); len(got) != 1 || got[0] != 1 {
+		t.Errorf("one pass read %s#96 with the installations %v, want once with the fork's, 1", parentRepo, got)
+	}
+	if creditedTo(row.issueKey) != issue || !row.complete || row.checkedAt == nil {
+		t.Fatalf("after a reconcile pass (%s, 96) credits %q, complete %v, read at %v; want %s from its commit trailer, complete and read",
+			parentRepo, creditedTo(row.issueKey), row.complete, row.checkedAt, issue)
+	}
+	reconcile.runOnce(ctx)
+	if got := reads.of(parentRepo + "#96"); len(got) != 1 {
+		t.Errorf("a second pass read %s#96 again (%d reads in all), want none: the first read stamped it", parentRepo, len(got))
+	}
+}
+
+// The move takes a parent whose installation GitHub has suspended, which lists the App and mints
+// no token for it, as one the App is not installed on (installedForEvents): no event of it reaches
+// Dispatch, so the row moves under it, read through the fork, as the read-through keys one.
+//
+// Mutant: the move asks githubapp.Client.Installed directly (the suspension is a failed lookup,
+// and the row stays under the fork).
+func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 68)
+	storeForkKeyedRow(t, ctx, pool, 97, parentURL(97), "open", issue, time.Now().Add(-48*time.Hour))
+	fake := newFakeGitHub(t)
+	fake.suspendInstallation(parentRepo)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
+		parentRepo + "#97": parentPullJSON(97, "the work", "legion/work", fmt.Sprintf("%040x", 97), "open"),
+	})
+
+	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
+	if err != nil || moved != 1 {
+		t.Fatalf("the move answered %d, %v; want 1 and no error: a suspended installation is no installation events reach", moved, err)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 97); !held || row.readViaText() != forkRepo {
+		t.Fatalf("(%s, 97) = %+v (held %v), want it moved, read via %s", parentRepo, row, held, forkRepo)
 	}
 }
 

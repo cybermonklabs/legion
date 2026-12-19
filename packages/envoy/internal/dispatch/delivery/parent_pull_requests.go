@@ -31,9 +31,12 @@ import (
 // (headLaidRules), which ends this step's reads of it.
 //
 // The timer. The step reads each open row with a read_via whose last read is ParentPullRequestReadEvery
-// old or older, the oldest read first, at most ParentPullRequestBatch a pass, through the reconcile's
-// own refresh (freshPullRequestHead), which mints the token of read_via's installation and holds the
-// row's attribution to it (readPullRequestHead); a merged or closed row is never read again. A read
+// old or older, and each merged one no read has stamped (a read-through stores a merged row unread
+// where its attribution was incomplete, and the head pass offers no row with a read_via), the oldest
+// read first, at most ParentPullRequestBatch a pass, through the reconcile's own refresh
+// (freshPullRequestHead), which mints the token of read_via's installation and holds the row's
+// attribution to it (readPullRequestHead); a merged row a read has stamped, and a closed row, is never
+// read again. A read
 // that fails, or whose commit list GitHub failed to return now, still stamps the row, so it is read
 // again a period on and holds back no other row. A row so reads open at most about an hour and one
 // ReconcileInterval after GitHub merged or moved it, while no rate limit stops the step and at most
@@ -167,11 +170,16 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "failed", counts.failed.Load())
 }
 
-// dueParentPullRequestsQuery is listDueParentPullRequests' statement, which
-// pull_request_heads_open_stale (checked_at, where state = 'open') serves.
+// dueParentPullRequestsQuery is listDueParentPullRequests' statement: the open rows with a
+// read_via read longest ago, which pull_request_heads_open_stale (checked_at, where state = 'open')
+// serves, and the merged rows with a read_via no read has stamped, which
+// pull_request_heads_merged_unread (where state = 'merged' and checked_at is null) serves. The step
+// stamps every read of a row, an unanswered one included, so a merged row is read once.
 const dueParentPullRequestsQuery = `
 	select repo, number, head_sha, state from pull_request_heads
-	where read_via is not null and state = 'open' and (checked_at is null or checked_at <= $1)
+	where read_via is not null
+	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
+	    or (state = 'merged' and checked_at is null))
 	order by checked_at nulls first, repo, number
 	limit $2`
 

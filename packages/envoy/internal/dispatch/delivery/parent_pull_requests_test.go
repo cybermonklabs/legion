@@ -469,25 +469,29 @@ func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	}
 }
 
-// A failed installation lookup of a parent (a 500) leaves only that answer unstored: the commit's
-// other pull requests, the fork's own among them, are stored, and the read answers no error, so
-// the results read that made it goes on. The next read of the commit asks again. A suspended
-// installation, which GitHub lists and mints no token for, counts as not installed: the row is
-// stored under the parent, read through the fork, as one on a repository the App was never
-// installed on is.
+// A failed installation lookup of a parent (a 500), or a failed read of the fork's parent (a 500),
+// leaves only that answer unstored: the commit's other pull requests, the fork's own among them,
+// are stored, and the read answers no error, so the results read that made it goes on. The next
+// read of the commit asks again. A suspended installation, which GitHub lists and mints no token
+// for, counts as not installed: the row is stored under the parent, read through the fork, as one
+// on a repository the App was never installed on is.
 //
 // Mutants: a failed lookup fails the whole read (the fork's own row is not stored); a suspended
-// installation counts as installed (the row is keyed under the fork).
+// installation counts as installed (the row is keyed under the fork); a failed read of the fork's
+// parent keys the parent's pull request under the fork (the original defect, for that one pull
+// request).
 func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		suspended bool
-		status    int
-		wantKey   string
-		wantVia   string
+		name         string
+		suspended    bool
+		status       int
+		parentStatus int
+		wantKey      string
+		wantVia      string
 	}{
 		{name: "a failed lookup", status: http.StatusInternalServerError},
+		{name: "a failed read of the fork's parent", parentStatus: http.StatusInternalServerError},
 		{name: "a suspended installation", suspended: true, wantKey: parentRepo, wantVia: forkRepo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -496,12 +500,22 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 			issue := seedHeadIssue(t, ctx, pool, 3)
 			const sha = "6060606060606060606060606060606060606060"
 			fake := newFakeGitHub(t)
-			if tc.suspended {
+			switch {
+			case tc.suspended:
 				fake.suspendInstallation(parentRepo)
-			} else {
+			case tc.status != 0:
 				fake.answerInstallation(parentRepo, tc.status)
+			default:
+				fake.answerInstallation(parentRepo, http.StatusNotFound)
 			}
-			serveForkOf(t, fake, forkRepo, parentRepo)
+			if tc.parentStatus != 0 {
+				fake.handle("GET /repos/"+forkRepo, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.parentStatus)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+				})
+			} else {
+				serveForkOf(t, fake, forkRepo, parentRepo)
+			}
 			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
 			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
 			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}

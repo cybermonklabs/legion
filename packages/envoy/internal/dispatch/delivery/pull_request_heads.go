@@ -2146,13 +2146,13 @@ const PullRequestHeadBatch = 200
 // behind the merged backlog.
 //
 // Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
-// requests step reads an open one, with the fork's installation token (readPullRequestHead mints
-// read_via's, whoever reads the row) and under its own caller kind, once its last read is
-// ParentPullRequestReadEvery old (Reconcile.ReadParentPullRequests). An offer here would read the
-// row a second time, counted under delivery_reconcile. A merged parent row left unread, which a
-// read-through leaves where its attribution was incomplete (ReadCommitPulls stores no read time
-// then), so gets no reader until a read-through of its commit reads it again, and a raised
-// AttributionRuleVersion judges no merged parent row again.
+// requests step reads it, with the fork's installation token (readPullRequestHead mints
+// read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
+// an open one once its last read is ParentPullRequestReadEvery old, and a merged one no read has
+// stamped, as a read-through leaves one where its attribution was incomplete (ReadCommitPulls
+// stores no read time then). An offer here would read the row a second time, counted under
+// delivery_reconcile. A raised AttributionRuleVersion judges no merged parent row a read has
+// stamped again.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
