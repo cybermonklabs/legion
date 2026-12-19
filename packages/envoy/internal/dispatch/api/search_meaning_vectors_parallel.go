@@ -93,11 +93,11 @@ type searchMeaningSplit struct {
 // page statement (searchMeaningSplit).
 func splitMeaningVectorStatement(opener, ownArms, vectorArms, page string, p meaningVectorParams, kinds searchKinds) searchMeaningSplit {
 	head := opener + vectorArms
-	unread := searchParamsUnread(head, p.noProject)
+	unread := searchParamsUnread(head, p.noProject())
 	return searchMeaningSplit{
 		arms:    head + meaningArmsUnreadSQL(unread) + meaningArmsAnswerSQL(kinds),
-		page:    opener + ownArms + meaningArmsBoundSQL(p, p.noProject+1) + page,
-		vectors: p.document.walked,
+		page:    opener + ownArms + meaningArmsBoundSQL(p, p.noProject()+1) + page,
+		vectors: p.first,
 		unread:  unread,
 	}
 }
@@ -180,7 +180,7 @@ const meaningArmOrder = "a.c6"
 func meaningArmsAnswerSQL(kinds searchKinds) string {
 	answer := "select (select current from meaning_vector_graphs)"
 	for _, arm := range meaningVectorArmKinds {
-		if kinds&(1<<meaningVectorSearchKind(arm.kind)) != 0 {
+		if kinds&(1<<arm.search) != 0 {
 			answer += ",\n       '[]'"
 			continue
 		}
@@ -196,10 +196,9 @@ func meaningArmsAnswerSQL(kinds searchKinds) string {
 func meaningArmsBoundSQL(p meaningVectorParams, gate int) string {
 	columns := []string{searchParam(gate) + "::boolean as current"}
 	for _, arm := range meaningVectorArmKinds {
-		params := p.of(meaningVectorSearchKind(arm.kind))
-		columns = append(columns, searchParam(params.walked)+"::text[] as "+arm.name+"_walked", searchParam(params.exact)+"::text[] as "+arm.name+"_exact")
+		columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked", searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
 	}
-	columns = append(columns, searchParam(p.noProject)+"::boolean as no_project")
+	columns = append(columns, searchParam(p.noProject())+"::boolean as no_project")
 	bound := "meaning_vector_graphs as materialized (\n  select " + strings.Join(columns, ",\n         ") + "\n),\n"
 	for index, arm := range meaningVectorArmKinds {
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"

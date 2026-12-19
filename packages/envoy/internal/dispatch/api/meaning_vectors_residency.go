@@ -224,8 +224,8 @@ func (r *MeaningVectorResidency) read(at context.Context, database *store.Store,
 // for its author is read and not admitted, as a walk reads it.
 func prewarmMeaningVectorRows(ctx context.Context, database *store.Store, project string) (int64, error) {
 	var windows int64
-	for _, kind := range []string{refs.DocumentWindowKind, refs.ItemComment.WindowKind()} {
-		statement := meaningVectorRowsSQL(kind)
+	for _, arm := range meaningVectorArmKinds {
+		statement := meaningVectorRowsSQL(arm)
 		for last := ""; ; {
 			read, next, err := prewarmMeaningVectorRowsBatch(ctx, database, statement, project, last)
 			if err != nil {

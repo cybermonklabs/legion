@@ -3,15 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -91,13 +89,6 @@ func walkedVectorArguments(projects ...string) []any {
 		walked: map[int][]string{searchDocumentKind: projects, searchCommentKind: projects},
 	}.arguments()
 }
-
-// meaningVectorClusterWait bounds the waits of these tests on the oldest transaction running in
-// the cluster. pg_snapshot_xmin is the cluster's, so any parallel test of this package that holds
-// a write open, a held test's in-flight transaction or a long statement, holds every other test's
-// wait with it: a minute is not enough when the package runs in parallel. A wrong pass fails these
-// tests at once rather than late, so the bound costs time only where the code is right.
-const meaningVectorClusterWait = 4 * time.Minute
 
 // Warm is the projects whose partitions this process holds warm, sorted.
 func (r *MeaningVectorResidency) Warm() []string {
@@ -293,41 +284,44 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	}
 }
 
-// publishedAnswer is target's answer from handler to alice as its JSON, without the fields that
-// differ between two runs of one statement (took_ms, search_id), and the id of its search record.
-func publishedAnswer(t *testing.T, handler http.Handler, target string) (answer, record string) {
-	t.Helper()
-	response := serveSearch(handler, searchAs(target, "alice", ""))
-	record = searchIDOf(t, target, response)
-	var body map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode %s's answer: %v", target, err)
+// Each row of meaningVectorArmKinds binds what its arm reaches at twice its place in the table,
+// counted from a statement's first vector parameter (meaningVectorArmKind.params), and
+// meaningVectorArmOf maps the row's search kind back to it: meaningVectorParams and
+// meaningVectorReach.arguments read the table in its order, so a row whose params disagree with its
+// place would bind another arm's projects. The comment arm's walked projects and the read of no
+// project are read back from the arguments where meaningVectorParams places them. The control is
+// the table with its two rows swapped, both of whose rows the check then reads out of order.
+func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
+	t.Parallel()
+	misplaced := func(arms []*meaningVectorArmKind) []string {
+		var wrong []string
+		for index, arm := range arms {
+			if arm.params != 2*index {
+				wrong = append(wrong, fmt.Sprintf("%s binds at %d from the first, at place %d", arm.name, arm.params, index))
+			}
+		}
+		return wrong
 	}
-	delete(body, "took_ms")
-	delete(body, "search_id")
-	out, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
+	if wrong := misplaced(meaningVectorArmKinds[:]); len(wrong) != 0 {
+		t.Errorf("rows of meaningVectorArmKinds bind out of their order: %v", wrong)
 	}
-	return string(out), record
-}
-
-// answerIn is statement's answer, bound to arguments, on tx, after settings: readStatementAnswer
-// on a transaction the caller holds, so the answer is read in its snapshot.
-func answerIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string) statementAnswer {
-	t.Helper()
-	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
-		t.Fatalf("set the statement's settings: %v", err)
+	for _, arm := range meaningVectorArmKinds {
+		if meaningVectorArmOf[arm.search] != arm {
+			t.Errorf("meaningVectorArmOf maps %s's search kind %d to %v", arm.name, arm.search, meaningVectorArmOf[arm.search])
+		}
 	}
-	answer := statementAnswer{rows: []string{}}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		t.Fatalf("run the statement: %v", err)
+	reach := meaningVectorReach{walked: map[int][]string{searchCommentKind: {"PCOM"}}, noProject: true}
+	arguments, p := reach.arguments(), meaningVectorParams{first: 1}
+	if walked, _ := arguments[p.walked(&meaningVectorCommentArm)-1].([]string); !slices.Equal(walked, []string{"PCOM"}) {
+		t.Errorf("the comment arm's walked projects bind at $%d, which holds %v; the arguments are %v", p.walked(&meaningVectorCommentArm), walked, arguments)
 	}
-	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, answer.read(row) }); err != nil {
-		t.Fatalf("read the statement's answer: %v", err)
+	if none, _ := arguments[p.noProject()-1].(bool); !none || len(arguments) != p.noProject() {
+		t.Errorf("the read of no project binds at $%d, the last of %d arguments, which hold %v", p.noProject(), len(arguments), arguments)
 	}
-	return answer
+	swapped := []*meaningVectorArmKind{meaningVectorArmKinds[1], meaningVectorArmKinds[0]}
+	if wrong := misplaced(swapped); len(wrong) != 2 {
+		t.Errorf("control: the table with its rows swapped reads %v out of order, want both rows", wrong)
+	}
 }
 
 // TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt holds a search of every project

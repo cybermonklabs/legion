@@ -40,11 +40,18 @@ const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_res
         where r.partition_oid = c.oid and r.partition_filenode = pg_relation_filenode(c.oid)
           and r.graph_oid = x.oid and r.graph_filenode = pg_relation_filenode(x.oid))`
 
-// meaningVectorGraphJoinSQL joins the graph x of the partition c, and x's pg_index row i, as the
-// pass's read and the search's both join them; a reader keeps only a graph a search may walk by
-// adding searchIndexReadable, so the two never drift apart.
-const meaningVectorGraphJoinSQL = `join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `'
-  join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid`
+// MeaningVectorGraphOf is true of graph, a pg_class row, where it is the graph of partition, the
+// pg_class row of a meaning_vectors partition: the relation of partition's namespace named
+// partition's name and MeaningVectorGraphSuffix. The pass's read of the graphs
+// (meaningVectorIndexesSQL), the search's read of its reach (meaningVectorReachSQL) and api's gate
+// (meaningVectorGraphsSQL) each find a partition's graph through it, so the three never drift apart.
+func MeaningVectorGraphOf(partition, graph string) string {
+	return graph + ".relnamespace = " + partition + ".relnamespace and " + graph + ".relname = " + partition + ".relname || '" + MeaningVectorGraphSuffix + "'"
+}
+
+// meaningVectorGraphIndexSQL joins the pg_index row i of the graph x of the partition c, which
+// searchIndexReadable reads; the pass's read and the search's reach read join it.
+const meaningVectorGraphIndexSQL = `join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid`
 
 // meaningVectorIndexesSQL lists, smallest first, each named partition of a project that exists
 // whose graph (MeaningVectorGraphSuffix) is valid, ready and live, with its files and whether a
@@ -57,7 +64,8 @@ var meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
   join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-  ` + meaningVectorGraphJoinSQL + `
+  join pg_class x on ` + MeaningVectorGraphOf("c", "x") + `
+  ` + meaningVectorGraphIndexSQL + `
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ` + searchIndexReadable + `
    and ($1::text[] is null or p.key = any($1::text[]))
@@ -172,7 +180,7 @@ const (
 // it plans and locks no other: a lock on another project's partition, or on the default one, would
 // make a rebuild of a graph the search does not walk wait for it
 // (api.TestARebuildInPlaceWaitsForASearchThatReadItsGraph).
-const meaningVectorReachSQL = `select p.key, k.kind,
+var meaningVectorReachSQL = `select p.key, k.kind,
        coalesce(
          (select least(round(c.reltuples * f.frequency), $3::bigint + 1)::bigint
             from pg_stats s
@@ -185,8 +193,8 @@ const meaningVectorReachSQL = `select p.key, k.kind,
                                  where (v.project_key = any($1::text[]) or $1::text[] is null)
                                    and v.project_key = p.key and v.kind = k.kind limit $3::bigint + 1) n)) as copies,
        coalesce((select ` + searchIndexReadable + ` and ` + meaningVectorResidentSQL + `
-                   from pg_class x join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
-                  where x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `'), false) as walkable
+                   from pg_class x ` + meaningVectorGraphIndexSQL + `
+                  where ` + MeaningVectorGraphOf("c", "x") + `), false) as walkable
   from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
   cross join unnest($2::text[]) as k(kind)
   left join lateral (select c.oid, c.relname, c.relnamespace, c.reltuples

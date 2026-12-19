@@ -1155,7 +1155,7 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 			continue
 		}
 		p = p.withVectors(missing)
-		vectorParams := meaningVectorParamsFrom(p.vectors)
+		vectorParams := meaningVectorParams{first: p.vectors}
 		vectorArms := searchMeaningVectorArms(form.window, seen, vectorParams, k)
 		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p, missing)
 		*form.text = opener + arms + vectorArms + page
@@ -2108,11 +2108,11 @@ func searchOwnWindowLegs(kinds searchKinds, seen, vectorParams int) string {
 		}
 		credential := searchParam(seen)
 		found := ""
-		if vectorParams != 0 {
-			p := meaningVectorParamsFrom(vectorParams)
-			found = "(" + meaningVectorReached(own, p) + " and exists (" + meaningVectorArmFinds(own, credential) + "))"
-			if none := meaningVectorNoProjectReached(own, p); none != "false" {
-				found = "(" + found + "\n                     or (" + none + " and exists (" + meaningVectorNoProjectFinds(own, credential) + ")))"
+		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
+			p := meaningVectorParams{first: vectorParams}
+			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, credential) + "))"
+			if arm.none != nil {
+				found = "(" + found + "\n                     or (" + meaningVectorNoProjectReached(own.project, p) + " and exists (" + meaningVectorNoProjectFinds(own, credential) + ")))"
 			}
 		}
 		legs.WriteString(searchOwnWindowLeg(own, credential, found))
@@ -3487,9 +3487,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
 	// reach is how the statement's document and comment arms reach the projects the search reads
-	// (meaningVectorReachIn): nothing at a cut; reached is false where reading it failed.
+	// (meaningVectorReachIn): nothing at a cut, and failed where reading it failed.
 	var reach meaningVectorReach
-	reached := true
 	// split is the statement cut in two at its vector arms, where it has them (searchMeaningSplit).
 	var split searchMeaningSplit
 	if parameters.versions != nil {
@@ -3505,10 +3504,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
 		set := parameters.statements()
-		statements := &set.searchMeaningForms
-		if reach, reached = s.meaningVectorReachIn(ctx, tx, parameters); reach.runs() {
-			statements = set.vectors
-		}
+		reach = s.meaningVectorReachIn(ctx, tx, parameters)
+		statements := reach.forms(set)
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
@@ -3525,9 +3522,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 		split = set.splits[statement]
 	}
-	if reach.runs() {
-		shape += searchShapeVectors
-	}
+	shape += reach.shapeSuffix()
 	parameters.noteShape(ctx, shape)
 	arguments := searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	var arms *meaningArms
@@ -3550,9 +3545,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
-		if reach.runs() {
-			arguments = append(arguments, reach.arguments()...)
-		}
+		arguments = append(arguments, reach.arguments()...)
 	}
 	if arms != nil {
 		answer, err := arms.wait(ctx)
@@ -3582,7 +3575,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	rows.Close()
 	// A project an arm skipped, a reach that could not be read, or a walk a rebuild's swap kept from
 	// starting (meaningVectorGraphsHeld) leaves the answer short of the arms' meaning: it is marked so.
-	if !reached || reach.degraded() || (reach.walks() && !meaningVectorGraphsHeld(ctx, tx, reach.walkedProjects())) {
+	if reach.partial(ctx, tx) {
 		response.Degraded = contracts.SearchDegradedMeaningPartial
 	}
 	if s.searchScanned != nil {
