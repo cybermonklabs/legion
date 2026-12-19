@@ -221,7 +221,7 @@ theorem before_kept : Progress.Kept before :=
 head, no wait for attestation (`Heads.HeadsKept`), no started task needing an unstarted one and no wait for an agent at
 place 0 (`Heads.StartsKept`), and the self frame (`SelfFrame`), decided. -/
 theorem before_keptAll : Progress.KeptAll before :=
-  ⟨before_kept, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  ⟨before_kept, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Before the fact `c` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=

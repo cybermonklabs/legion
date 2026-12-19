@@ -98,7 +98,7 @@ theorem r1 :
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before1 tasks1 before1.rows before1.planRoles (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -142,7 +142,7 @@ theorem r3 :
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before3 tasks3 before3.rows before3.planRoles (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rank3, ?_⟩, ?_⟩ <;> decide +kernel
 

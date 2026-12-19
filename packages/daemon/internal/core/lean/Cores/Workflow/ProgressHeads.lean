@@ -6398,15 +6398,15 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
       HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
   | readyJoin {s i h1} : HeadsNarrowed (EngineWrite.readyJoin s i h1)
-  | runStarted {s tasks h1 h2 h3 h4 h5 h6} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5 h6)
+  | runStarted {s tasks h1 h2 h3 h4 h5 h6 h7} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5 h6 h7)
   | signedOff {s i c h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.signedOff s i c h1 h2 h3 h4)
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
-  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8} :
-      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8)
-  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
-      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
+  | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
+      HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
+      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | treeClear {s s' h1 h2 h3 h4 h5 h6 h7 h8} : HeadsNarrowed (EngineWrite.treeClear s s' h1 h2 h3 h4 h5 h6 h7 h8)
@@ -6414,8 +6414,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | tree {s tr o} : HeadsNarrowed (EngineWrite.tree s tr o)
   | treeWaits {s b} : HeadsNarrowed (EngineWrite.treeWaits s b)
   | childrenWaitEnd {s h1} : HeadsNarrowed (EngineWrite.childrenWaitEnd s h1)
-  | defaultPlanAtClose {s st t0 old line h1 h2 h3 h4} :
-      HeadsNarrowed (EngineWrite.defaultPlanAtClose s st t0 old line h1 h2 h3 h4)
+  | defaultPlanAtClose {s st t0 old line h1 h2 h3 h4 h5} :
+      HeadsNarrowed (EngineWrite.defaultPlanAtClose s st t0 old line h1 h2 h3 h4 h5)
   | joinUnqueue {s i h1 h2 h3} : HeadsNarrowed (EngineWrite.joinUnqueue s i h1 h2 h3)
 
 /-- **Every engine write keeps `HeadsKept`**, narrowed as `HeadsNarrowed` reads it, from a state whose tasks have
@@ -7431,7 +7431,7 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
   | retroOpens => exact fin (ended_same h rfl rfl)
   | rowWrite => exact fin (ended_same h rfl rfl)
   | replan tasks rows planRoles _ hvo => exact absurd (versionOverEnded_of_ended h) hvo
-  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ heq =>
+  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ _ heq =>
     refine ⟨Or.inl (writeB_newRun hr (congrArg State.attests heq)), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
     · rw [htasks, List.mem_singleton] at ht
       subst ht

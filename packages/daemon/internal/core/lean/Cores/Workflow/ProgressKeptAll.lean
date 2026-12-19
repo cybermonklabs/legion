@@ -1,7 +1,7 @@
 import Cores.Workflow.ProgressKept
 import Cores.Workflow.ProgressHeads
 import Cores.Workflow.ProgressSelfCoveredStep9
-import Cores.Workflow.ProgressJoinedHead
+import Cores.Workflow.ProgressJoinedHeadWrites
 
 /-!
 # The evidence's invariants and the loads a fact reads, together (INFRA-6532)
@@ -13,8 +13,11 @@ evidence and the plan that every fact keeps, and of each fact the contracts of t
 (every pass the plan reads records a head) or the ended state `Heads.EndedState` (every task done or verifying,
 waiting for nothing, after an end of every task: the leave, the close on the checks, the end of a change with no pull
 request; `ProgressHeads.lean`), its sibling `Heads.StartsKept` (a started task's needs are started tasks, a task that
-waits for its agent stands at a step; `ProgressHeads.lean`) and `SelfFrame` (a passed task that implements holds its own
-current pass at each of its attesting places, inductively; `ProgressSelfCoveredStep*.lean`).
+waits for its agent stands at a step; `ProgressHeads.lean`), `SelfFrame` (a passed task that implements holds its own
+current pass at each of its attesting places, inductively; `ProgressSelfCoveredStep*.lean`) and
+`JoinedHead.JoinedHeadKept` (a task that implements nothing, at its last step place an acceptance, has a joined head
+once it stands past its first join; `ProgressJoinedHead.lean`, kept by every event, write and fact in
+`ProgressJoinedHeadWalk.lean` and `ProgressJoinedHeadWrites.lean`).
 
 `FactLoads stepFn s acts at mid`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
 proofs' act contracts, and the shape of the lines the fact leaves:
@@ -53,6 +56,7 @@ structure KeptAll (s : State) : Prop where
   heads : Heads.HeadsKept s ∨ Heads.EndedState s
   starts : Heads.StartsKept s
   frame : SelfFrame s
+  joinedHead : JoinedHead.JoinedHeadKept s
 
 /-- `Heads.ActsHeads` (`ProgressHeads.lean`) over a step function: what the heads' walk reads of a list of acts, from the
 state `s` it is applied to. -/
@@ -91,7 +95,9 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid :
   have hN := h.frame.nodup
   have hH := Heads.factOf_headsKept h.heads h.starts hN hF (actsHeadsOf_step _ _ hL.heads)
     (actsHeadsOf_step _ _ hL.closeHeads)
-  exact ⟨factOf_kept h.kept hN hF, hH.1, hH.2.1, SelfCovStep.factOf_selfFrame h.frame hL.contract⟩
+  have hJ := JHWalk.factOf_joinedHeadKept h.joinedHead
+    ⟨hN, h.joinedHead.2.2.2.2.2, fun u hu => (h.frame.lines u hu).1⟩ hL.contract hL.readsCommit
+  exact ⟨factOf_kept h.kept hN hF, hH.1, hH.2.1, SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.1⟩
 
 /-- **Every prefix of a run of facts keeps `KeptAll`.** -/
 theorem runFacts_keptAll :
@@ -187,9 +193,10 @@ instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; inf
 instance (s : State) : Decidable (Kept s) :=
   decidable_of_iff (PassReadHead s ∧ PassedNoMerge s) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
-instance (s : State) : Decidable (KeptAll s) :=
-  decidable_of_iff (Kept s ∧ (Heads.HeadsKept s ∨ Heads.EndedState s) ∧ Heads.StartsKept s ∧ SelfFrame s)
-    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+noncomputable instance (s : State) : Decidable (KeptAll s) :=
+  decidable_of_iff (Kept s ∧ (Heads.HeadsKept s ∨ Heads.EndedState s) ∧ Heads.StartsKept s ∧ SelfFrame s ∧
+      JoinedHead.JoinedHeadKept s)
+    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
 
 end Progress
 
