@@ -518,15 +518,6 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
-// QueueShareSessionKey queues, on a write phase's batch, the session key lock of the conversation
-// file whose id is artifactID (ownerRowsArtifactsSessionKeys, nothing for a document that is no
-// conversation file), for a lock of that file's row after it in the same batch
-// (events.lockEventOwner), so a placement or tie of the session, which takes the lock and then the
-// row, never meets the two the other way round.
-func QueueShareSessionKey(b *WriteBatch, artifactID string) {
-	b.Queue(fmt.Sprintf("lock the session key of artifact %s", artifactID), ownerRowsArtifactsSessionKeys, []string{artifactID})
-}
-
 // QueueLockOwner queues owner's lock (LockOwner) on a write phase's batch, for a statement after it
 // in the same batch that the lock guards: a write that takes its owner's lock again where the
 // transaction took it in its read phase, which returns at once. It carries no fleet read: the
