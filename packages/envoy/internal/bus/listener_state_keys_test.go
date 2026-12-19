@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -17,7 +18,9 @@ import (
 // that '%' as /25, and the dot's escape is /252E there: a token that kept the '%' would leave a
 // machine whose id is a fully qualified host name unable to write or read its lease, its ledger or
 // its hand-back marks. A plain id's keys keep its durable as it is, and an id with an '@', which
-// the durable keeps, has it written as /40. Each full key is put into a bucket and read back.
+// the durable keeps, has it written as /40. Each full key is put into a bucket and read back, and
+// the dotted id's durable put as a lease key with its '%' as it is, which nats.go must refuse, is
+// the control that the key check this test rests on is live.
 func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -71,4 +74,11 @@ func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a lease key that keeps the durable's escape is refused", func(t *testing.T) {
+		key := "lease." + bus.ListenerDurable("host.internal.example")
+		if _, err := kv.Put(key, []byte("refused")); !errors.Is(err, natsgo.ErrInvalidKey) {
+			t.Fatalf("put the key %q: %v, want %v", key, err, natsgo.ErrInvalidKey)
+		}
+	})
 }

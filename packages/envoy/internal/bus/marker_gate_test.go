@@ -204,17 +204,21 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 // A consumer create published while the session consumers' connection is cut never reaches the
 // server after the reconnect: the bus's connections hold no reconnect buffer (connect.go,
 // options), so the publish fails at once, and nothing made under the old connection's marker read
-// is sent on the new one, which no read has admitted. The gate is open before the cut.
+// is sent on the new one, which no read has admitted. The gate is open before the cut. The control
+// is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
+// it once the server is back, creating the consumer.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
-	// Not parallel: it holds a 3 s quiet window in which the create each row published while cut
-	// off must not reach the server, and the load of the parallel tests could hold such a create past
-	// that window.
+	// Not parallel: it holds a 3 s quiet window in which the create the rows other than the
+	// control published while cut off must not reach the server, and the load of the parallel
+	// tests could hold such a create past that window.
 	for _, tc := range []struct {
-		name string
+		name     string
+		buffered bool
 		// durable takes the durable's connection, the listener's owning client, in place of the
 		// session consumers'.
 		durable bool
 	}{
+		{name: "control: nats.go's default reconnect buffer", buffered: true},
 		{name: "the session consumers' connection"},
 		{name: "the durable's connection", durable: true},
 	} {
@@ -245,6 +249,13 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 				t.Fatalf("the start's read = %v, gate %v; want the gate open", err, gated.MarkerUnread())
 			}
 			conn := gated.Connection()
+			if tc.buffered {
+				conn, err = natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(conn.Close)
+			}
 
 			srv.Stop(t)
 			testwait.Until(t, "the connection to see the server stop", func() (string, bool) {
@@ -268,6 +279,16 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			js, err := jetstream.New(check, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.buffered {
+				if publishErr != nil {
+					t.Fatalf("control: the buffered publish answered %v; want it sent after the reconnect", publishErr)
+				}
+				testwait.Until(t, "the server to hold "+name+", which the buffered publish created", func() (string, bool) {
+					_, infoErr := js.Consumer(ctx, Stream, name)
+					return fmt.Sprintf("the read answered %v", infoErr), infoErr == nil
+				})
+				return
 			}
 			var held bool
 			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && !held; time.Sleep(50 * time.Millisecond) {

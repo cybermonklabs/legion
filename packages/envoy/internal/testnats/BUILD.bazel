@@ -175,6 +175,7 @@ go_test(
         "routes_settled_test.go",
         "server_version_test.go",
         "stall_test.go",
+        "start_wait_test.go",
         "statistics_test.go",
         "statistics_window_test.go",
         "stream_create_test.go",

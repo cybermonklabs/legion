@@ -17,6 +17,76 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// updateReturnBound is how long TestAnUpdateSentWhileTheStreamElectsItsLeaderIsFoundByARead lets
+// UpdateStream take from its call while the stream's group has no leader: half of jetStreamWait.
+// No member answers an update while the group has no leader, so a helper that waits for the
+// update's answer, before its read-back or after it, takes jetStreamWait or more, and one that
+// reads from its send returns at the first read of the copy left running that holds the update, a
+// read cut at firstUpdateReadWait or at what that copy's answers set (ReadLimit); the bound
+// sits far from both, and well below the fixed wait the row
+// exists to exclude.
+const updateReturnBound = jetStreamWait / 2
+
+// An update sent while the stream's group has no leader is answered by no one, and UpdateStream
+// must return from its read-back, within updateReturnBound, before the stopped members are
+// recovered. The stream has three copies on a cluster of five, so the metadata group keeps its
+// quorum, and applies the update, when two members stop. The row stops the stream's leader and
+// one other copy, and goes on only once the copy left running answers a read naming no leader;
+// when that copy took the leadership instead, it starts both again and chooses anew. It keeps the
+// two stopped for twice jetStreamWait, past any helper that waits that wait out, so such a helper
+// returns while the group still has no leader and fails the bound by name.
+func TestAnUpdateSentWhileTheStreamElectsItsLeaderIsFoundByARead(t *testing.T) {
+	t.Parallel()
+	const stream = "ELECTING"
+	cluster := StartCluster(t, 5)
+	cluster.CreateStream(t, natsgo.StreamConfig{Name: stream, Subjects: []string{"electing.>"}, Replicas: 3, Storage: natsgo.FileStorage})
+	held := HoldStreamWithoutLeader(t, cluster, stream, firstUpdateReadWait)
+
+	config := held.Info.Config
+	config.MaxAge = time.Hour
+	recorder := &fatalRecorder{TB: t}
+	js := cluster.MemberJetStream(t, held.Kept)
+	var info *natsgo.StreamInfo
+	var took time.Duration
+	returned := make(chan struct{})
+	began := time.Now()
+	go func() {
+		defer close(returned)
+		info = UpdateStream(recorder, js, config)
+		took = time.Since(began)
+	}()
+	returnedBeforeRecovery := false
+	select {
+	case <-returned:
+		returnedBeforeRecovery = true
+	case <-time.After(2 * jetStreamWait):
+	}
+	held.Restart(t)
+	settled := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
+	if !returnedBeforeRecovery {
+		select {
+		case <-returned:
+		case <-time.After(2 * time.Minute):
+			t.Fatalf("UpdateStream did not return within 2m of the members' start again")
+		}
+		t.Fatalf("UpdateStream did not return within %s of its call while stream %s had no leader", 2*jetStreamWait, stream)
+	}
+	if recorder.message != "" || info == nil {
+		t.Fatalf("the update sent while %s had no leader failed: %q", stream, recorder.message)
+	}
+	t.Logf("UpdateStream returned %s after its call, while stream %s had no leader", took.Round(time.Millisecond), stream)
+	if took >= updateReturnBound {
+		t.Fatalf("UpdateStream returned %s after its call while stream %s had no leader, want under %s: an update no member answers is read back from its send, not waited on for JetStream's fixed %s",
+			took.Round(time.Millisecond), stream, updateReturnBound, jetStreamWait)
+	}
+	if info.Config.MaxAge != time.Hour {
+		t.Fatalf("UpdateStream returned %s with age %s, want 1h0m0s", stream, info.Config.MaxAge)
+	}
+	if settled.Config.MaxAge != time.Hour {
+		t.Fatalf("once it has a leader again, %s holds age %s, want 1h0m0s", stream, settled.Config.MaxAge)
+	}
+}
+
 // droppedUpdates sends no update of a stream at all and answers each with err, the error the row
 // chooses for an update that draws no answer: in nats.go v1.55.0 js.UpdateStream draws
 // context.DeadlineExceeded then, since it waits for the answer under a context (getJSContextOpts,
