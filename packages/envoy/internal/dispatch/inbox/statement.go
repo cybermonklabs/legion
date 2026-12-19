@@ -233,22 +233,41 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	var ctes, entries, needing, asksWaiting, threadsUnread string
 	if asks && st.counting && !atCut {
 		// A statement that counts reads the asks waiting on the reader and nothing of the others':
-		// the open asks on open issues (InboxOpenAsk, the part of the list's filter that reads no
-		// document and no project), of the projects the viewer sees, as the list keeps them
-		// (ProjectVisible, with the document's project looked up rather than joined), whose
-		// person is the reader, whose turn is a person's and whose snooze, if any, is past. It
-		// reads the person through the issue alone, and the project only for an ask whose
-		// recipient and issue name nobody (AskedOfPersonLookup), so the asks that name their
-		// person spend no join on the document and the project; the newest reply is read only for
-		// the reader's own asks.
+		// the open asks on open issues, of the projects the viewer sees, as the list keeps them,
+		// whose person is the reader, whose turn is a person's and whose snooze, if any, is past.
+		//
+		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
+		// is open (AskRowOpenOf, the asks_open index) on an open issue (InboxIssueOpen), of a
+		// project the viewer sees (ProjectVisible, with the document's project looked up rather
+		// than joined), whose person is the reader (AskedOfPersonLookup: the person through the
+		// issue, and the project only for an ask whose recipient and issue name nobody). Only
+		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
+		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
+		// statement's time at scale 1, for the one ask in seven that is the reader's. The CTE is
+		// materialized, PostgreSQL's way to fix that order. `mine` reads each ask's issue by its
+		// primary key; the newest reply is read for the reader's own asks alone.
+		//
+		// The issue's lateral carries LIMIT 1: issues.key is the primary key, so it changes no
+		// rows, and it keeps PostgreSQL from pulling the subquery up into a hash over every issue,
+		// which it chose for the 1,080 open asks (EXPLAIN, store key landi1152a-var3-20261219T151157Z;
+		// the probe's plan, landi1152a-var5-20261219T154122Z).
 		ctes = `
-	waiting_asks as materialized (
-		select ` + askType + ` as type
+	mine as materialized (
+		select a.*
 		from asks a
-		left join issues i on i.key = a.issue_key` + inboxsql.LastReplyJoin + snoozeJoin + `
-		where ` + inboxsql.InboxOpenAsk + `
+		left join lateral (
+			select i.key, i.assignee, i.project_key, i.closed_at from issues i
+			where i.key = a.issue_key limit 1
+		) i on true
+		where ` + inboxsql.AskRowOpenOf("a") + `
+		  and ` + inboxsql.InboxIssueOpen + `
 		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
+	),
+	waiting_asks as materialized (
+		select ` + askType + ` as type
+		from mine a` + inboxsql.LastReplyJoin + snoozeJoin + `
+		where ` + inboxsql.AskOpenOf("a") + `
 		  and ` + inboxsql.WaitingOnExpression + ` = 'human'
 		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
 	)`
