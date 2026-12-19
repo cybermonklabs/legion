@@ -2276,6 +2276,11 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 //
 // Controls: with an unconditional cancel, the concurrent build fails; with a narrow condition
 // (waiting for ACCESS EXCLUSIVE alone), the held-ACCESS-EXCLUSIVE-while-waiting-for-SRE case fails.
+//
+// Each subtest's context is testwait.Context, which ends where the shared waits give up, and no
+// span of the subtest's own: such a span would start before testpg.URL makes the subtest's
+// database, which a loaded machine can take most of, and would then end the migration before its
+// cut, or the wait for the watch's readings past the cut before they came.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2286,8 +2291,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a lock wait running at the deadline", func(t *testing.T) {
 		t.Parallel()
 		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2306,7 +2310,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2348,8 +2352,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a lock wait that starts after the deadline", func(t *testing.T) {
 		t.Parallel()
 		bound := lateSleep + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2374,7 +2377,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (sleep %s, bound %s): %v", elapsed.Round(time.Millisecond), lateSleep, bound, err)
 		var timedOut *LockTimeoutError
@@ -2407,8 +2410,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a concurrent index build waiting on a virtualxid past the deadline is not cancelled", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2458,13 +2460,16 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			}
 			return waiting, waiting
 		})
-		select {
-		case <-seenPastDeadline:
-		case err := <-done:
-			t.Fatalf("ExecNonTransactional ended before post-deadline readings completed: %v", err)
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
-		}
+		testwait.Until(t, "two cancelWaitQuery readings past the cut", func() (struct{}, bool) {
+			select {
+			case <-seenPastDeadline:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("ExecNonTransactional ended before post-deadline readings completed: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit holder: %v", err)
 		}
@@ -2482,8 +2487,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 
 	t.Run("a wait on a row lock while holding access exclusive on a relation the transaction created is not cancelled", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int); insert into t values (1)"); err != nil {
@@ -2532,13 +2536,16 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			}
 			return waiting && holdsNew, waiting && holdsNew
 		})
-		select {
-		case <-seenPastDeadline:
-		case err := <-done:
-			t.Fatalf("the migration ended before the watch's post-deadline readings: %v", err)
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
-		}
+		testwait.Until(t, "two cancelWaitQuery readings past the cut", func() (struct{}, bool) {
+			select {
+			case <-seenPastDeadline:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("the migration ended before the watch's post-deadline readings: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit holder: %v", err)
 		}
@@ -2557,8 +2564,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Run("a wait for share row exclusive while holding access exclusive is cancelled", func(t *testing.T) {
 		t.Parallel()
 		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, `create table graph_nodes (id int primary key);
@@ -2585,7 +2591,7 @@ create table asks (id int primary key)`); err != nil {
 		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(ctx, run, runner, migration)
-		err = <-done
+		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
 		elapsed := time.Since(began)
 		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
 		var timedOut *LockTimeoutError
@@ -2666,7 +2672,8 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 // The cut is on a fake clock, which moves only once the migration waits on t: to the watch's first
 // tick, whose reading observes the wait, and then to the cut, before the second tick. On the wall
 // clock, an attempt whose start is slow reaches the cut before any reading, and the cutting
-// reading, whose response is stalled, is then the first and the only one.
+// reading, whose response is stalled, is then the first and the only one. Each subtest's context
+// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives.
 //
 // Control: forget the observed wait when the cutting Scan fails (watch.run's read, the cancels
 // case), and the error names no wait and no diagnosis.
@@ -2677,9 +2684,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 		const lockTimeout = 5 * time.Second
 		interval := watchInterval(lockTimeout)
 		budget := interval + interval/2
-		bound := budget + deadlineInterval + deadlineCleanup
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
 		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
@@ -2810,8 +2815,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
-				defer cancel()
+				ctx := testwait.Context(t)
 				runner := connect(t, ctx, testpg.URL(t))
 				migration := Migration{Version: 1, Name: "0001_stmt_timeout.up.sql", SQL: row.sql}
 				run := Locking{Timeout: 5 * time.Second, RetryBudget: row.budget}.ForRun()

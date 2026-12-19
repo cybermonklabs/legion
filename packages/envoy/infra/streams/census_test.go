@@ -246,6 +246,9 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 	defer cancel()
 	var durable natsgo.ConsumerConfig
 	for _, store := range topology.Declared() {
+		if store.Name() != topology.CIRevisionsStream {
+			continue
+		}
 		for _, consumer := range store.Consumers {
 			durable = consumer.Config
 		}

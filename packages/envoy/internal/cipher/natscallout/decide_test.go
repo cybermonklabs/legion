@@ -742,7 +742,7 @@ func (m heldServiceMatrix) run(t *testing.T) {
 }
 
 // The topology service, whose grant makes and updates the topology table's streams, keeps only its
-// reads and Dispatch's durable while streams are operator-made.
+// reads and the table's durables (Dispatch's and ClickHouse's) while streams are operator-made.
 func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:envoy:topology"
@@ -762,6 +762,9 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
 				"$JS.API.STREAM.INFO.KV_legion_tasks",
 				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
+				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
 			},
 			Subscribe: []string{"_INBOX_envoy._topology.>"},
 		},
