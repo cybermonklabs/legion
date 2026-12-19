@@ -61,7 +61,7 @@ var censusContextWrites = map[string]bool{
 // function calls itself, or through a local, is read with the contexts it is called with), or a
 // context made from one that still ends when it ends: package context's WithCancel, WithTimeout,
 // WithDeadline, their Cause forms and WithValue, and the WithTimeout, WithTimeoutCause and
-// WithDeadline of internal/clock's Clock, Timeouts and Bounded, through locals, = and := (ctx,
+// WithDeadline of package clock's Clock, Timeouts and Bounded, through locals, = and := (ctx,
 // cancel := context.WithTimeout(ctx, d) reads the parameter), a function literal a local is
 // declared with, and a function or method of the module whose every return makes it so. A context
 // made from context.Background() or context.TODO() under any bound (originRoot), one
@@ -139,7 +139,7 @@ var censusContextWrites = map[string]bool{
 //     before the write is read as bound; and a function value is read where it is declared or a
 //     literal sets it, so a local assigned another function later, or a field set after its
 //     literal, is not read;
-//   - a clock method's contract: a method of internal/clock's interfaces is taken to end with the
+//   - a clock method's contract: a method of package clock's interfaces is taken to end with the
 //     context it is given, as Clock says, whatever implementation the value holds;
 //   - a handle passed deeper than one call: a callee's own calls are not followed, but for those
 //     of its parameters and function fields, nor are the calls inside a function read for one,

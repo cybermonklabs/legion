@@ -206,7 +206,7 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 // the last pass of any kind ended has passed, the larger of owedPassRest and twice the summed
 // duration of the passes of its cycle (owedPassTimer.Passed). Admission's side of each row is
 // played by the test, through the reports admission's commit hooks send (admit.OwedPassTimer), on
-// internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
+// packages/envoy/clock/clocktest's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
 	const tick = "intake.ControllerTick"
