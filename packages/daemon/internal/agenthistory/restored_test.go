@@ -18,11 +18,11 @@ import (
 // with 7,508 claims on 2026-11-16 (store's TestTheBootHoldsAProjectOfProductionSizeInAFewStatements).
 const productionClaims = 7508
 
-// ompHarness puts every role of every issue on Oh My Pi (Recorder.Harness).
-func ompHarness(context.Context, string, claim.Role) runtime.Backend { return runtime.BackendOmp }
+// ompHarness puts every role on Oh My Pi (Recorder.Harness).
+func ompHarness(claim.Role) runtime.Backend { return runtime.BackendOmp }
 
 // roleHarness is a deployment that puts the reviewer on Claude Code and every other role on Oh My
-// Pi (Recorder.RoleHarness).
+// Pi (Recorder.Harness).
 func roleHarness(role claim.Role) runtime.Backend {
 	if role == claim.RoleReviewer {
 		return runtime.BackendClaude
@@ -68,7 +68,7 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(delayed.Close)
-	recorder := Recorder{Store: delayed, RoleHarness: roleHarness,
+	recorder := Recorder{Store: delayed, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	boot, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -109,7 +109,7 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	registered := registerFirst(t, st)
 	ready := backfillNow.Add(-3 * time.Hour)
 	counted := &scanCounter{Store: st}
-	recorder := Recorder{Store: counted, RoleHarness: roleHarness,
+	recorder := Recorder{Store: counted, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	ctx := context.Background()
 
@@ -250,7 +250,7 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	}
 
 	counted := &scanCounter{Store: st}
-	recorder := Recorder{Store: counted, RoleHarness: roleHarness, Roles: claim.Roles,
+	recorder := Recorder{Store: counted, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	claims, err := st.EveryClaimOfProject(ctx, legionProject)
 	if err != nil {

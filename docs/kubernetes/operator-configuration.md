@@ -839,7 +839,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A broker of this release binds each session name to the registrar that registered it (t-e-41), so it refuses another registrar's registration of that session, and a broker before it lets any `BROKER_SERVICE_LOGINS` account register a pod, its own daemon's among them, for another claim's session (the gate above).
     [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says what that closes and what it does not.
 
-- **`runtime.kubernetes.agent_secrets.github`** puts a role's GitHub behind the secrets broker's proxy: a mapping of a role (one of Legion's, `controller`, or a role of `roles`) to the broker's secret names, each a GitHub App secret served behind the proxy, whose grant that role's gh, gh extensions and git reach GitHub under.
+- **`runtime.kubernetes.agent_secrets.github`** puts a role's GitHub behind the secrets broker's proxy: a mapping of a role (one of Legion's or `controller`) to the broker's secret names, each a GitHub App secret served behind the proxy, whose grant that role's gh, gh extensions and git reach GitHub under.
   A pod's slot follows the role it is named for: a numbered agent, such as a parallel task's `implementer-2`, follows its role, and any other plan agent keeps its App tokens.
   It needs `runtime.kubernetes.agent_secrets.github_hosts`, the hosts the broker's GitHub kind binds, as the profiles file that defines the kind lists them.
   At each grant the forwarder logs a warning naming any host the grant binds that `github_hosts` does not cover (a `*.` entry covers every name under its domain, as when the forwarder routes), since before a forwarder's first grant a call to that host goes out directly.

@@ -673,7 +673,7 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	clock.wait(t)
 
 	registeredAt := clock.Now()
-	claudeHarness := func(context.Context, string, claim.Role) runtime.Backend { return runtime.BackendClaude }
+	claudeHarness := func(claim.Role) runtime.Backend { return runtime.BackendClaude }
 	recorder := Recorder{Store: st, Harness: claudeHarness, Now: clock.Now, Mirror: m, Log: log.logger()}
 	implementer := supervise.Claim{Token: token(t, "LEGION-7", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-7",
 		Role: claim.RoleImplementer, Session: "4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10", SessionFile: "/state/claude/x/projects/-work/4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10.jsonl"}

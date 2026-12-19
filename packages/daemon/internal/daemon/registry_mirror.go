@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -25,8 +24,7 @@ import (
 // deployment names for its role (cfg.BackendFor), which reads nothing: worker_backends names
 // Legion's roles alone, and a role of an issue's plan runs on the default harness.
 func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logger) agenthistory.Recorder {
-	harness := func(_ context.Context, _ string, role claim.Role) runtime.Backend { return cfg.BackendFor(role) }
-	recorder := agenthistory.Recorder{Store: st, Harness: harness, RoleHarness: cfg.BackendFor, Roles: claim.Roles, Now: time.Now, Log: log}
+	recorder := agenthistory.Recorder{Store: st, Harness: cfg.BackendFor, Now: time.Now, Log: log}
 	if cfg.EnvoyURL == "" {
 		return recorder
 	}

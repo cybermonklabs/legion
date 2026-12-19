@@ -90,7 +90,7 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 // behind its `<NAME>_FILE` pointer alone (a tmux pane would refuse every launch; a pod's shim skips
 // the key). Under runtime: kubernetes, the operator's pod and provider keys are then held to the
 // Sandbox runtime's own refusals (sandbox.CheckPod), over the roles the runtime would run: the
-// issue roles (config.Config.IssueRoles, Legion's six), and the controller, which CheckPod
+// issue roles (claim.Roles, Legion's six), and the controller, which CheckPod
 // adds; the exchange identity's names are among them only where runtime.kubernetes.agent_secrets
 // names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker or
 // controller_only_exchange. CheckPod refuses a provider key named DISPATCH_TOKEN or

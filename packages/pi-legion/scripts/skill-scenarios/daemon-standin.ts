@@ -802,8 +802,8 @@ async function planCheck(request: {
 }
 
 /** The entry's answer to one plan request: its status and its body, or the 500 naming its exit and
- * one line of its stderr, the first that names the plan request's field `roles` as unknown, where a
- * line does (a label whose plan-check takes no deployment roles, which a later line of the test's
+ * one line of its stderr, the first that names the plan request's field `rolesDir` as unknown,
+ * where a line does (a label whose plan-check reads no role files, which a later line of the test's
  * output would hide), else its last line. Its output goes to this process's stderr, the rig's log
  * of it. */
 async function runEntry(label: string, request: PlanRequest): Promise<Response> {

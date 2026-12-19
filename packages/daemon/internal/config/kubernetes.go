@@ -692,15 +692,15 @@ func readGitHubHosts(value *yaml.Node, key string) ([]string, error) {
 // policy namePattern).
 var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
-// readGitHubProxy is `agent_secrets.github`: a mapping of a role (RoleConfigRoles, or a role of
-// `roles`) to the secret names that role's grant asks for. A name that fits neither the key
-// grammar nor the role grammar (nameShape) is refused by its line; a role named twice, a list that
-// is empty or holds no strings, a name the broker could hold no secret under and a name given twice
-// are each refused naming the entry: the role's forwarder would ask for it at every generation and
-// be refused every time. A name the broker could hold no secret under is named as written only
-// where it has a key's shape (entryNamed), and a name given twice only where it holds no token's
-// run. Whether a key is one of Legion's roles is checkDeploymentRoleKeys', once both keys are read:
-// it is the one refusal of a name that is none.
+// readGitHubProxy is `agent_secrets.github`: a mapping of a role (RoleConfigRoles) to the secret
+// names that role's grant asks for. A name that fits neither the key grammar nor the role grammar
+// (nameShape) is refused by its line; a role named twice, a list that is empty or holds no
+// strings, a name the broker could hold no secret under and a name given twice are each refused
+// naming the entry: the role's forwarder would ask for it at every generation and be refused every
+// time. A name the broker could hold no secret under is named as written only where it has a key's
+// shape (entryNamed), and a name given twice only where it holds no token's run. Whether a key is
+// one of Legion's roles is checkDeploymentRoleKeys', once every key it judges is read: it is the
+// one refusal of a name that is none.
 func readGitHubProxy(value *yaml.Node, key string) (map[claim.Role][]string, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping of a role to the secret names its GitHub access goes through the broker's proxy under, e.g. {implementer: [LEGION_IMPLEMENT_APP]}", key)

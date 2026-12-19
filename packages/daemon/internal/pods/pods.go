@@ -470,10 +470,10 @@ func stepsColumn(key, generation, which, order string) string {
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
-// ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
-// standing roles, then the deployment's own in name order, so each reader built from one
-// deployment holds an equal catalogue. This catalogue reserves tokens; it never supplies an
-// agent's origin role.
+// ClaimRolesOf lists canonical role-claim identities from the deployment: Legion's standing roles,
+// then each other role of a step the deployment holds, which are Legion's own (acceptance), in name
+// order, so each reader built from one deployment holds an equal catalogue. This catalogue reserves
+// tokens; it never supplies an agent's origin role.
 func ClaimRolesOf(deployment plan.Deployment) []claim.Role {
 	roles := make([]claim.Role, 0, len(claim.Roles)+len(deployment.Roles))
 	roles = append(roles, claim.Roles...)

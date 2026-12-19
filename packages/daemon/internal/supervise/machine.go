@@ -1620,8 +1620,8 @@ type Deps struct {
 	// nil tells no one.
 	Registered func(ctx context.Context, c Claim)
 	// RoleCommits says whether a claim's role commits to its issue's shared working copy in its
-	// phase, by the definition the issue's plan in force gives the role, else the deployment's or
-	// Legion's (plan.RoleCommits, internal/daemon's roleCommits): a phase task of one that does
+	// phase, by the definition the issue's plan in force gives the role, else Legion's
+	// (plan.RoleCommits, internal/daemon's roleCommits): a phase task of one that does
 	// adopts the working copy (adopts), and one that does not is a review role
 	// (reviewsRecordedHead). The machine asks it at most once for each launch and each phase entry
 	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads

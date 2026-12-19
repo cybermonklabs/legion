@@ -2826,7 +2826,7 @@ func (m *Machine) roleEntry() int64 {
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
-// force gives it, else the deployment's or Legion's. It is read once for the launch the claim
+// force gives it, else Legion's. It is read once for the launch the claim
 // names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
 // (Machine.committing): the launch that starts a process keeps the answer its spec carries
 // (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none
@@ -2851,8 +2851,8 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 }
 
 // reviewsRecordedHead is whether the claim's role is a review worker on its issue
-// (plan.ReviewWorker over roleCommits): the reviewer, and a role of type review the deployment or
-// the issue's plan defines, never the controller or an architect. Each is told the recorded head
+// (plan.ReviewWorker over roleCommits): the reviewer, and a role of type review the issue's plan
+// defines, never the controller or an architect. Each is told the recorded head
 // it reviews at launch (spawnSpec records it), and its process is replaced when that head moves
 // (reviewHeadHolds). A read that fails is the error, with false.
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {

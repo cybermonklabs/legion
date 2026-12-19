@@ -44,16 +44,11 @@ func Title(role claim.Role, issue string) string {
 // daemon has an `envoy_url`.
 type Recorder struct {
 	Store Store
-	// Harness is the harness a role runs on for a claim of issue: the registering process runs on
-	// it.
-	Harness func(ctx context.Context, issue string, role claim.Role) runtime.Backend
-	// RoleHarness is the harness the deployment names for role (config.Config.BackendFor), which
-	// Restore records: it reads nothing, so the boot's cost does not grow with the project's issues.
-	RoleHarness func(claim.Role) runtime.Backend
-	// Roles are Legion's issue roles (claim.Roles): a numbered agent's name (implementer-2) is read
-	// back to the role it is of among them (claim.NumberedAgentRole).
-	Roles []claim.Role
-	Now   func() time.Time
+	// Harness is the harness the deployment names for role (config.Config.BackendFor):
+	// worker_backends names Legion's roles alone, and a role of an issue's plan runs on the default
+	// harness.
+	Harness func(claim.Role) runtime.Backend
+	Now     func() time.Time
 	// Mirror is the registry mirror, nil when the daemon has no Envoy listener to write to.
 	Mirror *Mirror
 	Log    *slog.Logger
@@ -70,7 +65,7 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	now := r.Now().UTC()
 	written, err := r.Store.RegisterConversation(ctx, store.AgentConversation{
 		Session: c.Session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-		Harness: r.Harness(ctx, c.Issue, c.Role), Location: c.SessionFile, StartedAt: now, RecordedAt: now,
+		Harness: r.Harness(c.Role), Location: c.SessionFile, StartedAt: now, RecordedAt: now,
 	})
 	if err != nil {
 		r.Log.Error("legion daemon could not record the registered conversation", "claim", c.Token, "session", c.Session, "error", err)
@@ -96,8 +91,7 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 // resolution, before the session the claim records now started, so it never reads as its role's
 // newest. A session claim_sessions holds for one claim is that claim's, whichever claim records it;
 // any other session several claims record is recorded under the claim that records it now, else the
-// one that abandoned it. Each is recorded on the harness the deployment names for its role
-// (RoleHarness), not the one its issue's plan names, which would cost a read per issue. It reads
+// one that abandoned it. Each is recorded on the harness its role runs on (Harness). It reads
 // the project's history and its held sessions once each and writes every session the history lacks
 // in one statement (store.ScanConversations), so its cost does not grow with the project, and a
 // boot after the first writes nothing. A session the table holds already keeps its row. A failed
@@ -133,7 +127,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		started[session] = at
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.RoleHarness(c.Role), Location: file, StartedAt: at, RecordedAt: now,
+			Harness: r.Harness(c.Role), Location: file, StartedAt: at, RecordedAt: now,
 		})
 	}
 	// heldElsewhere says whether claim_sessions holds session for another claim than c's.
@@ -178,7 +172,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 	for _, h := range held {
 		c, ok := loaded[h.Claim]
 		if !ok {
-			c, ok = claimOfToken(project, h.Claim, r.Roles)
+			c, ok = claimOfToken(project, h.Claim)
 		}
 		if ok {
 			restore(c, h.Session, "", earliest(before(c), h.RecordedAt).UTC())
@@ -194,9 +188,9 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 
 // claimOfToken is the claim token names, read from the token alone, for a hold whose claim row is
 // gone (an operator deletes one by hand): the project's controller, or the agent of the issue its
-// token names, whose role is the one a numbered agent's name is of among roles, the deployment's
-// issue roles, else the agent's own name. A token of neither shape names none.
-func claimOfToken(project string, token claim.Token, roles []claim.Role) (supervise.Claim, bool) {
+// token names, whose role is the one a numbered agent's name is of among Legion's roles
+// (claim.Roles), else the agent's own name. A token of neither shape names none.
+func claimOfToken(project string, token claim.Token) (supervise.Claim, bool) {
 	if token.IsController() {
 		return supervise.Claim{Token: token, Project: project, Role: claim.RoleController}, true
 	}
@@ -206,7 +200,7 @@ func claimOfToken(project string, token claim.Token, roles []claim.Role) (superv
 		return supervise.Claim{}, false
 	}
 	role := claim.Role(agent)
-	if numbered, ok := claim.NumberedAgentRole(string(agent), roles); ok {
+	if numbered, ok := claim.NumberedAgentRole(string(agent), claim.Roles); ok {
 		role = numbered
 	}
 	return supervise.Claim{Token: token, Project: project, Issue: issue, Role: role}, true

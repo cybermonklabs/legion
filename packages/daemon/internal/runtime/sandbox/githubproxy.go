@@ -90,8 +90,8 @@ var (
 )
 
 // slotRole is the role whose entry of AgentSecrets.GitHub decides slot: the slot's own name where
-// it is a role a launcher of the runtime runs (launcherRoles: Legion's six, each role the
-// deployment defines, then the controller), and the role a numbered agent's slot is named for
+// it is a role a launcher of the runtime runs (launcherRoles: Legion's six, then the controller),
+// and the role a numbered agent's slot is named for
 // (claim.NumberedAgentRole: `implementer-2`'s `implementer`). A plan agent of any other name is
 // named by no key the configuration can hold, so ok is false. The decision is the slot's and not
 // the role its claim is on now: the slot's gh volume, fixed for the pod's life, is what holds or
