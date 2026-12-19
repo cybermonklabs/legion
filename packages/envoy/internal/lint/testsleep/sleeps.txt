@@ -371,7 +371,6 @@ packages/envoy/internal/dispatch/api/projection_store_test.go 1 pending
 packages/envoy/internal/dispatch/api/reading_approval_test.go 1 pending
 packages/envoy/internal/dispatch/api/removal_indexed_check_test.go 1 pending
 packages/envoy/internal/dispatch/api/rewrite_define_test.go 1 pending
-packages/envoy/internal/dispatch/api/search_condition_fallback_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_items_test.go 1 pending
 packages/envoy/internal/dispatch/api/search_items_workers_measure_test.go 1 pending
