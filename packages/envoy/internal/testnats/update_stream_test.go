@@ -513,6 +513,36 @@ func TestReadAgainWaitsItsWholeWaitInAShortWindow(t *testing.T) {
 	})
 }
 
+// A caller that only reads again (ReadAgain) must still send again inside a fixed window after its
+// grown wait passes what the window has left, or one send run past the window's end leaves no room
+// for the retry that finds the answer. A lost read doubles the wait with no cap of its own, so in a
+// fixed window the wait soon outgrows the remainder; a send bounded to leave the window at least half
+// its remaining time (never under readAgainFloor, since this caller waits for an answer) sends again
+// and finds the answer, an unbounded one does not. Here every send started before the election ends
+// goes unanswered and every later send is answered at once, and a 30 s window holds that answer. The
+// row runs in a testing/synctest bubble (testwait.Bubble), so its window costs no real time.
+func TestReadAgainSendsAgainAfterItsWaitPassesTheWindowsRemainder(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window, electionEnds = 30 * time.Second, 20 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), window)
+		defer cancel()
+		start := time.Now()
+		sends := 0
+		value, err := ReadAgain(ctx, NewReadLimit(), func(ctx context.Context) (string, error) {
+			sends++
+			if time.Since(start) >= electionEnds {
+				return "answered", nil
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		if err != nil || value != "answered" {
+			t.Fatalf("ReadAgain in a %s window, of a read unanswered until %s then answered at once, returned %q, %v after %d sends, want its answer: a send must leave the window room to send again past %s", window, electionEnds, value, err, sends, electionEnds)
+		}
+	})
+}
+
 // A read that goes unanswered returns while at least half of its caller's window is left, however
 // long the reads before it waited, so a caller with other work in the window, as internal/bus's
 // drained has its fetches, does that work rather than wait out the window on one read. Seven reads
