@@ -926,15 +926,7 @@ func (c *watchedConn) answer(status byte) {
 	// Postgres held no transaction when it sent this answer, so any it holds later serves a
 	// message this answer does not answer, which may have been sent before this answer came.
 	c.idleSeen = true
-	switch {
-	case c.syncLen > 0:
-		c.idleAfter = c.syncs[c.syncHead]
-	case c.unanswered > 0:
-		// A group past syncs' room began no earlier than the one this answers.
-		c.idleAfter = c.answeredStart
-	default:
-		c.idleAfter = c.groupStart
-	}
+	c.idleAfter = time.Now()
 }
 
 // observed is the observer's read of the backend: sent and answered are the client's times
