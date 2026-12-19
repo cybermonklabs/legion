@@ -249,7 +249,7 @@ A statement outside a range's write that fails, as on a database it cannot reach
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
 Its user declares it (`Purpose`: its name, its size, the floor a test process's connection budget keeps it at, and the `application_name` its connections give `pg_stat_activity`) beside the argument for each number, and opens it through a `PurposePool`, the one way `store` opens one.
-A `PurposePool` opens at its first `Open`, from a copy of the shared pool's configuration, so its connections keep the shared pool's tracer and its session settings; its `Stat` opens nothing, and its owner, the caller that made it, closes it (`Close`).
+A `PurposePool` opens at its first `Open`, from a copy of the shared pool's configuration, so its connections keep the shared pool's tracer and its session settings; its `Stat` opens nothing, and its owner closes it (`Close`): the caller that made it, or the one it hands the pool to, as `cmd/dispatch` hands the lease pool to `LeaseCallers`.
 `Pool` holds none, and no method of it opens, returns or reports one.
 A purpose pool that its user does not wrap in a `Pool` (`NewPool`) is outside the nested-acquire guard (`poolguard.ErrNestedAcquire`): a connection that belongs to no caller of the shared pool cannot close the cycle the guard prevents.
 A serving process opens at most nine: the events outbox's only where it builds the outbox, and the display tree fill's only where its fill runs.

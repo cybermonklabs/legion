@@ -128,15 +128,17 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
-	// The purpose pools this process declares beside the shared pool, each by its user's Purpose
-	// at the size the budget gives it, each opened at its first use: the health probe's (/healthz,
-	// the boot's probe and shutdown's probes), the listener pool every LISTEN and dedicated
-	// connection is dialled from, the event horizon's, which the API's and the document service's
-	// Horizons both observe through, and the lease pool, which is handed out only as reservations
-	// (openLeasePool). The document service declares its own three (docs.RoomsPurpose and the
-	// others), the events outbox's is declared where the outbox is built, and the display tree
-	// fill's inside its Run, which closes it. Shutdown closes the others (closePool): the health
-	// pool last, once the shared pool has closed.
+	// The purpose pools this process opens beside the shared pool, each at its first use: the
+	// health probe's (processes.HealthPurpose; /healthz, the boot's probe and shutdown's probes),
+	// the listener pool every LISTEN and dedicated connection is dialled from (listenPurpose, over
+	// pglisten's name and size), both at their declared sizes, which no budget scales; and, at the
+	// sizes the budget gives them, the event horizon's (events.HorizonPurpose), which the API's and
+	// the document service's Horizons both observe through, and the lease pool (leasePurpose, over
+	// duty's name and sizes), which is handed out only as reservations (openLeasePool). The
+	// document service declares its own three (docs.RoomsPurpose and the others), the events
+	// outbox's is declared where the outbox is built, and the display tree fill's inside its Run,
+	// which closes it. Shutdown closes the others (closePool): the health pool last, once the
+	// shared pool has closed.
 	startup.budget = budget
 	startup.health = store.NewPurposePool(database.Pool, processes.HealthPurpose)
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
