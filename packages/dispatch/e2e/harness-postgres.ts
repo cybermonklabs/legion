@@ -893,19 +893,37 @@ export function restoreStatements(
   const at = snapshotSchema(schema);
   return {
     body: `
+        -- Each part's LOG line names the tables that took 2 ms or more of it, the record that says
+        -- which tables a block's restore pays for.
         FOR snap IN SELECT rel FROM ${at}.e2e_tables ORDER BY ord LOOP
+          table_start := clock_timestamp();
           EXECUTE format('DELETE FROM %s', snap.rel);
+          GET DIAGNOSTICS moved = ROW_COUNT;
+          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
+          IF table_ms >= 2 THEN
+            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, moved);
+          END IF;
         END LOOP;
-        RAISE LOG 'restore: delete % ms', ${elapsed};
+        RAISE LOG 'restore: delete % ms; slowest: %', ${elapsed},
+          coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
         phase_start := clock_timestamp();
+        slowest := '{}';
         FOR snap IN
-          SELECT rel, copy, columns, identity FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
+          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
         LOOP
+          table_start := clock_timestamp();
           EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
             CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
             snap.columns, snap.copy);
+          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
+          tables := tables + 1;
+          reloaded := reloaded + snap.rows;
+          IF table_ms >= 2 THEN
+            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
+          END IF;
         END LOOP;
-        RAISE LOG 'restore: reload % ms', ${elapsed};
+        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
+          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
         phase_start := clock_timestamp();
         FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
           PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
@@ -916,7 +934,14 @@ export function restoreStatements(
     // Not `entry`: the reset's own SQL of its ROW EXCLUSIVE tables names a row source so
     // (`recordedMigrationRegclassSql`, e2e/migration-tables.ts), and a variable of that name would
     // take its place.
-    declare: "snap record;\n        snap_sequence record;",
+    declare: `snap record;
+        snap_sequence record;
+        table_start timestamptz;
+        table_ms int;
+        moved bigint;
+        tables int := 0;
+        reloaded bigint := 0;
+        slowest text[] := '{}';`,
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
