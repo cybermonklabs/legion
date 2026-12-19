@@ -65,10 +65,12 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-// The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor).
+// The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor,
+// followReached).
 var (
-	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
-	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
+	followerSessionBlankRefusal       = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
+	followOfAnotherSessionRefusal     = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
+	followOfUnreachableSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnUnreachableSession, Code: apicode.FollowerInput}
 )
 
 // askRowText is what a description of a route answering asks says of the row it answers.

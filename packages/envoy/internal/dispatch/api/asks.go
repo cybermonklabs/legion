@@ -1233,6 +1233,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
+	if err == nil {
+		// The followers a reader reads nothing of are left out (askFollowersSeenBy).
+		seen := map[string][]model.AskFollower{ask.ID: followers}
+		err = s.askFollowersSeenBy(r.Context(), seen, func() (model.Viewer, error) { return s.readerViewer(r.Context(), who) })
+		followers = seen[ask.ID]
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

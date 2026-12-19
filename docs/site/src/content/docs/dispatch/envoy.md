@@ -543,14 +543,28 @@ session, and nothing is sent or queued for it. An answer to an ask is sent to no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
 the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
-route that does not parse is, so the outbox sends no event of the issue to that agent.
+route that does not parse is, so the outbox sends no event of the issue to that agent. A follow is
+held to it too, the ask or the thread being the post: a person's follow of such a session
+(`PUT /api/v1/asks/{id}/followers/{session_id}`, `PUT /api/v2/asks/{id}/followers/{session_id}`
+and `PUT /api/v1/comments/{id}/followers/{session_id}`) is refused `400 FOLLOWER_INPUT` with the
+text a message to the session fails with, `no live session <id>`, and writes no follower.
+
+When the outbox sends an event, it holds to the same rule each copy that goes to a session or a
+role through the issue's route, an ask's follower or a thread's follow, and judges it by the
+event's writer. A copy whose writer may not reach that session or role is not sent, and the
+outbox logs one line that names the event, the route and the way it came. So a route or a
+follower that a person who may reach the agent set, and a follower that a person added before
+follows were checked, carry no text of a writer who may not reach the agent. A listener read
+that fails holds the event back, as a failed read does, and the event is tried again.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
-`GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
-out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
-issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
-no holder (`route_status` `no_holder`, `route_holder` null).
+`GET /api/v2/agents/states`, an issue's or a document's subscriber list, and the followers of an
+ask (`GET /api/v1/asks/{id}/followers`, and `followers` in an ask's read and its thread) and of a
+comment thread (`GET /api/v1/comments/{id}/followers` and `GET /api/v2/comments/{id}/followers`)
+leave such a session out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it
+with no title, and an issue's or an ask's route reach, and a `route_status` listing in either
+order, read its holder as no holder (`route_status` `no_holder`, `route_holder` null).
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

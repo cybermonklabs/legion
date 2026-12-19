@@ -37,7 +37,7 @@ type askThread struct {
 	Replies   []shapedComment                  `json:"replies"`
 	Edits     []askEditRead                    `json:"edits"`
 	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower              `json:"followers"`
+	Followers []model.AskFollower              `json:"followers" description:"The sessions that follow the ask, in the order they followed it, but no session that holds a Legion role of a project the reader does not see."`
 	askReach
 }
 

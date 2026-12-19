@@ -115,6 +115,13 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// WriterReaches reports whether writer may reach route by a post on the issue issueKey or the
+	// document artifactID, by the rule a message to the route is held to, and is asked of every
+	// copy an event's writer would send through a route someone stored: the owner's route, an
+	// ask's follower row and a thread's follow (copyReach). cmd/dispatch passes the API server's
+	// own (api.Background.WriterReaches). A nil one judges nothing, and every such copy goes as the
+	// route or the row names it, as this package's tests run it.
+	WriterReaches func(ctx context.Context, writer model.Actor, issueKey, artifactID *string, route model.Route) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
@@ -1163,7 +1170,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
-// owned by the fallback pass.
+// owned by the fallback pass. reach judges the event's copies through a route someone stored
+// (copyReach), nil in a pass whose destinations are not sent.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
@@ -1171,6 +1179,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	reach          *copyReach
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1283,12 +1292,14 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 //
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
-// neither.
+// neither. They are also what the event's copies through a stored route are judged on
+// (copyReach), once per route for the event however often it is selected again.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	var failed []mentionAction
 	var failures []error
+	reach := newCopyReach(ctx, deps, item.event)
 	for {
-		selected, err := selectEventDestinations(item, look)
+		selected, err := selectEventDestinations(item, look, reach)
 		performed := false
 		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
 		for _, action := range selected.actions {
@@ -1329,9 +1340,14 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+// reach judges the copies through a route someone stored (copyReach); a pass over a lookup that
+// answers nothing (wanted) judges none, since its destinations are not sent.
+func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if _, collecting := look.(*wanted); !collecting {
+		d.reach = reach
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1375,7 +1391,8 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
-// its role topic, which the batch forwards to the role's holder (resolveRoleHolders). A role
+// its role topic, which the batch forwards to the role's holder (resolveRoleHolders). A route the
+// event's writer may not reach is left out (copyReach). A role
 // route carries the settled mentions of a new comment, keyed by session, so that the copy it
 // forwards to that holder, or keeps for the role's next one, carries the key of the mention of
 // the session it reaches, as a session route's copy does (destination.settledKeys,
@@ -1393,6 +1410,9 @@ func addRoute(d *destinations, route *string) error {
 	parsed, err := model.ParseRoute(*route)
 	if err != nil {
 		return fmt.Errorf("parse route %q: %w", *route, err)
+	}
+	if reached, err := d.reach.reaches(parsed, "the owner's route"); err != nil || !reached {
+		return err
 	}
 	switch parsed.Kind {
 	case "role":
@@ -1487,7 +1507,8 @@ func payloadPreviousClaimSession(payload any) string {
 // event and stays closed after it). While a release rolls, a process of the build before this one
 // does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
 // envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
-// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and so
+// is a follower the event's writer may not reach (copyReach), and a
 // follower whose own mention of a new comment delivers it is left to that mention
 // (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
 // instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
@@ -1516,7 +1537,13 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			continue
 		}
-		sessionIDs = append(sessionIDs, follower)
+		reached, err := d.reach.session(follower, "a follower of ask "+askID)
+		if err != nil {
+			return err
+		}
+		if reached {
+			sessionIDs = append(sessionIDs, follower)
+		}
 	}
 	d.addSessions(sessionIDs, "publish follower route to")
 	return nil
@@ -1714,6 +1741,8 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // thread's resolution and reopening, whatever it wrote there or the thread's document credits it
 // for, except where a mention of the comment decides its copy, the same exemption the claim's
 // left-out credits take: a mention is a delivery of its own, which leaving a thread does not stop.
+// A session the thread reaches by its recorded follow (threadRecipient.followed) is left out of a
+// reply, its edit and its delete where the event's writer may not reach it (copyReach).
 //
 // Kept whatever the claim: a comment on a project document, which names no issue; a comment on an
 // issue a person claims, which leaves routing.claimant empty; a comment on an unclaimed issue,
@@ -1822,16 +1851,28 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			}
 			// A session that left the thread is reached by a mention of it alone: it is kept
 			// only where a mention of this comment decides its copy, which the mention rule then
-			// leaves to the mention or publishes as its fallback (threadLeave). A member of the
+			// leaves to the mention or publishes as its fallback (threadLeave). A session that
+			// follows the thread by its recorded follow is kept only where the writer may reach
+			// it (copyReach). A member of the
 			// comment's thread keeps the copy whatever the issue's claim is; a session the
 			// thread's document credits alone is considerCredit's (loadCommentRecipients,
 			// threadRecipient).
 			for _, recipient := range recipients {
-				switch {
-				case !leave.keeps(recipient.sessionID):
-				case recipient.fromThread:
+				if !leave.keeps(recipient.sessionID) {
+					continue
+				}
+				if recipient.followed {
+					reached, err := d.reach.session(recipient.sessionID, "a follow of the thread of comment "+replyTo)
+					if err != nil {
+						return err
+					}
+					if !reached {
+						continue
+					}
+				}
+				if recipient.fromThread {
 					consider(recipient.sessionID)
-				default:
+				} else {
 					considerCredit(recipient.sessionID)
 				}
 			}

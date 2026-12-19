@@ -563,6 +563,9 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
+	// FollowOfAnUnreachableSession is a follow of a session a message of its writer's would not
+	// reach: a session that holds a Legion role of a project the writer may not reach.
+	FollowOfAnUnreachableSession = Condition{"follow of a session the writer may not reach"}
 )
 
 // The conditions of what a search, a going request, a related search and an opened hit name.

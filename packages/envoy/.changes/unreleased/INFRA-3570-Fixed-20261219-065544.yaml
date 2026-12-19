@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  A person can no longer make a session follow an ask or a comment thread unless a message from
+  that person would reach the session. `PUT /api/v1/asks/{id}/followers/{session_id}`, its `/api/v2`
+  twin and `PUT /api/v1/comments/{id}/followers/{session_id}` refuse a follow of a session that holds
+  a Legion role of a project the person may not reach with `400 FOLLOWER_INPUT` and the text a
+  message gets, `no live session <id>`, and write nothing. Before, a restricted member could put a
+  private project's agent on an ask of a public project and then reach it with each answer and
+  reply.
+
+  The outbox now judges, when it sends an event, each copy that goes to a session or a role through
+  the issue's route, an ask's follower or a thread's follow, by the event's writer and the rule a
+  message is held to. It does not send a copy whose writer may not reach that session or role, and
+  logs one line that names the event, the route and the way it came. This covers a follower that a
+  person added before this change, and a route or a follower that a person who may reach the agent
+  set: a restricted member's comment, answer or reply no longer reaches the agent through them.
+
+  The follower lists, `GET /api/v1/asks/{id}/followers`, `followers` in an ask's read and its
+  thread, and `GET /api/v1/comments/{id}/followers` and its `/api/v2` twin, leave out a session that
+  holds a Legion role of a project the reader does not see, as the subscriber lists do.
+time: 2026-12-19T06:55:44Z
+custom:
+    Issue: INFRA-3570

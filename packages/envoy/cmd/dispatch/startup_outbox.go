@@ -71,12 +71,24 @@ func (startup *startupState) startOutbox() {
 }
 
 // roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
-// The publisher and write-recipient resolver use separate database pools.
+// The publisher and write-recipient resolver use separate database pools. Both judge an event's
+// copies through a stored route by the API server's own rule (outbox.Deps.WriterReaches,
+// api.Background.WriterReaches): they are built before the API server is registered (routes.New,
+// in prepareServer), so they read it from here once that has happened, and a judgment before it
+// fails, which backs the event off as any failed read does.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
+	}
+	writerReaches := &startup.writerReaches
+	deps.WriterReaches = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string, route model.Route) (bool, error) {
+		reaches := writerReaches.Load()
+		if reaches == nil {
+			return false, errors.New("the API server is not registered yet")
+		}
+		return (*reaches)(ctx, writer, issueKey, artifactID, route)
 	}
 	return deps
 }
