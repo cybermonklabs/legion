@@ -38,7 +38,7 @@ At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take, except the one below, it writes the error alone.
 Either way the binary exits 1 and runs no test.
-The exception is a server that nothing listens at: where each attempt of the take's connect is refused at its dial (`ECONNREFUSED`) or finds no route there (`EHOSTUNREACH`, `ENETUNREACH`), the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests, and while nothing listens there each test that asks that server for a database fails at its own connect.
+The exception is a server that nothing listens at: where each attempt of the take's connect is refused at its dial (`ECONNREFUSED`) or finds no route there (`EHOSTUNREACH`, `ENETUNREACH`), the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests.
 Every other failure of the connect still ends the binary: a dial that times out, whether the connect's deadline or the system's own connect timeout ends it, as at a server whose listen queue drops connections because it is busy; a dial that is reset; a connection that fails after its dial; and a server that answers the connect and refuses it, a full one (SQLSTATE 53300) among them.
 A run under `go test -list`, or with `DISPATCH_TEST_DATABASE_URL` unset, takes nothing.
 

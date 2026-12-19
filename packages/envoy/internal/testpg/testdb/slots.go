@@ -131,8 +131,7 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
 // test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
 // the server, it also takes nothing and answers processes and true, after the error's one line on
-// stderr: while nothing listens there, each test that asks that server for a database fails at its
-// own connect, and a test that reaches it once it listens again holds no slot. Otherwise it answers
+// stderr: a test that reaches it once it listens again holds no slot. Otherwise it answers
 // TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
 // answers false, for the caller to exit 1 without running its tests: a server that answers the
 // take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
