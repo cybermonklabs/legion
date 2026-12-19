@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const programs = ["bash", "timeout", "tar", "gzip", "pgrep", "sleep"];
+const programs = ["bash", "tar", "gzip", "sleep"];
 const { test } = hostGate({ programs });
 const scratch = temporaryDirectories("structural-witness-job-test");
 const driverPath = join(import.meta.dir, "..", "structural-witness-job.sh");
@@ -49,8 +49,14 @@ function stepLine(pattern: RegExp): string {
   if (line === undefined) throw new Error(`${driverPath} holds no line that matches ${pattern}`);
   return line.trim().replace(/ \|\| exit 2$/, "");
 }
-const headBuild = stepLine(/^\s*structural_witness_bounded_step head-build "\$GO_BUILD_SECONDS" /);
+// A step line is found whether or not it is bounded, so a driver whose build lost its bound still
+// runs that build here, and its row fails on what the step did rather than on a missing line.
+const headBuild = stepLine(/^\s*structural_witness_(bounded_)?step head-build /);
+const baseBuild = stepLine(/^\s*structural_witness_(bounded_)?step base-build /);
 const install = stepLine(/^structural_witness_step install /);
+
+/** How long one run may take: a build whose bound is gone ends here, not at its stand-in's sleep. */
+const runMs = 60_000;
 
 interface Run {
   out: string;
@@ -79,6 +85,7 @@ function run(work: string, stub: string, body: string): Run {
     },
     stdout: "pipe",
     stderr: "pipe",
+    timeout: runMs,
   });
   return {
     out: result.stdout.toString() + result.stderr.toString(),
@@ -101,36 +108,68 @@ function stubs(work: string, scripts: Record<string, string>): string {
   return dir;
 }
 
-/** The head-build step as the driver runs it, with GO_BUILD_SECONDS lowered to `seconds`. */
-const headBuildAt = (seconds: number) =>
-  `echo "bound: $GO_BUILD_SECONDS"; GO_BUILD_SECONDS=${seconds}; mkdir -p "$SRC/packages/envoy"; ${headBuild}; echo "returned $?"`;
+/** A build step as the driver runs it, with GO_BUILD_SECONDS lowered to `seconds`. The base build
+ *  runs the checkout's packages/envoy/scripts/build-dispatch-build.sh, here a stand-in that runs
+ *  `go build`, so both builds reach the same `go` stand-in. */
+const buildAt = (step: "head-build" | "base-build", seconds: number) =>
+  [
+    'echo "bound: $GO_BUILD_SECONDS"',
+    `GO_BUILD_SECONDS=${seconds}`,
+    'mkdir -p "$SRC/packages/envoy/scripts"',
+    `printf '%s\\n' '#!/usr/bin/env bash' 'while [ $# -gt 0 ]; do if [ "$1" = --out ]; then mkdir -p "$2" && echo "$SWJ_BASE" > "$2/COMMIT"; fi; shift; done' 'exec go build -o /dev/null ./cmd/dispatch' > "$SRC/packages/envoy/scripts/build-dispatch-build.sh"`,
+    'chmod +x "$SRC/packages/envoy/scripts/build-dispatch-build.sh"',
+    `${step === "head-build" ? headBuild : baseBuild}; echo "returned $?"`,
+  ].join("\n");
 
-test("a go build that stalls is stopped at the build bound, as 124, with nothing of it left", () => {
-  const work = scratch("build-stalls");
-  const marker = `stalled-go-${process.pid}-${Date.now()}`;
-  const stub = stubs(work, { go: `exec -a ${marker} sleep 600` });
-  const result = run(work, stub, headBuildAt(2));
-  expect(result.out).toContain("bound: 900");
-  expect(result.out).toContain("head-build=124");
-  expect(result.out).toContain("returned 124");
-  expect(result.log("head-build")).toContain(
-    "head-build did not end within its bound of 2 s, so it was stopped"
-  );
-  expect(result.seconds).toBeLessThan(30);
-  const left = Bun.spawnSync(["pgrep", "-f", marker]);
-  expect(left.stdout.toString()).toBe("");
+/** A `go` that writes its pid to <work>/go.pid as its first act, then stalls as `name`. */
+const stallingGo = (work: string, name: string) => ({
+  go: `echo $$ > ${join(work, "go.pid")}\nexec -a ${name} sleep 600`,
 });
 
-test("a go build that ends inside the bound passes, and the bound says nothing", () => {
-  const work = scratch("build-ends");
+/** Whether the process of the pid in `file` is still there as `name`, which is killed if so. */
+function leftRunning(file: string, name: string): boolean {
+  const pid = Number(readFileSync(file, "utf8").trim());
+  const cmdline = `/proc/${pid}/cmdline`;
+  const alive = existsSync(cmdline) && readFileSync(cmdline, "utf8").split("\0")[0] === name;
+  if (alive) process.kill(pid, "SIGKILL");
+  return alive;
+}
+
+for (const step of ["head-build", "base-build"] as const) {
+  test(`a ${step} whose go build stalls is stopped at the build bound, as 124, with nothing of it left`, () => {
+    const work = scratch(`${step}-stalls`);
+    const name = `stalled-go-${step}`;
+    const result = run(work, stubs(work, stallingGo(work, name)), buildAt(step, 2));
+    expect(leftRunning(join(work, "go.pid"), name)).toBe(false);
+    expect(result.out).toContain("bound: 900");
+    expect(result.out).toContain(`${step}=124`);
+    expect(result.out).toContain("returned 124");
+    expect(result.log(step)).toContain(
+      `${step} did not end within its bound of 2 s, so it was stopped`
+    );
+    expect(result.seconds).toBeLessThan(30);
+  });
+}
+
+test("a head-build that ends inside the bound passes, and the bound says nothing", () => {
+  const work = scratch("head-build-ends");
   const stub = stubs(work, {
     go: 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; exit 0; fi; shift; done; exit 1',
   });
-  const result = run(work, stub, headBuildAt(30));
+  const result = run(work, stub, buildAt("head-build", 30));
   expect(result.out).toContain("head-build=0");
   expect(result.out).toContain("returned 0");
   expect(result.log("head-build")).not.toContain("did not end within");
   expect(existsSync(join(work, "head-build", "envoy-dispatch"))).toBe(true);
+});
+
+test("a base-build that ends inside the bound passes, and the bound says nothing", () => {
+  const work = scratch("base-build-ends");
+  const result = run(work, stubs(work, { go: "exit 0" }), buildAt("base-build", 30));
+  expect(result.out).toContain("base-build=0");
+  expect(result.out).toContain("returned 0");
+  expect(result.log("base-build")).not.toContain("did not end within");
+  expect(readFileSync(join(work, "out", "base-build-commit"), "utf8").trim()).toBe("b".repeat(40));
 });
 
 /** A bun whose installs print and exit as `answers` says, one a call, counted in <work>/bun-calls. */
