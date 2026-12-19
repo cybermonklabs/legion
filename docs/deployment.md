@@ -27,7 +27,7 @@ The loader refuses `projects.<KEY>.role_profile` as an unknown key of the projec
 Dispatch issues are the controller's durable work list.
 The controller keeps each person's request on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
 It closes a request by closing an issue filed for it, or by taking the label off an existing issue.
-After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks, and the requests closed since its last read with their outcomes: the labelled issues closed, the issues whose label came off, and the asks answered or resolved.
+After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks, and the records closed since its last read with their outcomes: the labelled issues closed, the issues whose label came off, and the asks answered or resolved.
 That labelled subset is not the complete work list: the controller reads the project's issue board and relevant plans directly.
 The projection writes nothing to Dispatch and keeps no list of its own.
 

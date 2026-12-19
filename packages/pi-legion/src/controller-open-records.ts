@@ -20,10 +20,10 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * issue of the controller's project before the controller starts work on it: an issue filed for
  * new work, or the existing issue the request is about (the controller's role text, "Workflow"
  * step 2). The controller puts the label `REQUEST_LABEL` on that issue, and closes the record by
- * closing an issue filed for it or by taking the label off an existing issue. This module only
- * projects those labelled issues and their asks: it keeps no work list of its own, writes nothing
- * to Dispatch, and reads the records afresh at each re-read. Its subset is not the complete issue
- * board.
+ * closing an issue filed for it or by taking the label off an existing issue. This module reads
+ * those labelled issues, their asks, and the records closed since the last read: it keeps no work
+ * list of its own, writes nothing to Dispatch, and reads the records afresh at each re-read. Its
+ * subset is not the complete issue board.
  *
  * How it finds them, and why. Dispatch's issue list filters by project and label on the server
  * (`GET /api/v1/issues?project=&label=&open=true`, and `&closed_since=` for the issues closed since
@@ -554,7 +554,7 @@ function closedLine(record: ClosedRecord): string {
  */
 export function rereadText(project: string, read: RecordsRead): string {
   const job = [
-    "Your job is the controller part of your system prompt. Dispatch issues are your durable work list. Read the ranked issue board and the relevant issues and plans; this message only restores context from existing labelled issues.",
+    "Your job is the controller part of your system prompt. Dispatch issues are your durable work list. Read the ranked issue board and the relevant issues and plans; this message only restores context from the labelled issues and the records closed since the last read.",
   ];
   const repeat =
     "The runtime gives you this message after each compaction and each restart. It replaces each earlier copy in this conversation.";
