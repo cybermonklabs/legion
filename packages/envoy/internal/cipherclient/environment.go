@@ -267,7 +267,9 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 // daemon's boot refusal (daemon.go). Every other machine proves a fresh key of this process's own.
 // The TypeScript client keeps the same rule for a pod role (packages/cipher-client/src/environment.ts,
 // machineKey), and proves the directory's key for the metadata identity too, which an agent box's
-// trade needs; no Go caller trades from a box.
+// trade needs. This one does not: a Go caller run in an agent box, such as `legion controller
+// start`, inherits the box's AGENT_SECRETS_KEY_DIR and proves a fresh key, so the broker refuses it
+// a session name the box's person holds, and it trades only under a name of its own.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if strings.TrimSpace(getenv(IdentityVar)) != IdentityKubernetes || dir == "" {

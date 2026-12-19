@@ -1896,16 +1896,32 @@ fleet shares, and its handover and successor-reply fences compare that principal
 While Dispatch holds the name's holder, the trade is refused, and every token the rule minted under
 that holder's name answers held at introspection, which the hub and the listener refuse as they
 refuse the person's own tokens.
+The broker asks Dispatch about the holder only once the trade's key matches, so a trade without
+the key gets the plain refusal of a held name, whether or not Dispatch can be asked.
+The holder's enrollment renews only while Dispatch does not hold them: a held person's renewal is
+refused `403 MEMBERSHIP_HELD`, so the box's enrollment lapses at the end of its lease, and the key
+admits nothing after that.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
 A name whose holder's hold has run out while that holder's enrollment of it is still live is
-renewed for the holder by such a trade, not taken by the trader: the enrollment says the name is
-still in use.
+renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
+lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
+everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
 `broker: the token exchange wrote under a session name with the key of its holder's own enrollment
 of it`, naming the session, the holder, the trade's principal and the enrollment.
+
+The order on a new box matters.
+The launcher starts the box before it enrols the session's key, and marks that window with
+`enrollment.pending` in the box's key directory; while that marker is fresh and the key is not yet
+there, the box's client waits for the key, for `AGENT_SECRETS_ENROLL_WAIT` at most (20 s by
+default), and fails the call rather than trade with a key of its own, so its next call asks again.
+A trade made before the enrollment, by a client of an older release or after the marker went
+stale, claims the unheld name for the machine's fleet, as any first claim of a name does, and the
+launcher, refused that name, enrols the box under its own name and no session name instead.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

@@ -118,9 +118,9 @@ type ExchangeClaim struct {
 	// declared handover.
 	Registrar string
 	// Key is the thumbprint of the key the trade's DPoP proof is signed with, and KeyHolder the
-	// holder of the name the exchange read before its transaction and asked Dispatch's hold of,
-	// both given only for a machine's own trade the rule is offered to (oauth's enrolledKeyOffered)
-	// and "" for every other.
+	// holder of the name whose enrollment of it the exchange found that key on before its
+	// transaction (HolderEnrollment, read with no lock), both given only for a machine's own trade
+	// the rule is offered to whose key matched (oauth's enrolledKeyHolder), and "" for every other.
 	//
 	// Where KeyHolder still holds the name when the claim locks it, its hold live or lapsed, and
 	// Key is the key of the holder's own live session enrollment of that name, the trade writes
@@ -276,13 +276,20 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	return SessionTake{}, nil
 }
 
-// holderEnrollment answers the id of holder's live session enrollment of session whose key's
-// thumbprint is thumbprint (ExchangeClaim.Key), or "" when there is none. Live is the test
-// enroll.Service.Lookup authenticates an enrollment's own requests by. carry_principal is the
-// principal a session enrollment's name is bound under (enroll.Service.Create; an enrollment's
-// carry and name principals differ for a pod alone), so it is the holder exactly when the holder
-// enrolled the key. The read takes no lock: an end committed after it refuses the next trade, not
-// this one.
+// HolderEnrollment answers the id of holder's live session enrollment of session whose key's
+// thumbprint is thumbprint (ExchangeClaim.Key), or "" when there is none, read with no lock in the
+// transaction ctx carries or none: a token exchange asks it before its transaction, to learn
+// whether the trade's key matches before it asks Dispatch anything, and the claim reads it again
+// under the name's lock (holderEnrollment), which is what decides.
+func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
+	return holderEnrollment(ctx, s.db(ctx), session, holder, thumbprint)
+}
+
+// holderEnrollment is HolderEnrollment over db. Live is the test enroll.Service.Lookup
+// authenticates an enrollment's own requests by. carry_principal is the principal a session
+// enrollment's name is bound under (enroll.Service.Create; an enrollment's carry and name
+// principals differ for a pod alone), so it is the holder exactly when the holder enrolled the
+// key. The read takes no lock: an end committed after it refuses the next trade, not this one.
 func holderEnrollment(ctx context.Context, db Querier, session, holder, thumbprint string) (string, error) {
 	var enrollment string
 	err := db.QueryRow(ctx, `select id::text from enrollments

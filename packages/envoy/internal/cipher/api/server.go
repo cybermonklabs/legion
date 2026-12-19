@@ -657,6 +657,40 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 	return s.refuseHeld(w, r, operator)
 }
 
+// refuseHeldRenewal is renewAuth's hold step: the lease renewal of an enrollment whose operator
+// Dispatch holds is refused 403 MEMBERSHIP_HELD, so a held person's sessions lapse at the end of
+// their lease instead of being renewed. That includes an agent box's, whose key writes under the
+// person's session name (oauthstore.ExchangeClaim.Key). Every other answer of the gate, including
+// one that decides nothing, renews: a Dispatch outage must not end every session at its next
+// renewal, and what a session's enrollment admits is held to the hold where it is used (sessionAuth's
+// hold step, the token exchange, introspection). An enrollment gone since its proof verified is
+// refused as a proof that is not live, ENROLLMENT_NOT_LIVE, as the renewal route answers it.
+func (s *server) refuseHeldRenewal(w http.ResponseWriter, r *http.Request, who caller) bool {
+	if s.deps.Hold == nil {
+		return false
+	}
+	operator, err := s.deps.Enroll.EnrollmentOperator(r.Context(), who.enrollment)
+	switch {
+	case errors.Is(err, enroll.ErrNoEnrollment):
+		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
+		return true
+	case err != nil:
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
+		return true
+	case operator == "":
+		return false
+	}
+	v := s.deps.Hold.Decide(r.Context(), operator)
+	if v.Kind != hold.Held {
+		if v.Kind != hold.Served {
+			slog.Warn("broker: whether Dispatch holds a person cannot be read, so their enrollment's lease is renewed", "person", operator, "error", v.Err)
+		}
+		return false
+	}
+	writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
+	return true
+}
+
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
 // session's enrollment or a machine login's credential names, and writes the refusal when it does
 // or cannot tell, reporting whether it refused, by the gate's Verdict: 403 MEMBERSHIP_HELD naming

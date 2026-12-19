@@ -406,8 +406,8 @@ func TestHeldLauncherRouteIsRefused(t *testing.T) {
 }
 
 // upkeep is what one person's machine holds for TestHeldUpkeepIsServed to end: login with its
-// token pair, a second login to revoke, a session to renew, one to delete and one holding the
-// grant the operator revokes, the first session's grant and pending request.
+// token pair, a second login to revoke, a session holding a grant and a pending request it ends
+// itself, one to delete and one holding the grant the operator revokes.
 type upkeep struct {
 	login, second  heldMachine
 	renewed        string
@@ -441,7 +441,8 @@ func (b *holdBroker) upkeep(t *testing.T, person string) upkeep {
 }
 
 // serves drives every call of u that only keeps up or ends access, each of which must be served:
-// the refresh grant, the lease renewal, and each route that only ends access or lists what to end.
+// the refresh grant, and each route that only ends access or lists what to end. The lease renewal
+// asks the hold (TestHeldRenewalLapses).
 func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 	t.Helper()
 	if _, err := b.client.Refresh(t, u.login.key, u.login.token); err != nil {
@@ -457,7 +458,6 @@ func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 		what string
 		call func() (int, []byte)
 	}{
-		{"lease renewal", func() (int, []byte) { return session(http.MethodPost, "/v1/enrollments/"+u.renewed+"/renew") }},
 		{"session's revoke of its grant", func() (int, []byte) { return session(http.MethodPost, "/v1/grants/"+u.grant+"/revoke") }},
 		{"session's cancel of its request", func() (int, []byte) { return session(http.MethodPost, "/v1/requests/"+u.pending+"/cancel") }},
 		{"delete of an enrollment", func() (int, []byte) { return launcher(http.MethodDelete, "/v1/enrollments/"+u.deleted) }},
@@ -476,11 +476,11 @@ func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 	}
 }
 
-// TestHeldUpkeepIsServed: a hold ends no machine login and no session, and leaves a person able to
-// end or list what they hold. The machine login's refresh grant, the session's lease renewal and
-// the eight routes that only end access or list what to end are each served for ada while the
-// broker's own gate answers her held; and each of bob's is served while the gate cannot decide
-// anyone, Dispatch refusing the broker's own account, so none of them asks the gate at all.
+// TestHeldUpkeepIsServed: a hold ends no machine login, and leaves a person able to end or list
+// what they hold. The machine login's refresh grant and the eight routes that only end access or
+// list what to end are each served for ada while the broker's own gate answers her held; and each
+// of bob's is served while the gate cannot decide anyone, Dispatch refusing the broker's own
+// account, so none of them asks the gate at all.
 func TestHeldUpkeepIsServed(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
@@ -498,6 +498,37 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 		t.Fatalf("the broker's gate answered bob %+v, want hold.BrokerRefused: the rows below would prove nothing", v)
 	}
 	b.serves(t, "bob", bob)
+}
+
+// TestHeldRenewalLapses: the lease renewal of a session whose enrollment names a person Dispatch
+// holds is refused 403 MEMBERSHIP_HELD, so the session lapses at the end of its lease, as an agent
+// box's whose key writes under the person's session name does; bob's is renewed. While the gate
+// cannot decide anyone, Dispatch refusing the broker's own account, every renewal is served: an
+// outage of Dispatch ends no session. Control: before the hold ada's renewal is served.
+func TestHeldRenewalLapses(t *testing.T) {
+	t.Parallel()
+	b := newHoldBroker(t)
+	ada, adaKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-ada", heldAda)
+	bob, bobKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-bob", servedBob)
+	renew := func(id string, key *ecdsa.PrivateKey) (int, []byte) {
+		return b.session(t, key, id, http.MethodPost, "/v1/enrollments/"+id+"/renew", nil)
+	}
+
+	status, body := renew(ada, adaKey)
+	expectServed(t, "ada's renewal before the hold", status, body)
+
+	b.hold()
+	status, body = renew(ada, adaKey)
+	expectRefused(t, "ada's renewal while Dispatch holds her", heldAda, status, body)
+	status, body = renew(bob, bobKey)
+	expectServed(t, "bob's renewal while Dispatch holds ada", status, body)
+
+	b.refuseAccount()
+	if v := b.gate.Decide(context.Background(), servedBob); v.Kind != hold.BrokerRefused {
+		t.Fatalf("the broker's gate answered bob %+v, want hold.BrokerRefused: the rows below would prove nothing", v)
+	}
+	status, body = renew(bob, bobKey)
+	expectServed(t, "bob's renewal while Dispatch refuses the broker's account", status, body)
 }
 
 // TestHeldDeviceCodeRedemptionIsRefused: the device code of a machine login a held person

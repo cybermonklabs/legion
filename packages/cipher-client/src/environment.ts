@@ -4,7 +4,7 @@
 // set of values and the Go client (`packages/envoy/internal/cipherclient/environment.go`) and this
 // one are told the same things the same way.
 
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
@@ -36,7 +36,7 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient } from "./token-client";
+import { BrokerTokenClient, sleep } from "./token-client";
 import { SCOPE_READ } from "./wire";
 
 /** Names the secrets broker, as it does for every other form of `agent-secrets`. */
@@ -271,7 +271,8 @@ const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR
  *   the trade proves the key of the person's own live enrollment of it (`ExchangeClaim.Key`,
  *   `packages/envoy/internal/cipher/oauthstore/session_bindings.go`). A host session names no
  *   directory, so it makes its own key as before. A directory that holds no such file (a box its
- *   launcher enrolled no key for) proves a key this process makes.
+ *   launcher enrolled no key for) proves a key this process makes, but while the launcher is
+ *   still setting the box up ({@link launcherKey}), it waits for the key the launcher copies in.
  *
  * Any other failure to read the file, the missing file of a pod included, or a file that holds no
  * P-256 key, throws naming the directory by {@link KEY_DIR_VAR} and a read's failure by its code
@@ -284,15 +285,120 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
     return await newDpopKey();
   }
-  let pem: string;
+  const pem =
+    identity === IDENTITY_METADATA
+      ? await launcherKey(dir, enrollWaitMs(env))
+      : await readKeyFile(dir).then((read) => read ?? missingKey());
+  return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
+}
+
+/** How long a box's client waits while its launcher is still setting it up, as a Go duration
+ *  (Go's `AGENT_SECRETS_ENROLL_WAIT`, `packages/envoy/cmd/cipher/identity.go`). */
+export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
+
+/** {@link ENROLL_WAIT_VAR} in milliseconds, else {@link ENROLL_WAIT_MS}. A value that is no Go
+ *  duration of zero or more throws naming the variable and its rule, never the value, as Go's
+ *  `enrollWait` does. */
+function enrollWaitMs(env: BrokerEnvironment): number {
+  const raw = value(env, ENROLL_WAIT_VAR);
+  if (raw === "") return ENROLL_WAIT_MS;
+  const ms = goDurationMs(raw);
+  if (ms === undefined || ms < 0) {
+    throw new Error(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
+  }
+  return ms;
+}
+
+/** Milliseconds per unit of a Go duration (time.ParseDuration). */
+const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  ns: 1e-6,
+  us: 1e-3,
+  µs: 1e-3,
+  μs: 1e-3,
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+};
+
+/** `text` read as time.ParseDuration reads it, in milliseconds, or undefined where it reads none:
+ *  an optional sign, then one or more decimal numbers each with a unit, or a bare "0". */
+function goDurationMs(text: string): number | undefined {
+  const sign = text.startsWith("-") ? -1 : 1;
+  const rest = text.replace(/^[+-]/, "");
+  if (rest === "0") return 0;
+  if (rest === "") return undefined;
+  const part = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/y;
+  let total = 0;
+  while (part.lastIndex < rest.length) {
+    const match = part.exec(rest);
+    if (match === null) return undefined;
+    total += Number(match[1]) * (GO_DURATION_UNIT_MS[match[2] ?? ""] ?? Number.NaN);
+  }
+  return Number.isFinite(total) ? sign * total : undefined;
+}
+
+/** The marker a box's launcher keeps in the key dir while it sets the box up (Go's
+ *  `pendingMarker`, `packages/envoy/cmd/cipher/identity.go`). */
+const PENDING_MARKER = "enrollment.pending";
+/** How long a marker is trusted by its mtime, how long a client waits on a fresh one where
+ *  {@link ENROLL_WAIT_VAR} is unset (Go's `pendingMarkerLife` and `defaultEnrollWait`), and how
+ *  often it looks again meanwhile. */
+const PENDING_MARKER_LIFE_MS = 160_000;
+const ENROLL_WAIT_MS = 20_000;
+const ENROLL_POLL_MS = 100;
+
+/**
+ * A box's key, the text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where the box holds
+ * none and its launcher is not setting it up. The launcher starts the box before it copies the
+ * session's key in, and marks that window with a fresh {@link PENDING_MARKER}: while the marker is
+ * there and the key is not, this waits for the key, for `waitMs` at most ({@link ENROLL_WAIT_VAR}),
+ * as Go's key-dir source does. A wait that runs out with the marker still fresh throws, naming the
+ * directory by {@link KEY_DIR_VAR}, so the caller keeps no client proving a key of its own, which
+ * the broker would refuse under the session's name for the life of the process; its next call
+ * asks again. A marker gone or stale ends the wait with one last read.
+ */
+async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const pending = await freshMarker(dir);
+    const pem = await readKeyFile(dir);
+    if (pem !== undefined || !pending) return pem;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${ROLE_KEY_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+      );
+    }
+    // A wait the trade awaits to go on, so its timer holds the process open (sleep's holdsProcess).
+    await sleep(ENROLL_POLL_MS, undefined, true);
+  }
+}
+
+/** Whether `dir` holds a {@link PENDING_MARKER} younger than {@link PENDING_MARKER_LIFE_MS}. */
+async function freshMarker(dir: string): Promise<boolean> {
   try {
-    pem = await readFile(join(dir, ROLE_KEY_FILE), "utf8");
+    return Date.now() - (await stat(join(dir, PENDING_MARKER))).mtimeMs < PENDING_MARKER_LIFE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** The text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where there is none; any other
+ *  failure to read it throws naming the directory by {@link KEY_DIR_VAR} and the failure by its
+ *  code. */
+async function readKeyFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
   } catch (error) {
     const code = readErrorCode(error);
-    if (code === "ENOENT" && identity === IDENTITY_METADATA) return await newDpopKey();
+    if (code === "ENOENT") return undefined;
     throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
   }
-  return await importDpopKey(pem, ROLE_KEY_NAMED);
+}
+
+/** A pod role's missing key, which its registration names, refused as any unreadable one is. */
+function missingKey(): never {
+  throw new Error(`read ${ROLE_KEY_NAMED}: ENOENT`);
 }
 
 /** A client {@link brokerTokenClient} made, and the sign-in it trades. */

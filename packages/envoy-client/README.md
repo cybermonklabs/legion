@@ -1534,7 +1534,11 @@ makes, but in a pod, where the call fails the same way.
   of the name, so the box presents its session's token and every process that cannot read the key
   is refused the name. The token names the machine's fleet and no person: the Envoy hub and
   listener take it as the session, and Dispatch reads as the session and refuses every write it
-  makes.
+  makes. The launcher starts the box before it copies the key in, and marks that window with
+  `enrollment.pending` in the directory: while that marker is fresh and no `key.pem` is there, the
+  client waits for the key, for `AGENT_SECRETS_ENROLL_WAIT` at most (a Go duration, 20 s by
+  default, as the Go `agent-secrets` waits), and fails the call if none comes, so the next call
+  asks again rather than the process keeping a key of its own that the broker refuses.
 
 Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
 host session names no key directory. Where a person ran `agent-secrets login`

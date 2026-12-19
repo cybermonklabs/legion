@@ -688,12 +688,16 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	// The holder whose enrolled key may admit this trade, asked of Dispatch's hold here, before the
-	// transaction, so that no Dispatch read holds a row lock.
-	keyHolder, err := p.enrolledKeyHolder(ctx, subjectTokenType, session)
+	// The holder whose enrolled key admits this trade, decided here before the transaction, so that
+	// no Dispatch read holds a row lock. Where it is a person Dispatch serves, the token records
+	// that person (ClaimHeldFor), and introspection holds every use of it to their hold (withHold).
+	keyHolder, heldFor, err := p.enrolledKeyHolder(ctx, subjectTokenType, session)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
+	}
+	if heldFor != "" {
+		session.Extra[ClaimHeldFor] = heldFor
 	}
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
@@ -1670,7 +1674,8 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 // of one token type rather than the registry's launcher kind (identity.LauncherMachine), which is
 // the same type today and would offer the rule to any machine launcher a provider registers later:
 // a new kind of credential reaches a rule that writes under a person's name only by a change here.
-// A job entry's machine, which names no person and writes to its projects, is not offered it.
+// A job entry's machine, which names no person and writes to its projects, is not offered it, and
+// neither is a trade narrowed to reading (read-person): a box's client asks for no read token.
 func enrolledKeyOffered(subjectTokenType string, session *oauthstore.ExchangeSession) bool {
 	scope, _ := session.Extra[ClaimProjectScope].(string)
 	projects, _ := session.Extra[ClaimProjects].(string)
@@ -1678,47 +1683,69 @@ func enrolledKeyOffered(subjectTokenType string, session *oauthstore.ExchangeSes
 		scope == oauthwire.ProjectScopePerson && projects == ""
 }
 
-// enrolledKeyHolder answers the holder of the session name a trade the enrolled-key rule is
-// offered to (enrolledKeyOffered) asks to write under, read with no lock before the exchange's
-// transaction so that no Dispatch read holds a row lock, or "" where the rule is not offered: a
-// trade it does not fit, a name nobody holds, and a name whose holder is a person Dispatch holds.
-// A person Dispatch holds gets no token minted under their names by this rule, as no credential of
-// theirs is minted one (heldRefusal); the trade meets the ordinary claim, which refuses it naming
-// no holder, and the broker logs the hold for the operator. For a person not held it writes that
-// person onto the token (ClaimHeldFor), so every later use of the token is held to their hold too.
-// While Dispatch's hold of that person cannot be read, the trade is temporarily_unavailable,
-// naming no one. The claim admits by key only while the holder it locks is the one asked about
-// here (ExchangeClaim.KeyHolder).
-func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) (string, error) {
-	if !enrolledKeyOffered(subjectTokenType, session) {
-		return "", nil
+// enrolledKeyHolder decides, before the exchange's transaction and with no lock, whether a trade
+// the enrolled-key rule is offered to (enrolledKeyOffered) is admitted by it: whether proved, the
+// key the trade's DPoP proof is signed with, is the key of the live session enrollment of the name
+// that the name's holder made (oauthstore.Store.HolderEnrollment). It answers that holder as
+// keyHolder, and heldFor, the person the token is held to (ClaimHeldFor), where the holder is a
+// person; or "" for both where the rule does not admit the trade: a trade it is not offered to, a
+// name the configuration fixes, a name nobody else holds, a key no such enrollment holds, and a
+// holder Dispatch holds. Each of those meets the ordinary claim, which refuses a live name another
+// principal holds and takes a lapsed one, and a trade with no such key asks Dispatch nothing and
+// logs nothing.
+//
+// The name's holder is asked of Dispatch's hold only once the key matches. A person Dispatch holds
+// gets no token minted under their names by this rule, as no credential of theirs is minted one
+// (heldRefusal); the broker logs the hold for the operator, and the trade meets the ordinary claim
+// like any other. While Dispatch's hold of that person cannot be read, the trade is
+// temporarily_unavailable, naming no one.
+//
+// The names the configuration fixes are the store's Reserved (provider.go), so this is the gate
+// that keeps them, and every fixed claim, out of the rule for a token exchange; the store's own
+// fixed and configuration-held terms keep them out for any other caller of
+// oauthstore.Store.BindExchangeSession. What decides is the claim, which reads the holder and the
+// enrollment again under the name's lock and admits by key only while both still match
+// (ExchangeClaim.KeyHolder). Where they no longer do, because the enrollment ended or the name
+// moved between the two reads, the trade meets the ordinary claim, and a token it admits keeps
+// heldFor, which only holds it to that person's hold as well.
+func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) (keyHolder, heldFor string, err error) {
+	proved := session.GetDPoPJWKThumbprint()
+	if !enrolledKeyOffered(subjectTokenType, session) || proved == "" {
+		return "", "", nil
 	}
 	name, _ := session.Extra[ClaimSession].(string)
 	if _, fixed := p.reservations[name]; fixed {
-		// A name the configuration fixes never reaches the rule (the claim's configHeld), so the
-		// token carries no holder's hold either.
-		return "", nil
+		return "", "", nil
 	}
 	holder, err := p.store.SessionHolder(ctx, name)
 	if err != nil {
-		return "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if holder == "" || holder == session.Principal {
+		return "", "", nil
+	}
+	enrollment, err := p.store.HolderEnrollment(ctx, name, holder, proved)
+	if err != nil {
+		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if enrollment == "" {
+		return "", "", nil
 	}
 	login, person := strings.CutPrefix(holder, exchange.PersonPrincipal(""))
 	if !person || login == "" {
-		return holder, nil
+		return holder, "", nil
 	}
 	switch v := p.exchange.Hold.Decide(ctx, login); v.Kind {
 	case hold.Served:
-		session.Extra[ClaimHeldFor] = login
-		return holder, nil
+		return holder, login, nil
 	case hold.Held:
 		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
-			"session", name, "holder", holder, "principal", session.Principal)
-		return "", nil
+			"session", name, "holder", holder, "principal", session.Principal, "enrollment", enrollment)
+		return "", "", nil
 	case hold.BrokerRefused:
-		return "", refusedByDispatch(v.Err)
+		return "", "", refusedByDispatch(v.Err)
 	default:
-		return "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the holder of this session name is held; try again.").WithWrap(v.Err).WithDebugError(v.Err)
+		return "", "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the holder of this session name is held; try again.").WithWrap(v.Err).WithDebugError(v.Err)
 	}
 }
 

@@ -5,7 +5,7 @@
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
 import { describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -15,6 +15,7 @@ import { writeRoleKey } from "../../test/role-key";
 import {
   BROKER_URL_VAR,
   brokerTokenClient,
+  ENROLL_WAIT_VAR,
   IDENTITY_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
@@ -31,6 +32,10 @@ import { FORM_SESSION, SUBJECT_TOKEN_TYPE_GOOGLE } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
 const makeDirectory = temporaryDirectories("box-key");
+
+/** The marker a box's launcher keeps in the key dir while it sets the box up (agentbox's
+ *  `enroll_when_up`, Go's `pendingMarker`). */
+const PENDING_MARKER = "enrollment.pending";
 
 /** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
@@ -88,6 +93,82 @@ describe("an agent box's machine trade", () => {
       const [first, second] = await provedKeys(broker.trades);
       expect(broker.trades).toHaveLength(2);
       expect(first).not.toBe(second);
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test("while its launcher's enrollment.pending is fresh, waits for the key.pem the launcher copies in", async () => {
+    // The launcher starts the box, marks the window with enrollment.pending, and copies the
+    // session's key in afterwards: a client made in that window proves the key, not one of its own.
+    const keyDir = makeDirectory();
+    await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    try {
+      const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
+      // A real delay on purpose: the factory polls the real file system and compares the marker's
+      // real mtime with the clock, and exposes no signal that it has looked once, so only a wait
+      // shows it was still waiting when the key arrived. Without the wait it would have made its
+      // own key long before 300 ms, and the trade would prove that key instead.
+      await Bun.sleep(300);
+      const enrolled = await writeRoleKey(keyDir);
+      const made = await making;
+      if (made === undefined) throw new Error("the factory made no client for a box");
+      await made.client.token();
+      made.client.close();
+      expect(await provedKeys(broker.trades)).toEqual([enrolled]);
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test("with no fresh enrollment.pending, proves a key of its own at once", async () => {
+    // Control: no marker, and a marker older than its 160 s life, both mean no launcher is
+    // setting the box up; neither waits, even with a wait that would outlast the test.
+    const stale = makeDirectory();
+    await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
+    const old = new Date(Date.now() - 161_000);
+    await utimes(join(stale, PENDING_MARKER), old, old);
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    try {
+      for (const keyDir of [makeDirectory(), stale]) {
+        const started = performance.now();
+        const made = await brokerTokenClient(
+          { ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "1h" },
+          "box-session"
+        );
+        if (made === undefined) throw new Error("the factory made no client for a box");
+        expect(performance.now() - started).toBeLessThan(5_000);
+        made.client.close();
+      }
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test("a wait that runs out with enrollment.pending still fresh refuses the client, naming the variables", async () => {
+    // A fresh key in its place would be refused under the session's name for the life of the
+    // process; the refusal leaves the next call to ask again.
+    const keyDir = makeDirectory();
+    await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    try {
+      const refusal = await refusalOf(async () =>
+        brokerTokenClient({ ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "300ms" }, "box-session")
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal?.message).toBe(
+        `wait for this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: its launcher's ${PENDING_MARKER} is still there and no ${ROLE_KEY_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+      );
+      expect(refusal?.message).not.toContain(keyDir);
+      expect(broker.trades).toHaveLength(0);
+
+      const bad = await refusalOf(async () =>
+        brokerTokenClient({ ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "soon" }, "box-session")
+      );
+      expect(bad?.message).toBe(
+        `${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`
+      );
     } finally {
       broker.stop();
     }

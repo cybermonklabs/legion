@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The lease renewal (`POST /v1/enrollments/{id}/renew`) asks the hold: the renewal of an
+  enrollment whose person Dispatch holds is refused `403 MEMBERSHIP_HELD`, so that person's
+  sessions, an agent box's among them, lapse at the end of their lease instead of being renewed.
+  While the broker cannot tell whether a person is held, every renewal is served, with a WARN line,
+  so an outage of Dispatch ends no session. An enrollment that names no person, a service's pod's
+  or a machine's own session's, is asked nothing.
+time: 2026-12-19T04:12:03Z
+custom:
+    Issue: INFRA-7414

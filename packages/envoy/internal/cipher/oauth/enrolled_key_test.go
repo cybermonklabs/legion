@@ -3,14 +3,17 @@
 // signed with the key the holder's own live session enrollment of that name holds
 // (oauthstore.ExchangeClaim.Key). A person's launcher enrols a box's key under the box's session
 // name, which binds the name to the person, and the box then trades its machine's Google identity
-// under that name. Every other process of the machine holds the same identity token and not the
-// key, and is refused.
+// under that name. Every process that cannot read the key is refused.
 package oauth_test
 
 import (
 	"context"
 	"crypto/ecdsa"
+	"log/slog"
+	"maps"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // enrolledBox is a person's box as its host's launcher enrols it: the enrollment service over the
@@ -281,6 +285,101 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	answer, err = f.provider.Introspect(ctx, token)
 	if err != nil || !answer.Active || !answer.Held || answer.Person != "" {
 		t.Fatalf("Introspect of the box's earlier token while Dispatch holds %s = %+v, %v; want active and held, naming no person", person, answer, err)
+	}
+}
+
+// TestOnlyTheEnrolledKeyAsksTheHoldersHold: the holder's Dispatch hold is asked of a trade under
+// the holder's name only once its key is the holder's enrolled key, and only such a trade's token
+// is held to it.
+//
+//   - A trade without the key that takes the name once the person's hold on it lapsed, by main's
+//     rule, is not held to the person's hold: its token stays unheld when Dispatch holds them.
+//   - While the person's hold cannot be kept, a trade without the key meets the plain held-name
+//     refusal, telling the caller nothing of the holder, and one with the key is
+//     temporarily_unavailable, naming no one.
+//   - While Dispatch refuses the broker's own account, a trade with the key is server_error, as
+//     every trade that asks Dispatch is, and one without it again meets the plain refusal.
+func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, nil, person)
+	f := newSignInFixtureWith(t, d.configure)
+	ctx := context.Background()
+	const lapsed, kept = "box-lapsed-keyless", "box-hold-unkept"
+	f.enrolsBox(t, newKey(t), lapsed)
+	key := newKey(t)
+	f.enrolsBox(t, key, kept)
+
+	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, lapsed); err != nil {
+		t.Fatalf("lapse the hold: %v", err)
+	}
+	token := f.exchanged(t, f.boxTrade(t, signInMachine, lapsed), newKey(t))
+	if got, want := f.holderOf(t, lapsed), google.Principal(signInMachine); got != want {
+		t.Fatalf("the lapsed name %s is held by %q after a trade without the key, want %q: main's rule gives a lapsed name to its claimant", lapsed, got, want)
+	}
+	d.hold(person)
+	answer, err := f.provider.Introspect(ctx, token)
+	if err != nil || !answer.Active || answer.Held {
+		t.Fatalf("Introspect of the keyless trade's token while Dispatch holds %s = %+v, %v; want active and not held: the trade was not the holder's key", person, answer, err)
+	}
+
+	d.loseStore()
+	status, body := f.exchange(t, f.boxTrade(t, signInMachine, kept), newKey(t))
+	refusedTheName(t, status, body, kept)
+	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), key)
+	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked whether the holder of this session name is held")
+	if description, _ := body["error_description"].(string); strings.Contains(description, person) {
+		t.Errorf("the refusal while the hold cannot be kept says %q, which names the holder %s", description, person)
+	}
+
+	d.refuseAccount()
+	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), key)
+	expectTrade(t, "the box's trade with its key while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
+	status, body = f.exchange(t, f.boxTrade(t, signInMachine, kept), newKey(t))
+	refusedTheName(t, status, body, kept)
+}
+
+// TestABoxsWriteUnderItsSessionNameIsLogged: each trade the enrolled key admits writes one INFO
+// line naming the session, the holder, the trade's principal and the enrollment, after it
+// commits. Control: a refused trade under the same name writes none.
+func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := newSignInFixture(t)
+	key := newKey(t)
+	const session = "box-logged"
+	box := f.enrolsBox(t, key, session)
+	const line = "broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it"
+	written := func() []map[string]string {
+		var lines []map[string]string
+		for _, record := range capture.Records() {
+			if record.Message != line {
+				continue
+			}
+			attrs := map[string]string{"level": record.Level.String()}
+			record.Attrs(func(a slog.Attr) bool {
+				attrs[a.Key] = a.Value.String()
+				return true
+			})
+			lines = append(lines, attrs)
+		}
+		return lines
+	}
+
+	status, body := f.exchange(t, f.boxTrade(t, signInMachine, session), newKey(t))
+	refusedTheName(t, status, body, session)
+	if got := written(); len(got) != 0 {
+		t.Fatalf("a refused trade wrote %d lines %q, want none: %v", len(got), line, got)
+	}
+
+	f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
+	got := written()
+	want := map[string]string{
+		"level": "INFO", "session": session, "holder": exchange.PersonPrincipal(person),
+		"principal": google.Principal(signInMachine), "enrollment": box.enr.ID.String(),
+	}
+	if len(got) != 1 || !maps.Equal(got[0], want) {
+		t.Fatalf("the admitted trade wrote %v, want one line %q with %v", got, line, want)
 	}
 }
 
