@@ -761,8 +761,11 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	}
 	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
 		var taken bool
+		// pg_locks lists the locks of every database of the server, and a test running beside this
+		// one holds a lease of the same name on a database of its own.
 		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
-			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid)`,
+			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
+			and database = (select oid from pg_database where datname = current_database()))`,
 			blockIndexLeaseNamespace, "ci-reconcile").Scan(&taken)
 		return err == nil && taken || len(s.process.logLines(passLine)) > before
 	})
