@@ -209,7 +209,9 @@ func TestCreateMakesTheMissingBucketsAtTheFirstUp(t *testing.T) {
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
 	args := append([]string{"create", "--nats", uri}, bucketFlags(single...)...)
 	code, stdout, stderr := runCreate(t, args...)
-	if code != 0 || strings.Count(stdout, "created ") != len(single) || stderr != "" {
+	// One line a bucket, each starting "created ": a standalone server's line goes on "unless another
+	// client created it at the same moment", so the words are counted at a line's start alone.
+	if code != 0 || strings.Count("\n"+stdout, "\ncreated ") != len(single) || stderr != "" {
 		t.Fatalf("the first up's create = %d, want every bucket created and nothing on standard error\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 	_, js := jetStream(t, uri)
