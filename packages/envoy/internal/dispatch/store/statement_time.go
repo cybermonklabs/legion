@@ -259,22 +259,14 @@ func (t *statementTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pg
 		slot.queryActive = false
 		slot.querySeries = nil
 		if series != nil {
-			elapsed := time.Since(started)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			series.Observe(elapsed.Seconds())
+			series.Observe(time.Since(started).Seconds())
 		}
 		return
 	}
 	if span, ok := ctx.(*statementSpan); ok {
 		series, started := span.series, span.started
 		if series != nil {
-			elapsed := time.Since(started)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			series.Observe(elapsed.Seconds())
+			series.Observe(time.Since(started).Seconds())
 		}
 		span.Context = nil
 		span.series = nil
@@ -286,11 +278,7 @@ func (t *statementTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pg
 		return
 	}
 	if span, ok := ctx.Value(statementSpanKey{}).(*statementSpan); ok && span != nil && span.series != nil {
-		elapsed := time.Since(span.started)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		span.series.Observe(elapsed.Seconds())
+		span.series.Observe(time.Since(span.started).Seconds())
 	}
 }
 
@@ -353,11 +341,7 @@ func (t *statementTimer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, _ 
 	if slot := connSlot(conn); slot != nil && slot.batchActive {
 		if slot.batchSeen < len(slot.batchSeries)-1 {
 			now := time.Now()
-			elapsed := now.Sub(slot.batchMark)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			slot.batchSeries[slot.batchSeen].Observe(elapsed.Seconds())
+			slot.batchSeries[slot.batchSeen].Observe(now.Sub(slot.batchMark).Seconds())
 			slot.batchMark = now
 			slot.batchSeen++
 		}
@@ -366,11 +350,7 @@ func (t *statementTimer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, _ 
 	if span, ok := ctx.Value(batchSpanKey{}).(*batchSpan); ok && span != nil {
 		if span.seen < len(span.series)-1 {
 			now := time.Now()
-			elapsed := now.Sub(span.mark)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			span.series[span.seen].Observe(elapsed.Seconds())
+			span.series[span.seen].Observe(now.Sub(span.mark).Seconds())
 			span.mark = now
 			span.seen++
 		}
@@ -387,11 +367,7 @@ func (t *statementTimer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pg
 	if slot := connSlot(conn); slot != nil && slot.batchActive {
 		remaining := len(slot.batchSeries) - slot.batchSeen
 		if remaining > 0 {
-			elapsed := time.Since(slot.batchMark)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			each := elapsed.Seconds() / float64(remaining)
+			each := time.Since(slot.batchMark).Seconds() / float64(remaining)
 			for i := slot.batchSeen; i < len(slot.batchSeries); i++ {
 				slot.batchSeries[i].Observe(each)
 			}
@@ -405,11 +381,7 @@ func (t *statementTimer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pg
 	if span, ok := ctx.Value(batchSpanKey{}).(*batchSpan); ok && span != nil {
 		remaining := len(span.series) - span.seen
 		if remaining > 0 {
-			elapsed := time.Since(span.mark)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			each := elapsed.Seconds() / float64(remaining)
+			each := time.Since(span.mark).Seconds() / float64(remaining)
 			for i := span.seen; i < len(span.series); i++ {
 				span.series[i].Observe(each)
 			}
@@ -446,20 +418,12 @@ func (t *statementTimer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, _
 		slot.copyActive = false
 		slot.copySeries = nil
 		if series != nil {
-			elapsed := time.Since(started)
-			if elapsed < 0 {
-				elapsed = 0
-			}
-			series.Observe(elapsed.Seconds())
+			series.Observe(time.Since(started).Seconds())
 		}
 		return
 	}
 	if span, ok := ctx.Value(copySpanKey{}).(*copySpan); ok && span != nil && span.series != nil {
-		elapsed := time.Since(span.started)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		span.series.Observe(elapsed.Seconds())
+		span.series.Observe(time.Since(span.started).Seconds())
 	}
 }
 
