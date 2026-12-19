@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "read_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "unread": {
+      "$ref": "#/components/schemas/Unread"
+    }
+  },
+  "required": [
+    "unread",
+    "read_at"
+  ],
+  "type": "object"
+}
