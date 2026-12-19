@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "mergebotgithub_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 36.6 s
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",
@@ -48,6 +49,7 @@ go_test(
         "reads_test.go",
         "removal_event_test.go",
         "staging_explanation_merge_test.go",
+        "staging_leg_setup_test.go",
         "staging_queue_isolation_test.go",
         "staging_reads_test.go",
         "staging_timeouts_test.go",
