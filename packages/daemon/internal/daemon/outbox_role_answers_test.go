@@ -381,6 +381,14 @@ type roleRig struct {
 	key    func(id int64) string
 }
 
+// keyOf is the key every attempt of row id publishes under in this rig's flow.
+func (r roleRig) keyOf(id int64) string {
+	if r.key != nil {
+		return r.key(id)
+	}
+	return record.OutboxKey(id)
+}
+
 // roleFlow is one way the outbox sends a role message: the kind, the send site, whether it
 // publishes with keep, its own answer to each 404 that keeps nothing (noHolder), and its rig,
 // which builds the outbox over notices and log and answers the row's issue and payload.
@@ -731,10 +739,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	listener.holder = rig.holder
 	listener.mu.Unlock()
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
-	key := record.OutboxKey(id)
-	if rig.key != nil {
-		key = rig.key(id)
-	}
+	key := rig.keyOf(id)
 
 	drainAt(t, rig.runner, 0, "the row's first attempt")
 	first, _ := listener.answered()

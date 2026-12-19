@@ -1238,7 +1238,7 @@ func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, scenar
 	var follows []rpSend
 	for _, send := range observed.Sends {
 		switch send.Key {
-		case record.OutboxKey(id):
+		case rig.keyOf(id):
 			if send.Topic != rig.topic || send.Source != "" {
 				t.Errorf("original publish = %+v, want topic %s and no source", send, rig.topic)
 			}
