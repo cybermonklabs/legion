@@ -208,13 +208,15 @@ render_mode() {
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
       # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
-      # loadgen, nats-server; about 10 min); the seed of 178,440 issues by SQL with seed-finish's
-      # vacuum analyze, up to about 105 min where its events also keep issue_last_event; for cost
-      # the base server's build and the built-server test; the reset's copy of the template and
-      # the boot of Dispatch on it, at most continuation_healthz (30 min); continuation-cost's
-      # waits for a quiet database, at most -quiet-wait (45 min) in all; the timed phases: 400
-      # first pages and the largest list's 200 in the one board order, each writing up to 714 key
-      # rows in up to about 2 s, 400 later pages and two walks of up to 714 pages per list; the two
+      # loadgen, nats-server; [measured] about 10 min in INFRA-7548's load runs); the seed of
+      # 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
+      # negative-control-1 and 6,288 s in negative-control-4, whose events also keep
+      # issue_last_event; for cost the base server's build and the built-server test; the reset's
+      # copy of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);
+      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the
+      # timed phases: 400 first pages and the largest list's 200 in the one board order, each
+      # writing up to 714 key rows, [measured] at up to about 1.8 s in negative-control-1, 400 later
+      # pages and two walks of up to 714 pages per list; the two
       # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
       # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; and
       # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more

@@ -25,6 +25,7 @@ go_library(
         "continuation_db.go",
         "continuation_judge.go",
         "continuation_quiet.go",
+        "continuation_summary.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",

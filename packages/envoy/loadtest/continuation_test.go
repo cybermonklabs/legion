@@ -603,9 +603,8 @@ func linesNaming(out, phase string) []string {
 // maps to 4), naming the phase, the bound and the statements still active; and summary.json and
 // report.md name every wait.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 6169ec24,
-// whose cost run times its phases without reading pg_stat_activity, so the test does not compile
-// at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationCostWaitsForAQuietDatabase(t *testing.T) {
 	const (
 		feed  = "with written as materialized (select s.session_id, s.issue_key from session_issues"
@@ -704,8 +703,8 @@ func readCostOutput(t *testing.T, r *continuationCost, name string) []byte {
 // list names the phases whose continuations were made again; and each timed group keeps exactly
 // 200 requests.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 6169ec24,
-// whose timed phases take no quiet gate, so the test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(t *testing.T) {
 	fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 600, "/api/v2/projects/P01/issues": 500})
 	server := httptest.NewServer(fake)
@@ -876,8 +875,8 @@ func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
 // keeps every try's readings; and a vacuum failure ends the window at once as a harness failure
 // (not errContinuationVerdict) naming the vacuum, before any boundary read or request.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 86cba0c5,
-// whose measureWindow runs no vacuum before a try, so the test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testing.T) {
 	fixtures := counterFixture(t)
 	wantRead := measured(t, fixtures["second"])
@@ -1009,9 +1008,8 @@ func callRuns(calls []string) []string {
 // first-project and for no later phase and no other request; and summary.json keeps each reading
 // under its phase, with no run of any vacuum, and report.md says each in one line.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
-// whose cost run reads no pages of issues and whose timeContinuationList takes no reading, so the
-// test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait(t *testing.T) {
 	var calls []string
 	db := &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 15_000, AllVisible: 412}, {Pages: 15_012, AllVisible: 15_008}}}
@@ -1092,8 +1090,8 @@ var (
 // no verdict. A group that fails, or that is not the last, sets no log_autovacuum_min_duration and
 // reads no autovacuum_count.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
-// whose cost run sends no first pages on a dirtied heap, so the test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing.T) {
 	ctx := context.Background()
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}
@@ -1177,8 +1175,8 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 // harness failure, no verdict, after the reading is kept in summary.json and before any wait of
 // the gate or any request, with autovacuum put back.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
-// whose cost run dirties no heap and judges no share, so the test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 	start := &issuesVisibility{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 10_000, AllVisible: 9_950}}
 	for _, c := range []struct {
@@ -1231,8 +1229,8 @@ func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 // it; and a count that never rises is a timeout after 600 s, 121 polls, recorded as a timeout and
 // no failure, with the setting taken off all the same.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
-// whose cost run waits for no autovacuum of issues, so the test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(t *testing.T) {
 	ctx := context.Background()
 	started := time.Date(2026, 12, 4, 15, 7, 31, 0, time.UTC)
@@ -1291,8 +1289,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 // the reading of the pages under first-issues-rank and the WAL between the two readings as the
 // group's own, and report.md names that WAL.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at 5217afca,
-// whose rank group reads neither the pages of issues nor pg_stat_wal.
+// Base verdict: fails at the base commit, which has no continuation cost run.
 func TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL(t *testing.T) {
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 9_990}}
 	cost, calls := dirtyScenario(t, &fakeWindowDB{pages: pages}, map[string]int{"/api/v2/issues": 600})
@@ -1348,9 +1345,8 @@ func nineFormsWithinTheLimits(t *testing.T) []accessLine {
 // 200 answers within the limits, the verdict then fails the dirty group alone, naming 197 of 200,
 // and passes where every group made 200.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at d18d725f,
-// whose rank and dirty groups keep no count of the continuations their first pages made, so the
-// test does not compile at either.
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
 func TestTheContinuationRankAndDirtyGroupsRequireEachFirstPageToMakeAContinuation(t *testing.T) {
 	var calls []string
 	db := &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}, dirtied: 1_000}
@@ -1415,9 +1411,7 @@ func TestTheContinuationRankAndDirtyGroupsRequireEachFirstPageToMakeAContinuatio
 // group. summary.json and report.md name the node the run's pod ran on, and the run's verdict
 // fails the rank group, three of whose first pages made no continuation.
 //
-// Base verdict: fails at the base commit, which has no continuation cost run, and at d18d725f,
-// whose run measures each list's windows right after that list's dirty group, so the largest
-// list's windows vacuum before the project's timed phases.
+// Base verdict: fails at the base commit, which has no continuation cost run.
 func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow(t *testing.T) {
 	started := time.Date(2026, 12, 4, 15, 7, 31, 0, time.UTC)
 	var calls []string
