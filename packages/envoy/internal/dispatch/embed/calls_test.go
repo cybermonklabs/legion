@@ -215,8 +215,9 @@ func requireCall(t *testing.T, what string, call, want Call) {
 // Each call an AzureClient sends is listed in the CallLog its context carries: the deployment, its
 // time and outcome on the client's clock, whether FirstOf took its answer, the routing headers of
 // Azure's answer, and its idle time, how long the endpoint's host had had no call from this process
-// when it began. The idle clock is the host's, so a call of any client of the endpoint counts, one
-// that carries no log among them, as the embedding queue's background calls do.
+// when its embedding began, which every call of one embedding shares. The idle clock is the
+// host's, so a call of any client of the endpoint counts, one that carries no log among them, as
+// the embedding queue's background calls do.
 func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 18, 22, 0, 0, 0, time.UTC)
@@ -254,8 +255,9 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 	requireCall(t, "the first call", calls[0], Call{Deployment: "embed-v-4-0", Outcome: CallOK, Headers: routingHeaders})
 
 	// Seven seconds later FirstOf sends one call to each deployment: the primary's runs until FirstOf
-	// ends it, and the hedge's answers 386 ms after both began. The one that began first had the
-	// host to itself for the 7 s; the other began while it was in flight.
+	// ends it, and the hedge's answers 386 ms after both began. The embedding began 7 s after the
+	// host's last call ended, and each of its calls is listed with that idle time, the one that
+	// began beside the other's call among them.
 	fake.Advance(7 * time.Second)
 	hold.Store(true)
 	var pair CallLog
@@ -285,8 +287,8 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 		idles = append(idles, *call.Idle)
 	}
 	slices.Sort(idles)
-	if want := []time.Duration{0, 7 * time.Second}; !slices.Equal(idles, want) {
-		t.Errorf("the pair's idle times are %v, want %v: the first to begin after 7 s alone, the other beside it", idles, want)
+	if want := []time.Duration{7 * time.Second, 7 * time.Second}; !slices.Equal(idles, want) {
+		t.Errorf("the pair's idle times are %v, want %v: each call lists the host's idle time when their embedding began", idles, want)
 	}
 	taken, ended := byDeployment[hedgeDeployment], byDeployment["embed-v-4-0"]
 	taken.Idle, ended.Idle = nil, nil
@@ -316,6 +318,117 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 		t.Fatalf("the third call's log lists %d calls, want 1", len(calls))
 	}
 	requireCall(t, "the third call", calls[0], Call{Deployment: hedgeDeployment, Outcome: CallOK, Idle: new(3 * time.Second), Headers: routingHeaders})
+}
+
+// pairAnswers is a stand-in for Azure that answers a call at once, except while pair is set, when
+// it answers no call until two have come, so both calls of an embedding are in flight together.
+type pairAnswers struct {
+	pair    atomic.Bool
+	arrived atomic.Int32
+	both    chan struct{}
+}
+
+func (p *pairAnswers) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	if p.pair.Load() {
+		if p.arrived.Add(1) == 2 {
+			close(p.both)
+		}
+		<-p.both
+	}
+	_, _ = w.Write(azureAnswer(0))
+}
+
+// requireIdleTimes fails t unless log lists n calls, each with the idle time want.
+func requireIdleTimes(t *testing.T, what string, log *CallLog, n int, want time.Duration) {
+	t.Helper()
+	calls := log.Calls(t.Context())
+	if len(calls) != n {
+		t.Fatalf("%s: the log lists %d calls, want %d", what, len(calls), n)
+	}
+	for index, call := range calls {
+		if call.Idle == nil || *call.Idle != want {
+			got := "none"
+			if call.Idle != nil {
+				got = call.Idle.String()
+			}
+			t.Errorf("%s: call %d to %s lists the idle time %s, want %s", what, index, call.Deployment, got, want)
+		}
+	}
+}
+
+// A query embedding with no second deployment set sends both its calls to the one deployment
+// (FirstOf over the primary twice), and both are in flight at once. Each is listed with the
+// host's idle time when the embedding began, 300 ms after the host's last call ended: neither
+// reads 0 for beginning while the other was in flight.
+func TestBothCallsOfAnEmbeddingListTheHostsIdleTimeWhenItBegan(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
+	stand := &pairAnswers{both: make(chan struct{})}
+	server := httptest.NewServer(stand)
+	defer server.Close()
+	primary := testAzureClient(t, server, AzureConfig{Clock: fake})
+	if _, err := primary.Embed(t.Context(), []string{"a background batch"}, InputDocument); err != nil {
+		t.Fatalf("the host's earlier call: %v", err)
+	}
+	fake.Advance(300 * time.Millisecond)
+	stand.pair.Store(true)
+	var log CallLog
+	if _, err := FirstOf(primary, primary).Embed(WithCallLog(t.Context(), &log), []string{"sextant"}, InputQuery); err != nil {
+		t.Fatalf("FirstOf: %v", err)
+	}
+	requireIdleTimes(t, "an embedding of two calls to one deployment", &log, 2, 300*time.Millisecond)
+}
+
+// heldSignIn is a TokenSource that, while hold is set, says on entered that a call is signing in
+// and answers its token only once release is closed.
+type heldSignIn struct {
+	hold    atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *heldSignIn) Token(ctx context.Context) (string, error) {
+	if s.hold.Load() {
+		s.entered <- struct{}{}
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return "token", nil
+}
+
+// A call's idle time is the host's when its embedding began, before either call signed in, not
+// when the call posted: here the embedding begins 300 ms after the host's last call ended, and
+// both calls post 200 ms later, once their sign-in answers, and each is listed idle 300 ms.
+func TestAnEmbeddingsCallsListTheIdleTimeWhenTheEmbeddingBeganNotWhenTheyPosted(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
+	server := httptest.NewServer(&pairAnswers{both: make(chan struct{})})
+	defer server.Close()
+	signIn := &heldSignIn{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	primary := testAzureClient(t, server, AzureConfig{Clock: fake, Tokens: signIn})
+	hedge := primary.ForDeployment(hedgeDeployment)
+	if _, err := primary.Embed(t.Context(), []string{"a background batch"}, InputDocument); err != nil {
+		t.Fatalf("the host's earlier call: %v", err)
+	}
+	fake.Advance(300 * time.Millisecond)
+	signIn.hold.Store(true)
+	var log CallLog
+	answered := make(chan error, 1)
+	go func() {
+		_, err := FirstOf(primary, hedge).Embed(WithCallLog(t.Context(), &log), []string{"sextant"}, InputQuery)
+		answered <- err
+	}()
+	testwait.Receive(t, "one call of the embedding to sign in", signIn.entered)
+	testwait.Receive(t, "the other call of the embedding to sign in", signIn.entered)
+	fake.Advance(200 * time.Millisecond)
+	close(signIn.release)
+	if err := testwait.Receive(t, "FirstOf to answer", answered); err != nil {
+		t.Fatalf("FirstOf: %v", err)
+	}
+	requireIdleTimes(t, "an embedding whose calls posted 200 ms after it began", &log, 2, 300*time.Millisecond)
 }
 
 // A call Azure refuses is listed failed, with the routing headers of the refusal, and one whose

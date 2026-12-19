@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,16 +122,25 @@ func newBudgetFixture(t *testing.T, tracer pgx.QueryTracer) budgetFixture {
 // and the channel its answer comes on.
 func (f budgetFixture) search(t *testing.T, delay time.Duration) (time.Time, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
-	f.embedder.delay.Store(int64(delay))
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- serveSearch(f.handler, searchAs("/api/v1/search?q=sextant", "alice", "")) }()
+	began := f.start(t, delay, func() { answered <- serveSearch(f.handler, searchAs("/api/v1/search?q=sextant", "alice", "")) })
+	return began, answered
+}
+
+// start runs search, a search of sextant, on a goroutine of its own, with the query embedding
+// answering after delay on the fixture's clock, and answers the moment the embedding began, on that
+// clock (the earliest of its calls).
+func (f budgetFixture) start(t *testing.T, delay time.Duration, search func()) time.Time {
+	t.Helper()
+	f.embedder.delay.Store(int64(delay))
+	go search()
 	began := testwait.Receive(t, "the search's query embedding to begin", f.embedder.began)
 	for range queryEmbeddingCalls - 1 {
 		if call := testwait.Receive(t, "each call of the search's query embedding to begin", f.embedder.began); call.Before(began) {
 			began = call
 		}
 	}
-	return began, answered
+	return began
 }
 
 // awaitBudget waits until the search whose embedding began at began waits for it, after its read
@@ -332,5 +343,55 @@ func TestASearchTakesTheFirstOfItsTwoQueryEmbeddingCalls(t *testing.T) {
 	testwait.Receive(t, "the call that did not answer to be ended", e.ended)
 	if got := e.calls.Load(); got != queryEmbeddingCalls {
 		t.Errorf("the search sent %d calls for its query embedding, want %d", got, queryEmbeddingCalls)
+	}
+}
+
+// answerRunSearch is what runSearch answered a search the question answerer made.
+type answerRunSearch struct {
+	response displaymodel.SearchResponse
+	err      error
+}
+
+// An answer run's search (goingSearch) waits for its query embedding past searchEmbedBudget, within
+// the embedding's own bound: root R1's 1 s p95 is the bound of a search a caller waits on, and an
+// answer run waits within its own deadline, where an embedding cut at the budget would only give
+// the model keyword hits. Here the embedding answers 1.5 s after it began, in production's slow
+// group's tail. A search of a caller on the same server answers by keywords for its budget. The
+// answer run's search has made its read and its capped count when the clock passes the budget,
+// so it waits on the embedding there, and it answers by meaning once the embedding answers.
+func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
+	t.Parallel()
+	reads := newBM25ReadTracer()
+	f := newBudgetFixture(t, reads)
+	const delay = 1500 * time.Millisecond
+
+	began, answered := f.search(t, delay)
+	f.clock.Set(f.awaitBudget(t, began))
+	answer, record := f.answer(t, answered)
+	requireKeywordsForTheBudget(t, "a caller's search whose embedding answers after 1.5 s", answer, record)
+
+	reads.armed.Store(true)
+	searched := make(chan answerRunSearch, 1)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	began = f.start(t, delay, func() {
+		response, err := f.served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
+			text: "sextant", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, waitForMeaning: true,
+		})
+		searched <- answerRunSearch{response, err}
+	})
+	testwait.Receive(t, "the answer run's capped count to answer while its embedding runs", reads.counted)
+	f.clock.Set(began.Add(searchEmbedBudget))
+	testwait.Quiet(t, "the answer run's search", searched, 250*time.Millisecond,
+		"a search that waits past the budget arms nothing on the server's clock, so no reading of it shows the wait; the span gives a search that armed the budget the time to end its embedding before the clock reaches the embedding's answer")
+	f.clock.Set(began.Add(delay))
+	got := testwait.Receive(t, "the answer run's search to answer", searched)
+	if got.err != nil {
+		t.Fatalf("the answer run's search: %v", got.err)
+	}
+	f.served.detached.Wait()
+	run := oneSearchRecord(t, f.database, "source = $1", searchorigin.AnswererSource)
+	requireByMeaning(t, "an answer run's search whose embedding answers after 1.5 s", got.response, run)
+	if at := slices.Index(searchStepNames(run.Steps), searchStepEmbedWait); at < 0 || run.Steps[at].Outcome != searchOutcomeOK {
+		t.Errorf("the answer run's record's steps are %+v, want an embed_wait step that ended ok", run.Steps)
 	}
 }

@@ -96,10 +96,13 @@ type AzureClient struct {
 	host       string
 	identity   string
 	deployment string
-	limits     Limits
-	apiKey     string
-	tokens     TokenSource
-	http       *http.Client
+	// callDeployment is deployment as a Call lists it (Call.Deployment), cut once here rather than
+	// on every call.
+	callDeployment string
+	limits         Limits
+	apiKey         string
+	tokens         TokenSource
+	http           *http.Client
 	// activity is when this process's calls to the endpoint's host ran, which every client
 	// ForDeployment makes of this one shares.
 	activity *endpointActivity
@@ -135,11 +138,12 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	target.RawQuery = url.Values{"api-version": {azureAPIVersion}}.Encode()
 	host := strings.ToLower(endpoint.Host)
 	return &AzureClient{
-		endpoint:   cfg.Endpoint,
-		url:        target.String(),
-		host:       host,
-		identity:   azureIdentityPrefix + host + "/" + cfg.Deployment,
-		deployment: cfg.Deployment,
+		endpoint:       cfg.Endpoint,
+		url:            target.String(),
+		host:           host,
+		identity:       azureIdentityPrefix + host + "/" + cfg.Deployment,
+		deployment:     cfg.Deployment,
+		callDeployment: callDeploymentOf(cfg.Deployment),
 		limits: Limits{
 			MaxBatchTexts: azureMaxBatchTexts,
 			MaxBatchBytes: azureMaxBatchBytes,
@@ -164,8 +168,16 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 func (c *AzureClient) ForDeployment(deployment string) *AzureClient {
 	other := *c
 	other.deployment = deployment
+	other.callDeployment = callDeploymentOf(deployment)
 	other.identity = azureIdentityPrefix + c.host + "/" + deployment
 	return &other
+}
+
+// callDeploymentOf is deployment as a Call lists it: made storable UTF-8 and cut to
+// CallDeploymentMax bytes at a whole character.
+func callDeploymentOf(deployment string) string {
+	cut, _ := text.HeadBytes(text.StorableReplacement(deployment), CallDeploymentMax)
+	return cut
 }
 
 // Identity is "azure:<endpoint host>/<deployment>": the place belongs in the identity, so a
@@ -329,19 +341,16 @@ type azureCall struct {
 	started time.Time
 }
 
-// begin records a call that begins now in c's host's record and in the CallLog ctx carries, and
-// writes its place there to the callSlot ctx carries from FirstOf.
+// begin records a call that begins now in c's host's record and in the CallLog ctx carries, under
+// one hold of the host's lock (endpointActivity.begin), and writes its place there to the callSlot
+// ctx carries from FirstOf.
 func (c *AzureClient) begin(ctx context.Context) azureCall {
-	started, idle := c.activity.begin()
-	call := azureCall{client: c, log: callLogOf(ctx), at: -1, started: started}
-	if call.log != nil {
-		deployment, _ := text.HeadBytes(text.StorableReplacement(c.deployment), CallDeploymentMax)
-		call.at = call.log.begin(Call{Deployment: deployment, Idle: idle})
-		if slot := callSlotOf(ctx); slot != nil {
-			slot.at = call.at
-		}
+	log := callLogOf(ctx)
+	started, at := c.activity.begin(log, c.callDeployment)
+	if slot := callSlotOf(ctx); slot != nil && log != nil {
+		slot.at = at
 	}
-	return call
+	return azureCall{client: c, log: log, at: at, started: started}
 }
 
 // end records that the call ended now with err on ctx, its caller's context, and header, the

@@ -62,8 +62,10 @@ type Call struct {
 	Outcome  string
 	// Taken is whether the call's answer is the one the embedding answered with (FirstOf).
 	Taken bool
-	// Idle is how long the endpoint's host had had no call from this process when the call began:
-	// since the last one to end, 0 where another was in flight, and nil where none had ended yet.
+	// Idle is how long the endpoint's host had had no call from this process when the call's
+	// embedding began (FirstOf), or when the call began for one sent on its own: since the last
+	// call to end, 0 where another was in flight, and nil where none had ended yet. Every call of
+	// one embedding to one host lists the same idle time, whichever began first.
 	Idle *time.Duration
 	// Headers are the CallHeaders the answer carried, made storable UTF-8 and cut to CallHeaderMax
 	// bytes at a whole character; nil where no answer came.
@@ -83,6 +85,15 @@ type CallLog struct {
 	running int
 	// ended is closed, and replaced, each time a call ends while Calls waits.
 	ended chan struct{}
+	// began is the idle time of each host the embedding calls, read as the embedding began
+	// (beginEmbedding), which each of its calls to that host lists.
+	began []hostIdle
+}
+
+// hostIdle is one host's idle time (Call.Idle) as an embedding began.
+type hostIdle struct {
+	host *endpointActivity
+	idle *time.Duration
 }
 
 type callLogKey struct{}
@@ -128,11 +139,36 @@ func (l *CallLog) Calls(ctx context.Context) []Call {
 	}
 }
 
-// begin lists call as one that has begun, and answers its place.
-func (l *CallLog) begin(call Call) int {
+// beginEmbedding reads, as an embedding sent through embedders begins, the idle time of each
+// host the embedding calls, so each of its calls to that host lists it however long its sign-in
+// took and whichever call began first. Only an AzureClient keeps a record of its host's calls.
+func (l *CallLog) beginEmbedding(embedders []Embedder) {
+	began := make([]hostIdle, 0, len(embedders))
+	for _, embedder := range embedders {
+		client, ok := embedder.(*AzureClient)
+		if !ok || slices.ContainsFunc(began, func(read hostIdle) bool { return read.host == client.activity }) {
+			continue
+		}
+		began = append(began, hostIdle{host: client.activity, idle: client.activity.idle()})
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calls = append(l.calls, call)
+	l.began = began
+}
+
+// begin lists a call to deployment that begins at now on host, whose lock its caller holds, and
+// answers its place. The call lists the idle time the log read for host as its embedding began
+// (beginEmbedding), or else host's at now.
+func (l *CallLog) begin(host *endpointActivity, deployment string, now time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var idle *time.Duration
+	if at := slices.IndexFunc(l.began, func(read hostIdle) bool { return read.host == host }); at >= 0 {
+		idle = l.began[at].idle
+	} else {
+		idle = host.idleLocked(now)
+	}
+	l.calls = append(l.calls, Call{Deployment: deployment, Idle: idle})
 	l.running++
 	return len(l.calls) - 1
 }
@@ -226,20 +262,39 @@ type endpointActivity struct {
 	lastEnd time.Time
 }
 
-// begin records a call that begins now, and answers when it began and its idle time (Call.Idle).
-func (a *endpointActivity) begin() (time.Time, *time.Duration) {
+// begin records a call that begins now, and lists it in log, if any, as a call to deployment
+// (CallLog.begin), under the one hold of the host's lock that counts it in flight, so the order
+// of log's calls is the order they began on the host and each call's idle time is read before
+// it counts. It answers when the call began and its place in log, -1 for no log.
+func (a *endpointActivity) begin(log *CallLog, deployment string) (time.Time, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.clock.Now()
-	var idle *time.Duration
-	switch {
-	case a.inFlight > 0:
-		idle = new(time.Duration(0))
-	case !a.lastEnd.IsZero():
-		idle = new(now.Sub(a.lastEnd))
+	at := -1
+	if log != nil {
+		at = log.begin(a, deployment, now)
 	}
 	a.inFlight++
-	return now, idle
+	return now, at
+}
+
+// idle answers the host's idle time now (Call.Idle).
+func (a *endpointActivity) idle() *time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.idleLocked(a.clock.Now())
+}
+
+// idleLocked is the host's idle time at now, under the lock its caller holds: since its last call
+// ended, 0 while a call is in flight, and nil before the first has ended.
+func (a *endpointActivity) idleLocked(now time.Time) *time.Duration {
+	switch {
+	case a.inFlight > 0:
+		return new(time.Duration(0))
+	case !a.lastEnd.IsZero():
+		return new(now.Sub(a.lastEnd))
+	}
+	return nil
 }
 
 // end records a call that ends now, and answers when.

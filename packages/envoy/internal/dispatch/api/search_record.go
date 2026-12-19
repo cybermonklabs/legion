@@ -191,12 +191,13 @@ type searchStep struct {
 // searchEmbedCall is one call a search's query embedding sent, as its embed step lists it
 // (embed.Call): the deployment its body named, cut to embed.CallDeploymentMax bytes; its time in
 // microseconds, from its post to the end of its answer; its outcome; whether its answer was the one
-// the search took; its idle time, the microseconds since the previous call of this process to the
-// endpoint's host ended, whatever made that call (a search, the related-item check, the embedding
-// queue or the keep-warm), 0 where another call to the host was in flight when it began and null
-// where none had ended yet on this process; the routing headers of Azure's answer
-// (embed.CallHeaders), each made storable UTF-8 and cut to embed.CallHeaderMax bytes; and the names
-// alone of the answer's other headers, sorted, within embed.CallOtherHeadersMax and
+// the search took; its idle time, the microseconds the endpoint's host had had no call from this
+// process when the embedding began (embed.Call.Idle), since the previous call to the host ended,
+// whatever made that call (a search, the related-item check, the embedding queue or the
+// keep-warm), 0 where another call to the host was in flight then and null where none had ended
+// yet on this process, one value for every call of the embedding; the routing headers of Azure's
+// answer (embed.CallHeaders), each made storable UTF-8 and cut to embed.CallHeaderMax bytes; and
+// the names alone of the answer's other headers, sorted, within embed.CallOtherHeadersMax and
 // embed.CallOtherHeaderBytes. Both header members are left out where no answer came.
 type searchEmbedCall struct {
 	Deployment   string            `json:"deployment"`

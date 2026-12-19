@@ -371,6 +371,10 @@ type testServerOptions struct {
 	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
 	// busySlotWait, which it holds every slot through.
 	slotWait time.Duration
+	// embedBudget is how long a search a caller waits on waits for its query embedding
+	// (server.embedBudget); zero keeps production's searchEmbedBudget. A case whose searches must
+	// hold their meaning slots in their embeddings until the case releases them passes pastTheRun.
+	embedBudget time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -735,6 +739,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.embedBudget = options.embedBudget
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound

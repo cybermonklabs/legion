@@ -187,10 +187,12 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 // no kind, which has meaning arms: under the same hold it waits its server's wait in line
 // (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
 // call and a keyword-busy record whose meaning_slot step timed out, so every slot was held. A
-// search of the present gives its slot back by itself once its wait for the embedding ends,
-// searchEmbedBudget after the embedding began; the held server's clock is held (clocktest.Held),
-// which fires none of its timers, so the four searches keep their slots until the test's cleanup
-// releases their embeddings. The wait in line is on the wall clock, so the control still ends it.
+// search of the present gives its slot back by itself once its wait for the embedding ends, its
+// budget after the embedding began (queryEmbedBudget); the held server's budget is pastTheRun
+// (testServerOptions.embedBudget), since its timer runs on a held fake clock that reads the wall
+// clock, where a search whose read outlasted production's 600 ms on a loaded machine would end its
+// wait as it began it. So the four searches keep their slots until the test's cleanup releases
+// their embeddings. The wait in line is on the wall clock, so the control still ends it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
 	t.Parallel()
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -198,7 +200,9 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
 	held := newHeldSearchEmbedder()
 	held.pass, held.vectors["astrolabe"] = "astrolabe", queryVector()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: held, store: database, slotWait: busySlotWait, clock: clocktest.Held()})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: held, store: database, slotWait: busySlotWait, clock: clocktest.Held(), embedBudget: pastTheRun,
+	})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
 	for _, row := range []struct {

@@ -1252,9 +1252,11 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 
 // A search's record names why its meaning half fell back to keywords, with one reason, whatever
 // the search's status: no_embedder where none is configured; embed_failed where the embedder
-// errs; embed_timeout where it answers only after the 3 s bound (searchEmbedTimeout, in real
-// time); embed_cancelled, status canceled, where the test cancels the request while the embedder
-// runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
+// errs; embed_timeout where it has not answered when the search's budget for it ends
+// (searchEmbedBudget, 600 ms after the embedding began, in real time), well before the
+// embedding's own 3 s bound (searchEmbedTimeout); embed_cancelled, status canceled, where the
+// test cancels the request while the embedder runs, and where an answer run's deadline passes
+// while it runs, an answer run's search having no such budget; and embed_failed, status failed,
 // where the embedder errs and the keyword statement then fails.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	t.Parallel()

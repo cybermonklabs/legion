@@ -12,8 +12,9 @@ import "context"
 // package's queryEmbedders), because production's query embeddings answer in two groups, near 386
 // ms and near 853 ms, and two calls sent together were both in the slow group in 19.2% of 731 pairs
 // where one alone is in it 38.1% of the time. Where the call's context carries a CallLog
-// (WithCallLog), FirstOf marks the call whose answer it took (Call.Taken). A panic of one of the
-// calls is raised on the caller's goroutine, once the others have returned.
+// (WithCallLog), FirstOf marks the call whose answer it took (Call.Taken), and reads the idle time
+// of each host it calls before it sends any call, which each call to that host lists (Call.Idle).
+// A panic of one of the calls is raised on the caller's goroutine, once the others have returned.
 //
 // The first embedder is the primary, whose Identity and Limits FirstOf keeps, so a vector it
 // answers is compared as the primary's whichever embedder answered it: the others must serve the
@@ -41,6 +42,9 @@ func (f firstOf) Embed(ctx context.Context, texts []string, inputType InputType)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	log := callLogOf(ctx)
+	if log != nil {
+		log.beginEmbedding(f.embedders)
+	}
 	answers := make(chan firstOfAnswer, len(f.embedders))
 	for _, embedder := range f.embedders {
 		go func() {

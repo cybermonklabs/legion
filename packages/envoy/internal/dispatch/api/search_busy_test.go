@@ -421,14 +421,16 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 // stage 1 still picks the terms. Once they are picked it waits, through an admission of its own,
 // for a slot while four searches hold them all, and runs its meaning statement once one of the
 // searches gives its slot back. A search of the present gives its slot back by itself once its
-// wait for the embedding ends, searchEmbedBudget after the embedding began; the server's clock is
-// held (clocktest.Held), which fires none of its timers, so the four searches keep their slots
-// until the test releases their embeddings.
+// wait for the embedding ends, its budget after the embedding began (queryEmbedBudget); the
+// server's budget is pastTheRun (testServerOptions.embedBudget), since its timer runs on a held
+// fake clock that reads the wall clock, where a search whose read outlasted production's 600 ms
+// on a loaded machine would end its wait as it began it. So the four searches keep their slots
+// until the test releases their embeddings, and each answers by meaning.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
 	e.pass = "astrolabe"
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held(), embedBudget: pastTheRun})
 	createSuggestionProject(t, handler, "SLOT")
 	slots := srv.meaningSearchSlots().shared
 	pick := &relatedPick{ready: make(chan struct{})}
@@ -485,8 +487,14 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	}
 	releaseAll()
 	for range 4 {
-		if response := <-held; response.Code != http.StatusOK {
+		response := <-held
+		if response.Code != http.StatusOK {
 			t.Fatalf("a held search answered %d %s, want 200", response.Code, response.Body)
+		}
+		// A held search that answered by keywords gave its slot back before the test released its
+		// embedding, so the stage's wait above was for a slot nobody held.
+		if degraded := decodeBody[displaymodel.SearchResponse](t, response).Degraded; degraded != "" {
+			t.Errorf("a held search answered degraded %q, want it to have waited for its embedding under its slot until the test released it", degraded)
 		}
 	}
 	requireMeaningSlotsFree(t, srv, "every search and the stage had answered")
