@@ -3,8 +3,10 @@
  * in IndexedDB so a reload does not lose them. One database for every document, one object store
  * of rows keyed `[artifactId, clientId, seq]` (version 1, the shape it was created with): each tab
  * writes under its own document's client id, so no tab overwrites another's rows, and `seq` counts
- * that client's edits in the order it made them. `pending-sync.ts` decides what is recorded and
- * when a row is cleared.
+ * that client's edits in the order it made them. A store writes its rows one after another, each
+ * under a number above the last it wrote (`inOrder`), so a write that goes above a key another
+ * tab took moves every row after it up rather than standing above one of them. `pending-sync.ts`
+ * decides what is recorded and when a row is cleared.
  *
  * Two forms of row share the store. legion-envoy-v36.7.0's pages key a row by the document's id
  * and reach the store only through that id (their `documentRange`), and they delete every row of
@@ -428,6 +430,13 @@ export async function openPendingEdits(
     return last === null ? 0 : (last.primaryKey as PendingKey)[2];
   };
   let seq = await lastSeq();
+  /** The highest number this store has written a row under. A record takes a number above it, so
+   *  the rows this store writes are numbered in the order it wrote them. */
+  let lastWritten = seq;
+  /** The write asked for before this one, and how many are out: this store's writes go in one
+   *  after another, in the order they were asked for (`inOrder`). */
+  let queuedWrite: Promise<void> = Promise.resolve();
+  let writesOut = 0;
   /** The number of a row of this client that holds `update` byte for byte, if one does. */
   const heldSeq = async (update: Uint8Array): Promise<number | undefined> => {
     const rows = (await settled(
@@ -453,6 +462,27 @@ export async function openPendingEdits(
     if (pageHiding && typeof window !== "undefined" && window.__dispatchAbortPagehideWrite) {
       transaction.abort();
     }
+    return done;
+  };
+  /**
+   * Runs `run` after every write this store was asked for before it, and before every one asked
+   * for after it. IndexedDB runs the transactions of one database in the order they were created,
+   * which held while every write was created in its own call; a record's write is created again
+   * where another tab took its key, which would put that row after one asked for later
+   * (`record`). With no write out, `run` is made here and now, in the caller's own task: a page
+   * that is going, and a host that tears its editor down in the task it records in, give the
+   * store no later task to write in.
+   */
+  const inOrder = <T>(run: () => Promise<T>): Promise<T> => {
+    const started = writesOut === 0 || pageHiding ? run() : queuedWrite.then(run, run);
+    writesOut += 1;
+    const done = started.finally(() => {
+      writesOut -= 1;
+    });
+    queuedWrite = done.then(
+      () => {},
+      () => {}
+    );
     return done;
   };
   const nextRow = (update: Uint8Array, kind?: PendingRowKind, at?: number): PendingRow => {
@@ -556,8 +586,13 @@ export async function openPendingEdits(
   return {
     record(update, at = Date.now()) {
       const row = nextRow(update, undefined, at);
-      const stored = (async (): Promise<number> => {
-        let writing = row;
+      const stored = inOrder(async (): Promise<number> => {
+        // One store writes its records one after another, each under the number it takes as its
+        // own write begins. A write that retries above a key another tab took holds a number
+        // above the one this row asked for, and every record typed after it then takes a number
+        // above that: this client's rows keep the order the person typed them in, which is the
+        // order a restore replays them in (`./pending-sync.ts`).
+        let writing = row.seq > lastWritten ? row : nextRow(update, undefined, at);
         // A number another tab took is no reason to drop the person's typing: the store reads the
         // client's last number again and writes the row above it. A tab the back-forward cache
         // brings back holds its store open with the number it read when it opened, and a move of
@@ -580,6 +615,7 @@ export async function openPendingEdits(
             writing = nextRow(update, undefined, at);
           }
         }
+        lastWritten = Math.max(lastWritten, writing.seq);
         change((counted) =>
           counted.add(keyText([storedId, clientId, writing.seq]), {
             at: writing.at,
@@ -587,7 +623,7 @@ export async function openPendingEdits(
           })
         );
         return writing.seq;
-      })();
+      });
       return {
         seq: row.seq,
         written: written(stored, { forgetsOnRefusal: false }),
@@ -595,7 +631,7 @@ export async function openPendingEdits(
     },
     clear(at) {
       change((counted) => counted.remove(keyText([storedId, clientId, at])));
-      return written(write((store) => store.delete([storedId, clientId, at])));
+      return written(inOrder(() => write((store) => store.delete([storedId, clientId, at]))));
     },
     clearThrough(through) {
       const from = lowestOwn;
@@ -606,8 +642,10 @@ export async function openPendingEdits(
         }
       });
       return written(
-        write((store) =>
-          store.delete(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, through]))
+        inOrder(() =>
+          write((store) =>
+            store.delete(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, through]))
+          )
         )
       );
     },
@@ -623,41 +661,49 @@ export async function openPendingEdits(
     drop(keys) {
       forget();
       return written(
-        write((store) => {
-          for (const key of keys) {
-            store.delete(key);
-          }
-        })
+        inOrder(() =>
+          write((store) => {
+            for (const key of keys) {
+              store.delete(key);
+            }
+          })
+        )
       );
     },
     replace({ add, park }) {
       forget();
       return written(
-        write((store) => {
-          parkRows(store, park);
-          for (const { kind, update } of add) {
-            store.add(nextRow(update, kind));
-          }
-        })
+        inOrder(() =>
+          write((store) => {
+            parkRows(store, park);
+            for (const { kind, update } of add) {
+              const row = nextRow(update, kind);
+              lastWritten = Math.max(lastWritten, row.seq);
+              store.add(row);
+            }
+          })
+        )
       );
     },
     park(keys) {
       forget();
-      return written(write((store) => parkRows(store, keys)));
+      return written(inOrder(() => write((store) => parkRows(store, keys))));
     },
     async adopt(keys) {
       forget();
       const held: (PendingKey | undefined)[] = keys.map(() => undefined);
       await written(
-        write((store) =>
-          eachStoredRow(store, keys, (row, key, index) => {
-            if (rowParks(row)) {
-              return;
-            }
-            held[index] = row.artifactId.startsWith(NEW_FORM)
-              ? key
-              : moveToNewForm(store, key, row);
-          })
+        inOrder(() =>
+          write((store) =>
+            eachStoredRow(store, keys, (row, key, index) => {
+              if (rowParks(row)) {
+                return;
+              }
+              held[index] = row.artifactId.startsWith(NEW_FORM)
+                ? key
+                : moveToNewForm(store, key, row);
+            })
+          )
         )
       );
       return held;

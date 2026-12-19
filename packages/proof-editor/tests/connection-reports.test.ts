@@ -59,16 +59,20 @@ function connectionOf(artifact: string): DocumentConnection {
   const connection = createDocumentConnection({
     artifactId: artifact,
     callbacks: {
-      onAdmitted: () => {},
+      deleteCount: undefined,
+      onAdmission: () => {},
       onDeletedSinceOpened: () => {},
+      onOutsideSchema: () => {},
       onPending: () => {},
-      onRefusedAdmission: () => {},
+      onStatus: () => {},
       onSynced: () => {},
       onUpdateRefused: () => {},
-      schemaCreatable: "true",
-      schemaVersion: "1",
+      schemaCreatable: 1,
+      schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
     },
+    // The socket never opens: the rows read what the store answers, which no server takes part in.
+    reconnectDelayMs: () => 60_000,
     url: "ws://127.0.0.1:1/ws/doc",
   });
   open.push(connection);

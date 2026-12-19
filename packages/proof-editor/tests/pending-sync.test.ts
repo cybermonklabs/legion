@@ -1182,10 +1182,11 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
 });
 
 // The store writes a row above a number another tab took under this client
-// (`PendingEdits.record`), so an edit's row can stand above the row of an edit recorded after it.
-// A SyncStep2 acknowledgement that answers the first edit alone clears that row by its own number,
-// and leaves the later edit's row, which it did not answer, to that edit's own acknowledgement.
-test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, below a covered row written above a taken number", async () => {
+// (`PendingEdits.record`), so the row of a covered edit can hold a number no frame named, with
+// that tab's row below it. A SyncStep2 acknowledgement clears the rows it answered - the covered
+// edit's and the other tab's - and leaves the later edit's row, which it did not answer, to that
+// edit's own acknowledgement.
+test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, beside rows written above a taken number", async () => {
   const logged = quietConsoleError();
   const { artifact, doc, sync, type } = await scripted();
   try {
@@ -1202,13 +1203,14 @@ test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, b
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
     const second = type(" second");
     await sync.saved();
-    // The first edit met the taken number and went above the second's row.
+    // The first edit met the taken number, so its row and the second's stand above that tab's,
+    // in the order they were typed (`PendingEdits.record`).
     expect(await rowsOf(artifact)).toEqual(
-      [1, 2, 3].map((seq) => newFormKey(artifact, doc.clientID, seq))
+      [1, 3, 4].map((seq) => newFormKey(artifact, doc.clientID, seq))
     );
 
     await sync.frameReceived(syncStatusFrame(true));
-    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 4)]);
 
     sync.frameWritten(updateFrame(second));
     await sync.frameReceived(syncStatusFrame(true));
