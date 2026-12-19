@@ -21,6 +21,7 @@ MIN_CPUS=22
 r() { jq -r "$@" "$RATES"; }
 
 log "==== SETUP: rates $(r .name)"
+own_outputs "$(r .name)" || exit 64
 # Each phase writes and reads files named after it, so two phases of one name would read each
 # other's.
 r -e '[.phases[].name] | length == (unique | length)' > /dev/null || {

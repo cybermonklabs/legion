@@ -1,0 +1,288 @@
+{
+  "provisional": false,
+  "reading": "Distinct delivery GUIDs of the production listener's `github delivery identity` log lines in 2026-12-18T20:00Z-21:00Z, the busiest hour of workflow_run, check_run and check_suite deliveries from 2026-12-16T11Z to 2026-12-19T01Z (read 2026-12-19T03:07:19Z to 2026-12-19T03:12:35Z): 145241 deliveries of 33 pairs. The workflow_run, check_run and check_suite pairs (142131 deliveries) are left out, since the load's classes of those kinds replace them; the 3110 other deliveries make the corpus, sent at 3110 \u00f7 3,600 a second.",
+  "about": [
+    "Shares are each kept pair's count over the 3059 deliveries of the pairs mix-w1b.json keeps, the pairs a recorded or derived payload exists for; the 8 other pairs' 51 deliveries are excluded, and their share goes to the kept pairs. The GitHub body-size histogram is mix-w1b.json's (the provisional mix's relay reading of 2026-11-30)."
+  ],
+  "excluded_pairs": [
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "status_changed",
+      "share": 6.885108199475355e-06,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 1 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "auto_merge_disabled",
+      "share": 2.754043279790142e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 4 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "auto_merge_enabled",
+      "share": 9.639151479265496e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 14 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "converted_to_draft",
+      "share": 8.262129839370426e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 12 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "labeled",
+      "share": 4.819575739632748e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 7 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "reopened",
+      "share": 2.0655324598426064e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 3 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "unlabeled",
+      "share": 3.4425540997376776e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 5 of 145241 deliveries"
+    },
+    {
+      "route": "github",
+      "event": "status",
+      "action": "none",
+      "share": 3.4425540997376776e-05,
+      "reason": "not among mix-w1b.json's kept pairs: no recorded payload or derivation in webhook-corpus; 5 of 145241 deliveries"
+    }
+  ],
+  "routes": [
+    {
+      "route": "github",
+      "body_bytes": [
+        {
+          "le": 4096,
+          "share": 0
+        },
+        {
+          "le": 8192,
+          "share": 0.1
+        },
+        {
+          "le": 12288,
+          "share": 0.35
+        },
+        {
+          "le": 14615,
+          "share": 0.5
+        },
+        {
+          "le": 20480,
+          "share": 0.82
+        },
+        {
+          "le": 32768,
+          "share": 0.96
+        },
+        {
+          "le": 49152,
+          "share": 0.984
+        },
+        {
+          "le": 67015,
+          "share": 0.99
+        },
+        {
+          "le": 131072,
+          "share": 0.997
+        },
+        {
+          "le": 262144,
+          "share": 0.9993
+        },
+        {
+          "le": 524288,
+          "share": 0.99975
+        },
+        {
+          "le": 2097152,
+          "share": 0.99995
+        },
+        {
+          "le": 13976052,
+          "share": 1
+        }
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "route": "github",
+      "event": "issue_comment",
+      "action": "created",
+      "share": 0.058842759071592025,
+      "basis": {
+        "identity_lines": 180
+      }
+    },
+    {
+      "route": "github",
+      "event": "issue_comment",
+      "action": "edited",
+      "share": 0.003922850604772802,
+      "basis": {
+        "identity_lines": 12
+      }
+    },
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "opened",
+      "share": 0.00032690421706440013,
+      "basis": {
+        "identity_lines": 1
+      }
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "checks_requested",
+      "share": 0.06407322654462243,
+      "basis": {
+        "identity_lines": 196
+      }
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "destroyed",
+      "share": 0.06570774762994443,
+      "basis": {
+        "identity_lines": 201
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "closed",
+      "share": 0.013403072899640406,
+      "basis": {
+        "identity_lines": 41
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "dequeued",
+      "share": 0.008826413860738803,
+      "basis": {
+        "identity_lines": 27
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "edited",
+      "share": 0.11572409284079764,
+      "basis": {
+        "identity_lines": 354
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "enqueued",
+      "share": 0.016018306636155607,
+      "basis": {
+        "identity_lines": 49
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "opened",
+      "share": 0.031055900621118012,
+      "basis": {
+        "identity_lines": 95
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "ready_for_review",
+      "share": 0.005884275907159202,
+      "basis": {
+        "identity_lines": 18
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "review_requested",
+      "share": 0.012095456031382805,
+      "basis": {
+        "identity_lines": 37
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "synchronize",
+      "share": 0.08924485125858124,
+      "basis": {
+        "identity_lines": 273
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "dismissed",
+      "share": 0.0035959463877084014,
+      "basis": {
+        "identity_lines": 11
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "edited",
+      "share": 0.002942137953579601,
+      "basis": {
+        "identity_lines": 9
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "submitted",
+      "share": 0.04576659038901602,
+      "basis": {
+        "identity_lines": 140
+      }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review_comment",
+      "action": "created",
+      "share": 0.008499509643674403,
+      "basis": {
+        "identity_lines": 26
+      }
+    },
+    {
+      "route": "github",
+      "event": "push",
+      "action": "none",
+      "share": 0.45406995750245177,
+      "basis": {
+        "identity_lines": 1389
+      }
+    }
+  ]
+}
