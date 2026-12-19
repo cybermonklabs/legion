@@ -100,7 +100,8 @@ type SuperviseRequest struct {
 	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
 	// generation (reservedTreeClose). And a suspend or a tree close of a tree the issue has since
 	// left (Tree is not the issue's tree) still stops a claim that stands in that tree, which no
-	// worker of the issue's new tree is until that tree's start re-points it (stopInLeftTree).
+	// worker of the issue's new tree is until it is re-pointed there: by that row once the claim
+	// runs nothing, where the new tree runs, and otherwise by the new tree's start (stopInLeftTree).
 	Generation uint64 `json:"generation"`
 	// Phase is the phase a phase worker's start serves; a start for a phase the issue has left
 	// finishes without acting. It is empty for a root's architect, which serves every phase, for a

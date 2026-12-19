@@ -4556,12 +4556,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.stopElsewhere(ctx, issue); err != nil {
 			return err
 		}
-		// A child of a closed tree re-admitted as a root of its own keeps its roles' claims, which
-		// still name the tree it left; each is re-pointed before anything else here, so it binds this
-		// tree's lifecycle and launches in this tree's resources, and so does whatever resumes its
-		// agent while this start waits (the resume that lifts a suspension the operator or the
-		// controller holds over that agent). The issue the supervisor keeps beside the machine
-		// (volumeLost) never moves with it: a claim's issue is fixed for its life.
+		// An issue that moved to another tree keeps its roles' claims, which still name the tree it
+		// left: a child of a closed tree re-admitted as a root of its own, and a member an adoption
+		// took into a live tree. The old tree's stop re-points a claim it finds running nothing
+		// where this tree already runs (stopInLeftTree), and so does every API request that starts
+		// one (api's followIssueTree); each claim still naming another tree is re-pointed before
+		// anything else here, so it binds this tree's lifecycle and launches in this tree's
+		// resources, and so does whatever resumes its agent while this start waits (the resume that
+		// lifts a suspension the operator or the controller holds over that agent). The issue the
+		// supervisor keeps beside the machine (volumeLost) never moves with it: a claim's issue is
+		// fixed for its life.
 		if found && machine.Claim().Tree != issue.Tree {
 			if err := machine.Retree(ctx, issue.Tree); err != nil {
 				return err
@@ -5499,8 +5503,11 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // `<role>-<n>`, on its own claim beside the role's own claim) — and a row of the old tree's close
 // names each claim that is not its role's own (workflow's claimTargets).
 // This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
-// re-pointed between this check and the suspension. A stop this call completes wakes the old
-// tree's close rows; this row releases no tree resources itself.
+// re-pointed by that start between this check and the suspension. A stop this call completes wakes
+// the old tree's close rows; this row releases no tree resources itself. Once the claim runs
+// nothing, whether this row stopped it or it ran nothing already, it is re-pointed to the issue's
+// tree where that tree runs (followIssueTree): a suspend and a tree close leave the claim in one
+// state, so both re-point it.
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
@@ -5525,10 +5532,36 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 		return wait.Errorf("%s of tree %s, which %s has left for tree %s, waits for %s to stop", payload.Op, payload.Tree,
 			issue.Key, issue.Tree, still)
 	}
-	if !stopped {
+	if stopped {
+		if err := r.wakeTreeCloses(ctx, payload.Tree); err != nil {
+			return err
+		}
+	}
+	return r.followIssueTree(ctx, machine, issue)
+}
+
+// followIssueTree re-points machine's claim, which stopInLeftTree found standing in a tree issue
+// has left, to issue's tree once it runs nothing, where that tree runs (record.IssueTreeRuns),
+// keeping its session (supervise.Machine.Retree). An adoption leaves its member admitted in the
+// tree that took it, and nothing else of the workflow starts the member's roles there before its
+// first phase starts (workflow's childArchitectStart), so a claim left naming the old tree came
+// back in it at any resume or retry meanwhile, and every grant its agent minted named the old
+// tree, which the routes that scope by the grant's tree (release_children, sign_off) refused 403
+// ISSUE_OUTSIDE_TREE (INFRA-7180). A claim that still runs is not re-pointed: the row waits for its
+// stop. Nor is one whose new tree does not run yet: that tree's own start stops (stopElsewhere) and
+// re-points every claim of the issue before it launches anything.
+func (r *outbox) followIssueTree(ctx context.Context, machine *supervise.Machine, issue record.Issue) error {
+	held := machine.Claim()
+	if held.Tree == issue.Tree || !held.RunsNothing() {
 		return nil
 	}
-	return r.wakeTreeCloses(ctx, payload.Tree)
+	runs, err := store.ReadOnly(ctx, r.pool, "read whether the tree of "+issue.Key+" runs", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.IssueTreeRuns(ctx, r.records, tx, issue, r.gatedSteps)
+	})
+	if err != nil || !runs {
+		return err
+	}
+	return machine.Retree(ctx, issue.Tree)
 }
 
 // wakeTreeCloses makes every close row of tree on the issues still in it due now (TreeCloses), in

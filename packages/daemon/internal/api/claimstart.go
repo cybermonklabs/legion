@@ -375,6 +375,41 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 	return http.StatusOK, "", true, true
 }
 
+// followIssueTree re-points m's claim, while it runs nothing, to the tree its issue's record stands
+// in, where that tree runs (record.IssueTreeRuns), before a request starts the claim
+// (startUnderWay): the controller's resume_agent, retry and fresh_session, and the operator's
+// resume, retry and fresh session. A start binds the lifecycle of the tree its claim names and
+// launches there (supervise's revive), and every grant its agent then mints carries that tree
+// (credential.Grants.Mint). A claim whose issue moved without it — a member a release took out of
+// a parked tree, whose old tree's stop ran on an earlier release of the daemon, or that a resume
+// brought back in the old tree since — would otherwise start in the tree it left, and its grants
+// would be refused 403 ISSUE_OUTSIDE_TREE by every route that scopes by the grant's tree,
+// release_children and sign_off among them (INFRA-7180). The claim keeps its session
+// (supervise.Machine.Retree). A claim that runs a process is left where it runs, and so are the
+// project's controller, which is of no issue, and a claim of an issue the daemon does not record,
+// such as one of an operator's own tree.
+func (s *server) followIssueTree(ctx context.Context, r *http.Request, m *supervise.Machine) error {
+	c := m.View().Claim
+	if !c.RunsNothing() || s.pool == nil || s.records == nil || claim.IsController(c.Role, c.Issue, c.Tree) {
+		return nil
+	}
+	tree, err := store.ReadOnly(r.Context(), s.pool, "read the tree "+c.Issue+" stands in", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		recorded, err := s.records.Issue(ctx, tx, c.Issue)
+		if err != nil || recorded == nil || recorded.Tree == c.Tree {
+			return "", err
+		}
+		runs, err := record.IssueTreeRuns(ctx, s.records, tx, *recorded, s.steps)
+		if err != nil || !runs {
+			return "", err
+		}
+		return recorded.Tree, nil
+	})
+	if err != nil || tree == "" {
+		return err
+	}
+	return m.Retree(ctx, tree)
+}
+
 // refusedByTheMachine is whether err is the machine declining a start it was asked for: a state
 // that does not allow it (supervise.RefusedError), a suspension that holds the agent
 // (holdRefusal), or a wait, such as a tree whose cleanup is reserved (wait.ErrWaiting). Anything
