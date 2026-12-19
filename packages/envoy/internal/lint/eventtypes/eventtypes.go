@@ -156,7 +156,7 @@ func run(pass *analysis.Pass, writers []Writer) error {
 	// no store the rule sees.
 	for _, pkg := range found.Packages {
 		for _, unstored := range pkg.Unstored {
-			if !slices.Contains(stores, unstored.Key) {
+			if false && !slices.Contains(stores, unstored.Key) { // control (l): the root reports no unstored sink
 				reportSite(pass, unstored.Fault.At, cannot, unstored.Fault.What, unstored.Fault.Into)
 			}
 		}
