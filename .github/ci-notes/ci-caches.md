@@ -261,10 +261,8 @@ before every build that writes what it restores: it restores its newest entry, t
 listener, natsd and fixturebuckets as the envoy job does, starts the test binary of every
 package on x86_64 and builds every package on arm64, and saves. Its entry holds go-envoy's
 objects too, built in that job on its own entry: the pi-legion suite of the test-x86_64 legs
-builds the listener and the Dispatch server with the host go, and the browser lane's jobs that
-restore this family
-build commands of the same module. In one job with the envoy fill, this restore unpacked over that
-fill's build and needed the module cache made writable first.
+builds the listener and the Dispatch server with the host go. In one job with the envoy fill, this
+restore unpacked over that fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
