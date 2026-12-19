@@ -17,9 +17,10 @@
 # table; the same entry at a version that does not hold it (v1); --findings-version 2, which reads
 # version 2's different ids; and --findings-version x, a usage error (exit 2). With --version 1,
 # which reads version 1 of both documents (written for those cases alone): a missing id; an answer
-# that differs from its parent's with no why_different, and with one; and a row another issue holds
-# with no why_different, which passes without --version. --version x is a usage error. Each case
-# asserts the exit status and the line that names the fault.
+# that differs from its parent's with no why_different, and with one, beside which the rows passed
+# with no why_different are named for a reader; and a row another issue holds with no
+# why_different, which passes without --version. --version x is a usage error. Each case asserts
+# the exit status and the line that names the fault.
 #
 # Run it with `bash loadtest/answers-check.test.sh` from packages/envoy.
 set -uo pipefail
@@ -326,6 +327,9 @@ assert "--version 1: a row whose answer differs from its parent's with no why_di
   "F-acme-02: answer 'defer' does not start with its parent_answer's 'fix', and the row has no why_different" \
   -- --issue ACME-1 --table "$fix/differs.json" --version 1
 assert "--version 1: the same row with a why_different passes" 0 "answers-check: 3 ids, 0 wrong" \
+  -- --issue ACME-1 --table "$fix/differs-why.json" --version 1
+assert "--version 1: each row it passed with no why_different is named for a reader, and only those" 0 \
+  "answers-check: no why_different, so read each against its parent's whole proof: F-acme-01 P-acme-01" \
   -- --issue ACME-1 --table "$fix/differs-why.json" --version 1
 assert "no --version: an unchanged answer another issue holds is accepted" 0 "answers-check: 3 ids, 0 wrong" \
   -- --issue ACME-1 --table "$fix/otherholder.json"

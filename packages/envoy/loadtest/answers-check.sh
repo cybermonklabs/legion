@@ -40,12 +40,17 @@
 # With --version given, a row says why it differs: one whose `answer` does not start with the word
 # its `parent_answer` starts with (compared without case), or one with a holder that names an issue
 # other than KEY, must carry a non-empty `why_different`. Without --version that rule is off, so a
-# table written before the column existed is checked as it was.
+# table written before the column existed is checked as it was. The rule reads words, not proofs:
+# an answer that keeps its parent's first word and drops part of what the parent promises passes
+# it. So with --version it also names, on one line before its summary, each row it passed that has
+# no `why_different`: a reader checks each such row against its parent's whole proof.
 #
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
-# `answers-check: <n> ids, <m> wrong`. It exits 0 only when nothing is wrong, 1 when a row is
-# wrong, and 2 on a usage error or a failed read (which it names). It reads Dispatch only through
-# the `dispatch` command, writes nothing, and puts nothing a credential holds on a command line.
+# with --version the rows to read (`answers-check: no why_different, so read each against its
+# parent's whole proof: <id>...`), then `answers-check: <n> ids, <m> wrong`. It exits 0 only when
+# nothing is wrong, 1 when a row is wrong, and 2 on a usage error or a failed read (which it
+# names). It reads Dispatch only through the `dispatch` command, writes nothing, and puts nothing
+# a credential holds on a command line.
 set -uo pipefail
 
 prog=answers-check
@@ -273,6 +278,7 @@ row_problems() {
   if "$version_given"; then
     why=$(jq -r ".[$idx].why_different // \"\"" <<<"$table_json")
     if [ -z "${why//[[:space:]]/}" ]; then
+      NO_WHY=true
       first_word "$answer"
       answer_word=$WORD
       first_word "$parent"
@@ -290,6 +296,7 @@ row_problems() {
 
 n=${#doc_ids[@]}
 wrong=0
+unread=()
 
 for id in "${doc_ids[@]}"; do
   count=${row_count[$id]:-0}
@@ -304,9 +311,11 @@ for id in "${doc_ids[@]}"; do
     continue
   fi
   problems=()
+  NO_WHY=false
   row_problems "$id"
   if [ "${#problems[@]}" -eq 0 ]; then
     printf '%s: ok\n' "$id"
+    ! "$NO_WHY" || unread+=("$id")
   else
     printf -v joined '%s; ' "${problems[@]}"
     printf '%s: %s\n' "$id" "${joined%; }"
@@ -325,6 +334,9 @@ for idx in "${noentry[@]}"; do
   wrong=$(( wrong + 1 ))
 done
 
+if [ "${#unread[@]}" -ne 0 ]; then
+  printf "%s: no why_different, so read each against its parent's whole proof: %s\n" "$prog" "${unread[*]}"
+fi
 printf '%s: %d ids, %d wrong\n' "$prog" "$n" "$wrong"
 [ "$wrong" -eq 0 ] || exit 1
 exit 0
