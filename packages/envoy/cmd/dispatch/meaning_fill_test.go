@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,6 +55,7 @@ func runMeaningFill(ctx context.Context, env settingValues, args ...string) mean
 // through the command table the binary dispatches on.
 type meaningFillRig struct {
 	t        *testing.T
+	ctx      context.Context
 	database *store.Store
 	env      settingValues
 }
@@ -59,18 +63,18 @@ type meaningFillRig struct {
 func newMeaningFillRig(t *testing.T) meaningFillRig {
 	t.Helper()
 	database := storetest.Open(t)
-	return meaningFillRig{t: t, database: database,
+	return meaningFillRig{t: t, ctx: testwait.Context(t), database: database,
 		env: envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})}
 }
 
 func (rig meaningFillRig) run(args ...string) meaningFillRun {
 	rig.t.Helper()
-	return runMeaningFill(context.Background(), rig.env, args...)
+	return runMeaningFill(rig.ctx, rig.env, args...)
 }
 
 func (rig meaningFillRig) set(row meaningFillRow) {
 	rig.t.Helper()
-	if _, err := rig.database.Pool.Exec(context.Background(),
+	if _, err := rig.database.Pool.Exec(rig.ctx,
 		`update meaning_vectors_fill set done = $1, paused = $2, requires_backup = $3, backup_ref = $4, kind = $5, id = $6`,
 		row.Done, row.Paused, row.RequiresBackup, row.BackupRef, row.Kind, row.ID); err != nil {
 		rig.t.Fatalf("set the fill's progress row to %v: %v", row, err)
@@ -80,7 +84,7 @@ func (rig meaningFillRig) set(row meaningFillRow) {
 func (rig meaningFillRig) read() meaningFillRow {
 	rig.t.Helper()
 	var row meaningFillRow
-	if err := rig.database.Pool.QueryRow(context.Background(),
+	if err := rig.database.Pool.QueryRow(rig.ctx,
 		`select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill`).
 		Scan(&row.Done, &row.Paused, &row.RequiresBackup, &row.BackupRef, &row.Kind, &row.ID); err != nil {
 		rig.t.Fatalf("read the fill's progress row: %v", err)
@@ -88,7 +92,6 @@ func (rig meaningFillRig) read() meaningFillRow {
 	return row
 }
 
-// expect fails the test when the row reads other than want, after what.
 func (rig meaningFillRig) expect(what string, want meaningFillRow) {
 	rig.t.Helper()
 	if got := rig.read(); got.String() != want.String() {
@@ -96,8 +99,6 @@ func (rig meaningFillRig) expect(what string, want meaningFillRow) {
 	}
 }
 
-// expectRefused fails the test unless run exited 1 with a refusal holding each of words, and the
-// row still reads as found.
 func (rig meaningFillRig) expectRefused(what string, run meaningFillRun, found meaningFillRow, words ...string) {
 	rig.t.Helper()
 	if run.code != 1 || !strings.Contains(run.stderr, "refused: ") {
@@ -111,8 +112,6 @@ func (rig meaningFillRig) expectRefused(what string, run meaningFillRun, found m
 	rig.expect(what, found)
 }
 
-// expectChanged fails the test unless run exited 0 printing the row before as from and after as to,
-// and the row reads as to.
 func (rig meaningFillRig) expectChanged(what string, run meaningFillRun, from, to meaningFillRow) {
 	rig.t.Helper()
 	if run.code != 0 || !strings.Contains(run.stdout, "meaning-fill: before "+from.String()+"\n") ||
@@ -164,14 +163,14 @@ func TestMeaningFillStatusSaysWhereTheFillStandsAndWritesNothing(t *testing.T) {
 		}
 		rig.expect(fmt.Sprintf("meaning-fill %v", args), running)
 	}
-	if run := runMeaningFill(context.Background(), envGetter(nil), "status"); run.code != 2 || !strings.Contains(run.stderr, "DATABASE_URL is required") {
+	if run := runMeaningFill(rig.ctx, envGetter(nil), "status"); run.code != 2 || !strings.Contains(run.stderr, "DATABASE_URL is required") {
 		t.Errorf("meaning-fill status with no DATABASE_URL: %v, want exit 2 naming DATABASE_URL", run)
 	}
 	paused := running
 	paused.Paused = true
 	rig.expectChanged("meaning-fill pause, the control of pause --backup-ref", rig.run("pause"), running, paused)
 
-	if _, err := rig.database.Pool.Exec(context.Background(), `delete from meaning_vectors_fill`); err != nil {
+	if _, err := rig.database.Pool.Exec(rig.ctx, `delete from meaning_vectors_fill`); err != nil {
 		t.Fatal(err)
 	}
 	if run := rig.run("status"); run.code != 2 || !strings.Contains(run.stderr, "progress row") {
@@ -283,12 +282,12 @@ func TestMeaningFillPausePausesARunningFill(t *testing.T) {
 
 // A blank `--backup-ref`, the empty one among them, is refused before the command reads or writes
 // the row: it answers while another transaction holds the row's lock. The control: under the same
-// lock the same command with a reference queues behind it, so a command that reached the row could
-// not have answered, and it succeeds once the lock is let go.
+// lock the same command with a reference has its own backend queue behind it, so a command that
+// reached the row could not have answered, and it succeeds once the lock is let go.
 func TestMeaningFillRefusesABlankBackupRefBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	rig := newMeaningFillRig(t)
-	ctx := context.Background()
+	ctx := rig.ctx
 	rig.set(awaitingBackup)
 	holder, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -309,14 +308,46 @@ func TestMeaningFillRefusesABlankBackupRefBeforeAnyWrite(t *testing.T) {
 		}
 	}
 
-	answered := make(chan meaningFillRun, 1)
-	go func() { answered <- runMeaningFill(ctx, rig.env, "resume", "--backup-ref", "snapshot-1") }()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	select {
-	case run := <-answered:
-		t.Fatalf("the control answered while the row was locked: %v", run)
-	default:
+	// The control's connections carry an application name of their own, so the wait below watches
+	// the control's backend and no other session.
+	const application = "meaning-fill-control"
+	controlURL, err := url.Parse(rig.database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
 	}
+	query := controlURL.Query()
+	query.Set("application_name", application)
+	controlURL.RawQuery = query.Encode()
+	answered := make(chan meaningFillRun, 1)
+	go func() {
+		answered <- runMeaningFill(ctx, envGetter(map[string]string{"DATABASE_URL": controlURL.String()}), "resume", "--backup-ref", "snapshot-1")
+	}()
+	testwait.Until(t, "the control's backend to queue behind the row's lock", func() ([]uint32, bool) {
+		select {
+		case run := <-answered:
+			t.Fatalf("the control answered while the row was locked, so it never reached the row: %v", run)
+		default:
+		}
+		rows, err := rig.database.Pool.Query(ctx,
+			`select pid from pg_stat_activity where datname = current_database() and application_name = $1`, application)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range pids {
+			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				return pids, true
+			}
+		}
+		return pids, false
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

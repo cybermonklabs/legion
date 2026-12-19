@@ -6626,10 +6626,8 @@ An id the catalogue holds is refused, exit 1, and nothing is written; every serv
 
 ### Pausing and resuming the meaning vector fill
 
-`envoy-dispatch meaning-fill [status | resume [--backup-ref <backup identifier and time>] | pause]` reads or changes the meaning vector fill's progress row, `meaning_vectors_fill`, against `DATABASE_URL`, and migrates nothing; the usage text is in the command (`meaning_fill.go`), and `internal/dispatch/store/README.md` has the procedure of the first fill.
-`status` prints the row and one sentence naming the fill's state and the next step.
-`resume --backup-ref` records the backup and unpauses the fill in one statement, and refuses unless the fill is paused and records no backup; `resume` alone unpauses a fill that records a backup or requires none; `pause` pauses it.
-A refusal exits 1 and writes nothing; it names the state it found, with the row, and the next step, and a blank `--backup-ref` is refused before the row is read.
+`envoy-dispatch meaning-fill [status | resume [--backup-ref <backup identifier and time>] | pause]` reads or changes the meaning vector fill's progress row, `meaning_vectors_fill`, against `DATABASE_URL`, and migrates nothing; the usage text, with each operation's rule and the exit codes, is in the command (`meaning_fill.go`), and `internal/dispatch/store/README.md` has the procedure of the first fill.
+Every rule is the store's (`store.RecordBackupAndResumeMeaningVectorsFill`, `ResumeMeaningVectorsFill`, `PauseMeaningVectorsFill`): each locks the row, decides from what it read and writes in the same transaction, and a refusal writes nothing and exits 1 naming the state it found and the next step.
 
 ### Converting a pre-mortem
 

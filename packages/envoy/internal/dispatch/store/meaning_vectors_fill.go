@@ -91,13 +91,13 @@ type MeaningVectorsFillRow struct {
 	Done           bool
 	Paused         bool
 	RequiresBackup bool
-	// BackupRef is backup_ref, empty where it is null.
+	// BackupRef is backup_ref, empty where it is null. The table's check (backup_ref ~
+	// '[^[:space:]]') lets no blank value in, so an empty BackupRef is exactly a row that records
+	// no backup.
 	BackupRef string
-	// BackupRecorded is whether backup_ref holds a character that is not a space, the table's own
-	// test of a reference (its check backup_ref ~ '[^[:space:]]'); false where it is null.
-	BackupRecorded bool
-	// Kind and ID are the cursor: the kind and id of the last embedding the fill copied, both
-	// empty before its first batch.
+	// Kind and ID are the fill's scan position: the kind it reads and the last id of that kind it
+	// passed, whether or not that embedding had a vector to copy. ID is empty at the start of each
+	// kind, and Kind is empty before the first batch.
 	Kind string
 	ID   string
 }
@@ -108,12 +108,11 @@ type MeaningVectorsFillChange struct {
 	After  MeaningVectorsFillRow
 }
 
-const meaningVectorsFillColumns = `done, paused, requires_backup, coalesce(backup_ref, ''),
-	coalesce(backup_ref ~ '[^[:space:]]', false), kind, id`
+const meaningVectorsFillColumns = `done, paused, requires_backup, coalesce(backup_ref, ''), kind, id`
 
 func scanMeaningVectorsFillRow(row pgx.Row) (MeaningVectorsFillRow, error) {
 	var fill MeaningVectorsFillRow
-	err := row.Scan(&fill.Done, &fill.Paused, &fill.RequiresBackup, &fill.BackupRef, &fill.BackupRecorded, &fill.Kind, &fill.ID)
+	err := row.Scan(&fill.Done, &fill.Paused, &fill.RequiresBackup, &fill.BackupRef, &fill.Kind, &fill.ID)
 	return fill, err
 }
 
@@ -141,7 +140,7 @@ func (s *Store) RecordBackupAndResumeMeaningVectorsFill(ctx context.Context, bac
 		switch {
 		case !found.Paused:
 			return ErrMeaningVectorsFillNotPaused
-		case found.BackupRecorded:
+		case found.BackupRef != "":
 			return ErrMeaningVectorsFillBackupRecorded
 		}
 		return nil
@@ -157,7 +156,7 @@ func (s *Store) ResumeMeaningVectorsFill(ctx context.Context) (MeaningVectorsFil
 		switch {
 		case !found.Paused:
 			return ErrMeaningVectorsFillNotPaused
-		case found.RequiresBackup && !found.BackupRecorded:
+		case found.RequiresBackup && found.BackupRef == "":
 			return ErrMeaningVectorsFillBackupRequired
 		}
 		return nil

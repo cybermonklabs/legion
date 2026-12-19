@@ -123,6 +123,10 @@ func meaningFill(ctx context.Context, args []string, databaseURL string, out, er
 	return 0
 }
 
+// meaningFillFirstStart is the next step of a fill that requires a backup and records none.
+const meaningFillFirstStart = "take a backup, then record it and start the fill with " +
+	"`envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`"
+
 // meaningFillRefusal is what an operator reads of a refusal of resume: the state the command found
 // and the next step. It is empty for an error that is no refusal.
 func meaningFillRefusal(found store.MeaningVectorsFillRow, backupRef string, err error) string {
@@ -137,27 +141,23 @@ func meaningFillRefusal(found store.MeaningVectorsFillRow, backupRef string, err
 		return fmt.Sprintf("the fill already carries a backup reference (%q), which is never overwritten; "+
 			"resume it with `envoy-dispatch meaning-fill resume`, with no --backup-ref", found.BackupRef)
 	case errors.Is(err, store.ErrMeaningVectorsFillBackupRequired):
-		return "the fill requires a backup and carries no reference; take a backup, then record it and start the fill with " +
-			"`envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`"
+		return "the fill requires a backup and carries no reference; " + meaningFillFirstStart
 	}
 	return ""
 }
 
-// meaningFillState is the one sentence that says what state row puts the fill in and what the next
-// step is.
 func meaningFillState(row store.MeaningVectorsFillRow) string {
 	switch {
-	case row.Paused && row.RequiresBackup && !row.BackupRecorded:
-		return "The fill is paused until a backup is recorded: take a backup, then record it and start the fill with " +
-			"`envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`."
+	case row.Paused && row.RequiresBackup && row.BackupRef == "":
+		return "The fill is paused until a backup is recorded: " + meaningFillFirstStart + "."
 	case row.Paused && row.Done:
 		return "The fill is done and paused, so no partition's first graph build starts until " +
 			"`envoy-dispatch meaning-fill resume` resumes it."
 	case row.Paused:
 		return "The fill is paused; `envoy-dispatch meaning-fill resume` resumes it from its cursor."
 	case row.Done:
-		return "The fill is done, and each partition's first graph build runs in the background; " +
-			"`envoy-dispatch meaning-fill pause` pauses the builds."
+		return "The fill is done, and each partition's first graph build runs in the background until every partition has one; " +
+			"`envoy-dispatch meaning-fill pause` pauses those builds."
 	default:
 		return "The fill is running: watch the `dispatch: meaning vector fill is running` log, replication lag and free storage, " +
 			"and `envoy-dispatch meaning-fill pause` pauses it."
