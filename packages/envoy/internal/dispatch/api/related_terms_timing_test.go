@@ -1,14 +1,18 @@
 package api
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,46 +65,57 @@ select i.key, i.title, coalesce(v.markdown, ''), i.created_by::text, coalesce(i.
  limit $2`
 
 // TestRelatedTermsPickTimingOnTheSeededDatabase times, on the seeded measurement database
-// (benchtime), what a create waits on for its two keyword steps, whose term picker reads the word
-// counts the database keeps (pickRelatedTerms, readRelatedTermCounts). Each of
-// relatedPickTimingTexts issues of the largest project lends its title, its spec and its parent to
-// one create, read as the create reads it: the near-copy gate as the issue's creator under the
+// (benchtime), what a create waits on for its near-copy gate and its related-item check, whose term
+// pickers read the word counts the database keeps (pickRelatedTerms, readRelatedTermCounts). Each
+// of relatedPickTimingTexts issues of the largest project lends its title, its spec and its parent
+// to one create, read as the create reads it: the near-copy gate as the issue's creator under the
 // creator's projects, with nothing left out, and the related-item check as a reader who proves no
 // author under the same projects, with the issue and what it owns left out, as a check leaves out
 // the issue its create made.
 //
-// For each create it times, in the order the create runs them: the read of its parent's ancestors
-// (refs.IssueAncestors), where it has a parent; the gate's whole read (readDuplicateCandidates),
-// and within it the gate's key-word read and its scoring statement, timed by the statements the
-// measurement pool runs (relatedStatementClock); the check's pick, its keyword legs over that pick
-// (relatedKeywordSearch), and within them their statement, and its work after its choice
-// (fillRelatedItems); and, apart, the gate's pick alone. It prints p50, p95, p99 and the slowest of
-// each, of the two picks of a create, of the check as a create waits on it (its pick, its legs and
-// its work after its choice) and of each create's gate and check together, which it holds to
-// relatedCreateBudgetP95 and relatedCreateBudgetP99. The ancestor read comes before the gate and is
-// no part of the gate's time that a create's access-log line reports, so it is printed apart and
-// summed into nothing.
+// The server has an embedder that answers each query call after a time drawn from production's
+// query embedding times (relatedPacedEmbedder), so the check's meaning stage runs beside its
+// keyword stage as production's does. For each create it times, in the order the create runs
+// them: the read of its parent's ancestors (refs.IssueAncestors), where it has a parent; the gate's
+// whole read (readDuplicateCandidates), and within it the gate's key-word read and its scoring
+// statement, timed by the statements the measurement pool runs (relatedStatementClock); and the
+// check as the create runs it (runRelatedCheck), on the embedding the create started before its
+// gate (startRelatedEmbedding) and under the write's deadline on its meaning half
+// (writeMeaningDeadline), with its embedding call, its keyword and meaning stages as its record
+// holds them, and its keyword_matches, keyword and meaning statements. Then, apart, on pages that
+// check has just read: the check's pick, its keyword legs over that pick (relatedKeywordSearch) and
+// their two statements, and its work after its choice (fillRelatedItems); and the gate's pick
+// alone. It prints p50, p95, p99 and the slowest of each, each p95 and p99 also as a share of
+// R5's, of the two picks of a create, of the check's keyword half summed from those parts, and of
+// each create's gate and check together as the create runs them, which it holds to
+// relatedCreateBudgetP95 and relatedCreateBudgetP99, with how each check answered. The ancestor
+// read comes before the gate and is no part of the gate's time that a create's access-log line
+// reports, so it is printed apart and summed into nothing. The measurement writes nothing: a
+// create's own write and its check's records are in none of its times, and the check's deadline
+// runs from the gate's end, where production's runs from the write's commit after it.
 //
 // It prints them first for a pass that reads each text once with nothing warmed, then for
 // relatedPickTimingRounds rounds after it, and the budget is held on those warm rounds: a server
 // that takes creates all day holds search_items and its owners' tables in its cache, where the
 // first pass reads pages wherever the seed and the drain left them. That pass is not a cold
-// reading either: neither the server's cache nor the machine's can be emptied from here. The
-// check's meaning stage, which runs beside its keyword stage, is not measured: the measurement
-// database has no embedder. A gate read that the measurement's bound (nearCopyGateBound) ends is
-// counted and timed at that bound, and the run goes on, so one slow read does not end a run of
-// hours; each table says how many there were.
+// reading either: neither the server's cache nor the machine's can be emptied from here. A gate
+// read that the measurement's bound (nearCopyGateBound) ends is counted and timed at that bound,
+// and the run goes on, so one slow read does not end a run of hours; each table says how many
+// there were.
 //
 // Then it prints EXPLAIN (ANALYZE, BUFFERS) of the pick's count read (relatedCountReadStatements)
-// for the slowest warm pick, and for that pick's most common word alone. Last, for the median and
-// the slowest warm create, it prints where the gate's scoring statement and the check's keyword
-// statement spend their time, as each create sent them (explainRelatedCreates).
+// for the slowest warm pick, and for that pick's most common word alone, and the delays the
+// embedder drew beside production's. Last, for each statement of a create's two checks
+// (keptCountsStatementList) and each check that sent it, it reads the plan Postgres makes for the
+// values the median and the slowest of the warm creates that sent it bound, and the generic plan,
+// and prints a verdict on the two for each (explainRelatedCreates).
 //
 // The server reads as production's does, where the search items worker runs: no read drains
 // search_items_queue first, so the test drains it once before it measures. It fails where the
-// search items fill is not done, and where the measured project is still on the word counts'
-// not-filled list, whose picks count search_items live. Its verdict is wall time, so it runs only
-// where DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
+// search items fill is not done, where the measured project is still on the word counts'
+// not-filled list, whose picks count search_items live, and where relatedQueryDelaysEnv names no
+// file of production's times. Its verdict is wall time, so it runs only where DISPATCH_BENCH_TIMING
+// is set as well as DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
 func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	// Not parallel: it holds each create's wall time to 250 ms at p95 and 1 s at p99, which a reading taken beside another test's work would miss.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
@@ -109,8 +126,9 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	ctx := context.Background()
 	drainForRelatedPickTiming(t, ctx, database)
 	requireRelatedPickProjectFilled(t, ctx, database, project)
+	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	creates := relatedPickTimingCreates(t, ctx, runner.Conn(), database.Pool, project)
-	srv := directServer(Deps{Store: database, SearchItemsWorkerRuns: true})
+	srv := relatedTimingServer(database, embedder)
 
 	first := make([]relatedPickReading, 0, len(creates))
 	for index, create := range creates {
@@ -128,8 +146,9 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	together := logRelatedPickTimings(t, fmt.Sprintf("%d warm rounds after the first pass", relatedPickTimingRounds), warm)
 
 	explainSlowestRelatedPick(t, ctx, runner, srv, project, creates, warm)
+	embedder.logDrawn(t)
 
-	t.Logf("a create's gate and check together, warm: p95 %v against %v, p99 %v against %v",
+	t.Logf("a create's gate and check together as the create runs them, warm: p95 %v against %v, p99 %v against %v",
 		relatedTimingRound(together.p95), relatedCreateBudgetP95, relatedTimingRound(together.p99), relatedCreateBudgetP99)
 	if together.p95 > relatedCreateBudgetP95 || together.p99 > relatedCreateBudgetP99 {
 		t.Errorf("a create's gate and check together took p95 %v and p99 %v warm, over the budget of %v and %v: the table above names each step's share",
@@ -138,23 +157,31 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
 }
 
-// The steps of a create that relatedStatementClock times by the text of their statements.
+// The steps of a create that relatedStatementClock times by the text of their statements, each
+// the sum of the statements keptCountsStatementList names it the step of.
 const (
 	relatedStepGateKeys  = "the gate's key-word read"
 	relatedStepGateScore = "the gate's scoring statement"
+	relatedStepMatches   = "the check's keyword_matches statement"
 	relatedStepKeyword   = "the check's keyword statement"
+	relatedStepMeaning   = "the check's meaning statement"
 )
 
-// relatedStatementClock is the measurement pool's tracer. It times each statement of a step it
-// names by the statement's text (steps), summed by step since the last take, keeps the last
-// statement of each step as it was sent, and hands every statement and every release on to the
-// tracer the store's own pool runs, so the pool reads and releases as production's does.
+// The two checks of a create whose statements a reading keeps as they were sent (relatedSentKey).
+const (
+	relatedSentByGate  = "the gate"
+	relatedSentByCheck = "the check"
+)
+
+// relatedStatementClock is the measurement pool's tracer. It times each statement
+// keptCountsStatements names by the statement's text, summed by text since the last take, keeps
+// the last statement of each text as it was sent, and hands every statement and every release on
+// to the tracer the store's own pool runs, so the pool reads and releases as production's does.
 type relatedStatementClock struct {
 	pgx.QueryTracer
-	steps map[string]string
-	mu    sync.Mutex
-	took  map[string]time.Duration
-	sent  map[string]relatedSentStatement
+	mu   sync.Mutex
+	took map[string]time.Duration
+	sent map[string]relatedSentStatement
 }
 
 // relatedSentStatement is one statement as a read sent it: its text and its arguments.
@@ -163,39 +190,30 @@ type relatedSentStatement struct {
 	args []any
 }
 
-// newRelatedStatementClock is a clock of the gate's key-word read (duplicateKeyLexemesQuery), its
-// scoring statement, the one of duplicateScoreQuery and duplicateEqualLexemesQuery it sends, and
-// the check's keyword statement, with or without the owners it leaves out.
+// relatedSentKey names a statement as a create sent it: the check that sent it, relatedSentByGate
+// or relatedSentByCheck, and its text.
+type relatedSentKey struct{ check, sql string }
+
 func newRelatedStatementClock() *relatedStatementClock {
-	return &relatedStatementClock{
-		steps: map[string]string{
-			duplicateKeyLexemesQuery:     relatedStepGateKeys,
-			duplicateScoreQuery:          relatedStepGateScore,
-			duplicateEqualLexemesQuery:   relatedStepGateScore,
-			relatedKeywordQuery:          relatedStepKeyword,
-			relatedKeywordExcludingQuery: relatedStepKeyword,
-		},
-		took: map[string]time.Duration{},
-		sent: map[string]relatedSentStatement{},
-	}
+	return &relatedStatementClock{took: map[string]time.Duration{}, sent: map[string]relatedSentStatement{}}
 }
 
-// relatedStatementStarted carries a timed statement's step and start from TraceQueryStart to its
+// relatedStatementStarted carries a timed statement's text and start from TraceQueryStart to its
 // TraceQueryEnd, which pgx calls with the context TraceQueryStart answered.
 type relatedStatementStarted struct {
-	step string
-	at   time.Time
+	sql string
+	at  time.Time
 }
 
 type relatedStatementStartedKey struct{}
 
 func (c *relatedStatementClock) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = c.QueryTracer.TraceQueryStart(ctx, conn, data)
-	if step, timed := c.steps[data.SQL]; timed {
+	if _, timed := keptCountsStatements[data.SQL]; timed {
 		c.mu.Lock()
-		c.sent[step] = relatedSentStatement{sql: data.SQL, args: slices.Clone(data.Args)}
+		c.sent[data.SQL] = relatedSentStatement{sql: data.SQL, args: slices.Clone(data.Args)}
 		c.mu.Unlock()
-		ctx = context.WithValue(ctx, relatedStatementStartedKey{}, relatedStatementStarted{step: step, at: time.Now()})
+		ctx = context.WithValue(ctx, relatedStatementStartedKey{}, relatedStatementStarted{sql: data.SQL, at: time.Now()})
 	}
 	return ctx
 }
@@ -203,7 +221,7 @@ func (c *relatedStatementClock) TraceQueryStart(ctx context.Context, conn *pgx.C
 func (c *relatedStatementClock) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if started, timed := ctx.Value(relatedStatementStartedKey{}).(relatedStatementStarted); timed {
 		c.mu.Lock()
-		c.took[started.step] += time.Since(started.at)
+		c.took[started.sql] += time.Since(started.at)
 		c.mu.Unlock()
 	}
 	c.QueryTracer.TraceQueryEnd(ctx, conn, data)
@@ -218,14 +236,166 @@ func (c *relatedStatementClock) TraceRelease(pool *pgxpool.Pool, data pgxpool.Tr
 	}
 }
 
-// take answers the time each step's statements took since the last take and the last statement of
-// each step sent, a step none of whose statements ran left out of both, and starts the next span.
+// take answers the time each text's statements took since the last take and the last statement of
+// each text sent, a text none of whose statements ran left out of both, and starts the next span.
 func (c *relatedStatementClock) take() (map[string]time.Duration, map[string]relatedSentStatement) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	took, sent := c.took, c.sent
 	c.took, c.sent = map[string]time.Duration{}, map[string]relatedSentStatement{}
 	return took, sent
+}
+
+// relatedStepOf is the time of step in took, a take's times by text: the sum over the statements
+// keptCountsStatementList names it the step of, and whether any of them ran.
+func relatedStepOf(took map[string]time.Duration, step string) (time.Duration, bool) {
+	var sum time.Duration
+	ran := false
+	for _, statement := range keptCountsStatementList {
+		if statement.step != step {
+			continue
+		}
+		if spent, held := took[statement.sql]; held {
+			sum, ran = sum+spent, true
+		}
+	}
+	return sum, ran
+}
+
+// relatedQueryDelaysEnv names the file of production's query embedding times that
+// relatedPacedEmbedder draws from: one time a line in whole microseconds, a blank line passed
+// over, the form `loadgen stub-embed -query-delays` reads, such as the embed_us of every record of
+// GET /api/v2/search-records over the 24 hours before the run that holds one.
+const relatedQueryDelaysEnv = "DISPATCH_BENCH_QUERY_DELAYS"
+
+// relatedEmbedderVectors is how many of the seed's stored vectors relatedPacedEmbedder answers
+// with, each text taking one of them.
+const relatedEmbedderVectors = 1000
+
+// relatedPacedEmbedder is the measurements' embedder. A query call (embed.InputQuery), the call a
+// search or a related-item check waits for, is answered after a time drawn uniformly at random
+// from production's query embedding times, as `loadgen stub-embed -query-delays` draws them, or
+// when its caller gives up; any other call is answered at once. Each text's vector is one of the
+// seed's own stored vectors of the measured project's issues, chosen by the text's hash: the
+// seed draws its vectors around cluster centres, and a vector from no cluster scores below
+// searchMeaningFloor against every row, so the meaning arms would find nothing where production's
+// find rows. Its identity is the model those vectors carry, which the meaning statements bind:
+// any other matches no stored vector. It keeps each delay it drew, for the run to print beside
+// production's.
+type relatedPacedEmbedder struct {
+	identity string
+	delays   []time.Duration
+	vectors  [][]float32
+	mu       sync.Mutex
+	random   *rand.Rand
+	drawn    []time.Duration
+}
+
+// newRelatedPacedEmbedder reads production's times from the file path names
+// (relatedQueryDelaysEnv) and relatedEmbedderVectors stored vectors of the measured project's
+// issues under the model of the runner's query vector, on the runner's connection. A path that is
+// empty, or a file or a project that holds none, fails the test: a check whose meaning stage
+// answers at once, or finds no vector, is not the check production runs.
+func newRelatedPacedEmbedder(t *testing.T, ctx context.Context, runner *benchtime.Runner, path string) *relatedPacedEmbedder {
+	t.Helper()
+	if path == "" {
+		t.Fatalf("%s names no file of production's query embedding times, so the check's meaning stage cannot wait as production's does: "+
+			"write the embed_us of GET /api/v2/search-records over a day, one a line, and name the file", relatedQueryDelaysEnv)
+	}
+	delays, err := readRelatedQueryDelays(path)
+	if err != nil {
+		t.Fatalf("read production's query embedding times: %v", err)
+	}
+	subjects := runner.Subjects()
+	rows, err := runner.Conn().Query(ctx, `
+		select e.embedding::real[]
+		  from embeddings e join issues i on i.key = e.id
+		 where e.kind = 'issue' and e.model = $2 and e.embedding is not null and i.project_key = $1
+		 order by e.id
+		 limit $3`, subjects.Project, subjects.EmbeddingModel, relatedEmbedderVectors)
+	if err != nil {
+		t.Fatalf("read the stored vectors of %s's issues: %v", subjects.Project, err)
+	}
+	vectors, err := pgx.CollectRows(rows, pgx.RowTo[[]float32])
+	if err != nil || len(vectors) == 0 {
+		t.Fatalf("read the stored vectors of %s's issues under %s: %d vectors, %v", subjects.Project, subjects.EmbeddingModel, len(vectors), err)
+	}
+	spread := relatedSpreadOf(delays)
+	t.Logf("the embedder answers a query call after a draw of %d production query embedding times from %s (p50 %v, p95 %v, p99 %v, max %v), "+
+		"with one of %d stored vectors of %s's issues under %s",
+		len(delays), path, relatedTimingRound(spread.p50), relatedTimingRound(spread.p95), relatedTimingRound(spread.p99),
+		relatedTimingRound(spread.slowest), len(vectors), subjects.Project, subjects.EmbeddingModel)
+	return &relatedPacedEmbedder{
+		identity: subjects.EmbeddingModel, delays: delays, vectors: vectors, random: rand.New(rand.NewPCG(keptCountsSeed, 1)),
+	}
+}
+
+// readRelatedQueryDelays reads a file of times as relatedQueryDelaysEnv describes it. A line that
+// is no whole number of microseconds, 0 or more, and a file with no time, are refused naming the
+// file and the line.
+func readRelatedQueryDelays(path string) ([]time.Duration, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	var delays []time.Duration
+	lines := bufio.NewScanner(file)
+	for number := 1; lines.Scan(); number++ {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" {
+			continue
+		}
+		us, err := strconv.ParseInt(line, 10, 64)
+		if err != nil || us < 0 || us > int64(time.Hour/time.Microsecond) {
+			return nil, fmt.Errorf("%s line %d: %q is not a whole number of microseconds from 0 to an hour", path, number, line)
+		}
+		delays = append(delays, time.Duration(us)*time.Microsecond)
+	}
+	if err := lines.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(delays) == 0 {
+		return nil, fmt.Errorf("%s holds no time", path)
+	}
+	return delays, nil
+}
+
+func (e *relatedPacedEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	if inputType == embed.InputQuery {
+		e.mu.Lock()
+		delay := e.delays[e.random.IntN(len(e.delays))]
+		e.drawn = append(e.drawn, delay)
+		e.mu.Unlock()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	vectors := make([][]float32, len(texts))
+	for index, text := range texts {
+		hash := fnv.New64a()
+		_, _ = hash.Write([]byte(text))
+		vectors[index] = e.vectors[hash.Sum64()%uint64(len(e.vectors))]
+	}
+	return vectors, nil
+}
+
+func (e *relatedPacedEmbedder) Identity() string { return e.identity }
+
+func (e *relatedPacedEmbedder) Limits() embed.Limits { return embed.Limits{MaxBatchTexts: 96} }
+
+// logDrawn prints the delays the embedder drew for its query calls beside the times it drew them
+// from.
+func (e *relatedPacedEmbedder) logDrawn(t *testing.T) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	logKeptCountsSpread(t, fmt.Sprintf("the delays the embedder drew for its query calls, against production's %d times", len(e.delays)), e.drawn)
+	logKeptCountsSpread(t, "production's query embedding times it drew from", e.delays)
 }
 
 // relatedPickTimingStore is a store on the measurement database whose every connection runs with
@@ -343,40 +513,87 @@ func relatedPickTimingCreates(t *testing.T, ctx context.Context, conn *pgx.Conn,
 	return creates
 }
 
+// relatedTimingServer is the server the measurements read their creates on: the store, the
+// measurements' embedder, no drain of search_items_queue before a read, since the search items
+// worker is the measurement's to run or to stop, and its read workers counted, so a reading waits
+// for the stages a check leaves running before it reads the statements they sent.
+func relatedTimingServer(database *store.Store, embedder *relatedPacedEmbedder) *server {
+	srv := directServer(Deps{Store: database, SearchItemsWorkerRuns: true, Embedder: embedder})
+	srv.readWorkers = &duty.Work{}
+	return srv
+}
+
 // relatedPickReading is one create's times, with what the check's pick read: N, the text's
 // lexemes and the terms it chose. Each flag says a step ran: parented the ancestor read, for a
 // create with a parent; gateKeyed and gateScored the gate's key-word read and scoring statement,
-// which a read its bound ended may not have reached; keywordRan the check's keyword legs and their
-// statement, which a pick that chose no term sends none of. gateCut is a gate read the
-// measurement's bound ended. gateSent and keywordSent are the gate's scoring statement and the
-// check's keyword statement as the create sent them, where it sent them.
+// which a read its bound ended may not have reached; keywordRan the check's keyword legs and
+// their two statements, read apart (keywordMatches and keywordStatement), which a pick that chose
+// no term sends none of. gateCut is a gate read the measurement's bound ended.
+//
+// checkRun is the check as the create ran it (runRelatedCheck), and checkAnswer how it answered:
+// its outcome, its search and its reason. embedCall is its embedding call, from the call to its
+// answer or to its end where the check stopped it, and embedded says a call started. keywordStage
+// and meaningStage are its two stages as its record holds them, in milliseconds from the stages'
+// start, nil where the record holds none. runMatches, runKeyword and runMeaning are the time of
+// its keyword_matches, keyword and meaning statements, with whether each ran. sent is every
+// statement keptCountsStatements names as the gate's read and that check sent it.
 type relatedPickReading struct {
 	create                                      int
 	ancestors, gateRead, gateKeys, gateScore    time.Duration
-	checkPick, keyword, keywordStatement        time.Duration
-	fill, gatePick                              time.Duration
+	checkPick, keyword, keywordMatches          time.Duration
+	keywordStatement, fill, gatePick            time.Duration
 	parented, gateKeyed, gateScored, keywordRan bool
 	gateCut                                     bool
 	items, lexemes, terms                       int
-	gateSent, keywordSent                       relatedSentStatement
+	checkRun, embedCall                         time.Duration
+	runMatches, runKeyword, runMeaning          time.Duration
+	embedded, runMatched, runKeywordRan         bool
+	runMeaningRan                               bool
+	keywordStage, meaningStage                  *int
+	checkAnswer                                 string
+	sent                                        map[relatedSentKey]relatedSentStatement
 }
 
-// check is what the create waits on for its related-item check's keyword half: the check's pick,
-// its keyword legs and its work after its choice.
-func (r relatedPickReading) check() time.Duration { return r.checkPick + r.keyword + r.fill }
+// keywordHalf is the check's keyword half summed from its parts read apart: the check's pick, its
+// keyword legs and its work after its choice.
+func (r relatedPickReading) keywordHalf() time.Duration { return r.checkPick + r.keyword + r.fill }
 
-// together is what the create waits on for both steps: the gate's whole read and the check.
-func (r relatedPickReading) together() time.Duration { return r.gateRead + r.check() }
+// together is what the create waits on for both steps: the gate's whole read and the check as the
+// create ran it.
+func (r relatedPickReading) together() time.Duration { return r.gateRead + r.checkRun }
 
-// read times one create's steps in the order the create runs them, the gate's pick alone last.
-// The gate's read takes nearCopyGateBound rather than production's duplicateGateTimeout, so a read
-// past production's bound is timed whole rather than cut; a read past nearCopyGateBound is ended
-// there and counted (gateCut), and every other failure of a step fails the test.
+// keep records the statements one span of the clock took as check sent them.
+func (r relatedPickReading) keep(check string, sent map[string]relatedSentStatement) {
+	for sql, statement := range sent {
+		r.sent[relatedSentKey{check: check, sql: sql}] = statement
+	}
+}
+
+// relatedStageTime is a stage's milliseconds as a check's record holds them, and whether it holds
+// any.
+func relatedStageTime(ms *int) (time.Duration, bool) {
+	if ms == nil {
+		return 0, false
+	}
+	return time.Duration(*ms) * time.Millisecond, true
+}
+
+// read times one create's steps in the order the create runs them: its embedding started first,
+// as a create starts it once its request is read, then the ancestor read, the gate's read and the
+// check on that embedding; then, apart, the check's pick, its keyword legs and its work after its
+// choice, and the gate's pick alone last. The gate's read takes nearCopyGateBound rather than
+// production's duplicateGateTimeout, so a read past production's bound is timed whole rather than
+// cut; a read past nearCopyGateBound is ended there and counted (gateCut), and every other failure
+// of a step fails the test.
 func (create relatedPickCreate) read(
 	t *testing.T, ctx context.Context, srv *server, clock *relatedStatementClock, project string, index int,
 ) relatedPickReading {
 	t.Helper()
-	reading := relatedPickReading{create: index}
+	reading := relatedPickReading{create: index, sent: map[relatedSentKey]relatedSentStatement{}}
+	input := relatedInput{project: project, text: create.title + "\n" + create.spec, title: create.title,
+		source: suggestionSource{kind: "issue", issueKey: create.key}}
+	embedding := srv.startRelatedEmbedding(ctx, input.text)
+	defer embedding.end()
 	var ancestors []string
 	if create.parent != "" {
 		started := time.Now()
@@ -401,12 +618,29 @@ func (create relatedPickCreate) read(
 		t.Fatalf("the gate's read for %s: %v", create.key, err)
 	}
 	statements, sent := clock.take()
-	reading.gateKeys, reading.gateKeyed = statements[relatedStepGateKeys]
-	reading.gateScore, reading.gateScored = statements[relatedStepGateScore]
-	reading.gateSent = sent[relatedStepGateScore]
+	reading.gateKeys, reading.gateKeyed = relatedStepOf(statements, relatedStepGateKeys)
+	reading.gateScore, reading.gateScored = relatedStepOf(statements, relatedStepGateScore)
+	reading.keep(relatedSentByGate, sent)
 
-	input := relatedInput{project: project, text: create.title + "\n" + create.spec, title: create.title,
-		source: suggestionSource{kind: "issue", issueKey: create.key}}
+	run := input
+	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
+	started = time.Now()
+	run.meaningBy = srv.writeMeaningDeadline(started, reading.gateRead)
+	suggestions, record := srv.runRelatedCheck(ctx, run, started)
+	answered := time.Now()
+	reading.checkRun = answered.Sub(started)
+	if took := embedding.took(answered); took != nil {
+		reading.embedCall, reading.embedded = time.Duration(*took)*time.Millisecond, true
+	}
+	reading.keywordStage, reading.meaningStage = record.keywordMS, record.meaningMS
+	reading.checkAnswer = strings.Join([]string{suggestions.Outcome, cmp.Or(suggestions.Search, "-"), cmp.Or(record.reason, "-")}, " ")
+	srv.readWorkers.Wait()
+	statements, sent = clock.take()
+	reading.runMatches, reading.runMatched = relatedStepOf(statements, relatedStepMatches)
+	reading.runKeyword, reading.runKeywordRan = relatedStepOf(statements, relatedStepKeyword)
+	reading.runMeaning, reading.runMeaningRan = relatedStepOf(statements, relatedStepMeaning)
+	reading.keep(relatedSentByCheck, sent)
+
 	started = time.Now()
 	picked, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, input.text, input.title,
 		relatedExclusion{issueKey: create.key}, model.Actor{}, create.viewer, dropUnheldTerms)
@@ -418,13 +652,14 @@ func (create relatedPickCreate) read(
 	var results []displaymodel.SearchResult
 	if !picked.NoLexemes && len(picked.Terms) > 0 {
 		started = time.Now()
-		response, err := srv.relatedKeywordSearch(ctx, project, create.viewer, picked, input.excluded())
+		response, err := srv.relatedKeywordSearch(ctx, project, create.viewer, picked, input.excluded(), func(relatedMatches, error) {})
 		reading.keyword, reading.keywordRan = time.Since(started), true
 		if err != nil {
 			t.Fatalf("the check's keyword legs for %s: %v", create.key, err)
 		}
-		statements, sent := clock.take()
-		reading.keywordStatement, reading.keywordSent = statements[relatedStepKeyword], sent[relatedStepKeyword]
+		statements, _ := clock.take()
+		reading.keywordMatches, _ = relatedStepOf(statements, relatedStepMatches)
+		reading.keywordStatement, _ = relatedStepOf(statements, relatedStepKeyword)
 		results = response.Results
 	}
 	started = time.Now()
@@ -489,11 +724,13 @@ func relatedSpreadOf(times []time.Duration) relatedSpread {
 // relatedTimingRound is a reading as the table prints it, to a tenth of a millisecond.
 func relatedTimingRound(d time.Duration) time.Duration { return d.Round(100 * time.Microsecond) }
 
-// logRelatedPickTimings prints one table of each step's spread over readings, under pass, with how
-// many checks chose no term, how many gate reads took longer than production's bound and how many
-// of those the measurement's bound ended, and answers the spread of a create's gate and check
-// together. A step's row reads only the creates that ran it (relatedPickReading's flags); every
-// other row reads every create.
+// logRelatedPickTimings prints one table of each step's spread over readings, under pass, each
+// p95 and p99 also as a share of relatedCreateBudgetP95 and relatedCreateBudgetP99, with how many
+// checks chose no term, how many gate reads took longer than production's bound and how many of
+// those the measurement's bound ended, and how the checks as the creates ran them answered, and
+// answers the spread of a create's gate and check together as the create runs them. A step's row
+// reads only the creates that ran it (relatedPickReading's flags); every other row reads every
+// create.
 func logRelatedPickTimings(t *testing.T, pass string, readings []relatedPickReading) relatedSpread {
 	t.Helper()
 	steps := []struct {
@@ -504,18 +741,45 @@ func logRelatedPickTimings(t *testing.T, pass string, readings []relatedPickRead
 		{relatedStepGateKeys, func(r relatedPickReading) (time.Duration, bool) { return r.gateKeys, r.gateKeyed }},
 		{relatedStepGateScore, func(r relatedPickReading) (time.Duration, bool) { return r.gateScore, r.gateScored }},
 		{"the gate's whole read", func(r relatedPickReading) (time.Duration, bool) { return r.gateRead, true }},
-		{"the gate's pick, as the creator", func(r relatedPickReading) (time.Duration, bool) { return r.gatePick, true }},
-		{"the check's pick, as nobody", func(r relatedPickReading) (time.Duration, bool) { return r.checkPick, true }},
+		{"the check's embedding call, started with the create, to its answer or its end", func(r relatedPickReading) (time.Duration, bool) {
+			return r.embedCall, r.embedded
+		}},
+		{"the check's keyword stage as the create ran it, its pick and statements (keyword_ms)", func(r relatedPickReading) (time.Duration, bool) {
+			return relatedStageTime(r.keywordStage)
+		}},
+		{relatedStepMatches + " as the create ran it, once for both stages", func(r relatedPickReading) (time.Duration, bool) {
+			return r.runMatches, r.runMatched
+		}},
+		{relatedStepKeyword + " as the create ran it, ended where the check answered first", func(r relatedPickReading) (time.Duration, bool) {
+			return r.runKeyword, r.runKeywordRan
+		}},
+		{"the check's meaning stage as the create ran it, to its answer or the check's wait's end (meaning_ms)", func(r relatedPickReading) (time.Duration, bool) {
+			return relatedStageTime(r.meaningStage)
+		}},
+		{relatedStepMeaning + " as the create ran it", func(r relatedPickReading) (time.Duration, bool) { return r.runMeaning, r.runMeaningRan }},
+		{"the check, as the create runs it", func(r relatedPickReading) (time.Duration, bool) { return r.checkRun, true }},
+		{"the gate's pick, as the creator, apart", func(r relatedPickReading) (time.Duration, bool) { return r.gatePick, true }},
+		{"the check's pick, as nobody, apart", func(r relatedPickReading) (time.Duration, bool) { return r.checkPick, true }},
 		{"a create's two picks", func(r relatedPickReading) (time.Duration, bool) { return r.gatePick + r.checkPick, true }},
-		{"the check's keyword legs", func(r relatedPickReading) (time.Duration, bool) { return r.keyword, r.keywordRan }},
-		{relatedStepKeyword, func(r relatedPickReading) (time.Duration, bool) { return r.keywordStatement, r.keywordRan }},
-		{"the check's work after its choice (fillRelatedItems)", func(r relatedPickReading) (time.Duration, bool) { return r.fill, true }},
-		{"the check, as the create waits on it", func(r relatedPickReading) (time.Duration, bool) { return r.check(), true }},
-		{"a create's gate and check together", func(r relatedPickReading) (time.Duration, bool) { return r.together(), true }},
+		{"the check's keyword legs, apart: its keyword_matches and keyword statements", func(r relatedPickReading) (time.Duration, bool) {
+			return r.keyword, r.keywordRan
+		}},
+		{relatedStepMatches + ", apart", func(r relatedPickReading) (time.Duration, bool) { return r.keywordMatches, r.keywordRan }},
+		{relatedStepKeyword + ", apart", func(r relatedPickReading) (time.Duration, bool) { return r.keywordStatement, r.keywordRan }},
+		{"the check's work after its choice (fillRelatedItems), apart", func(r relatedPickReading) (time.Duration, bool) { return r.fill, true }},
+		{"the check's keyword half: its pick, legs and work after its choice, summed", func(r relatedPickReading) (time.Duration, bool) {
+			return r.keywordHalf(), true
+		}},
+		{"a create's gate and the check's keyword half, summed", func(r relatedPickReading) (time.Duration, bool) {
+			return r.gateRead + r.keywordHalf(), true
+		}},
+		{"a create's gate and check together, as the create runs them", func(r relatedPickReading) (time.Duration, bool) {
+			return r.together(), true
+		}},
 	}
 	var table strings.Builder
 	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(columns, "step\treadings\tp50\tp95\tp99\tslowest")
+	_, _ = fmt.Fprintf(columns, "step\treadings\tp50\tp95\tp99\tslowest\tp95 of %v\tp99 of %v\n", relatedCreateBudgetP95, relatedCreateBudgetP99)
 	together := make([]time.Duration, 0, len(readings))
 	for _, step := range steps {
 		times := make([]time.Duration, 0, len(readings))
@@ -525,19 +789,22 @@ func logRelatedPickTimings(t *testing.T, pass string, readings []relatedPickRead
 			}
 		}
 		if len(times) == 0 {
-			_, _ = fmt.Fprintf(columns, "%s\t0\t\t\t\t\n", step.name)
+			_, _ = fmt.Fprintf(columns, "%s\t0\t\t\t\t\t\t\n", step.name)
 			continue
 		}
 		spread := relatedSpreadOf(times)
-		_, _ = fmt.Fprintf(columns, "%s\t%d\t%v\t%v\t%v\t%v\n", step.name, len(times), relatedTimingRound(spread.p50),
-			relatedTimingRound(spread.p95), relatedTimingRound(spread.p99), relatedTimingRound(spread.slowest))
+		_, _ = fmt.Fprintf(columns, "%s\t%d\t%v\t%v\t%v\t%v\t%.0f%%\t%.0f%%\n", step.name, len(times), relatedTimingRound(spread.p50),
+			relatedTimingRound(spread.p95), relatedTimingRound(spread.p99), relatedTimingRound(spread.slowest),
+			100*spread.p95.Seconds()/relatedCreateBudgetP95.Seconds(), 100*spread.p99.Seconds()/relatedCreateBudgetP99.Seconds())
 	}
 	if err := columns.Flush(); err != nil {
 		t.Fatalf("write the table of %s: %v", pass, err)
 	}
 	noTerm, pastBound, cut := 0, 0, 0
+	answers := make([]string, 0, len(readings))
 	for _, reading := range readings {
 		together = append(together, reading.together())
+		answers = append(answers, reading.checkAnswer)
 		if !reading.keywordRan {
 			noTerm++
 		}
@@ -548,8 +815,9 @@ func logRelatedPickTimings(t *testing.T, pass string, readings []relatedPickRead
 			cut++
 		}
 	}
-	t.Logf("%s, %d creates (%d checks chose no term; %d gate reads took longer than production's %v bound, %d of them ended at the measurement's %v):\n%s",
-		pass, len(readings), noTerm, pastBound, duplicateGateTimeout, cut, nearCopyGateBound, table.String())
+	t.Logf("%s, %d creates (%d checks chose no term; %d gate reads took longer than production's %v bound, %d of them ended at the measurement's %v; "+
+		"the checks as the creates ran them answered, by outcome, search and reason: %s):\n%s",
+		pass, len(readings), noTerm, pastBound, duplicateGateTimeout, cut, nearCopyGateBound, keptCountsTally(answers), table.String())
 	return relatedSpreadOf(together)
 }
 
@@ -696,10 +964,11 @@ select s.kind, s.project_key is not distinct from $2, count(*)
  group by 1, 2
  order by 1, 2`
 
-// relatedKeptVectorsSQL closes the check's opener (relatedOpener) with a count, by kind, of the
-// rows of keyword_matches, of those whose vector search_items holds out of line in TOAST, and of
-// the TOAST chunks those vectors fill: a chunk holds at most 1,996 bytes of a stored value on 8 KB
-// pages (TOAST_MAX_CHUNK_SIZE), and each read of such a vector fetches every chunk of it.
+// relatedKeptVectorsSQL follows a CTE keyword_matches, the rows the check's keyword_matches
+// statement keeps, with a count, by kind, of those rows, of those whose vector search_items holds
+// out of line in TOAST, and of the TOAST chunks those vectors fill: a chunk holds at most 1,996
+// bytes of a stored value on 8 KB pages (TOAST_MAX_CHUNK_SIZE), and each read of such a vector
+// fetches every chunk of it.
 const relatedKeptVectorsSQL = `kept as (
   select s.kind, pg_column_toast_chunk_id(v.search) is not null as toasted, pg_column_size(v.search) as stored
     from keyword_matches s join search_items v on v.kind = s.kind and v.id = s.id
@@ -716,55 +985,197 @@ var relatedGateArms = []string{
 	"document rows of search_items", "documents the worker has not taken",
 }
 
-// explainRelatedCreates prints where the gate's scoring statement and the check's keyword statement
-// spend their time, for the median and the slowest warm create by its gate and check together.
-// First it prints how often the measurement pool ran each statement's generic plan
-// (logRelatedPlanChoices). Then, for each of the two creates, each statement as the create sent it
-// (relatedPickReading's gateSent and keywordSent): its bound parameters, the df of each lexeme it
-// searched by in the project and in all of search_items (logRelatedTermFrequencies), and its plans
-// (explainRelatedStatement); for the gate, the rows each arm of hits read and kept
-// (logRelatedGateArms), and for the check, the rows of keyword_matches its probe read and kept and
-// the TOAST its kept rows' vectors fill (logRelatedKeywordMatches).
+// explainRelatedCreates compares, for each statement of a create's two checks
+// (keptCountsStatementList) and each of the two that sent it, the generic plan with the plan for
+// the values a create bound. First it prints how often the measurement pool ran each statement's
+// generic plan (logRelatedPlanChoices). Then, for the median and the slowest, by their gate and
+// check together, of the warm creates that sent the statement, it explains the statement as that
+// create sent it under each plan (explainRelatedSent). Last it prints one line for each statement
+// and check, with what the generic plan costs against the plan for its values for each of the two
+// creates (relatedPlanVerdict), and the statements no create sent. A pick of a project on the walk's
+// list sends its live count (relatedTermCountsSQL) in place of its read of the kept counts, and the
+// measured project is off the list, so where no create sent the live count it is bound from each
+// pick's read of the kept counts as such a pick would bind it (relatedLiveCountSent).
 func explainRelatedCreates(
 	t *testing.T, ctx context.Context, conn *pgx.Conn, pool *store.Pool, creates []relatedPickCreate, readings []relatedPickReading,
 ) {
 	t.Helper()
-	logRelatedPlanChoices(t, ctx, pool)
-	order := make([]int, len(readings))
-	for index := range order {
-		order[index] = index
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(readings[a].together(), readings[b].together()) })
-	for _, chosen := range []struct {
-		name    string
-		reading relatedPickReading
-	}{
-		{"the median warm create", readings[order[(len(order)-1)/2]]},
-		{"the slowest warm create", readings[order[len(order)-1]]},
-	} {
-		reading, create := chosen.reading, creates[chosen.reading.create]
-		t.Logf("%s is %s: its gate and check together took %v; the gate's whole read %v, its scoring statement %v; "+
-			"the check's keyword legs %v, their statement %v",
-			chosen.name, create.key, relatedTimingRound(reading.together()), relatedTimingRound(reading.gateRead),
-			relatedTimingRound(reading.gateScore), relatedTimingRound(reading.keyword), relatedTimingRound(reading.keywordStatement))
-		if reading.gateScored {
-			explainRelatedGate(t, ctx, conn, fmt.Sprintf("%s of %s, %s", relatedStepGateScore, chosen.name, create.key), reading.gateSent)
-		} else {
-			t.Logf("%s sent no scoring statement: its gate's read ended before it", chosen.name)
+	choices := logRelatedPlanChoices(t, ctx, pool)
+	verdicts, unsent := []string{}, []string{}
+	for _, statement := range keptCountsStatementList {
+		sent := false
+		for _, check := range []string{relatedSentByGate, relatedSentByCheck} {
+			senders, bound := relatedSendersOf(t, creates, readings, check, statement.sql)
+			if len(senders) == 0 {
+				continue
+			}
+			sent = true
+			verdicts = append(verdicts, explainRelatedSenders(t, ctx, conn, creates, statement, check, senders, bound, choices[statement.sql]))
 		}
-		if reading.keywordRan {
-			explainRelatedKeyword(t, ctx, conn, fmt.Sprintf("%s of %s, %s", relatedStepKeyword, chosen.name, create.key), reading.keywordSent)
-		} else {
-			t.Logf("%s's check chose no term, so it sent no keyword statement", chosen.name)
+		if !sent {
+			unsent = append(unsent, statement.variant)
 		}
 	}
+	t.Logf("each statement's generic plan against the plan for its values, as the warm creates sent it "+
+		"(the generic plan's run against the other's run and planning, since a cached generic plan is planned once):\n  %s\nno measured create sent: %s",
+		strings.Join(verdicts, "\n  "), cmp.Or(strings.Join(unsent, ", "), "none"))
 }
 
-// logRelatedPlanChoices prints, for each statement explainRelatedCreates explains, how many of the
+// relatedSender is a warm create that sent a statement, with the statement as it sent it.
+type relatedSender struct {
+	reading relatedPickReading
+	sent    relatedSentStatement
+}
+
+// relatedSendersOf is every reading of readings whose check sent sql, in the order of their gate
+// and check together, and whether they are bound in place of what was sent: the live count of each
+// pick that read the kept counts (relatedLiveCountSent), where no pick sent one.
+func relatedSendersOf(
+	t *testing.T, creates []relatedPickCreate, readings []relatedPickReading, check, sql string,
+) ([]relatedSender, bool) {
+	t.Helper()
+	senders := []relatedSender{}
+	for _, reading := range readings {
+		if sent, held := reading.sent[relatedSentKey{check: check, sql: sql}]; held {
+			senders = append(senders, relatedSender{reading: reading, sent: sent})
+		}
+	}
+	bound := false
+	if len(senders) == 0 && sql == relatedTermCountsSQL {
+		for _, reading := range readings {
+			if kept, held := reading.sent[relatedSentKey{check: check, sql: relatedTermKeptSQL}]; held {
+				senders = append(senders, relatedSender{reading: reading, sent: relatedLiveCountSent(t, creates[reading.create], check, kept)})
+			}
+		}
+		bound = len(senders) > 0
+	}
+	slices.SortStableFunc(senders, func(a, b relatedSender) int { return cmp.Compare(a.reading.together(), b.reading.together()) })
+	return senders, bound
+}
+
+// relatedLiveCountSent is the live count (relatedTermCountsSQL) that the pick which sent kept, its
+// read of the kept counts, sends for a project on the walk's list, bound as readRelatedTermCounts
+// binds it: the gate's pick as the creator with nothing left out, the check's as nobody with the
+// create's issue left out, each under the creator's projects.
+func relatedLiveCountSent(t *testing.T, create relatedPickCreate, check string, kept relatedSentStatement) relatedSentStatement {
+	t.Helper()
+	if len(kept.args) != 2 {
+		t.Fatalf("a pick's read of the kept counts for %s was sent %d arguments, not its project and lexemes", create.key, len(kept.args))
+	}
+	project, isProject := kept.args[0].(string)
+	lexemes, isLexemes := kept.args[1].([]string)
+	if !isProject || !isLexemes {
+		t.Fatalf("a pick's read of the kept counts for %s was sent a %T and a %T, not its project and lexemes", create.key, kept.args[0], kept.args[1])
+	}
+	exclude, who := relatedExclusion{issueKey: create.key}, model.Actor{}
+	if check == relatedSentByGate {
+		exclude, who = relatedExclusion{}, create.who
+	}
+	return relatedSentStatement{sql: relatedTermCountsSQL, args: []any{
+		lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(create.viewer),
+	}}
+}
+
+// explainRelatedSenders explains statement as check sent it for the median and the slowest of
+// senders (explainRelatedSent), and answers its verdict line: for each of the two, what the generic
+// plan costs against the plan for its values (relatedPlanVerdict), with how often the measurement
+// pool ran each plan of the statement (choice) and the plan_cache_mode its own transaction sets.
+func explainRelatedSenders(
+	t *testing.T, ctx context.Context, conn *pgx.Conn, creates []relatedPickCreate, statement keptCountsStatement, check string,
+	senders []relatedSender, bound bool, choice relatedPlanChoice,
+) string {
+	t.Helper()
+	names, picks := []string{"the median"}, []relatedSender{senders[(len(senders)-1)/2]}
+	if len(senders) > 1 {
+		names, picks = append(names, "the slowest"), append(picks, senders[len(senders)-1])
+	}
+	verdicts := make([]string, 0, len(picks))
+	for index, pick := range picks {
+		create, reading := creates[pick.reading.create], pick.reading
+		name := fmt.Sprintf("%s (%s) as %s of %s of the %d warm creates that sent it, %s, sent it", statement.name, statement.variant, check,
+			names[index], len(senders), create.key)
+		t.Logf("%s: its gate and check together took %v; the gate's whole read %v, its scoring statement %v; the check as the create ran it %v, "+
+			"its meaning statement %v; the check's keyword legs apart %v, their keyword statement %v",
+			name, relatedTimingRound(reading.together()), relatedTimingRound(reading.gateRead), relatedTimingRound(reading.gateScore),
+			relatedTimingRound(reading.checkRun), relatedTimingRound(reading.runMeaning), relatedTimingRound(reading.keyword),
+			relatedTimingRound(reading.keywordStatement))
+		explanations := explainRelatedSent(t, ctx, conn, name, statement, pick.sent)
+		verdicts = append(verdicts, fmt.Sprintf("%s, %s: %s", names[index], create.key, relatedPlanVerdict(explanations)))
+	}
+	notes := fmt.Sprintf("the measurement pool's idle connections ran its generic plan %d times and a plan for its values %d times",
+		choice.generic, choice.custom)
+	for _, setting := range statement.setup {
+		if strings.Contains(setting, "plan_cache_mode") {
+			notes += "; its transaction sets " + strings.TrimPrefix(setting, "set local ")
+		}
+	}
+	if bound {
+		notes += "; no create sent it, so it is bound as a pick of a project on the walk's list binds it"
+	}
+	return fmt.Sprintf("%s (%s) as %s sent it: %s; %s", statement.name, statement.variant, check, strings.Join(verdicts, "; "), notes)
+}
+
+// relatedPlanVerdict says whether the generic plan of one explained statement is slower than the
+// plan for its values: by how much its run exceeds the other's planning and run together, which is
+// what planning it for its values on every run costs, with the three times.
+func relatedPlanVerdict(explanations []relatedExplanation) string {
+	var custom, generic relatedExplanation
+	for _, explanation := range explanations {
+		switch explanation.mode {
+		case relatedPlanModes[0].name:
+			custom = explanation
+		case relatedPlanModes[1].name:
+			generic = explanation
+		}
+	}
+	slower := generic.execution - (custom.planning + custom.execution)
+	verdict := fmt.Sprintf("generic plan slower by %.1f ms", slower)
+	if slower <= 0 {
+		verdict = fmt.Sprintf("generic plan not slower (%.1f ms faster)", -slower)
+	}
+	return fmt.Sprintf("%s (generic %.1f ms run; for its values %.1f ms run and %.1f ms planning)", verdict, generic.execution, custom.execution, custom.planning)
+}
+
+// explainRelatedSent explains statement as a create sent it (sent) on conn under each of
+// relatedPlanModes, inside the settings its own transaction sets (explainRelatedStatement), and
+// answers each plan. For the two statements whose parameters it reads by their places it prints
+// more: for the gate's scoring statement, the df of each lexeme it scores by
+// (logRelatedTermFrequencies) and the rows each arm of hits read and kept under each plan
+// (logRelatedGateArms); for the check's keyword_matches statement, the df of each lexeme it
+// searches by and the rows it reads and keeps (logRelatedKeywordMatches).
+func explainRelatedSent(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, statement keptCountsStatement, sent relatedSentStatement) []relatedExplanation {
+	t.Helper()
+	bound := bindRelatedStatement(t, ctx, conn, name, sent)
+	defer deallocateRelatedStatement(t, ctx, conn, name)
+	switch sent.sql {
+	case duplicateScoreQuery:
+		logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 0),
+			relatedArgument[[]string](t, name, bound, 1), relatedArgument[[]float64](t, name, bound, 2))
+	case relatedKeywordMatchesQuery:
+		logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 1),
+			relatedArgument[[]string](t, name, bound, 2), relatedArgument[[]float64](t, name, bound, 3))
+	}
+	explanations := explainRelatedStatement(t, ctx, conn, name, bound, statement.setup)
+	switch sent.sql {
+	case duplicateScoreQuery:
+		for _, explanation := range explanations {
+			logRelatedGateArms(t, name, explanation)
+		}
+	case relatedKeywordMatchesQuery:
+		logRelatedKeywordMatches(t, ctx, conn, name, bound, explanations)
+	}
+	return explanations
+}
+
+// relatedPlanChoice is how many of the measurement pool's idle connections hold a statement
+// prepared, and how many times Postgres ran its generic plan and a plan for its values on them.
+type relatedPlanChoice struct{ holding, generic, custom int64 }
+
+// logRelatedPlanChoices prints, for each statement of keptCountsStatementList, how many of the
 // measurement pool's connections hold it prepared and how many times Postgres ran its generic plan
 // and a plan for its values on them (pg_prepared_statements, which each session keeps of its own),
-// so a plan read below is tied to the one the measured creates ran.
-func logRelatedPlanChoices(t *testing.T, ctx context.Context, pool *store.Pool) {
+// so a plan read below is tied to the one the measured creates ran, and answers them by text.
+func logRelatedPlanChoices(t *testing.T, ctx context.Context, pool *store.Pool) map[string]relatedPlanChoice {
 	t.Helper()
 	conns := pool.AcquireAllIdle(ctx)
 	defer func() {
@@ -772,13 +1183,9 @@ func logRelatedPlanChoices(t *testing.T, ctx context.Context, pool *store.Pool) 
 			conn.Release()
 		}
 	}()
-	for _, statement := range []struct{ name, sql string }{
-		{relatedStepGateScore, duplicateScoreQuery},
-		{"the gate's equal-lexemes statement", duplicateEqualLexemesQuery},
-		{relatedStepKeyword + ", leaving the create's issue out", relatedKeywordExcludingQuery},
-		{relatedStepKeyword + ", leaving nothing out", relatedKeywordQuery},
-	} {
-		var holding, generic, custom int64
+	choices := map[string]relatedPlanChoice{}
+	for _, statement := range keptCountsStatementList {
+		var choice relatedPlanChoice
 		for _, conn := range conns {
 			var genericHere, customHere int64
 			err := conn.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, statement.sql).
@@ -787,45 +1194,15 @@ func logRelatedPlanChoices(t *testing.T, ctx context.Context, pool *store.Pool) 
 			case errors.Is(err, pgx.ErrNoRows):
 				continue
 			case err != nil:
-				t.Fatalf("read the plans %s ran on a connection of the measurement pool: %v", statement.name, err)
+				t.Fatalf("read the plans %s ran on a connection of the measurement pool: %v", statement.variant, err)
 			}
-			holding, generic, custom = holding+1, generic+genericHere, custom+customHere
+			choice = relatedPlanChoice{holding: choice.holding + 1, generic: choice.generic + genericHere, custom: choice.custom + customHere}
 		}
-		t.Logf("%s: %d of the measurement pool's %d idle connections hold it prepared, and Postgres ran its generic plan %d times and a plan for its values %d times on them",
-			statement.name, holding, len(conns), generic, custom)
+		choices[statement.sql] = choice
+		t.Logf("%s (%s): %d of the measurement pool's %d idle connections hold it prepared, and Postgres ran its generic plan %d times and a plan for its values %d times on them",
+			statement.name, statement.variant, choice.holding, len(conns), choice.generic, choice.custom)
 	}
-}
-
-// explainRelatedGate prints the gate's scoring statement as a create sent it: its parameters, the
-// df of each lexeme it scores by, and its plans with the rows each arm of hits read and kept under
-// each. The equal-lexemes statement, which a short text sends in its place, has no terms and no
-// arms, and is explained alone.
-func explainRelatedGate(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, sent relatedSentStatement) {
-	t.Helper()
-	bound := bindRelatedStatement(t, ctx, conn, name, sent)
-	defer deallocateRelatedStatement(t, ctx, conn, name)
-	scoring := sent.sql == duplicateScoreQuery
-	if scoring {
-		logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 0),
-			relatedArgument[[]string](t, name, bound, 1), relatedArgument[[]float64](t, name, bound, 2))
-	}
-	for _, explanation := range explainRelatedStatement(t, ctx, conn, name, bound) {
-		if scoring {
-			logRelatedGateArms(t, name, explanation)
-		}
-	}
-}
-
-// explainRelatedKeyword prints the check's keyword statement as a create sent it: its parameters,
-// the df of each lexeme it searched by, its plans, and the rows of keyword_matches.
-func explainRelatedKeyword(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, sent relatedSentStatement) {
-	t.Helper()
-	bound := bindRelatedStatement(t, ctx, conn, name, sent)
-	defer deallocateRelatedStatement(t, ctx, conn, name)
-	logRelatedTermFrequencies(t, ctx, conn, name, relatedArgument[string](t, name, bound, 1),
-		relatedArgument[[]string](t, name, bound, 8), relatedArgument[[]float64](t, name, bound, 9))
-	explanations := explainRelatedStatement(t, ctx, conn, name, bound)
-	logRelatedKeywordMatches(t, ctx, conn, name, bound, explanations)
+	return choices
 }
 
 // relatedBound is a statement prepared on the measurement connection under relatedExplained: its
@@ -1071,55 +1448,63 @@ func readRelatedTableReads(t *testing.T, ctx context.Context, conn *pgx.Conn) re
 }
 
 // relatedExplanation is one plan of an explained statement: the plan mode it was read under, its
-// plan, and the blocks of search_items the reading read.
+// plan, its planning and execution times in milliseconds as EXPLAIN ANALYZE gave them, and the
+// blocks of search_items the reading read.
 type relatedExplanation struct {
-	mode  string
-	plan  relatedPlanNode
-	reads relatedTableReads
+	mode                string
+	plan                relatedPlanNode
+	planning, execution float64
+	reads               relatedTableReads
 }
 
 // explainRelatedStatement explains bound, the statement prepared under relatedExplained, under each
-// of relatedPlanModes on conn, whose JIT is off as production's is (benchtime.Open): once as
-// EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON), around which it reads search_items' block
-// counts, and once as EXPLAIN (ANALYZE, BUFFERS, SETTINGS), which it prints with those counts, the
-// nodes that took the most time of their own (logRelatedSelfTimes) and what the plan shows of the
-// faults a read of search_items can carry (logRelatedPlanFaults). It answers each plan.
-func explainRelatedStatement(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, bound relatedBound) []relatedExplanation {
+// of relatedPlanModes on conn, whose JIT is off as production's is (benchtime.Open), after setup,
+// what the statement's own transaction sets before it: once as EXPLAIN (ANALYZE, BUFFERS, SETTINGS,
+// FORMAT JSON), around which it reads search_items' block counts, and once as EXPLAIN (ANALYZE,
+// BUFFERS, SETTINGS), which it prints with those counts, the nodes that took the most time of
+// their own (logRelatedSelfTimes) and what the plan shows of the faults a read of search_items can
+// carry (logRelatedPlanFaults). It answers each plan.
+func explainRelatedStatement(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, bound relatedBound, setup []string) []relatedExplanation {
 	t.Helper()
 	execute := "execute " + relatedExplained + "(" + strings.Join(bound.literals, ", ") + ")"
 	explanations := make([]relatedExplanation, 0, len(relatedPlanModes))
 	for _, mode := range relatedPlanModes {
 		under := name + " under " + mode.name
 		before := readRelatedTableReads(t, ctx, conn)
-		raw := relatedExplain(t, ctx, conn, under, mode, "analyze, buffers, settings, format json", execute)
+		raw := relatedExplain(t, ctx, conn, under, mode, setup, "analyze, buffers, settings, format json", execute)
 		reads := readRelatedTableReads(t, ctx, conn).minus(before)
 		var answers []struct {
-			Plan relatedPlanNode `json:"Plan"`
+			Plan      relatedPlanNode `json:"Plan"`
+			Planning  float64         `json:"Planning Time"`
+			Execution float64         `json:"Execution Time"`
 		}
 		if err := json.Unmarshal([]byte(raw), &answers); err != nil || len(answers) != 1 {
 			t.Fatalf("%s: read the plan: %v:\n%s", under, err, raw)
 		}
 		t.Logf("%s, EXPLAIN (ANALYZE, BUFFERS, SETTINGS):\n%s", under,
-			relatedExplain(t, ctx, conn, under, mode, "analyze, buffers, settings", execute))
+			relatedExplain(t, ctx, conn, under, mode, setup, "analyze, buffers, settings", execute))
 		t.Logf("%s read %s", under, reads)
 		logRelatedSelfTimes(t, under, answers[0].Plan)
 		logRelatedPlanFaults(t, under, answers[0].Plan)
-		explanations = append(explanations, relatedExplanation{mode: mode.name, plan: answers[0].Plan, reads: reads})
+		explanations = append(explanations, relatedExplanation{
+			mode: mode.name, plan: answers[0].Plan, planning: answers[0].Planning, execution: answers[0].Execution, reads: reads,
+		})
 	}
 	return explanations
 }
 
-// relatedExplain runs EXPLAIN (options) of execute on conn in a read-only transaction under mode's
-// plan_cache_mode, with a statement bound longer than any the measured reads hold, rolls it back,
-// and answers the plan's lines.
-func relatedExplain(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, mode relatedPlanMode, options, execute string) string {
+// relatedExplain runs EXPLAIN (options) of execute on conn in a read-only transaction, after setup,
+// under mode's plan_cache_mode and with a statement bound longer than any the measured reads hold,
+// rolls it back, and answers the plan's lines.
+func relatedExplain(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, mode relatedPlanMode, setup []string, options, execute string) string {
 	t.Helper()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("%s: begin the explain: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range []string{`set local statement_timeout = '10min'`, `set local plan_cache_mode = ` + mode.setting} {
+	settings := append(slices.Clip(setup), `set local statement_timeout = '10min'`, `set local plan_cache_mode = `+mode.setting)
+	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %s: %v", name, setting, err)
 		}
@@ -1283,27 +1668,22 @@ func logRelatedGateArms(t *testing.T, name string, explanation relatedExplanatio
 		under, union.label(), union.rows(), union.took(), table.String())
 }
 
-// logRelatedKeywordMatches prints the rows of the check's keyword_matches. From each plan: the rows
-// the CTE's scans of search_items read and kept, its GIN probes, the SubPlans it runs for the rows
-// it keeps (relatedCoordinationRank's) with their loops and time, the blocks of search_items' TOAST
-// the reading read, and the rows each leg's scan of the CTE kept. From count statements on conn:
-// the rows the probe hands the CTE's filters, by kind and project (relatedProbeRowsSQL); and the
-// rows the CTE keeps, by kind, with those whose vector is held out of line in TOAST and the chunks
-// those vectors fill (relatedKeptVectorsSQL), which one read of each kept vector fetches.
+// logRelatedKeywordMatches prints the rows of the check's keyword_matches statement
+// (relatedKeywordMatchesQuery). From each plan: the rows its scans of search_items read and kept,
+// its GIN probes, the SubPlans it runs for the rows it keeps (relatedCoordinationRank's) with
+// their loops and time, and the blocks of search_items' TOAST the reading read. From count
+// statements on conn: the rows the probe hands its filters, by kind and project
+// (relatedProbeRowsSQL); and the rows it keeps, by kind, with those whose vector is held out of
+// line in TOAST and the chunks those vectors fill (logRelatedKeptVectors).
 func logRelatedKeywordMatches(
 	t *testing.T, ctx context.Context, conn *pgx.Conn, name string, bound relatedBound, explanations []relatedExplanation,
 ) {
 	t.Helper()
 	for _, explanation := range explanations {
 		under := name + " under " + explanation.mode
-		cte, found := explanation.plan.find(func(node relatedPlanNode) bool { return node.SubplanName == "CTE keyword_matches" })
-		if !found {
-			t.Logf("%s: the plan holds no CTE keyword_matches", under)
-			continue
-		}
 		var read, kept float64
-		probes, subplans, legs := []string{}, []string{}, []string{}
-		cte.walk(func(node relatedPlanNode) {
+		probes, subplans := []string{}, []string{}
+		explanation.plan.walk(func(node relatedPlanNode) {
 			if node.RelationName == "search_items" {
 				read, kept = read+node.read(), kept+node.rows()
 			}
@@ -1314,16 +1694,10 @@ func logRelatedKeywordMatches(
 				subplans = append(subplans, fmt.Sprintf("%s: %.0f loops, %.1f ms in all", node.label(), node.ActualLoops, node.took()))
 			}
 		})
-		explanation.plan.walk(func(node relatedPlanNode) {
-			if node.NodeType == "CTE Scan" && node.CTEName == "keyword_matches" {
-				legs = append(legs, fmt.Sprintf("%s (Filter: %s): %.0f rows kept, %.0f removed",
-					node.label(), node.Filter, node.rows(), node.RowsRemovedByFilter*node.ActualLoops))
-			}
-		})
-		t.Logf("%s: keyword_matches took %.1f ms; its scans of search_items read %.0f rows and kept %.0f; the reading read %d blocks of the TOAST table and %d of its index\n"+
-			"its probes:\n  %s\nits SubPlans:\n  %s\nthe legs' scans of it:\n  %s",
-			under, cte.took(), read, kept, explanation.reads.toast, explanation.reads.toastIndex,
-			strings.Join(probes, "\n  "), strings.Join(subplans, "\n  "), strings.Join(legs, "\n  "))
+		t.Logf("%s: it answered %.0f rows in %.1f ms; its scans of search_items read %.0f rows and kept %.0f; the reading read %d blocks of the TOAST table and %d of its index\n"+
+			"its probes:\n  %s\nits SubPlans:\n  %s",
+			under, explanation.plan.rows(), explanation.plan.took(), read, kept, explanation.reads.toast, explanation.reads.toastIndex,
+			strings.Join(probes, "\n  "), strings.Join(subplans, "\n  "))
 	}
 	logRelatedProbeRows(t, ctx, conn, name, relatedArgument[string](t, name, bound, 0), relatedArgument[string](t, name, bound, 1))
 	logRelatedKeptVectors(t, ctx, conn, name, bound)
@@ -1361,17 +1735,13 @@ func logRelatedProbeRows(t *testing.T, ctx context.Context, conn *pgx.Conn, name
 		name, total, strings.Join(lines, "\n  "))
 }
 
-// logRelatedKeptVectors prints the rows keyword_matches keeps, by kind, with the vectors among them
-// held out of line in TOAST and the chunks they fill. It reads the check's own opener
-// (relatedOpener) closed by relatedKeptVectorsSQL, prepared with every parameter of bound's
-// statement declared, since the opener reads only some of them.
+// logRelatedKeptVectors prints the rows the check's keyword_matches statement keeps, by kind, with
+// the vectors among them held out of line in TOAST and the chunks they fill: the statement, bound
+// as it was sent, as the CTE keyword_matches that relatedKeptVectorsSQL counts.
 func logRelatedKeptVectors(t *testing.T, ctx context.Context, conn *pgx.Conn, name string, bound relatedBound) {
 	t.Helper()
-	seen := relatedKeywordSeen
-	if bound.sql == relatedKeywordExcludingQuery {
-		seen = relatedKeywordExcludingSeen
-	}
-	prepare := fmt.Sprintf("prepare %s (%s) as %s", relatedCounted, strings.Join(bound.types, ", "), relatedOpener(9, seen)+relatedKeptVectorsSQL)
+	prepare := fmt.Sprintf("prepare %s (%s) as with keyword_matches as (%s), %s", relatedCounted, strings.Join(bound.types, ", "),
+		bound.sql, relatedKeptVectorsSQL)
 	if _, err := conn.Exec(ctx, prepare, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("%s: prepare the count of keyword_matches: %v", name, err)
 	}

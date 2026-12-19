@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,30 +98,50 @@ const (
 	keptCountsWorkerName   = keptCountsApplications + "worker"
 )
 
-// keptCountsMeaningStatement names the check's meaning statement in keptCountsStatements.
-const keptCountsMeaningStatement = "the check's meaning statement"
-
-// keptCountsStatements names the statements of a create's gate and check, and of a write's check,
-// by their text: keptCountsStatementClock times them, and keptCountsSampler names a sampled
-// backend's statement by them.
-var keptCountsStatements = map[string]string{
-	relatedTermsSQL:                    "a pick's read of its text's lexemes",
-	relatedTermCountsSQL:               "a pick's live count, for a project on the walk's list",
-	relatedTermKeptSQL:                 "a pick's read of the kept counts",
-	relatedTermQueueSQL:                "a pick's read of the queue",
-	relatedTermSetSQL:                  "a pick's set statement over the queue",
-	duplicateKeyLexemesQuery:           relatedStepGateKeys,
-	duplicateScoreQuery:                relatedStepGateScore,
-	duplicateEqualLexemesQuery:         "the gate's equal-lexemes statement",
-	relatedKeywordQuery:                relatedStepKeyword,
-	relatedKeywordExcludingQuery:       relatedStepKeyword,
-	relatedMeaningQuery:                keptCountsMeaningStatement,
-	relatedMeaningScopedQuery:          keptCountsMeaningStatement,
-	relatedMeaningJoinedQuery:          keptCountsMeaningStatement,
-	relatedMeaningExcludingQuery:       keptCountsMeaningStatement,
-	relatedMeaningScopedExcludingQuery: keptCountsMeaningStatement,
-	relatedMeaningJoinedExcludingQuery: keptCountsMeaningStatement,
+// keptCountsStatement is one statement of a create's gate and check, or of a write's check, as the
+// measurements know it by its text: name, which the tables print it under and its variants share;
+// variant, the Go name of its text, which tells the variants apart; step, the step of
+// TestRelatedTermsPickTimingOnTheSeededDatabase's tables its time is summed into, if any; and setup,
+// what the transaction it runs in sets before it, which an EXPLAIN of it sets too.
+type keptCountsStatement struct {
+	sql, name, variant, step string
+	setup                    []string
 }
+
+// keptCountsStatementList is every such statement, in the order explainRelatedCreates compares
+// their plans in: the picks', the gate's, then the check's in the order it sends them.
+var keptCountsStatementList = []keptCountsStatement{
+	{sql: relatedTermsSQL, name: "a pick's read of its text's lexemes", variant: "relatedTermsSQL"},
+	{sql: relatedTermCountsSQL, name: "a pick's live count, for a project on the walk's list", variant: "relatedTermCountsSQL"},
+	{sql: relatedTermKeptSQL, name: "a pick's read of the kept counts", variant: "relatedTermKeptSQL"},
+	{sql: relatedTermQueueSQL, name: "a pick's read of the queue", variant: "relatedTermQueueSQL"},
+	{sql: relatedTermSetSQL, name: "a pick's set statement over the queue", variant: "relatedTermSetSQL"},
+	{sql: duplicateKeyLexemesQuery, name: relatedStepGateKeys, variant: "duplicateKeyLexemesQuery", step: relatedStepGateKeys},
+	{sql: duplicateScoreQuery, name: relatedStepGateScore, variant: "duplicateScoreQuery", step: relatedStepGateScore},
+	{sql: duplicateEqualLexemesQuery, name: "the gate's equal-lexemes statement", variant: "duplicateEqualLexemesQuery", step: relatedStepGateScore},
+	{sql: relatedKeywordMatchesQuery, name: relatedStepMatches, variant: "relatedKeywordMatchesQuery", step: relatedStepMatches},
+	{sql: relatedKeywordQuery, name: relatedStepKeyword, variant: "relatedKeywordQuery", step: relatedStepKeyword},
+	{sql: relatedKeywordExcludingQuery, name: relatedStepKeyword, variant: "relatedKeywordExcludingQuery", step: relatedStepKeyword},
+	{sql: relatedMeaningQuery, name: relatedStepMeaning, variant: "relatedMeaningQuery", step: relatedStepMeaning, setup: searchMeaningScan},
+	{sql: relatedMeaningScopedQuery, name: relatedStepMeaning, variant: "relatedMeaningScopedQuery", step: relatedStepMeaning, setup: searchMeaningScan},
+	{sql: relatedMeaningJoinedQuery, name: relatedStepMeaning, variant: "relatedMeaningJoinedQuery", step: relatedStepMeaning, setup: searchMeaningScan},
+	{sql: relatedMeaningExcludingQuery, name: relatedStepMeaning, variant: "relatedMeaningExcludingQuery", step: relatedStepMeaning, setup: searchMeaningScan},
+	{sql: relatedMeaningScopedExcludingQuery, name: relatedStepMeaning, variant: "relatedMeaningScopedExcludingQuery", step: relatedStepMeaning,
+		setup: searchMeaningScan},
+	{sql: relatedMeaningJoinedExcludingQuery, name: relatedStepMeaning, variant: "relatedMeaningJoinedExcludingQuery", step: relatedStepMeaning,
+		setup: searchMeaningScan},
+}
+
+// keptCountsStatements names each statement of keptCountsStatementList by its text:
+// keptCountsStatementClock times them, and keptCountsSampler names a sampled backend's statement
+// by them.
+var keptCountsStatements = func() map[string]string {
+	names := make(map[string]string, len(keptCountsStatementList))
+	for _, statement := range keptCountsStatementList {
+		names[statement.sql] = statement.name
+	}
+	return names
+}()
 
 // keptCountsRoute is one write the load sends: its route as the tables print it, production's
 // events of that write over the day the rates are read from, and how the load sends one.
@@ -189,7 +210,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	walkStore := keptCountsStore(t, database, keptCountsWalkName, walkClock)
 	workerStore := keptCountsStore(t, database, keptCountsWorkerName, nil)
 	serverClock := &keptCountsStatementClock{}
-	handler, createLines := keptCountsServer(t, keptCountsStore(t, database, keptCountsServerName, serverClock))
+	handler, createLines := keptCountsServer(t, keptCountsStore(t, database, keptCountsServerName, serverClock), nil)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 
 	workerCtx, stopWorker := context.WithCancel(t.Context())
@@ -253,17 +274,22 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // keptCountsMultiple run through the server's own routes (keptCountsRoutes), and the queue grows. At the
 // empty queue, then at keptCountsBacklogFirst rows and each twice the one before, it reads
 // keptCountsBacklogCreates creates of the largest project as TestRelatedTermsPickTimingOnTheSeededDatabase
-// reads them (relatedPickCreate.read: each pick, the gate's scoring statement, its key-word read and
-// its ancestor read, the check's keyword legs and its work after its choice, each timed), prints each
-// backlog's table and, at the end, the curve of the backlog against each step's time. It stops at the
-// first backlog whose gate picks reach the bound at their median, or after keptCountsBacklogLongest.
-// Then it prints the load's creates, what the server's pool ran for them and what the backends were
-// doing, as TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase prints them.
+// reads them (relatedPickCreate.read: the gate's read with its scoring statement and key-word read,
+// its ancestor read, the check as the create runs it with its meaning stage, and apart each pick,
+// the check's keyword legs and its work after its choice, each timed), prints each backlog's table
+// and, at the end, the curve of the backlog against each step's time and the queue's growth
+// (logKeptCountsQueueGrowth). It stops at the first backlog whose gate picks reach the bound at
+// their median, or after keptCountsBacklogLongest. Then it prints the load's creates, what the
+// server's pool ran for them and what the backends were doing, as
+// TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase prints them. Both the measured creates'
+// server and the load's have the embedder of TestRelatedTermsPickTimingOnTheSeededDatabase
+// (relatedPacedEmbedder), so every check runs its meaning stage as production's does.
 //
 // A queue row names only its item's kind and id, so a pick reads every queued item's live row to
 // find those of its project: the backlog is the queue's rows and its distinct items, whichever
 // project they are of. The measurement drains the queue before the writes start, and fails where the
-// measured project is still on the search word counts' list, whose picks count search_items live. Its
+// measured project is still on the search word counts' list, whose picks count search_items live,
+// and where relatedQueryDelaysEnv names no file of production's query embedding times. Its
 // readings are wall time, so it runs only where DISPATCH_BENCH_TIMING is set as well as
 // DISPATCH_BENCH_DATABASE_URL, and CI sets neither.
 func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
@@ -277,10 +303,11 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	ctx := context.Background()
 	drainForRelatedPickTiming(t, ctx, database)
 	requireRelatedPickProjectFilled(t, ctx, database, project)
+	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	creates := relatedPickTimingCreates(t, ctx, runner.Conn(), database.Pool, project)
-	srv := directServer(Deps{Store: database, SearchItemsWorkerRuns: true})
+	srv := relatedTimingServer(database, embedder)
 	serverClock := &keptCountsStatementClock{}
-	handler, createLines := keptCountsServer(t, keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock))
+	handler, createLines := keptCountsServer(t, keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock), embedder)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 	load.makeDocuments(t)
 	drainForRelatedPickTiming(t, ctx, database)
@@ -289,6 +316,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	sampleCtx, stopSampling := context.WithCancel(t.Context())
 	sampling := sampler.run(sampleCtx)
 	loadCtx, stopLoad := context.WithCancel(t.Context())
+	queueAtStart := readKeptCountsBacklog(t, ctx, database.Pool)
 	loadStarted := time.Now()
 	loadDone := load.run(loadCtx)
 	defer func() {
@@ -319,6 +347,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	stopLoad()
 	<-loadDone
 	loadEnded := time.Now()
+	queueAtEnd := readKeptCountsBacklog(t, ctx, database.Pool)
 	stopSampling()
 	<-sampling
 	logKeptCountsCurve(t, curve)
@@ -335,10 +364,12 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 			duplicateGateTimeout, last.after.rows, last.after.items, keptCountsBacklogLongest)
 	}
 	writes := load.taken()
+	logKeptCountsQueueGrowth(t, loadStarted, queueAtStart, curve, queueAtEnd, len(writes))
 	logKeptCountsWrites(t, writes, loadEnded.Sub(loadStarted), load.behind.Load())
 	logKeptCountsCreates(t, ctx, database.Pool, writes, createLines, sampler, time.Time{}, time.Time{})
 	logKeptCountsChecks(t, ctx, database.Pool, serverClock, loadStarted, time.Now())
 	sampler.log(t, "the backlog run")
+	embedder.logDrawn(t)
 	requireKeptCountsWritesAnswered(t, writes)
 }
 
@@ -427,12 +458,12 @@ func keptCountsStore(t *testing.T, database *store.Store, name string, tracer ke
 }
 
 // keptCountsServer is the API on database as the deployment serves it, but for its identity, the
-// test header's (headerIdentity), and the listener, which it has none of: the search items worker
-// is the measurement's to run or to stop, so no read drains the queue itself
-// (Deps.SearchItemsWorkerRuns). Its lines go where the default logger writes, through
-// keptCountsAccessLog, which keeps the access-log line of each create of the load; it answers
-// those lines with the handler.
-func keptCountsServer(t *testing.T, database *store.Store) (http.Handler, *keptCountsCreateLines) {
+// test header's (headerIdentity), its embedder, embedder (nil for none), and the listener, which
+// it has none of: the search items worker is the measurement's to run or to stop, so no read
+// drains the queue itself (Deps.SearchItemsWorkerRuns). Its lines go where the default logger
+// writes, through keptCountsAccessLog, which keeps the access-log line of each create of the load;
+// it answers those lines with the handler.
+func keptCountsServer(t *testing.T, database *store.Store, embedder embed.Embedder) (http.Handler, *keptCountsCreateLines) {
 	t.Helper()
 	lines := &keptCountsCreateLines{byAgent: map[string]map[string]string{}}
 	broker := events.NewBroker()
@@ -445,6 +476,7 @@ func keptCountsServer(t *testing.T, database *store.Store) (http.Handler, *keptC
 		ServerURL:             "https://dispatch.example",
 		Docs:                  documentService,
 		Events:                broker,
+		Embedder:              embedder,
 		SearchItemsWorkerRuns: true,
 		Logger:                slog.New(&keptCountsAccessLog{next: slog.Default().Handler(), lines: lines}),
 	})
@@ -859,8 +891,11 @@ func awaitKeptCountsQueueEmpty(t *testing.T, ctx context.Context, pool *store.Po
 	}
 }
 
-// keptCountsBacklog is search_items_queue's rows and the distinct items they name.
-type keptCountsBacklog struct{ rows, items int }
+// keptCountsBacklog is search_items_queue's rows and the distinct items they name, as read at at.
+type keptCountsBacklog struct {
+	rows, items int
+	at          time.Time
+}
 
 func readKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool) keptCountsBacklog {
 	t.Helper()
@@ -869,6 +904,7 @@ func readKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool) 
 		Scan(&backlog.rows, &backlog.items); err != nil {
 		t.Fatalf("count search_items_queue: %v", err)
 	}
+	backlog.at = time.Now()
 	return backlog
 }
 
@@ -915,7 +951,10 @@ func logKeptCountsCurve(t *testing.T, curve []keptCountsBacklogPoint) {
 		{"keyword legs", func(r relatedPickReading) (time.Duration, bool) { return r.keyword, r.keywordRan }},
 		{"fill", func(r relatedPickReading) (time.Duration, bool) { return r.fill, true }},
 		{"gate read", func(r relatedPickReading) (time.Duration, bool) { return r.gateRead, true }},
-		{"together", func(r relatedPickReading) (time.Duration, bool) { return r.together(), true }},
+		{"gate + keyword half", func(r relatedPickReading) (time.Duration, bool) { return r.gateRead + r.keywordHalf(), true }},
+		{"meaning statement", func(r relatedPickReading) (time.Duration, bool) { return r.runMeaning, r.runMeaningRan }},
+		{"check run", func(r relatedPickReading) (time.Duration, bool) { return r.checkRun, true }},
+		{"gate + check run", func(r relatedPickReading) (time.Duration, bool) { return r.together(), true }},
 	}
 	var table strings.Builder
 	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
@@ -946,6 +985,54 @@ func logKeptCountsCurve(t *testing.T, curve []keptCountsBacklogPoint) {
 		t.Fatalf("write the backlog curve: %v", err)
 	}
 	t.Logf("the backlog against each step's time, %d creates at each backlog:\n%s", keptCountsBacklogCreates, table.String())
+}
+
+// logKeptCountsQueueGrowth prints how search_items_queue grew under the load with the worker
+// stopped: each reading of it, from start, read just before the load began at loadStarted,
+// through each backlog's readings before and after its creates to end, read once the load's last
+// write had answered, with the rows and items it grew by a minute since the reading before it and
+// since start; then the rows and items a minute over the whole load, beside the load's writes a
+// minute.
+func logKeptCountsQueueGrowth(
+	t *testing.T, loadStarted time.Time, start keptCountsBacklog, curve []keptCountsBacklogPoint, end keptCountsBacklog, writes int,
+) {
+	t.Helper()
+	type reading struct {
+		name    string
+		backlog keptCountsBacklog
+	}
+	readings := []reading{{"the load's start", start}}
+	for _, point := range curve {
+		readings = append(readings, reading{"before a backlog's creates", point.before}, reading{"after them", point.after})
+	}
+	readings = append(readings, reading{"the load's end", end})
+	perMinute := func(grown int, over time.Duration) string {
+		if over <= 0 {
+			return "-"
+		}
+		return fmt.Sprintf("%.1f", float64(grown)/over.Minutes())
+	}
+	var table strings.Builder
+	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(columns, "reading\tsince the load's start\tqueue rows\titems\trows/min since the reading before\titems/min since the reading before\trows/min since the start")
+	for index, one := range readings {
+		sinceBefore, itemsSinceBefore := "-", "-"
+		if index > 0 {
+			before := readings[index-1].backlog
+			over := one.backlog.at.Sub(before.at)
+			sinceBefore, itemsSinceBefore = perMinute(one.backlog.rows-before.rows, over), perMinute(one.backlog.items-before.items, over)
+		}
+		_, _ = fmt.Fprintf(columns, "%s\t%v\t%d\t%d\t%s\t%s\t%s\n", one.name, one.backlog.at.Sub(loadStarted).Round(time.Second),
+			one.backlog.rows, one.backlog.items, sinceBefore, itemsSinceBefore, perMinute(one.backlog.rows-start.rows, one.backlog.at.Sub(start.at)))
+	}
+	if err := columns.Flush(); err != nil {
+		t.Fatalf("write the queue's growth: %v", err)
+	}
+	over := end.at.Sub(start.at)
+	t.Logf("search_items_queue under the load with the worker stopped grew by %d rows (%d items) in %v: %s rows and %s items a minute, "+
+		"while the load sent %d writes, %s a minute:\n%s",
+		end.rows-start.rows, end.items-start.items, over.Round(time.Second), perMinute(end.rows-start.rows, over),
+		perMinute(end.items-start.items, over), writes, perMinute(writes, end.at.Sub(loadStarted)), table.String())
 }
 
 // keptCountsLockClock is the walk's pool's tracer. It times each hold of the search items lock on
@@ -1734,8 +1821,9 @@ func keptCountsTally(values []string) string {
 // from from on: each statement keptCountsStatements names, its runs, how many failed (a bound that
 // ended one among them) and the p50, p95 and max of its time (keptCountsStatementClock). Then the
 // related-item checks related_checks recorded from from to to, by source, against the runs of the
-// check's keyword and meaning statements: each opens with keyword_matches (relatedOpener), so their
-// runs over the checks are the runs of that CTE a check makes.
+// check's keyword_matches, keyword and meaning statements: the keyword_matches statement
+// (relatedKeywordMatchesQuery) reads search_items for both of the others, so its runs over the
+// checks are the reads of keyword_matches a check makes.
 func logKeptCountsChecks(t *testing.T, ctx context.Context, pool *store.Pool, clock *keptCountsStatementClock, from, to time.Time) {
 	t.Helper()
 	byName := map[string][]keptCountsStatementRun{}
@@ -1785,9 +1873,9 @@ func logKeptCountsChecks(t *testing.T, ctx context.Context, pool *store.Pool, cl
 	if err := rows.Err(); err != nil {
 		t.Fatalf("count the related-item checks recorded: %v", err)
 	}
-	keyword, meaning := len(byName[relatedStepKeyword]), len(byName[keptCountsMeaningStatement])
-	t.Logf("related_checks recorded %d checks from %s to %s (%s); the server sent the check's keyword statement %d times and its meaning statement %d times, "+
-		"each opening with keyword_matches: %.2f runs of it a check",
-		checks, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), strings.Join(sources, "; "), keyword, meaning,
-		float64(keyword+meaning)/float64(max(checks, 1)))
+	matches, keyword, meaning := len(byName[relatedStepMatches]), len(byName[relatedStepKeyword]), len(byName[relatedStepMeaning])
+	t.Logf("related_checks recorded %d checks from %s to %s (%s); the server sent the check's keyword_matches statement %d times, its keyword statement %d times "+
+		"and its meaning statement %d times: %.2f reads of keyword_matches a check",
+		checks, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), strings.Join(sources, "; "), matches, keyword, meaning,
+		float64(matches)/float64(max(checks, 1)))
 }
