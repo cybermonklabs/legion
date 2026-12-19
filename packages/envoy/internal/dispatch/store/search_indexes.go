@@ -181,10 +181,11 @@ func SearchIndexes() []SearchIndex {
 
 // SearchNameVector is the vector of the name in column that search_items_name_words indexes and a
 // search's name match reads: the name's words as the simple configuration keeps them, as typed,
-// and as the english configuration stems them, so a word of a query matches a word of a name as
-// typed or as stemmed, and its start matches the start of either.
+// weighted A, and as the english configuration stems them, weighted D, so a word of a query matches
+// a word of a name as typed or as stemmed, its start matches the start of either, and a query term
+// restricted to A (`'go':A`) matches a word as typed alone: `going` is go only as stemmed.
 func SearchNameVector(column string) string {
-	return "(to_tsvector('simple', " + column + ") || to_tsvector('english', " + column + "))"
+	return "(setweight(to_tsvector('simple', " + column + "), 'A') || to_tsvector('english', " + column + "))"
 }
 
 // SearchNameOfQuery is a query's words as a name holds them (SearchNameWords), with a trailing

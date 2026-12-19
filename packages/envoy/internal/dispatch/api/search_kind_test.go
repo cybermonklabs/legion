@@ -295,14 +295,14 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	if got, want := highestParameter(statements.keyword), highestParameter(every.keyword); got != want {
 		t.Fatalf("the keyword statement over one kind binds up to $%d, every kind's up to $%d", got, want)
 	}
-	// A read over kinds with no name binds no name arguments (searchBM25NameParams, five of them
+	// A read over kinds with no name binds no name arguments (searchBM25NameParams, six of them
 	// after the score arguments), so it binds as many fewer than every kind's read, and no more.
 	wantRead := highestParameter(every.bm25Read)
 	if every.bm25ReadUses.names && !statements.bm25ReadUses.names {
-		wantRead -= 5
+		wantRead -= 6
 	}
 	if got := highestParameter(statements.bm25Read); got != wantRead {
-		t.Fatalf("the bm25 read over one kind binds up to $%d, want $%d: every kind's binds up to $%d, five of them names", got, wantRead, highestParameter(every.bm25Read))
+		t.Fatalf("the bm25 read over one kind binds up to $%d, want $%d: every kind's binds up to $%d, six of them names", got, wantRead, highestParameter(every.bm25Read))
 	}
 	// The three meaning statements are the three project scopes, each over this set's kinds, so
 	// each is compared with the unfiltered text of its own scope.

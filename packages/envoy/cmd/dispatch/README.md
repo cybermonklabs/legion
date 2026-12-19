@@ -7042,9 +7042,10 @@ The names statement, a step of its own in the search's record (`names`, `readSea
 In the whole search a name match keeps its item only where its vector holds a word of the question, so a bare number matches no issue by the key its name splits, except a document whose name a question that writes a file name matches: a document's name is in its text and not in its vector, while an issue's title is in its vector already.
 In the keystroke tier a name match of either kind adds its item whatever its vector holds, and the count counts each such item among the hits no row of which matches the words.
 A keystroke question of stop words alone, such as `over`, still runs the names statement, whose last word is the start of a word, and answers what it finds; the whole search answers nothing for it.
-Where at most `contracts.SearchKindDepth` names match, the read takes the rows the names statement found by their ctids (`searchBM25FewTitlesScan`) rather than from the name scans, which read the names that hold any word in score order and hold back each that does not match:
+A question that writes a file name names a file, so the names statement matches each of its words as written, not as stemmed: `go.mod` matches a name that holds `go` and not one that holds `going`.
+Where at most the title list's depth of names match, the read takes the rows the names statement found by their ctids (`searchBM25FewTitlesScan`) rather than from the name scans, which read the names that hold any word in score order and hold back each that does not match:
 on a copy of production's shape, 701,617 items, the document name scan read 25,907 names for `write the spec for legion` to answer 3, 11.8 s from a cold cache, and the read then ran past the search's 15 s bound.
-Where more names match, the name scans run, and stop at their depth.
+Where more names match, the name scans run, and stop at their depth: `contracts.SearchKindDepth` in the whole search, and 8, a page of the picker, in the keystroke tier (`searchKeystrokeTitleDepth`), since each title candidate's whole text is scored.
 Scoring a candidate reads and parses its whole text, about 108 ns a character, so the read scores each candidate once from its text, whichever lists hold it (`bm25_text_bm25query_score`, `searchBM25ReadSQL` in `api/search_bm25.go`):
 that was 485 ms of a 500 ms read of `outbox latency` on the load test's seed, and 465 ms of a read of about 550 ms for `spec` on a copy of production's shape.
 The read scans neither index over every kind in score order.
@@ -7078,6 +7079,8 @@ A name matches where its words hold the last word's start, as typed or stemmed (
 A text matches through the last word's completions, when that word is three letters or more: the three words that start with it or its stem and that most items hold, summed over the projects the search reads, from `search_term_stats`, the related-item check's word counts, which their refresh brings up to date every ten minutes, so a word no item held at the last refresh completes nothing until the next (`searchNamesSQL`).
 The read's scans of the question's own words, its any-word test and the count read those words alone, as the whole search does; each kind's completion scan adds its best 8 items that hold a completion, a page of the picker (`searchBM25CompletionScan`), so `contr` finds a comment that holds `controller`; and every candidate's score reads the question's words twice and the completions once (`searchBM25ScoreWords`), so `unified inb` ranks the comment that holds `unified inbox` above those that hold `unified` alone.
 A completion is written as a word the English stemmer reads back as its lexeme, since the read stems its words again.
+The title scans add at most 8 names of each kind there, beside the names of the candidates the other scans found.
+Where more names hold the last word's start than that, the ordered title scans reach a name only through a word they order by, so they order by the question's words and the last word's 8 most frequent completions, a word of two letters included, whose completions the texts do not read: `pl` still answers names that hold its frequent completions.
 The whole search reads the last word whole and ranks by the question's own words.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:

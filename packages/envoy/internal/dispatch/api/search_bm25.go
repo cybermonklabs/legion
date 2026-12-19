@@ -203,7 +203,7 @@ func searchBM25KindFilter(kinds searchKinds) string {
 // where the read uses it, since pgx's simple protocol refuses an argument the text does not use:
 // the words every candidate's score reads, wherever the read scores a candidate's text
 // (searchBM25ScoreWords); the last word's completions, wherever it scans a kind's text
-// (searchBM25CompletionScan); and the five name arguments, wherever it reads a title list
+// (searchBM25CompletionScan); and the six name arguments, wherever it reads a title list
 // (searchBM25NameParams).
 
 // searchBM25ScoreWords is the place of the words a candidate's score reads in a read numbered p,
@@ -216,15 +216,16 @@ func searchBM25ScoreWords(p searchBM25Params) string {
 
 // searchBM25NameParams are the name arguments a read binds where it reads a title list: the words
 // a title scan orders names by, the tsquery a name must match, the ctids of the few rows whose
-// names match it, whether many match, and the kinds whose name match adds its item to the answer
-// whatever its text holds (searchNames.byNameKinds).
-type searchBM25NameParams struct{ words, query, items, many, byNameKinds string }
+// names match it, whether more match than the title list keeps, the kinds whose name match adds its
+// item to the answer whatever its text holds (searchNames.byNameKinds), and how many names of each
+// kind the title list keeps (searchNames.titleDepth).
+type searchBM25NameParams struct{ words, query, items, many, byNameKinds, depth string }
 
 // searchBM25NameParamsAt is the name arguments' places from $first on.
 func searchBM25NameParamsAt(first int) searchBM25NameParams {
 	at := func(offset int) string { return "$" + strconv.Itoa(first+offset) }
 	return searchBM25NameParams{words: at(0), query: at(1) + "::tsquery", items: at(2) + "::tid[]",
-		many: at(3) + "::boolean", byNameKinds: at(4) + "::text[]"}
+		many: at(3) + "::boolean", byNameKinds: at(4) + "::text[]", depth: at(5) + "::integer"}
 }
 
 // searchBM25ReadUses is which optional arguments a read binds (searchBM25ReadArguments).
@@ -502,11 +503,11 @@ func searchBM25TextScore(index, words string) string {
 // searchBM25RankedTitleScan is the ordered title scan of kind. The title scans of a read
 // (searchBM25ReadSQL) answer, for each kind with a name the search asks for, the kind's items whose
 // names match the query (name.query, searchNamesSQL) and that meet every narrowing of a body scan
-// (filters), and its condition unless a name match adds its item (titleWord): the best
-// contracts.SearchKindDepth of them by the kind's name index. Each such kind has this scan, and
-// beside them the read holds one scan of the few names that match (searchBM25FewTitlesScan); it
-// runs the one or the others, by how many names match, which the names statement counted
-// (searchNames.many).
+// (filters), and its condition unless a name match adds its item (titleWord): the best name.depth
+// of them by the kind's name index, contracts.SearchKindDepth in the whole search and a page in the
+// keystroke tier (searchNames.titleDepth). Each such kind has this scan, and beside them the read
+// holds one scan of the few names that match (searchBM25FewTitlesScan); it runs the one or the
+// others, by how many names match, which the names statement counted (searchNames.many).
 //
 // This scan answers the names that hold any of the words (name.words) in score order, and the table
 // holds back, row by row, each name that does not match. Where fewer of the kind's names match
@@ -526,13 +527,13 @@ func searchBM25RankedTitleScan(kind, titleWord, filters string, name searchBM25N
     and %[3]s%[4]s
     and %[8]s @@ %[9]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
-  limit %[10]d)`, store.QuoteLiteral(kind), name.many, titleWord, filters, name.words,
+  limit %[10]s)`, store.QuoteLiteral(kind), name.many, titleWord, filters, name.words,
 		store.QuoteLiteral(searchBM25KindNameIndex(kind)), scoreColumn, store.SearchNameVector("s.name"), name.query,
-		contracts.SearchKindDepth)
+		name.depth)
 }
 
 // searchBM25FewTitlesScan is the title scan of the kinds named, the kinds with a name the search
-// asks for, that runs where at most contracts.SearchKindDepth names of any kind match the query:
+// asks for, that runs where at most the title list's depth of names of any kind match the query:
 // the rows the names statement read through search_items_name_words (searchNames.items), each read
 // by its ctid, which meet every narrowing of a body scan (filters) and its condition unless a name
 // match adds its item (titleWord). They are the rows the ordered scans answer then: each kind's
@@ -1063,7 +1064,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 // searchBM25ReadArguments binds the read's arguments: the count's (searchBM25CountArguments), whose
 // words are the query's own, which the typed words' scans, the any-word test and the count read;
 // then each optional argument the read uses (searchBM25ReadUses), in their order: the words the
-// candidates' scores read, the last word's completions, and the five name arguments
+// candidates' scores read, the last word's completions, and the six name arguments
 // (searchBM25NameParams), all from the names statement (searchNames), which writes the query's
 // words as store.SearchNameWords writes a name, so SRCH-1042, node.js and words split by an em
 // space are normalized alike on both sides.
@@ -1085,7 +1086,7 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 		arguments = append(arguments, found.completions)
 	}
 	if uses.names {
-		arguments = append(arguments, found.name, found.query, found.items, found.many, found.byNameKinds)
+		arguments = append(arguments, found.name, found.query, found.items, found.many, found.byNameKinds, found.titleDepth)
 	}
 	return arguments
 }

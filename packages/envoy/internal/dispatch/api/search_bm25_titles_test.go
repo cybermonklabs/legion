@@ -157,6 +157,79 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	}
 }
 
+// The keystroke tier's title scans keep a page of names of each kind (searchKeystrokeTitleDepth),
+// and the whole search's contracts.SearchKindDepth. Twenty documents are named orrery plan and
+// their markdown never writes orrery, so no body scan finds them and the title list holds only what
+// the title scans add: a keystroke search for `orrery` holds eight, through the ordered title scans,
+// since more names match than a page, and a whole search for `orrery.md` all twenty, through the
+// few names' scan.
+//
+// Negative control: a keystroke title depth of contracts.SearchKindDepth holds all twenty in the
+// keystroke tier too; seen failing so.
+func TestTheKeystrokeTitleScansKeepAPageOfNames(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "RPAGE")
+	for n := range 20 {
+		createProjectDocument(t, handler, "RPAGE", fmt.Sprintf("orrery plan %d.md", n), "# Steps\n\nThe rollout.\n")
+	}
+	drainSearchItems(t, ctx, database)
+	documents, _ := parseSearchKinds([]string{"document"})
+	for _, c := range []struct {
+		q         string
+		keystroke bool
+		titled    int
+	}{{"orrery", true, 8}, {"orrery.md", false, 20}} {
+		parameters := searchParameters{text: c.q, kinds: documents, limit: searchDefaultLimit, keywordsOnly: c.keystroke,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		titled := 0
+		for _, list := range read.lists {
+			if list == searchListTitle {
+				titled++
+			}
+		}
+		if titled != c.titled {
+			t.Errorf("q=%q keywords_only=%t: the title list holds %d documents; want %d", c.q, c.keystroke, titled, c.titled)
+		}
+	}
+}
+
+// A keystroke search of a two-letter word whose start more names hold than a page still answers
+// names: the ordered title scans order names by the words the names statement gives them, and for
+// a word too short to complete in the text it still gives the names its most frequent completions.
+// Twelve issues are titled Plover survey; `pl` holds eight of them in its title list.
+//
+// Negative control: no completions for a two-letter word leaves the ordered scans only `pl`, a word
+// no name holds, and the title list empty; seen failing so.
+func TestATwoLetterKeystrokeFindsNamesWhenMoreMatchThanAPage(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createInteractionIssue(t, handler, "RPLOV", "Ledger survey", "")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'RPLOV-' || n, 'RPLOV', n, 'Plover survey ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+		  from generate_series(2, 13) n`); err != nil {
+		t.Fatalf("write the issues: %v", err)
+	}
+	refreshVocabulary(t, ctx, database)
+	issues, _ := parseSearchKinds([]string{"issue"})
+	parameters := searchParameters{text: "pl", kinds: issues, limit: searchDefaultLimit, keywordsOnly: true,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+	titled := 0
+	for _, list := range read.lists {
+		if list == searchListTitle {
+			titled++
+		}
+	}
+	if titled != 8 {
+		t.Errorf("q=pl keywords_only=true: the title list holds %d issues; want 8 of the twelve titled Plover survey", titled)
+	}
+}
+
 // requireTitleScansHoldNoNameBack fails tb where plan, an analyzed bm25 read whose title list held
 // titled items, read a row of search_items through a title scan that the scan held back: a read of
 // a name index (searchBM25KindNameIndex, searchBM25NameIndex) or by ctid (searchBM25FewTitlesScan)

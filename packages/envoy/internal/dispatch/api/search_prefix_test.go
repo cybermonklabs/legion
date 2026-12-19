@@ -86,7 +86,7 @@ func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, pgx.QueryExecModeSimpleProtocol,
-		[]string{"picker", "rou"}, true, true, "", []string(nil)).Scan(&raw); err != nil {
+		[]string{"picker", "rou"}, true, true, "", []string(nil), searchKeystrokeTitleDepth, false).Scan(&raw); err != nil {
 		t.Fatalf("explain the names statement: %v", err)
 	}
 	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
@@ -307,6 +307,35 @@ func TestTheWholeSearchAddsAFileNameMatchOnlyForADocument(t *testing.T) {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s, and the issue %s titled %q in the keystroke tier alone",
 					keywordsOnly, c.file, prefixHits(body), document.ID, issue, c.title)
 			}
+		}
+	}
+}
+
+// A query that writes a file name matches a name's words as written, not as stemmed: `go.mod`
+// finds the document go.mod and not the document Going forward, whose name the english
+// configuration reads as go too, in either tier; `baseline.md` still finds baseline.md.
+//
+// Negative control: the stemmed clause for a file name's words answers Going forward for
+// `go.mod`; seen failing so before the fix.
+func TestAFileNameMatchesANamesWordsAsWritten(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createSuggestionProject(t, handler, "PFXE")
+	gomod := createProjectDocument(t, handler, "PFXE", "go.mod", "# Module\n\nThe module's requirements.\n")
+	going := createProjectDocument(t, handler, "PFXE", "Going forward", "# Plan\n\nWhat comes next.\n")
+	baseline := createProjectDocument(t, handler, "PFXE", "baseline.md", "# Measured\n\nValues from the first run.\n")
+	refreshVocabulary(t, ctx, database)
+	for _, keywordsOnly := range []bool{true, false} {
+		tier := strconv.FormatBool(keywordsOnly)
+		body := prefixSearch(t, handler, "alice", url.Values{"q": {"go.mod"}, "kind": {"document"}, "keywords_only": {tier}})
+		if searchResultOf(body, "document", gomod.ID) == nil || searchResultOf(body, "document", going.ID) != nil {
+			t.Errorf("keywords_only=%t: q=go.mod answered %v; want the document %s named go.mod and not %s named Going forward",
+				keywordsOnly, prefixHits(body), gomod.ID, going.ID)
+		}
+		body = prefixSearch(t, handler, "alice", url.Values{"q": {"baseline.md"}, "kind": {"document"}, "keywords_only": {tier}})
+		if searchResultOf(body, "document", baseline.ID) == nil {
+			t.Errorf("keywords_only=%t: q=baseline.md answered %v; want the document %s named baseline.md", keywordsOnly, prefixHits(body), baseline.ID)
 		}
 	}
 }

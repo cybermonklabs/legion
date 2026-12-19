@@ -258,8 +258,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR as alternatives, requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
 	"the answer's query names the forms it read. An issue's or a document's name - an issue's key and title, a "+
 	"document's name with its file extension left out - matches a q whose words it holds, each as typed or as "+
-	"stemmed, the q's words read as a name writes them, apart at a dash, an underscore and a dot, with a trailing "+
-	"file extension left out, so world-class-search.md matches the document of that name: such an item takes a "+
+	"stemmed, and as typed alone where the q writes a file name, the q's words read as a name writes them, apart "+
+	"at a dash, an underscore and a dot, with a trailing file extension left out, so world-class-search.md "+
+	"matches the document of that name and go.mod no name holding going: such an item takes a "+
 	"place on a list of names beside the keyword list, and a document whose name a q that writes a file name "+
 	"matches is matched whatever its text holds. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
@@ -273,7 +274,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"a word of it starts with that word, "+
 	"and a last word of three letters or more matches a text through the three most frequent words that start "+
 	"with it, which also rank the keyword list after the q's own words, so contr finds an item holding "+
-	"controller; and a name match matches whatever the item's text holds. Without it a search "+
+	"controller; a name match matches whatever the item's text holds; and the list of names adds at most 8 names "+
+	"of each kind to those the keyword list finds. Without it a search "+
 	"reads the last word whole and also runs its available meaning legs wherever an embedder is configured. %s A search of "+
 	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
 	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+

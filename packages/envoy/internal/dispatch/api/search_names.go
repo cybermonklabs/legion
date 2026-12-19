@@ -30,17 +30,27 @@ import (
 // in its vector, which the body list matches. The whole search of a query that writes no file name
 // holds a name match to the body list's condition, its vector holding a word of the query.
 
-// searchCompletions is how many completions of the last word the keystroke tier reads: the words
-// of the vocabulary that start with it and that most items hold. Each costs the read the postings
-// of a common word, and on the seeded copy of production's shape eight of them made the keystroke
-// tier's read about ten times main's.
+// searchCompletions is how many completions of the last word the keystroke tier reads in texts: the
+// words of the vocabulary that start with it and that most items hold. Each costs the read the
+// postings of a common word, and on the seeded copy of production's shape eight of them made the
+// keystroke tier's read about ten times main's.
 const searchCompletions = 3
 
-// searchCompletable is a last word the keystroke tier completes: three or more ASCII letters, as
-// the vocabulary's words are read (searchNamesSQL). A two-letter word completes to the most common
-// words of all, which cost the read most and say least; the names statement still matches it as
-// the start of a name's word.
-var searchCompletable = regexp.MustCompile(`^[a-z]{3,}$`)
+// searchNameCompletions is how many completions of the last word the keystroke tier's ordered
+// title scans order names by (searchBM25RankedTitleScan), the first searchCompletions of which the
+// text reads too: a page of the picker. Where more names hold the start of the last word than the
+// title list keeps, those scans reach a name only through a word they order by, and a name's index
+// is small, so a page of words costs them little.
+const searchNameCompletions = 8
+
+// searchCompletable is a last word the keystroke tier completes: two or more ASCII letters, as the
+// vocabulary's words are read (searchNamesSQL). Its texts read the completions of a word of
+// searchTextCompletable letters or more: a two-letter word completes to the most common words of
+// all, which cost the read most and say least, so its completions order names alone.
+var searchCompletable = regexp.MustCompile(`^[a-z]{2,}$`)
+
+// searchTextCompletable is the fewest letters of a last word whose completions the texts read.
+const searchTextCompletable = 3
 
 // searchNames is what the names statement read for a search of the present (readSearchNames): the
 // arguments the bm25 read binds for its scores, its completion scans and its title list
@@ -51,26 +61,36 @@ type searchNames struct {
 	// the last word, those words twice and then the completions once, so an item that holds a word
 	// as typed ranks above one that holds a completion alone.
 	score string
-	// completions is the last word's completions, which the completion scans read, empty where
-	// there are none.
+	// completions is the last word's completions the texts read, the first searchCompletions of
+	// the statement's, which the completion scans read: empty where there are none or the last word
+	// has fewer than searchTextCompletable letters.
 	completions string
 	// name is the words a title scan orders names by (the name's BM25 query): the query's words as
-	// a name writes them, and in the keystroke tier the last word's completions.
+	// a name writes them, and in the keystroke tier every completion the statement read.
 	name string
 	// query is the tsquery a name must match (searchNamesSQL), empty where the query's name holds
 	// no word, which no name matches.
 	query string
-	// items are the ctids of the rows whose names match query where they are at most
-	// contracts.SearchKindDepth, which the title list reads by ctid (searchBM25FewTitlesScan), and
-	// empty otherwise; many is whether more match, which its ordered scans read
-	// (searchBM25RankedTitleScan).
+	// items are the ctids of the rows whose names match query where they are at most titleDepth,
+	// which the title list reads by ctid (searchBM25FewTitlesScan), and empty otherwise; many is
+	// whether more match, which its ordered scans read (searchBM25RankedTitleScan).
 	items []string
 	many  bool
+	// titleDepth is how many names of each kind the title list keeps: contracts.SearchKindDepth in
+	// the whole search, and searchKeystrokeTitleDepth in the keystroke tier.
+	titleDepth int
 	// byNameKinds is the kinds whose name match adds its item to the answer whatever its text
 	// holds: issues and documents in the keystroke tier, documents alone for a whole search's query
 	// that writes a file name, whose name is in its text and not in its vector, and none otherwise.
 	byNameKinds []string
 }
+
+// searchKeystrokeTitleDepth is how many names of each kind the keystroke tier's title list keeps:
+// a page of the picker, which sends a limit of 8 and pages no further. The whole search keeps
+// contracts.SearchKindDepth, so its pages reach as deep. Every title candidate's text is scored
+// (searchBM25TextScore), and on the seeded copy of production's shape a hundred of them made the
+// name match most of what the keystroke tier added to main's time on a cut word.
+const searchKeystrokeTitleDepth = 8
 
 // answers is whether the names statement found anything a read of a query of no lexeme can
 // answer: a name that matches, or a completion of its last word.
@@ -81,8 +101,9 @@ func (names searchNames) answers() bool {
 // searchNamesSQL is the names statement: $1 the query's words as a name writes them
 // (store.SearchNameOfQuery), $2 whether the last of them is read as the start of a word, $3 whether
 // to read the names that match, $4 the last word to complete (empty for none), $5 the projects whose
-// vocabulary completes it (null for every project). It answers the name's tsquery, the ctids of
-// the rows whose names match it, to one past contracts.SearchKindDepth, and the completions.
+// vocabulary completes it (null for every project), $6 the title list's depth
+// (searchNames.titleDepth), $7 whether the query writes a file name. It answers the name's tsquery,
+// the ctids of the rows whose names match it, to one past that depth, and the completions.
 //
 // The name's tsquery ANDs one clause a word: the word as the simple configuration reads it, the
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
@@ -92,9 +113,14 @@ func (names searchNames) answers() bool {
 // answers what it finds (runSearch), so `over` matches the name overview.md. So, with the last word
 // whole, a name holds every clause exactly where its english vector holds every word of the query,
 // as the title list read it before this statement; the start of a word is both forms marked :*,
-// Postgres's prefix match. The names that match are read through search_items_name_words.
+// Postgres's prefix match. A query that writes a file name names a file, whose words are as
+// written: each of its clauses is the word's terms as the simple configuration reads them,
+// restricted to weight A, the weight the name vector gives a word as typed, so `go.mod` matches a
+// name that holds go and not one that holds going, which the english configuration also reads as
+// go. The names that match are read through search_items_name_words, whose GIN index holds no
+// weight: a term restricted to a weight is tested again on each row the index answers.
 //
-// The completions are the searchCompletions words of the vocabulary that start with $4 or with
+// The completions are the searchNameCompletions words of the vocabulary that start with $4 or with
 // its stem (`controll` stems to `control`) and that most items hold, summed over the projects, in
 // search_term_stats, the related-item check's word counts, which its refresh brings up to date
 // every SearchTermStatsInterval: a word no item held at its last pass completes nothing until the
@@ -107,20 +133,22 @@ func (names searchNames) answers() bool {
 // itself and five spellings around it that the english stemmer reads back as it, and one with none
 // is left out. The last word itself and its stem are no completion: the query holds them already.
 var searchNamesSQL = fmt.Sprintf(`with words as (
-  select w.at, w.at = cardinality($1::text[]) and $2::boolean as prefix,
+  select w.at, w.word, w.at = cardinality($1::text[]) and $2::boolean as prefix,
          plainto_tsquery('simple', w.word)::text as typed, plainto_tsquery('english', w.word)::text as stemmed
     from unnest($1::text[]) with ordinality as w(word, at)),
 name_query as (
   select coalesce(string_agg('(' || c.clause || ')', ' & ' order by c.at), '') as tsq
     from (select at, case when prefix then concat_ws(' | ', nullif(typed, '') || ':*', nullif(stemmed, '') || ':*')
+                          when $7::boolean then (select string_agg(quote_literal(l) || ':A', ' & ' order by l)
+                                                   from unnest(tsvector_to_array(to_tsvector('simple', word))) l)
                           when stemmed <> '' then concat_ws(' | ', nullif(typed, ''), stemmed) end as clause
             from words) c
    where c.clause <> ''),
 named as (
   select n.ctid
     from name_query q, search_items n
-   where $3::boolean and q.tsq <> '' and n.name <> '' and %[3]s @@ q.tsq::tsquery
-   limit %[2]d),
+   where $3::boolean and q.tsq <> '' and n.name <> '' and %[2]s @@ q.tsq::tsquery
+   limit $6::integer + 1),
 prefixes as (
   select distinct x.low
     from (select $4::text as low union all select s from unnest(ts_lexize('english_stem', $4::text)) s) x
@@ -149,16 +177,18 @@ select q.tsq,
                                                            c.lexeme || 'ing', c.lexeme || 'ed']) with ordinality as v(word, at)
                                         where ts_lexize('english_stem', v.word) = array[c.lexeme]
                                         order by v.at limit 1) s), '')
-  from name_query q`, searchCompletions, contracts.SearchKindDepth+1, store.SearchNameVector("n.name"))
+  from name_query q`, searchNameCompletions, store.SearchNameVector("n.name"))
 
 // readSearchNames runs the names statement on querier for parameters' search of the present, whose
 // query engine read, reading the names that match only where the search's statements read a title
 // list (titles), and answers what the bm25 read binds. The keystroke tier of a query that writes no
-// operator reads its last word as the start of a word, and completes it where it is three or more
-// letters (searchCompletable); a query that writes a file name reads its last word whole. querier
-// is the pool (runSearch), not the search's transaction: the bm25 read's plan settings, which that
-// transaction opens with, turn off the bitmap scan, the one scan of a GIN index, and leave the
-// names' read a whole table's scan (searchBM25ReadPlanSettings).
+// operator reads its last word as the start of a word, and completes it where it is two or more
+// letters (searchCompletable): its names by every completion, its texts by the first
+// searchCompletions where it is searchTextCompletable letters or more. A query that writes a file
+// name reads its last word whole. querier is the pool (runSearch), not the search's transaction:
+// the bm25 read's plan settings, which that transaction opens with, turn off the bitmap scan, the
+// one scan of a GIN index, and leave the names' read a whole table's scan
+// (searchBM25ReadPlanSettings).
 func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
 	keystroke := searchKeystroke(parameters, engine)
@@ -169,23 +199,31 @@ func readSearchNames(ctx context.Context, querier searchQuerier, parameters sear
 	if words == nil {
 		words = []string{}
 	}
-	names := searchNames{score: engine.ranked, name: strings.Join(words, " "), byNameKinds: []string{}}
+	names := searchNames{score: engine.ranked, name: strings.Join(words, " "), titleDepth: contracts.SearchKindDepth,
+		byNameKinds: []string{}}
 	switch {
 	case keystroke:
+		names.titleDepth = searchKeystrokeTitleDepth
 		names.byNameKinds = []string{"issue", "document"}
 	case fileName:
 		names.byNameKinds = []string{"document"}
 	}
+	var completions string
 	if err := querier.QueryRow(ctx, searchNamesSQL, words, keystroke && !fileName, titles,
-		completion, projects).Scan(&names.query, &names.items, &names.completions); err != nil {
+		completion, projects, names.titleDepth, fileName).Scan(&names.query, &names.items, &completions); err != nil {
 		return searchNames{}, fmt.Errorf("read the search's names: %w", err)
 	}
-	if len(names.items) > contracts.SearchKindDepth {
+	if len(names.items) > names.titleDepth {
 		names.items, names.many = []string{}, true
 	}
-	if names.completions != "" {
+	if completions == "" {
+		return names, nil
+	}
+	names.name = strings.TrimSpace(names.name + " " + completions)
+	if len(completion) >= searchTextCompletable {
+		fields := strings.Fields(completions)
+		names.completions = strings.Join(fields[:min(len(fields), searchCompletions)], " ")
 		names.score = engine.ranked + " " + engine.ranked + " " + names.completions
-		names.name = strings.TrimSpace(names.name + " " + names.completions)
 	}
 	return names, nil
 }
