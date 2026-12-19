@@ -167,9 +167,10 @@ func (m *Machine) endNow(ctx context.Context) error {
 //     clears (store.PutClaim): the start that brings the claim back marks afresh. A claim already
 //     queued keeps its mark, as its row does.
 //   - The phase task the end finds the claim holding is kept or retired by who ends the session
-//     (endKeepsTask): one the end retires is retired after it by settle (Machine.endRetires), as a
-//     build from the stored claim retires it (endRetiresOf), so the next start of the claim is
-//     handed the task its start brings, never the old one.
+//     (endKeepsTask): one the end retires is retired after it by settle (Machine.endRetires), so
+//     the next start of the claim is handed the task its start brings, never the old one. The
+//     claim records which (Claim.EndKeptTask), so a build from the stored claim after a restart
+//     keeps or retires the task as the end did (endRetiresOf).
 //   - The update round stays: only the round's end forgets any part of it (clearUpdate). The round
 //     passes over a claim whose session ended (Claim.PassedOverByRound), and its end reads the
 //     claim's part in it (UpdateLeftRound, the answer) for the work its pod took.
@@ -199,7 +200,8 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.MessageMarkAt = time.Time{}
 	}
 	m.claim.State = StateQueued
-	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.endKeepsTask(kind) {
+	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
 	m.awaitRecord(after)

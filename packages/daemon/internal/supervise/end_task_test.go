@@ -36,7 +36,9 @@ func readyWithAPhaseTask(t *testing.T, h *harness) string {
 // process a report found gone, a relaunch the tree's lifecycle refuses, a start whose work the
 // issue left — so the next start of the claim is handed the task its start brings. Each row gives
 // the claim an unconfirmed task of its phase, ends its session one way, and reads the claim and its
-// stored delivery.
+// stored delivery, then reads them again after a daemon restart and the operator's retry that
+// follows it: the claim records which end it was (Claim.EndKeptTask), so the build from the store
+// keeps or retires the task as the end did (endRetiresOf).
 //
 // The fault it catches is an end that keeps the task where its kind retires it, or retires it where
 // its kind keeps it. The kept rows and the retired rows are each other's controls: a rule that kept
@@ -148,17 +150,28 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			t.Parallel()
 			h, held := row.end(t)
 
-			h.wantState(StateQueued)
-			p := h.claim().Pending
-			stored, ok := h.store.delivery(h.token)
-			holds := p != nil && p.ID == held
-			storedHolds := ok && stored.ID == held
-			switch {
-			case row.kept && (!holds || !storedHolds):
-				t.Errorf("after the end the claim holds %+v and its row %+v (stored %t), want both to keep the task %s", p, stored, ok, held)
-			case !row.kept && (holds || storedHolds):
-				t.Errorf("after the end the claim holds %+v and its row %+v (stored %t), want the task %s retired", p, stored, ok, held)
+			want := func(when string) {
+				t.Helper()
+				p := h.claim().Pending
+				stored, ok := h.store.delivery(h.token)
+				holds := p != nil && p.ID == held
+				storedHolds := ok && stored.ID == held
+				switch {
+				case row.kept && (!holds || !storedHolds):
+					t.Errorf("%s the claim holds %+v and its row %+v (stored %t), want both to keep the task %s", when, p, stored, ok, held)
+				case !row.kept && (holds || storedHolds):
+					t.Errorf("%s the claim holds %+v and its row %+v (stored %t), want the task %s retired", when, p, stored, ok, held)
+				}
 			}
+			h.wantState(StateQueued)
+			want("after the end")
+			// A retirement an end left owed is made by the next decision of the claim built from the
+			// store, before anything else (endRetiresOf), so the read after the restart follows the
+			// operator's retry, which brings the claim back. Whether the retry launches is not this
+			// test's question: a refused launch still makes that decision.
+			h.restart()
+			_ = h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
+			want("after a restart and the retry that follows it")
 		})
 	}
 }

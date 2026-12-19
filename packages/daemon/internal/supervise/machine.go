@@ -168,6 +168,13 @@ type Claim struct {
 	// let-go replaces it — as the union of the two while it is still untold (joined). A claim
 	// whose let-gos ended nothing worth telling records none, but in the cases EndedWork lists.
 	EndedWork EndedWork
+	// EndKeptTask is whether the last end of the claim's session left its phase task to the start
+	// that brings the claim back (ended, endKeepsTask): a worker's stop and exit and every close do,
+	// and a tree root's stop and exit and every end the daemon makes on its own retire the task
+	// (Machine.endRetires). A build from the store reads it (endRetiresOf), so a restart
+	// between the end and the claim's next start keeps or retires the task as the end did. Each end
+	// of the session writes it, and the store holds it (claims.end_kept_task).
+	EndKeptTask bool
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim retired:
 	// the run it goes on working until another delivery of a run replaces it. It is the second of
 	// the three sources ServingRun reads (serving): the pending delivery whose turn is running,
@@ -2725,11 +2732,12 @@ func (m *Machine) build(c Claim, event string) {
 
 // endRetiresOf is the phase task an end left owed for retirement on a claim built from the store
 // (Machine.endRetires): a claim whose session an end let go — queued after a launch, with no
-// process — still holding a task of a phase. The end's own decision retires it at once (settle);
-// one whose retirement failed, then a restart, finds it here, so the next decision retires it
-// before anything else, as the end would have. "" for every other claim.
+// process — still holding a task of a phase, where that end did not keep the task for the retry
+// (Claim.EndKeptTask, a stop's). The end's own decision retires it at once (settle); one whose
+// retirement failed, then a restart, finds it here, so the next decision retires it before
+// anything else, as the end would have. "" for every other claim.
 func endRetiresOf(c Claim) string {
-	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
 		return p.ID
 	}
 	return ""

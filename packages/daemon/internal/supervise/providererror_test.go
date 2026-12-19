@@ -667,6 +667,30 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	}
 }
 
+// R3 across a daemon restart: the task the ladder kept is still the stopped claim's once the daemon
+// restarts between the stop and the operator's retry, so the retry sends it and the phase restart's
+// own task waits behind it, as it does with no restart between them.
+func TestAStoppedClaimKeepsTheTaskTheLadderKeptAcrossARestart(t *testing.T) {
+	t.Parallel()
+	h := workingClaim(t)
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	owed := h.pending()
+
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+	h.restart()
+	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
+
+	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
+		Phase: phase.Implementing, Generation: 8, Entry: 2})
+
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("the phase restart's task after a restart was answered %v, want it to wait behind the task the ladder kept", err)
+	}
+	if p := h.pending(); p.ID != owed.ID || p.Task != owed.Task {
+		t.Fatalf("pending %+v after a restart, want the task the ladder kept, %s: the retried session is sent that task", p, owed.ID)
+	}
+}
+
 // A wait left armed names the task it was armed for. The guard reads that id rather than the
 // kind alone, so a task that replaced the one the wait is for is held by nothing.
 func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
