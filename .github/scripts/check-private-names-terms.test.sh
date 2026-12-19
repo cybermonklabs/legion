@@ -675,6 +675,14 @@ check "says nothing of the title rule" "$(is "$(contains "$out" 'conventional co
 check "names no line of the rules the script spells" "$(is "$(contains "$out" 'names the')" false)"
 check "its receipt names the list-only mode, rule 4 alone, #7 at the event's head and updated_at" \
   "$(receipt_is "$out" list-only '["4"]' 2026-12-18T09:30:00Z)"
+write_pr_text "fix(dispatch): keep the inbox order [skip ci]" "Refs LEGION-7" "fix: keep the order" "fix/$key-7"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a title holding a CI skip marker passes, the title rule being pr-title.yaml's" "$(is "$status" 0)"
+check "says nothing of the skip marker" "$(is "$(contains "$out" 'CI skip marker')" false)"
+check "its receipt names rule 4 alone" "$(receipt_is "$out" list-only '["4"]' 2026-12-18T09:30:00Z)"
+GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run over the same title fails" "$(is "$status" 1)"
+check "  naming the skip marker" "$(contains "$out" '^::error::PR title holds a CI skip marker')"
 write_pr_text "Keep the inbox order" "$(printf '%s\nThe %s runbook says so.' "$list_only_body" "$planted")" "fix: keep the order"
 GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
 check "a body naming a term fails" "$(is "$status" 1)"

@@ -51,10 +51,10 @@ Every other run's group is `private-names-<number>`: the one event family carrie
 The job's check run is named `private-names`, and rule 9 of .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that runs only when another calls it posts its check under the caller job's name, so it carries none), and that check fails a pull request's ci-ok.
 The rule holds in a pull request that leaves rule 9 as main has it:
 a pull request runs its own copy of the rule, and a name built another way (a `format()` call, a matrix value) is not read, so the review of a pull request's workflow files holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as `private-names (schedule)`, and on the first attempt of the merge bot's dispatch as `private-names (dispatch)`;
-the staging dispatch's `ci-ok (dispatch)`, which the bot reads, requires that public scan to pass.
+ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as `private-names (schedule)`, and on the first attempt of the merge bot's push of its own branch as `private-names`, where a failure ends the run failed and so turns the staging red, as the queue's merge group run would.
+ci-ok needs it, so on those runs ci-ok posts only once the scan has ended, and on the merge bot's push ci-ok also fails unless the scan ran and succeeded, since the bot reads ci-ok alone.
 On every other run GitHub skips it and its check run carries its name expression's text.
-Rule 9 reads that four-arm name beside the job's `if:` of its three conditions, and workflow_paths.py holds both (rule 13).
+Rule 9 reads that three-arm name beside the job's `if:` of its three conditions, and workflow_paths.py holds both (rule 13).
 So once main's ruleset requires `private-names`, a term this job finds holds the pull request out of the merge queue, and so does a run that never starts, since the required check is then missing rather than passed by another workflow's row.
 Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs also report, a run that never started would leave only their passing rows (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
 Until the ruleset requires the name, a failed run here is a red check that blocks nothing.
