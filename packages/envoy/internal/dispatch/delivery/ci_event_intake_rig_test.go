@@ -130,11 +130,17 @@ func (r *ciRig) makeDurable() {
 // hold.
 func (r *ciRig) start() (*CIIntake, func()) {
 	r.t.Helper()
+	return r.startWith(r.registry, r.metrics)
+}
+
+// startWith is start with registry in place of the rig's handlers, counting on met.
+func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*CIIntake, func()) {
+	r.t.Helper()
 	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
-	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

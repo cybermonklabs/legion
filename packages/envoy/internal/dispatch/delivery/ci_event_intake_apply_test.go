@@ -140,8 +140,12 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 		wantError  string
 	}{
 		{name: "a handler's ErrPoison", wantParked: true, wantError: "the injected poison",
-			answer: func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 				if msg.ID == "delivery-50" {
+					// It writes its row first: only its savepoint's rollback takes the row away.
+					if err := writeRow(ctx, tx, msg); err != nil {
+						return err
+					}
 					return fmt.Errorf("%w: the injected poison", cievents.ErrPoison)
 				}
 				return nil

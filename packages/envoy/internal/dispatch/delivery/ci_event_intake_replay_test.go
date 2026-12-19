@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -99,28 +100,34 @@ func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) err
 	}
 }
 
-// Two replicas: only the one that holds the durable replays and rederives, so each parked row is
-// applied once and Rederive runs once. Mutant: the replay and the rederive outside the hold (both
-// replicas rederive; fails).
+// Two replicas, each with handlers of its own: only the one that holds the durable replays and
+// rederives, so all 500 parked rows are applied once by one replica, the other applies none, and
+// Rederive runs once. Mutant: the replay outside the hold (the standby takes rows too; fails).
 func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	t.Parallel()
-	calls := &recordingCI{}
-	var rederived atomic.Int64
-	handler := ciHandler(ciTestKind, "ci_rig_replayed", calls, nil)
-	handler.Rederive = countingRederive(&rederived)
-	r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
+	calls := [2]*recordingCI{{}, {}}
+	var rederived [2]atomic.Int64
+	registries := [2]*cievents.Registry{}
+	for i := range registries {
+		handler := ciHandler(ciTestKind, "ci_rig_replayed", calls[i], nil)
+		handler.Rederive = countingRederive(&rederived[i])
+		registries[i] = cievents.NewRegistry(handler)
+	}
+	r := newCIRig(t, registries[0], ciRigOptions{})
 	epoch := r.streamEpoch()
-	for seq := uint64(1); seq <= 5; seq++ {
+	for seq := uint64(1); seq <= 500; seq++ {
 		r.parkedAt(epoch, seq)
 	}
-	r.start()
-	r.start()
-	testwait.Until(t, "the five parked rows to be replayed", func() (int, bool) {
+	r.startWith(registries[0], metrics.New())
+	r.startWith(registries[1], metrics.New())
+	testwait.Until(t, "the 500 parked rows to be replayed", func() (int, bool) {
 		return r.parkedCount(""), r.parkedCount("") == 0
 	})
 	r.awaitFetches(4)
-	if calls.count() != 5 || rederived.Load() != 1 {
-		t.Errorf("two replicas made %d handler calls and %d rederives, want 5 and 1", calls.count(), rederived.Load())
+	first, second := calls[0].count(), calls[1].count()
+	if first+second != 500 || (first != 0 && second != 0) || rederived[0].Load()+rederived[1].Load() != 1 {
+		t.Errorf("the replicas made %d and %d handler calls and %d and %d rederives, want 500 from one replica alone and one rederive",
+			first, second, rederived[0].Load(), rederived[1].Load())
 	}
 	var version int
 	if err := r.pool.QueryRow(context.Background(), `select version from ci_event_projections where kind = $1`, ciTestKind).Scan(&version); err != nil || version != 1 {
