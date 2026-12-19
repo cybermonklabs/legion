@@ -352,9 +352,13 @@ def Carried (s : State) (t : Task) : Prop :=
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
-start is owed (an owed start is a running task's, and a running task passes only at its line's end, `moveOn`). -/
+start is owed (an owed start is a running task's, and a running task passes only at its line's end, `moveOn`). A task
+the fact still owes keeps its held start: the classification's row "Hand-off ends the wait" says #10082 reaches no
+hand-off of a task waiting for its agent with no held start of the generation, and `Carried` gives that held start
+only outside `P`. -/
 def Ledger (P : List (String × Int64)) (s : State) : Prop :=
   ∀ t ∈ s.tasks, (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
+    (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
     ((t.id, t.«at») ∉ P → Carried s t)
 
 /-- Each occupant of the running steps names a task of the state that runs at a step and waits for nothing, or for a

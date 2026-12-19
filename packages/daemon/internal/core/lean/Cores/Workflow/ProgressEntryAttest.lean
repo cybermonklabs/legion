@@ -167,16 +167,20 @@ theorem finishAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : K
 
 /-! ## `mergeAttested` -/
 
-/-- `mergeAttested`'s stepping is `finishAttested`'s, then the read of the task's head, whatever the gate answers (a
-task on main passes it first, LEGION 2026-12-18 15:49Z): `SettleAttest.mergeAttested_reads`. -/
+/-- `mergeAttested`'s stepping is `finishAttested`'s, then, where the task is not on main, the read of the task's head,
+whatever the gate answers: `SettleAttest.mergeAttested_reads`. -/
 theorem mergeAttested_snd (st : Stepping) (ti : Nat) :
-    (mergeAttested st ti).2 = queueAttestationRead (finishAttested st) (finishAttested st).s
-      ((finishAttested st).s.tasks.getD ti default) :=
+    (mergeAttested st ti).2 =
+      if onMain ((finishAttested st).s.tasks.getD ti default) = true then finishAttested st
+      else queueAttestationRead (finishAttested st) (finishAttested st).s
+        ((finishAttested st).s.tasks.getD ti default) :=
   SettleAttest.mergeAttested_reads st ti
 
 theorem attestKR_mergeAttested (st : Stepping) (ti : Nat) : AttestKR st (mergeAttested st ti).2 := by
   rw [mergeAttested_snd]
-  exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _).attestKR
+  split
+  · exact attestKR_finishAttested st
+  · exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _).attestKR
 
 theorem grows_mergeAttested (st : Stepping) (ti : Nat) : Grows st (mergeAttested st ti).2 :=
   (attestKR_mergeAttested st ti).1
