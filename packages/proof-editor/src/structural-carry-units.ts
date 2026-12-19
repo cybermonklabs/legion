@@ -382,8 +382,14 @@ export class ReplacedUnits {
    * one the page deliberately deleted: the cut of a move in two transactions, which its paste
    * takes, or a deliberate delete, which no paste takes. Where `collected` answers true, the
    * transaction brought a struct its sender had collected, and the record keeps no members.
+   * `parked` is the relay-race guard's reading of the transaction, asked only where the unit held
+   * a logged character or an inline node of the page's own, whose placements its paste may make.
    */
-  pendingRecord(element: Y.XmlElement, collected: () => boolean): PendingMoveRecord | undefined {
+  pendingRecord(
+    element: Y.XmlElement,
+    collected: () => boolean,
+    parked: () => boolean
+  ): PendingMoveRecord | undefined {
     if (!this.replaced(element)) return undefined;
     const unitBlockId = this.blockIdBefore(element);
     if (unitBlockId === undefined || this.twin(unitBlockId, element) !== undefined) return;
@@ -445,6 +451,7 @@ export class ReplacedUnits {
             )
           : undefined,
       order,
+      parked: (logged || nodes) && parked(),
       unitBlockId,
     };
   }

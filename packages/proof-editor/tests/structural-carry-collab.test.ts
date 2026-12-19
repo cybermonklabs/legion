@@ -3216,6 +3216,58 @@ describe("a copy that reaches Bob before another writer's update it holds leaves
   }
 });
 
+describe("a move in two transactions that reaches Bob before another writer's update it was built on: its cut's frame leaves his page parking a delete of that writer's letter, so the relay-race guard reads none of his hard breaks absent from its paste, and his break, which the paste's writer had, reads once, as at main; with the guard lifted, his page writes it a second time", () => {
+  // As the API writes a move of a list item: a cut, then a paste, each a transaction and a frame
+  // of its own. Bob puts a hard break at the start of c, a break and y, and Alice then deletes the
+  // seed's c and break; every page has both. Carol types c before Bob's break, which reaches Alice
+  // and the server, and Bob only after Alice's move. The cut's frame deletes the item, Carol's c
+  // with it, which Bob's page does not hold, so that frame parks the delete; the paste's frame
+  // parks nothing more, so only the cut's pending record can tell the paste that its copy was
+  // built on an update the page lacks. With the guard lifted, the paste holds Carol's c, which
+  // Bob's unit lacks, so every way of the paste into the members the cut recorded takes the seed's
+  // deleted c for Carol's, and her copy of his break for the seed's deleted break after it: no way
+  // holds his break, and his page writes it again at the start.
+  for (const guarded of [true, false]) {
+    test(`in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break, which Alice gets; Alice moves the item up as a cut and a paste, which reach Bob before Carol's c, through the sender relay, separate frames: ${guarded ? "his break reads once, Alice's copy of it, as at main" : "with the guard lifted (a control), his break reads twice, once written by his page"}`, async () => {
+      const options = {
+        author: SEED_AUTHOR,
+        carol: true,
+        clients: { alice: 3, bob: 4, carol: 2 },
+        relay: "sender" as const,
+      };
+      const play = () =>
+        withRoom(listSeed("c\ny", { last: true }), options, async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no Carol");
+          const unitId = textblockId(bob.view.state.doc, "c\ny");
+          bobWrites(["break", 0])(bob.view, unitId);
+          room.send(bob);
+          await room.settle();
+          bobWrites(["delete", 1, 2])(alice.view, unitId);
+          room.send(alice);
+          await room.settle();
+          typesAs(carol.view, unitId, 0, "c", "human:carol");
+          relayPastBob(room, carol);
+          expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
+          for (const write of aliceMovesUpInTwo()) write(room, unitId);
+          room.send(alice);
+          await room.settle();
+          expectHeld(room, unitId, {
+            text: guarded ? "c<hardbreak>y" : "<hardbreak>c<hardbreak>y",
+          });
+          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+            expect(breakWriters(doc, unitId)).toEqual(guarded ? [3] : [4, 3]);
+          }
+          for (const page of room.pages) {
+            const items = page.view.state.doc.child(0).children.map((item) => item.textContent);
+            expect(items.slice(1)).toEqual(["first", "last"]);
+          }
+        });
+      await (guarded ? play() : withoutTheGuard(play));
+    });
+  }
+});
+
 describe("a copy that reaches Bob before another writer's update it holds leaves his page parking a delete of that writer's letter, so the relay-race guard places none of his logged letters in it, as at main; with the guard lifted, the window's count places his delete on that letter", () => {
   const SEED = "by human:seed";
   // Every placement of a logged letter rests on causal delivery, the window's count rule too: it

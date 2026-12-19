@@ -269,6 +269,14 @@ export interface PendingMoveRecord {
    * transaction brought no struct its sender had collected, else undefined.
    */
   readonly members: readonly Member[] | undefined;
+  /**
+   * Whether the cut's transaction left the page parking a struct or a delete it did not park
+   * before (`planCarry`'s `parksMore`): the paste's frame then parks nothing more, so the relay-race
+   * guard reads it here and the paste places none of the page's logged characters and reads no
+   * inline node absent. Read where the unit held a logged character or an inline node of the
+   * page's own, else false.
+   */
+  readonly parked: boolean;
 }
 
 /** The page's pending records of moves in two transactions, as `planCarry` reads them. */

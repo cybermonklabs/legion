@@ -96,8 +96,10 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * when it carries nothing. `parksMore` is the relay-race guard: it answers whether the page's Yjs
  * store parks a struct or a delete it did not park before `transaction`, which a frame built on
  * an update the page has not received leaves it; where it does, the plan places no logged
- * character and reads no inline node absent from a copy, as at `main`, and carries the rest.
- * It is asked only where the plan would make such a placement.
+ * character and reads no inline node absent from a copy, as at `main`, and carries the rest. A
+ * cut of a move in two transactions keeps the reading in its pending record, since its paste's
+ * frame parks nothing more, and the paste withholds the same placements. It is asked only where
+ * the plan would make such a placement, or keeps a record whose paste may.
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -213,7 +215,11 @@ class Carry {
       const input = this.units.unitInput(element);
       const record =
         input === undefined
-          ? this.units.pendingRecord(element, () => this.collectedArrived())
+          ? this.units.pendingRecord(
+              element,
+              () => this.collectedArrived(),
+              () => this.parkedMore()
+            )
           : undefined;
       if (input !== undefined) inputs.push(input);
       if (record !== undefined) pending.push(record);
@@ -365,7 +371,7 @@ class Carry {
       const place = places.get(member);
       if (place !== undefined) absent.set(at, place);
     }
-    if (absent.size > 0 && this.parkedMore()) {
+    if (absent.size > 0 && this.withholds(input)) {
       for (const at of absent.keys()) {
         const { client, clock } = tokens[at];
         carryWork.withheld?.push({ client, clock, kind: "node" });
@@ -419,7 +425,7 @@ class Carry {
             (client) => this.boundary(replacer, copyClock, client),
             carryWork.refused
           );
-    if (explained.length > 0 && this.parkedMore()) {
+    if (explained.length > 0 && this.withholds(input)) {
       carryWork.withheld?.push(
         ...explained.map(({ logged: { id } }) => ({ ...id, kind: "letter" as const }))
       );
@@ -461,6 +467,14 @@ class Carry {
   private parkedMore(): boolean {
     this.parkedArrival ??= this.parks?.() ?? false;
     return this.parkedArrival;
+  }
+
+  /**
+   * Whether the relay-race guard withholds `input`'s placements: the transaction left the page
+   * parking more, or, for a paste, the transaction of its cut did (`PendingMoveRecord.parked`).
+   */
+  private withholds(input: AlignmentInput): boolean {
+    return input.record?.parked === true || this.parkedMore();
   }
 
   /**
