@@ -395,9 +395,11 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-# The server's pid, port and URL, which start_server sets (start_held assigns the port), and the
-# database's host, which require_loopback_dsn assigns.
+# The server's pid, port and URL, which start_server sets (start_held assigns the port and each
+# plan's server_<plan>_pid), and the database's host, which require_loopback_dsn assigns.
 server_pid=''
+server_generic_pid=''
+server_custom_pid=''
 server_port=''
 server_url=''
 db_host=''
@@ -485,7 +487,7 @@ counts_done() { [ "$(psql_on -tAc "$counts_sql")" = t ]; }
 # /healthz, and then for the boot fills over the corpus to read done (fills_done) and the boot's
 # reconciliation of task counts to leave none drift (counts_done).
 start_server() {
-  local name=server_$1 pid_var
+  local name=server_$1
   start_held "$name" server_port DISPATCH_LISTEN_FD \
     --setting PATH="$PATH" \
     --setting HOME="$work/home" \
@@ -498,8 +500,10 @@ start_server() {
     --setting DISPATCH_LISTEN_HOST=127.0.0.1 \
     --setting DISPATCH_WEB_DIST="$work/web" \
     -- "$work/envoy-dispatch"
-  pid_var=${name}_pid
-  server_pid=${!pid_var}
+  case $1 in
+    generic) server_pid=$server_generic_pid ;;
+    custom) server_pid=$server_custom_pid ;;
+  esac
   server_url=http://127.0.0.1:$server_port
   await_start "$name" "$server_pid" 300 "the server under the $1 plan to answer /healthz" \
     curl -fsS --max-time 2 "$server_url/healthz"
