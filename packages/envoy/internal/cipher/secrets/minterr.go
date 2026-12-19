@@ -32,6 +32,9 @@ import (
 // nothing where there are none.
 // Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
 // the google-login minter holds each token of a login that declares its scopes to.
+// Session is the session the release is for, which only the kubernetes-person minter reads: its
+// token is of the session's own person's account, and every other type's value depends on the
+// secret alone.
 type MintRequest struct {
 	Name         string
 	Source       string
@@ -41,6 +44,7 @@ type MintRequest struct {
 	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
+	Session      MintSession
 
 	// Check asks the minter whether it could serve this request, without serving it; only the
 	// github-app minter reads it. A check mints exactly what a release would mint, by the same
@@ -60,6 +64,23 @@ type MintRequest struct {
 	// leaves its token live until it lapses. So a caller learns the verdict before it spends
 	// anything on the release itself.
 	Check bool
+}
+
+// MintSession is the session a release is for, as the release read it from the grant's
+// enrollment at that release: the person it acts for now (requests' operatorOf), "" for one that
+// acts for none (a machine's own session, a service's pod, a person's pod no setting maps now), and
+// for a pod session the pod the broker verified, nil for every other session.
+type MintSession struct {
+	Person string
+	Pod    *MintPod
+}
+
+// MintPod is a pod session's pod as its verified projected token named it: the name, in
+// BROKER_K8S_OIDC_ISSUER, of the issuer that signed the token ("" for an issuer the setting no
+// longer holds), its ServiceAccount subject (system:serviceaccount:<namespace>:<name>), and the
+// pod's name and UID, each "" where the enrollment holds none.
+type MintPod struct {
+	Issuer, Subject, Name, UID string
 }
 
 // named is how a minter's refusal names the secret a release is for: its name, and, for a profile

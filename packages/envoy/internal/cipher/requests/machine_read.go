@@ -21,12 +21,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/personrule"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
@@ -254,10 +256,10 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 	var live bool
 	var enr enrollmentRow
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, e.runtime_id, coalesce(e.session_id, ''), c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.RuntimeID, &enr.SessionID, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
@@ -566,13 +568,13 @@ func grantLocations(granted []requestedSecret) []string {
 // a refused scope and handed back as it is, and any other failure named with the secret. project
 // is what the release read of the session's projects' repositories (grantRelease.repositories),
 // and airlock says the airlock holds the name back (release).
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, project, airlock)
+func (m *Machine) readValue(ctx context.Context, grantID string, enr enrollmentRow, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, project, airlock, enr)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", g.name, "error", err)
+		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enr.ID, "name", g.name, "error", err)
 	}
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("read %s: %w", g.name, err)
@@ -858,7 +860,11 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 // now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
+//
+// enr is the enrollment that holds the grant. A kubernetes-person secret's minter mints the token
+// of the session's own person, so its request carries the session as enr is now (mintSession);
+// no other type's request carries it.
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool, enr enrollmentRow) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -897,6 +903,9 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	spend := m.trimmedValue(value, g.name)
 	from := mintedFromOf(secretType, spend, scope)
 	request := mintRequest(g.name, secretType, served, spend, scope)
+	if secretType == policy.TypeKubernetesPerson {
+		request.Session = m.mintSession(enr)
+	}
 	var token secrets.Minted
 	outcome := ""
 	if key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope); airlock && keyed {
@@ -1088,6 +1097,28 @@ func mintSource(name string, served policy.Secret) string {
 		return served.Profile.Source
 	}
 	return name
+}
+
+// mintSession is the session a release of a grant enr holds is for, as the kubernetes-person
+// minter reads it (secrets.MintSession): the person enr acts for now (operatorOf, so a person's pod
+// no setting maps now acts for none), and, for a pod, the pod as its verified token named it at
+// enrollment: the issuer the enrollment recorded, by the name BROKER_K8S_OIDC_ISSUER gives it now
+// ("" for one the setting no longer holds), its account, its UID, which is the enrollment's runtime
+// id, and its name. The broker names a person's pod's session for the pod, <namespace>/<pod name>
+// of its account's namespace (personrule.SessionName), and states no other pod name anywhere, so a
+// pod whose session is not of that form is given none, and the minter binds no token to it.
+func (m *Machine) mintSession(enr enrollmentRow) secrets.MintSession {
+	session := secrets.MintSession{Person: deref(m.operatorOf(enr))}
+	if enr.Kind != "pod" {
+		return session
+	}
+	pod := &secrets.MintPod{Subject: deref(enr.Subject), UID: enr.RuntimeID}
+	pod.Issuer, _ = oidc.IssuerName(m.Issuers, enr.Issuer)
+	if _, name, named := strings.Cut(enr.SessionID, "/"); named && name != "" && personrule.SessionName(pod.Subject, name) == enr.SessionID {
+		pod.Name = name
+	}
+	session.Pod = pod
+	return session
 }
 
 // trimmedValue answers the value release spends for a stored value it has just read

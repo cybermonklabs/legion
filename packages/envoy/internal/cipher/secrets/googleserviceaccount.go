@@ -249,38 +249,16 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: the broker's own Google credentials gave no token", ErrMintUpstream)
 	}
-	// Only the email is escaped, and the verb is appended after: url.PathEscape would be free to
-	// escape the colon of ":generateAccessToken", and Google reads a path whose verb arrived as
-	// %3AgenerateAccessToken as a resource name of its own and answers 404, never a token. The
-	// escaping is what keeps a stored value from reaching a different resource; the pattern above
-	// already admits no slash, so the two agree.
-	endpoint := cmp.Or(m.BaseURL, GoogleIAMCredentialsURL) +
-		"/v1/projects/-/serviceAccounts/" + url.PathEscape(secret.ServiceAccount) + ":generateAccessToken"
 	// A secret that names no scopes mints at cloud-platform, as every token of this type did
 	// before the scopes tag existed: an empty scope list is not a token with no scope, it is a
-	// request Google refuses. Marshalling a struct of a string slice and a string cannot fail,
-	// so its error is dropped.
+	// request Google refuses.
 	scopes := req.GoogleScopes
 	if len(scopes) == 0 {
 		scopes = []string{GoogleCloudPlatformScope}
 	}
-	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return Minted{}, fmt.Errorf("%w: create Google service account token request: %w", ErrMintUpstream, err)
-	}
-	own.SetAuthHeader(request)
-	request.Header.Set("Content-Type", "application/json")
-	payload, err := mintCall(m.Retry.start(req.Type), m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
+	token, err := generateAccessToken(ctx, m.Retry.start(req.Type), m.HTTP, m.BaseURL, own, secret.ServiceAccount, scopes, what)
 	if err != nil {
 		return Minted{}, err
-	}
-	var token GenerateAccessTokenAnswer
-	if json.Unmarshal(payload, &token) != nil {
-		return Minted{}, fmt.Errorf("%w: decode Google service account token response: not a JSON object of its fields", ErrMintUpstream)
-	}
-	if token.AccessToken == "" {
-		return Minted{}, fmt.Errorf("%w: Google returned no access token", ErrMintUpstream)
 	}
 	minted := Minted{Value: token.AccessToken}
 	// An expireTime this cannot read is no reason to refuse a token Google answered: the value
@@ -289,4 +267,40 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 		minted.Expires = expires
 	}
 	return minted, nil
+}
+
+// generateAccessToken asks IAM Service Account Credentials, at baseURL (GoogleIAMCredentialsURL
+// when empty), for an access token of account at scopes for GoogleAccessTokenLifetime, as own, the
+// broker's own credential's token, through mintCall under mint with client: the one IAM call of
+// the google-service-account minter and the kubernetes-person minter. what names the call in its
+// errors and "Google" the upstream. It never puts own, the minted token or Google's answer in an
+// error, and every error wraps ErrMintRefused or ErrMintUpstream. An answer with no access token is
+// refused; its expireTime is the caller's to read.
+func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, baseURL string, own *oauth2.Token, account string, scopes []string, what string) (GenerateAccessTokenAnswer, error) {
+	// Only the email is escaped, and the verb is appended after: url.PathEscape would be free to
+	// escape the colon of ":generateAccessToken", and Google reads a path whose verb arrived as
+	// %3AgenerateAccessToken as a resource name of its own and answers 404, never a token. The
+	// escaping is what keeps an account from reaching a different resource; every account a
+	// caller passes is held to ValidServiceAccountEmail, which admits no slash, so the two agree.
+	endpoint := cmp.Or(baseURL, GoogleIAMCredentialsURL) + "/v1/projects/-/serviceAccounts/" + url.PathEscape(account) + ":generateAccessToken"
+	// Marshalling a struct of a string slice and a string cannot fail, so its error is dropped.
+	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return GenerateAccessTokenAnswer{}, fmt.Errorf("%w: %s: the request cannot be built: %w", ErrMintUpstream, what, err)
+	}
+	own.SetAuthHeader(request)
+	request.Header.Set("Content-Type", "application/json")
+	payload, err := mintCall(mint, client, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
+	if err != nil {
+		return GenerateAccessTokenAnswer{}, err
+	}
+	var token GenerateAccessTokenAnswer
+	if json.Unmarshal(payload, &token) != nil {
+		return GenerateAccessTokenAnswer{}, fmt.Errorf("%w: %s: Google's answer is not a JSON object of its fields", ErrMintUpstream, what)
+	}
+	if token.AccessToken == "" {
+		return GenerateAccessTokenAnswer{}, fmt.Errorf("%w: %s: Google returned no access token", ErrMintUpstream, what)
+	}
+	return token, nil
 }

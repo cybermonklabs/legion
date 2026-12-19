@@ -1702,6 +1702,19 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
 				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 				Retry:         retry,
+			},
+			// The kubernetes-person minter takes the deployment's binding of each such secret to
+			// its cluster (BROKER_PERSON_TOKEN_SECRETS), the account it mints as
+			// (BROKER_PERSON_TOKEN_ACCOUNT) and the domain of the broker's people, and mints as
+			// that account with the broker pod's own credential, at Google's IAM or the local
+			// stack's stand-in of it. It is passed by pointer because that is where it keeps that
+			// credential and the account's Google token.
+			&secrets.KubernetesPerson{
+				Account:           cfg.PersonTokenAccount,
+				Clusters:          cfg.PersonTokenSecrets,
+				Domain:            cfg.PersonDomain,
+				IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL,
+				Retry:             retry,
 			}),
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
@@ -2031,15 +2044,16 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // typeMinters is the broker's minter for each type. Its arguments are the production minters in
 // newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
 // its own binding of each google-service-account and anthropic-federation secret to the account
-// that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
-// no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters are pointers: a method value would otherwise copy the credentials
+// that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS, and of each
+// kubernetes-person secret to its cluster, BROKER_PERSON_TOKEN_SECRETS; a minter given no binding
+// at all mints no secret of that type. The google-service-account, anthropic-federation and
+// kubernetes-person minters are pointers: a method value would otherwise copy the credentials
 // each caches away from the minter every later mint reads. The other three are copied, and each
 // Retry they hold is a pointer, so minters given one Retry still draw from its one budget; the
 // GitHub App minter's KMS is a pointer too, so every copy of its github-app-kms minter reuses the
 // one token KMS keeps for each App. The github-installations minter takes no setting and calls no
 // endpoint: it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, kubernetesPerson *secrets.KubernetesPerson) map[string]requests.Minter {
 	return map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
 		policy.TypeGitHubAppKMS:         githubApp.MintKMS,
@@ -2048,6 +2062,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           azureLogin.Mint,
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
+		policy.TypeKubernetesPerson:     kubernetesPerson.Mint,
 	}
 }
 

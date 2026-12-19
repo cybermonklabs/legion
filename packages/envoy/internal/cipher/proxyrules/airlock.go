@@ -75,7 +75,8 @@ func (k Kind) HeaderNames() []string {
 // The ways a credential of a kind can go into a call (Kind.Ways, Binding.Way). The secret's
 // type picks its way (policy's WayOf): no type swaps a stored value in, and an AWS key pair of
 // the aws kind is signed with again; github-app, github-installations, google-login,
-// google-service-account and anthropic-federation mint a token and swap it in; azure-login
+// google-service-account, anthropic-federation and kubernetes-person mint a token and swap it in;
+// azure-login
 // exchanges at Microsoft's token endpoint; and a capability the broker mints for a grant of its
 // own and holds is swapped in with a DPoP proof. A way joins these when a path of the proxy takes
 // it, and not before: a kind that lists a way no path takes would say its credential goes in a

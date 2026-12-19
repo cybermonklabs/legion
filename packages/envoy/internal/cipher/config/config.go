@@ -982,12 +982,34 @@ type Config struct {
 	// check this release does not make.
 	PersonRules personrule.Rules
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
-	// (BROKER_PERSON_CONTAINERS) and whose people BROKER_POD_PERSON_RULES may map, a lowercase
-	// domain name such as example.com. A person signed in as <local>@<this domain> stores a
-	// credential in <kind>.<local>; a person of any other domain stores none, since two domains
-	// can hold one local part and a container's name holds only that part. Required with
-	// BROKER_PERSON_CONTAINERS or BROKER_POD_PERSON_RULES, and refused with neither.
+	// (BROKER_PERSON_CONTAINERS), whose people BROKER_POD_PERSON_RULES may map and whose people's
+	// Kubernetes token it mints (BROKER_PERSON_TOKEN_SECRETS), a lowercase domain name such as
+	// example.com. A person signed in as <local>@<this domain> stores a credential in
+	// <kind>.<local> and holds the account person-<local>; a person of any other domain stores none
+	// and holds none, since two domains can hold one local part and a container's or an account's
+	// name holds only that part. Required with BROKER_PERSON_CONTAINERS, BROKER_POD_PERSON_RULES or
+	// BROKER_PERSON_TOKEN_SECRETS, and refused with none of them.
 	PersonDomain string
+	// BROKER_PERSON_TOKEN_ACCOUNT: the Google service account the broker mints a person's
+	// Kubernetes token as (secrets.KubernetesPerson): a user-managed account, by its email, on
+	// which the broker's own credential holds iam.serviceAccounts.getAccessToken, and which the
+	// cluster's RBAC lets create the TokenRequests of its person accounts. Its Google token reaches
+	// every person's account, so no secret may be bound to it and it is not the directory's reader
+	// account. Required with BROKER_PERSON_TOKEN_SECRETS, and refused without it.
+	PersonTokenAccount string
+	// BROKER_PERSON_TOKEN_SECRETS: the cluster each kubernetes-person agent secret mints on,
+	// whitespace-separated <SECRET NAME>=<issuer name>=<API host>=<namespace> entries, such as
+	// KUBE_PERSON=example-cluster=gke-0123.us-central1.gke.goog=engineering: the stored secret's
+	// name, the name BROKER_K8S_OIDC_ISSUER gives the cluster's issuer, the host of the cluster's
+	// API, which takes the minter account's Google token and serves a certificate the system's
+	// roots trust (a GKE cluster's DNS endpoint), and the namespace that holds one ServiceAccount
+	// per person, person-<local part>. The secret's stored value names the same issuer, and this
+	// binding, never the value, chooses where the minter's token goes. A release mints the
+	// session's own person's account alone: a person's box session a token bound to no object, and
+	// a person's pod of that account in that namespace, from that issuer, a token bound to the pod.
+	// Unset, no secret is bound and every kubernetes-person mint is refused with
+	// secrets.ErrMintNotBound.
+	PersonTokenSecrets map[string]secrets.PersonTokenCluster
 	// BROKER_PERSON_CONTAINERS: the kinds of a person's container the broker writes for a person
 	// signed in on their own machine (api's PUT /v1/operator/containers/{name}), a JSON list
 	// policy.ParseContainerKinds reads, such as
@@ -2062,12 +2084,14 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
-// BROKER_PERSON_DOMAIN beside it; rules is whether BROKER_POD_PERSON_RULES holds a rule. A domain
-// is required with kinds, since without it any person whose local part is a container's namespace
-// would own it, and with rules, since a rule maps people of that domain alone; it is refused with
-// neither, since it would then say the broker writes containers it does not; one that is no
+// BROKER_PERSON_DOMAIN beside it; rules is whether BROKER_POD_PERSON_RULES holds a rule, and tokens
+// whether BROKER_PERSON_TOKEN_SECRETS binds a secret. A domain is required with kinds, since
+// without it any person whose local part is a container's namespace would own it, with rules,
+// since a rule maps people of that domain alone, and with tokens, since a person's Kubernetes
+// account is named for the local part alone; it is refused with none of them, since it would then
+// say the broker writes containers, maps people or mints tokens it does not; one that is no
 // lowercase domain name is refused, since no person's canonical login would end in it.
-func parsePersonContainers(containers, domain string, rules bool) ([]policy.ContainerKind, string, error) {
+func parsePersonContainers(containers, domain string, rules, tokens bool) ([]policy.ContainerKind, string, error) {
 	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
 	if err != nil {
 		return nil, "", err
@@ -2078,8 +2102,10 @@ func parsePersonContainers(containers, domain string, rules bool) ([]policy.Cont
 		return nil, "", errors.New("BROKER_PERSON_CONTAINERS needs BROKER_PERSON_DOMAIN: the domain whose people own the containers, since a container's name holds only the part of a person's email before its @")
 	case rules && domain == "":
 		return nil, "", fmt.Errorf("%s needs BROKER_PERSON_DOMAIN: the domain whose people a rule may map, since a rule's template spells a person from an account's name, and only an address of that domain is a person", personrule.Setting)
-	case len(kinds) == 0 && !rules && domain != "":
-		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN is set and neither BROKER_PERSON_CONTAINERS declares a kind nor %s holds a rule: the broker writes no person's container and maps no person without one, so set one of them or unset the domain", personrule.Setting)
+	case tokens && domain == "":
+		return nil, "", errors.New("BROKER_PERSON_TOKEN_SECRETS needs BROKER_PERSON_DOMAIN: the domain whose people hold an account person-<local part>, since the account's name holds only the part of a person's email before its @")
+	case len(kinds) == 0 && !rules && !tokens && domain != "":
+		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN is set and neither BROKER_PERSON_CONTAINERS declares a kind, %s holds a rule nor BROKER_PERSON_TOKEN_SECRETS binds a secret: the broker writes no person's container, maps no person and mints no person's token without one, so set one of them or unset the domain", personrule.Setting)
 	case domain != "" && !personDomainPattern.MatchString(domain):
 		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
 	}
@@ -2162,6 +2188,80 @@ func personRuleRefusal(cfg *Config) error {
 		}
 	}
 	return nil
+}
+
+// personTokenNamespace is a Kubernetes namespace's name, a DNS-1123 label: lowercase letters,
+// digits and '-', starting and ending with a letter or a digit, at most 63.
+var personTokenNamespace = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// parsePersonTokens reads BROKER_PERSON_TOKEN_ACCOUNT, account, and BROKER_PERSON_TOKEN_SECRETS,
+// value: whitespace-separated <SECRET NAME>=<issuer name>=<API host>=<namespace> entries, each
+// binding a kubernetes-person secret to the cluster of an issuer BROKER_K8S_OIDC_ISSUER names
+// (cfg.Identity.Issuers), the host of its API and the namespace of its person accounts
+// (secrets.PersonTokenCluster), keyed by secret name. It refuses, naming the setting and the
+// entry: an entry not of that form; a name that is no agent-secret name; an issuer name the
+// cluster issuers do not hold; a host that is not <host>[:<port>] alone, since the minter
+// account's Google token is sent to it; a namespace that is no namespace name; and one secret
+// named twice. It refuses an account that is no user-managed service account's, a Google-managed
+// service agent, and one BROKER_SERVICE_ACCOUNT_SECRETS binds to a secret or
+// BROKER_DIRECTORY_ACCOUNT names, since a grant of that secret, or the group read, would hold the
+// token that mints every person's Kubernetes token. Each setting needs the other;
+// parsePersonContainers holds both to BROKER_PERSON_DOMAIN. Neither set answers none.
+func parsePersonTokens(cfg Config, account, value string) (string, map[string]secrets.PersonTokenCluster, error) {
+	const setting = "BROKER_PERSON_TOKEN_SECRETS"
+	switch {
+	case account == "" && value == "":
+		return "", nil, nil
+	case account == "":
+		return "", nil, fmt.Errorf("%s needs BROKER_PERSON_TOKEN_ACCOUNT: the Google account the broker mints a person's Kubernetes token as", setting)
+	case value == "":
+		return "", nil, fmt.Errorf("BROKER_PERSON_TOKEN_ACCOUNT is set and %s binds no secret: the broker mints no person's Kubernetes token without one, so set both or neither", setting)
+	case !secrets.ValidServiceAccountEmail(account):
+		return "", nil, fmt.Errorf("BROKER_PERSON_TOKEN_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", account)
+	case secrets.IsServiceAgent(account):
+		return "", nil, fmt.Errorf("BROKER_PERSON_TOKEN_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token", account)
+	case account == cfg.DirectoryAccount:
+		return "", nil, fmt.Errorf("BROKER_PERSON_TOKEN_ACCOUNT names %s, which BROKER_DIRECTORY_ACCOUNT names too: the group read would hold the token that mints every person's Kubernetes token; name an account of its own", account)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.ServiceAccountSecrets)) {
+		if cfg.ServiceAccountSecrets[name] == account {
+			return "", nil, fmt.Errorf("BROKER_PERSON_TOKEN_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token that mints every person's Kubernetes token; name an account no secret binds", account, name)
+		}
+	}
+	var bindings map[string]secrets.PersonTokenCluster
+	for _, text := range strings.Fields(value) {
+		fields := strings.Split(text, "=")
+		if len(fields) != 4 {
+			return "", nil, fmt.Errorf("%s must be <SECRET NAME>=<issuer name>=<API host>=<namespace> entries, such as KUBE_PERSON=example-cluster=gke-0123.us-central1.gke.goog=engineering, got %q", setting, text)
+		}
+		name, issuer, host, namespace := fields[0], fields[1], fields[2], fields[3]
+		if _, err := policy.NameToSlug(name); err != nil {
+			return "", nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as KUBE_PERSON", setting, name, err, text)
+		}
+		// The issuer is read as the pod provider reads an account entry's issuer names: one name
+		// BROKER_K8S_OIDC_ISSUER holds, refused while that setting is one bare URL or unset.
+		if err := cfg.Identity.PodsServed(setting); err != nil {
+			return "", nil, err
+		}
+		if _, err := cfg.Identity.PodEntryIssuers(setting, text, issuer); err != nil || !secrets.ValidIssuerName(issuer) {
+			return "", nil, fmt.Errorf("%s must name one issuer BROKER_K8S_OIDC_ISSUER names, got %q: %w", setting, text, cmp.Or(err, errors.New("an issuer's name is lowercase letters, digits and hyphens")))
+		}
+		cluster := secrets.PersonTokenCluster{Issuer: issuer, Host: host, Namespace: namespace}
+		if parsed, err := url.Parse("https://" + host); err != nil || parsed.Host != host || parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return "", nil, fmt.Errorf("%s must name the cluster API's host as <host>[:<port>] alone, with no scheme, user, path or query, since the minter account's Google token is sent to it, got %q", setting, text)
+		}
+		if !personTokenNamespace.MatchString(namespace) {
+			return "", nil, fmt.Errorf("%s must name the namespace of the person accounts by its Kubernetes name, lowercase letters, digits and '-', at most 63, got %q", setting, text)
+		}
+		if _, twice := bindings[name]; twice {
+			return "", nil, fmt.Errorf("%s names the secret %s twice, got %q; each secret is bound to one cluster, so name it once", setting, name, text)
+		}
+		if bindings == nil {
+			bindings = map[string]secrets.PersonTokenCluster{}
+		}
+		bindings[name] = cluster
+	}
+	return account, bindings, nil
 }
 
 // mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
@@ -3648,7 +3748,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if len(cfg.PersonRules.List) > 0 && cfg.kubernetesServiceHost != "" {
 		return Config{}, fmt.Errorf("%s is for tests alone on this release and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out: a running broker maps a rule's person only while the roster group of the person's role namespace lists them, which this release does not check", personrule.Setting)
 	}
-	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRules.List) > 0); err != nil {
+	personTokenSecrets := strings.TrimSpace(getenv("BROKER_PERSON_TOKEN_SECRETS"))
+	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRules.List) > 0, personTokenSecrets != ""); err != nil {
 		return Config{}, err
 	}
 	cfg.PersonRules.Domain = cfg.PersonDomain
@@ -3680,6 +3781,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := personRuleRefusal(&cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.PersonTokenAccount, cfg.PersonTokenSecrets, err = parsePersonTokens(cfg, strings.TrimSpace(getenv("BROKER_PERSON_TOKEN_ACCOUNT")), personTokenSecrets); err != nil {
 		return Config{}, err
 	}
 	var sessionSeconds int

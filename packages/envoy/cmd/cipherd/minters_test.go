@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,6 +84,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
+		&secrets.KubernetesPerson{},
 	)
 
 	app, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
@@ -103,6 +105,12 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	if err != nil || minted.Value != "service-account-access-token" {
 		t.Fatalf("google-service-account minter = %q, %v; want the IAM endpoint's access token", minted.Value, err)
 	}
+	// The kubernetes-person minter's own refusal of a secret the deployment binds to no cluster,
+	// which no other minter answers for a value of that type.
+	minted, err = minters[policy.TypeKubernetesPerson](context.Background(), secrets.MintRequest{Name: "KUBE_PERSON", Source: "KUBE_PERSON", Value: `{"cluster":"example-central"}`})
+	if !errors.Is(err, secrets.ErrMintNotBound) || !strings.Contains(err.Error(), "BROKER_PERSON_TOKEN_SECRETS") || minted.Value != "" {
+		t.Fatalf("kubernetes-person minter = %q, %v; want its refusal of a secret bound to no cluster", minted.Value, err)
+	}
 }
 
 // TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
@@ -110,7 +118,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 // under a key no type names, fails here rather than when a session asks for that secret.
 func TestTypeMinters(t *testing.T) {
 	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{})
+	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.KubernetesPerson{})
 	for _, secretType := range policy.Types {
 		if minters[secretType] == nil {
 			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)

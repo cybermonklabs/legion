@@ -122,6 +122,8 @@ func TypeValue(secretType string) string {
 	case policy.TypeAnthropicFederation:
 		fields["organization_id"], fields["federation_rule_id"] = "00000000-0000-4000-8000-000000000000", "fdrl_01examplerule"
 		fields["service_account_id"], fields["service_account"] = "svac_01exampletarget", "robot-1@acme-deployment.iam.gserviceaccount.com"
+	case policy.TypeKubernetesPerson:
+		fields["cluster"] = FixturePersonCluster
 	default:
 		panic(fmt.Sprintf("policytest.TypeValue: no value of type %q", secretType))
 	}
@@ -134,6 +136,10 @@ func TypeValue(secretType string) string {
 
 // FixtureKMSKeyVersion is the Cloud KMS key version TypeValue's github-app-kms value names.
 const FixtureKMSKeyVersion = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1"
+
+// FixturePersonCluster is the cluster TypeValue's kubernetes-person value names, by the issuer
+// name a deployment's BROKER_K8S_OIDC_ISSUER would give it.
+const FixturePersonCluster = "example-central"
 
 // GitHubInstallationsValue is a github-installations value as a minter outside the broker writes
 // one, at shapeVersion 1: for each account FixtureGitHubOwners names, acme and ada, its

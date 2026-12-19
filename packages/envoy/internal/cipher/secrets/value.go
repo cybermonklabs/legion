@@ -22,6 +22,7 @@ const (
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeKubernetesPerson     = "kubernetes-person"
 )
 
 // Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
@@ -34,6 +35,7 @@ type Value struct {
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	KubernetesPerson     KubernetesPersonValue
 }
 
 // GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
@@ -88,10 +90,19 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
+// KubernetesPersonValue is a kubernetes-person secret's value: the cluster whose person accounts it
+// mints a token of, by the name BROKER_K8S_OIDC_ISSUER gives that cluster's issuer. The value
+// chooses nothing the broker's own credential reaches: the deployment's BROKER_PERSON_TOKEN_SECRETS
+// binds the secret to that cluster's API host and namespace, and a mint happens only where the
+// two name the same cluster (KubernetesPerson.Mint).
+type KubernetesPersonValue struct {
+	Cluster string
+}
+
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret and anthropicFederationSecret are the JSON objects each type stores, as
-// ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a value that
-// holds one, under its name in any case, as encoding/json matches a field.
+// azureLoginSecret, anthropicFederationSecret and kubernetesPersonSecret are the JSON objects each
+// type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a
+// value that holds one, under its name in any case, as encoding/json matches a field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -122,10 +133,13 @@ type (
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
 	}
+	kubernetesPersonSecret struct {
+		Cluster string `json:"cluster"`
+	}
 )
 
 // ParseValue is the one reader of a type secret's stored value: it decodes value as type stores
-// it and refuses every value that type's minter cannot mint from. The six minters call it
+// it and refuses every value that type's minter cannot mint from. The eight minters call it
 // before anything else they do with the value, and agent-secrets calls it before it writes one,
 // so a value one refuses the other refuses too, in the same words.
 //
@@ -145,6 +159,8 @@ type (
 //     federation_rule_id is an fdrl_ id and service_account_id an svac_ id, whose service_account
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
+//   - kubernetes-person: one JSON object of exactly cluster, a name BROKER_K8S_OIDC_ISSUER may
+//     give an issuer (parseKubernetesPerson).
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -172,6 +188,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeKubernetesPerson:
+		parsed, err := parseKubernetesPerson(value)
+		return Value{KubernetesPerson: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
@@ -305,4 +324,34 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+// kubernetesPersonRule is a kubernetes-person value's one key.
+var kubernetesPersonRule = &keyRule{keys: []string{"cluster"}}
+
+// issuerName is the form of a name BROKER_K8S_OIDC_ISSUER gives an issuer (oidc's
+// issuerNamePattern): lowercase letters, digits and hyphens, at most 64.
+var issuerName = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// ValidIssuerName reports whether name is a name BROKER_K8S_OIDC_ISSUER may give an issuer, the
+// form a kubernetes-person value's cluster must hold. The broker's binding of those secrets
+// (BROKER_PERSON_TOKEN_SECRETS) names its cluster by an issuer the setting holds, so the binding
+// never names a cluster no value can.
+func ValidIssuerName(name string) bool {
+	return issuerName.MatchString(name)
+}
+
+// parseKubernetesPerson is ParseValue for a kubernetes-person value: one JSON object of cluster
+// alone, each key as written and once, since the value is held to name nothing the deployment's
+// binding does not (a host or a namespace written beside it is refused, not ignored). Its errors
+// name no field's value.
+func parseKubernetesPerson(value string) (KubernetesPersonValue, error) {
+	var secret kubernetesPersonSecret
+	if json.Unmarshal([]byte(value), &secret) != nil || walkKeys(json.NewDecoder(strings.NewReader(value)), kubernetesPersonRule) != "" || secret.Cluster == "" {
+		return KubernetesPersonValue{}, fmt.Errorf("%w: Kubernetes person secret holds one JSON object of cluster alone, the name BROKER_K8S_OIDC_ISSUER gives the cluster's issuer", ErrMintStoredValue)
+	}
+	if !ValidIssuerName(secret.Cluster) {
+		return KubernetesPersonValue{}, fmt.Errorf("%w: Kubernetes person secret's cluster must be an issuer name of BROKER_K8S_OIDC_ISSUER: lowercase letters, digits and hyphens, at most 64", ErrMintStoredValue)
+	}
+	return KubernetesPersonValue{Cluster: secret.Cluster}, nil
 }

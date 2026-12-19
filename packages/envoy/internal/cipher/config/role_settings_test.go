@@ -194,6 +194,8 @@ var settingRoles = map[string]settingRole{
 	"BROKER_POD_PERSON_RULES":          givesNone("the rules map by pattern and name no account; a rule that matches an account another setting names is refused (personRuleRefusal, kubernetes.Config.Check)"),
 	"BROKER_PERSON_CONTAINERS":         givesNone("the kinds of a person's container"),
 	"BROKER_PERSON_DOMAIN":             givesNone("a domain name"),
+	"BROKER_PERSON_TOKEN_SECRETS":      givesNone("a cluster for each secret"),
+	"BROKER_PERSON_TOKEN_ACCOUNT":      givesNone("a Google account the person-token mint is made as"),
 
 	// Load's ints.
 	"BROKER_LEASE_SECONDS":               givesNone("a number of seconds"),

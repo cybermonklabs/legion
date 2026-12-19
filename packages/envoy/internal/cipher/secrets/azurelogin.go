@@ -95,11 +95,7 @@ func (m AzureLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token must carry an exp claim in seconds", ErrMintUpstream)
 	}
 	expires := time.Unix(claims.Expiry, 0).UTC()
-	now := m.Now
-	if now == nil {
-		now = time.Now
-	}
-	if !now().Before(expires) {
+	if !m.now().Before(expires) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token has expired", ErrMintUpstream)
 	}
 	encoded, err := json.Marshal(azureLoginRelease{
@@ -140,9 +136,23 @@ type kubernetesTokenRequest struct {
 	Spec       kubernetesTokenRequestSpec `json:"spec"`
 }
 
+// kubernetesTokenRequestSpec is a TokenRequest's spec: the audiences, none for the API server's
+// own, the life asked for, and the object the token is bound to, none for a token bound to no
+// object.
 type kubernetesTokenRequestSpec struct {
-	Audiences         []string `json:"audiences"`
-	ExpirationSeconds int64    `json:"expirationSeconds"`
+	Audiences         []string                  `json:"audiences,omitempty"`
+	ExpirationSeconds int64                     `json:"expirationSeconds"`
+	BoundObjectRef    *kubernetesBoundObjectRef `json:"boundObjectRef,omitempty"`
+}
+
+// kubernetesBoundObjectRef is the object a TokenRequest binds its token to. The API server checks
+// that the object exists and holds the UID named and, for a pod, that the pod runs as the
+// ServiceAccount the token is of; the token stops working once the object is deleted.
+type kubernetesBoundObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
 }
 
 // azureTokenRequestBody is every TokenRequest's body: Entra's exchange audience and an hour,
@@ -205,35 +215,12 @@ func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest
 	if err != nil {
 		return Minted{}, err
 	}
-	var answer kubernetesTokenAnswer
-	if json.Unmarshal(payload, &answer) != nil {
-		return Minted{}, fmt.Errorf("%w: decode the Kubernetes TokenRequest answer: not a JSON object of its fields", ErrMintUpstream)
-	}
-	token := answer.Status.Token
-	if token == "" {
-		return Minted{}, fmt.Errorf("%w: Kubernetes answered the TokenRequest with no token", ErrMintUpstream)
-	}
-	if !oidc.LooksLikeJWT(token) {
-		return Minted{}, fmt.Errorf("%w: the token Kubernetes answered is not a JWT", ErrMintUpstream)
-	}
-	expires, err := time.Parse(time.RFC3339, answer.Status.ExpirationTimestamp)
-	if err != nil {
-		return Minted{}, fmt.Errorf("%w: Kubernetes answered the TokenRequest with no RFC 3339 expirationTimestamp", ErrMintUpstream)
-	}
-	expires = expires.UTC()
-	now := m.Now
-	if now == nil {
-		now = time.Now
-	}
-	if !now().Before(expires) {
-		return Minted{}, fmt.Errorf("%w: the token Kubernetes answered has expired", ErrMintUpstream)
-	}
-	claims, err := base64.RawURLEncoding.DecodeString(token[strings.IndexByte(token, '.')+1 : strings.LastIndexByte(token, '.')])
 	var issued struct {
 		Issuer string `json:"iss"`
 	}
-	if err != nil || json.Unmarshal(claims, &issued) != nil {
-		return Minted{}, fmt.Errorf("%w: the token Kubernetes answered has no payload of JSON claims", ErrMintUpstream)
+	token, expires, err := readTokenRequestAnswer(payload, m.now(), &issued)
+	if err != nil {
+		return Minted{}, err
 	}
 	if issued.Issuer != m.Issuer {
 		return Minted{}, fmt.Errorf("%w: the token Kubernetes answered is not of the issuer BROKER_AZURE_ISSUER names", ErrMintUpstream)
@@ -246,4 +233,44 @@ func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest
 		return Minted{}, fmt.Errorf("%w: the TokenRequest token's expiry cannot be encoded", ErrMintUpstream)
 	}
 	return Minted{Value: string(encoded), Expires: expires}, nil
+}
+
+// now is the minter's clock: Now where a test set one, and the wall clock otherwise.
+func (m AzureLogin) now() time.Time {
+	if m.Now == nil {
+		return time.Now()
+	}
+	return m.Now()
+}
+
+// readTokenRequestAnswer reads the TokenRequest API's answer payload: its token, which must be a
+// JWT, its expiry, an RFC 3339 expirationTimestamp in UTC still after now, and the token's claims,
+// decoded into claims. Every refusal wraps ErrMintUpstream and quotes nothing of the answer: the
+// cluster minted no usable token. The azure-login and kubernetes-person minters each read the
+// claims they hold the token to.
+func readTokenRequestAnswer(payload []byte, now time.Time, claims any) (string, time.Time, error) {
+	var answer kubernetesTokenAnswer
+	if json.Unmarshal(payload, &answer) != nil {
+		return "", time.Time{}, fmt.Errorf("%w: decode the Kubernetes TokenRequest answer: not a JSON object of its fields", ErrMintUpstream)
+	}
+	token := answer.Status.Token
+	if token == "" {
+		return "", time.Time{}, fmt.Errorf("%w: Kubernetes answered the TokenRequest with no token", ErrMintUpstream)
+	}
+	if !oidc.LooksLikeJWT(token) {
+		return "", time.Time{}, fmt.Errorf("%w: the token Kubernetes answered is not a JWT", ErrMintUpstream)
+	}
+	expires, err := time.Parse(time.RFC3339, answer.Status.ExpirationTimestamp)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("%w: Kubernetes answered the TokenRequest with no RFC 3339 expirationTimestamp", ErrMintUpstream)
+	}
+	expires = expires.UTC()
+	if !now.Before(expires) {
+		return "", time.Time{}, fmt.Errorf("%w: the token Kubernetes answered has expired", ErrMintUpstream)
+	}
+	payload, err = base64.RawURLEncoding.DecodeString(token[strings.IndexByte(token, '.')+1 : strings.LastIndexByte(token, '.')])
+	if err != nil || json.Unmarshal(payload, claims) != nil {
+		return "", time.Time{}, fmt.Errorf("%w: the token Kubernetes answered has no payload of JSON claims", ErrMintUpstream)
+	}
+	return token, expires, nil
 }

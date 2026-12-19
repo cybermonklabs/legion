@@ -69,6 +69,10 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"azure-login", "not a JSON object", leak, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "no client_id", `{"tenant_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "a tenant_id of white space", `{"tenant_id":" ","client_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
+		{"kubernetes-person", "not a JSON object", leak, "Kubernetes person secret holds one JSON object of cluster alone"},
+		{"kubernetes-person", "no cluster", `{"note":"` + leak + `"}`, "Kubernetes person secret holds one JSON object of cluster alone"},
+		{"kubernetes-person", "a field beside cluster", `{"cluster":"example-central","host":"` + leak + `.example"}`, "Kubernetes person secret holds one JSON object of cluster alone"},
+		{"kubernetes-person", "a cluster that is no issuer name", `{"cluster":"Example_` + leak + `"}`, "Kubernetes person secret's cluster must be an issuer name of BROKER_K8S_OIDC_ISSUER"},
 	}
 }
 
@@ -91,6 +95,8 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY", Source: "ACCOUNT_KEY"}
 	case "azure-login":
 		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true}
+	case "kubernetes-person":
+		return (&secrets.KubernetesPerson{}).Mint, secrets.MintRequest{Name: "KUBE_PERSON", Source: "KUBE_PERSON"}
 	}
 	t.Fatalf("no minter for type %q", secretType)
 	return nil, secrets.MintRequest{}
@@ -148,6 +154,9 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 		}},
 		{"azure-login", azureLoginValue, func(v secrets.Value) bool {
 			return v.AzureLogin == secrets.AzureLoginValue{TenantID: "tenant-id", ClientID: "client-id"} && v.GoogleServiceAccount == (secrets.GoogleServiceAccountValue{})
+		}},
+		{"kubernetes-person", `{"cluster":"example-central"}`, func(v secrets.Value) bool {
+			return v.KubernetesPerson == secrets.KubernetesPersonValue{Cluster: "example-central"} && v.AzureLogin == (secrets.AzureLoginValue{})
 		}},
 	} {
 		got, err := secrets.ParseValue(row.secretType, row.value)
