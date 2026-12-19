@@ -35,9 +35,9 @@ func document(in Input) string {
 
 // documentHead joins with " · " the parts of in that are not empty: its kind; its owner's key and
 // title, when it has an owner key; and its document's name, whenever it has one. This is the head
-// the measurement built for every hit (its build_payload3.py), so an ask on an issue's spec reads
-// "ask · INFRA-435: <title> · spec.md", and a document of a project reads
-// "document · INFRA: <name> · <name>".
+// the 2026-12-19 measurement built for every hit (dispatch://INFRA-5540/artifact/rerank-design-md),
+// so an ask on an issue's spec reads "ask · INFRA-435: <title> · spec.md", and a document of a
+// project reads "document · INFRA: <name> · <name>".
 func documentHead(in Input) string {
 	parts := make([]string, 0, 3)
 	if in.Kind != "" {

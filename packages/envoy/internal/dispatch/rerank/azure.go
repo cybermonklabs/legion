@@ -58,9 +58,9 @@ type AzureClient struct {
 }
 
 // NewAzure checks cfg's shape and returns an AzureClient; it makes no call, so a model service
-// that is down at boot never refuses boot. It does not require https, as embed.NewAzure does not:
-// the settings that build it for Dispatch refuse a plain-http endpoint, and a test points it at a
-// local http server.
+// that is down at boot never refuses boot. It does not require https, as embed.NewAzure does not,
+// so a test can point it at a local http server. The setting that builds it for Dispatch must
+// refuse a plain-http endpoint, as the embedder's boot settings do.
 func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	endpoint, err := url.Parse(cfg.Endpoint)
 	if err != nil {
