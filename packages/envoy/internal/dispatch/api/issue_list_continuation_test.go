@@ -179,8 +179,8 @@ func readsRouteRoster(sql string) bool { return strings.Contains(sql, "route_ros
 func namesContinuationTable(sql string) bool { return strings.Contains(sql, "issue_continuation") }
 
 // listStatements are the texts of statements, in order, without a BEGIN, a COMMIT or a read of the
-// stored roster: the statements that read or write the list's data, which the architect's rule
-// compares (dispatch://INFRA-7641/comment/9a881413-ef73-44c9-8c0a-6f3027f9f996).
+// stored roster: the statements that read or write the list's data, which the rule of one read
+// compares (dispatch://INFRA-7641/spec, "The first page's statements").
 func listStatements(statements []speedStatement) []string {
 	var texts []string
 	for _, statement := range statements {
@@ -1356,15 +1356,16 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		if !ok {
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
-		// An ancestor= page without route_status reads on the pool, outside the read-only
-		// transaction of a plain page (readOneSnapshot), so the key statement's insert can run on its
-		// connection; both bind the list's parameters ($1 to $19), then the anchor.
-		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot
-		pagedText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}}]
+		// An ancestor= page with route_status reads its candidates' keys and routes on the pool,
+		// outside the read-only transaction its page without route_status reads in, so the key
+		// statement's insert can run on that read's connection; both bind the list's parameters ($1
+		// to $19), then the anchor.
+		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
+		routesText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}, routes: true}]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
 		rig.trace.setHook(func(hookCtx context.Context, connection *pgx.Conn, sql string, arguments []any) {
-			if sql != pagedText {
+			if sql != routesText {
 				return
 			}
 			rig.trace.setHook(nil)
@@ -3025,7 +3026,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 
 // TestAContinuationBelongsToItsKeyOwner reads continuations of GET /api/v2/projects/PS/issues over
 // issuelistseed.Scale(120) as callers of each kind, the row's owner being the caller's key owner
-// (requestKeyLogin, as spec v6 binds it): one person by a cookie and by a personal token reads one
+// (requestKeyLogin, as the spec binds it): one person by a cookie and by a personal token reads one
 // continuation, either way round; two persons answer each other's tokens 400 PAGE_TOKEN_CALLER; two
 // services, two broker tokens naming no person, answer 400 PAGE_TOKEN_CALLER where one service reads
 // its own; and two callers of the shared agent token, from two addresses, read one continuation,
@@ -3338,8 +3339,9 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 }
 
 // requirePlanPins holds observed, the statements a continued first page sent with the planner
-// settings the connection held right before each ran, to the plan-pin rule (spec v9,
-// dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e): where wantPinned is true
+// settings the connection held right before each ran, to the plan-pin rule
+// (dispatch://INFRA-7641/spec, "The key statement reads through the list-order indexes, under plan
+// pins"): where wantPinned is true
 // (a plain list), keyText ran with all three settings off, the restore statement ran right after
 // it, and every other statement of the request ran with baseline, the settings the connection held
 // before the transaction; where wantPinned is false (ancestor= or key=), no statement sets a
@@ -3382,7 +3384,8 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 }
 
 // TestAPlainContinuedFirstPagePinsItsKeyStatementAlone holds the plan pins of a first page with
-// continuation=true to spec v9 (dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e):
+// continuation=true to dispatch://INFRA-7641/spec ("The key statement reads through the list-order
+// indexes, under plan pins"):
 // a plain first page (both the index form and the routes form under route_status, on both routes)
 // runs its key statement alone with enable_seqscan, enable_bitmapscan and enable_sort off, and
 // every other statement of the request (including keepIssueList and readPageSummaries) with the
@@ -3533,7 +3536,7 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // the pins and verifies that the planner picks a Seq Scan on issues (failing
 // requireContinuedIndexPlan). It also logs the plans and execution times of an ancestor= key
 // statement on a small subtree under the pins and without them, recording the evidence behind
-// leaving ancestor= unpinned (spec v9).
+// leaving ancestor= unpinned.
 //
 // Base verdict: fails at the base commit (the builder writes neither plain_index_continued nor
 // plain_project_index_continued).

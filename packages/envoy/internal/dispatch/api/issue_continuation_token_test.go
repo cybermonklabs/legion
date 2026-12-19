@@ -183,7 +183,7 @@ var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 // value of each filter the row's query type declares, the response option moved among them, and a
 // filter sent or left out, digest otherwise, and so does one key's two values in another order and
 // another session, which the decoder reads beside every route and so belongs to the request's
-// decoded query (spec v6, "The filter digest"; plan check 5). The filters are the keys each row's
+// decoded query (dispatch://INFRA-7641/spec, "The filter digest"). The filters are the keys each row's
 // query type declares, read from its query tags (queryFieldsOf), so a filter a later change adds
 // without a row in digestFilterValues fails here.
 //
