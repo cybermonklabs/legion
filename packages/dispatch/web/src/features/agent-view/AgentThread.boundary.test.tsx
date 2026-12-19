@@ -629,33 +629,41 @@ test("a subagent call's header counts its children by state, and marks one that 
   expect(callOf("task")).toHaveAttribute("data-status", "completed");
 });
 
-// Before any child of a subagent call is known, what it asked for draws as task cards in their
-// pending state, as the task-card element draws a task not yet started.
-test("a subagent call's requested tasks are pending task cards until a child is known, with the tasks left out counted", async () => {
+// Until a child of a subagent call is known, what it asked for draws as task cards with no state
+// of their own: the call's own status says nothing of its children's, and on a server that relays
+// no `subagents` frame no child is ever known.
+test("a subagent call's requested tasks are task cards with no state while no child of it is known, whether the call runs or ended, with the tasks left out counted", async () => {
   const user = userEvent.setup();
+  const view = {
+    kind: "subagent",
+    omitted: 2,
+    tasks: [{ agent: "explore", title: "Read the logs" }, { title: "Count the files" }],
+  } as const;
   render(
     <Harness
       messages={threadOf([
         turnFrame(1, "a10", 10, [
-          callPart("task", {
-            kind: "subagent",
-            view: {
-              kind: "subagent",
-              omitted: 2,
-              tasks: [{ agent: "explore", title: "Read the logs" }, { title: "Count the files" }],
-            },
-          }),
+          callPart("ended", { kind: "subagent", view }),
+          callPart("running", { kind: "subagent", status: "in_progress", view }),
         ]),
+        resultFrame(2, "ended", "Spawned 2 agents"),
       ])}
     />
   );
-  await user.click(headerOf("task"));
-  const cards = within(callOf("task")).getAllByTestId("agent-task-card");
-  expect(cards.map((card) => card.getAttribute("data-state"))).toEqual(["pending", "pending"]);
-  expect(cards.map((card) => card.hasAttribute("data-subagent-id"))).toEqual([false, false]);
-  expect(cards[0]).toHaveTextContent("Read the logs");
-  expect(cards[0]).toHaveTextContent("explore");
-  expect(callOf("task")).toHaveTextContent("2 more tasks left out");
+  expect(within(headerOf("ended")).getByText("completed")).toBeTruthy();
+  expect(within(headerOf("running")).getByText("in progress")).toBeTruthy();
+  for (const id of ["ended", "running"]) {
+    await user.click(headerOf(id));
+    const cards = within(callOf(id)).getAllByTestId("agent-task-card");
+    expect(cards.map((card) => card.getAttribute("data-state"))).toEqual([null, null]);
+    expect(cards.map((card) => card.hasAttribute("data-subagent-id"))).toEqual([false, false]);
+    expect(cards.map((card) => card.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Read the logs explore",
+      "Count the files",
+    ]);
+    expect(callOf(id)).toHaveTextContent("2 more tasks left out");
+  }
+  expect(callOf("ended")).not.toHaveTextContent("pending");
 });
 
 test("a capped list says how many it left out: a form's questions and choices, a call's children and a result's images", async () => {

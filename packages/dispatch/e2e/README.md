@@ -124,7 +124,7 @@ The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
-It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
+It still expects the rows the spec's `ROWS` table writes out for the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
 Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
 The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
 A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.

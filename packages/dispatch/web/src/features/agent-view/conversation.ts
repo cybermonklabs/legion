@@ -100,6 +100,12 @@ function clearConversation(state: AgentConversation, fence: number): AgentConver
   return { ...cleared, applied: { ...cleared.applied, conversation: fence } };
 }
 
+/** Whether the mark `key` of `AgentConversation.applied` is a chain's, which a clear ends: a
+ *  message's, a tool result's, the to-do list's or the subagents'. */
+function chainKey(key: string): boolean {
+  return key.startsWith("m:") || key.startsWith("t:") || key === "plan" || key === "subagents";
+}
+
 /** A new chain replaces older turns, its to-do list and its subagents, but keeps frames that
  *  arrived after its boundary. */
 export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
@@ -107,11 +113,7 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   // The session's commands, settings and context outlive a chain; its messages, results, to-do
   // list and subagents do not.
   const applied = Object.fromEntries(
-    Object.entries(state.applied).filter(
-      ([key, seq]) =>
-        seq > boundary ||
-        !(key.startsWith("m:") || key.startsWith("t:") || key === "plan" || key === "subagents")
-    )
+    Object.entries(state.applied).filter(([key, seq]) => seq > boundary || !chainKey(key))
   );
   return {
     ...header,
@@ -229,8 +231,9 @@ export function applyRenderableFrame(
     return { ...state, turn: frame };
   }
   if (frame.kind === "plan" || frame.kind === "subagents") {
-    // One slot each per session, last-writer-wins by `seq` as the settings are.
-    if ((state.applied[frame.kind] ?? 0) >= frame.seq) return state;
+    // One slot each per session, last-writer-wins by `seq` as the settings are; a clear ends the
+    // chain's list and subagents as it ends its turns.
+    if (frame.seq <= cleared || (state.applied[frame.kind] ?? 0) >= frame.seq) return state;
     const applied = { ...state.applied, [frame.kind]: frame.seq };
     return frame.kind === "plan"
       ? { ...state, applied, plan: frame }
@@ -292,12 +295,9 @@ export function mergeReplay(
   let applied: Record<string, number> | undefined;
   const accept = (key: string): boolean => {
     const seq = replay.applied[key];
-    if (
-      (key.startsWith("m:") || key.startsWith("t:")) &&
-      seq !== undefined &&
-      seq <= (state.applied.conversation ?? 0)
-    )
+    if (chainKey(key) && seq !== undefined && seq <= (state.applied.conversation ?? 0)) {
       return false;
+    }
     if (seq === undefined || seq <= (state.applied[key] ?? 0)) return false;
     applied ??= { ...state.applied };
     applied[key] = seq;

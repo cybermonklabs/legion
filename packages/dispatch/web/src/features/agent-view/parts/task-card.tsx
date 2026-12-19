@@ -8,8 +8,8 @@
  * now while it runs, its last calls (the summary Happy shows of a child) and its own to-do list;
  * its final words fold behind the shared fold control, and its own rows, where its runtime
  * records them, open behind another (`AgentReads.Transcript`), read a page at a time in place of
- * the element's nested messages. A task a call asked for before any child of it is known draws in
- * the element's pending state, with no child's id. The element's actions, its approval branch
+ * the element's nested messages. A task a call asked for while no child of it is known draws with
+ * no state of its own and no child's id. The element's actions, its approval branch
  * (`capabilities.answerToolCall`), its group of cards and its state icons, which Dispatch does
  * not draw, are dropped; its classes are Dispatch's theme tokens.
  *
@@ -58,9 +58,10 @@ import { KindIcon } from "./kind-icon";
 import { TodoList } from "./todo-list";
 import { TOOL_STATUS_WORDS } from "./tool-fallback";
 
-/** What a card draws: a known child, or a task a call asked for, which no child id names yet. */
-export type TaskCardSubject = Pick<AgentStreamSubagent, "state" | "title"> &
-  Partial<Omit<AgentStreamSubagent, "state" | "title">>;
+/** What a card draws: a known child, or a task a call asked for, which no child id names and no
+ *  state of a child's describes. */
+export type TaskCardSubject = Pick<AgentStreamSubagent, "title"> &
+  Partial<Omit<AgentStreamSubagent, "title">>;
 
 export function TaskCard({ subagent }: { subagent: TaskCardSubject }): ReactNode {
   const { activity, agent, endedAt, outcome, plan, recentCalls, startedAt, state, title } =
@@ -70,7 +71,7 @@ export function TaskCard({ subagent }: { subagent: TaskCardSubject }): ReactNode
   const reads = useContext(AgentReadsContext);
   const [rowsShown, setRowsShown] = useState(false);
   const rowsId = useId();
-  const ended = agentStreamSubagentEnded(state);
+  const ended = state !== undefined && agentStreamSubagentEnded(state);
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
   return (
     <div
@@ -91,9 +92,13 @@ export function TaskCard({ subagent }: { subagent: TaskCardSubject }): ReactNode
             </span>{" "}
           </>
         )}
-        <span className={`shrink-0 text-xs ${state === "failed" ? dangerText : textMutedOnCanvas}`}>
-          {SUBAGENT_STATE_WORDS[state]}
-        </span>
+        {state === undefined ? null : (
+          <span
+            className={`shrink-0 text-xs ${state === "failed" ? dangerText : textMutedOnCanvas}`}
+          >
+            {SUBAGENT_STATE_WORDS[state]}
+          </span>
+        )}
         {ran === undefined ? null : (
           <>
             {" "}

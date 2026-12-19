@@ -1786,6 +1786,36 @@ describe("a conversation the session cleared", () => {
     expect(late.plan?.seq).toBe(12);
     expect(late.subagents?.seq).toBe(13);
   });
+
+  test("keeps out a plan or subagents frame from before the clear that arrives after it, and takes one sent after it", () => {
+    const clear = { kind: "conversation-cleared", seq: 10, v: 1 };
+    const live = applyFrames(EMPTY_CONVERSATION, [
+      plan(3),
+      subagents(4),
+      clear,
+      plan(5),
+      subagents(6),
+    ]);
+    expect(live.plan).toBeUndefined();
+    expect(live.subagents).toBeUndefined();
+    const after = applyFrames(live, [plan(11), subagents(12)]);
+    expect(after.plan?.seq).toBe(11);
+    expect(after.subagents?.seq).toBe(12);
+  });
+
+  test("keeps out a plan or subagents frame from before the clear that a later replay holds, and takes one sent after it", () => {
+    const cleared = applyFrames(EMPTY_CONVERSATION, [
+      plan(3),
+      subagents(4),
+      { kind: "conversation-cleared", seq: 10, v: 1 },
+    ]);
+    const replayed = mergeReplay(cleared, [plan(5), subagents(6)]);
+    expect(replayed.plan).toBeUndefined();
+    expect(replayed.subagents).toBeUndefined();
+    const after = mergeReplay(replayed, [plan(11), subagents(12)]);
+    expect(after.plan?.seq).toBe(11);
+    expect(after.subagents?.seq).toBe(12);
+  });
 });
 
 // The publisher writes a placeholder text part for each image of a message, for viewers older than

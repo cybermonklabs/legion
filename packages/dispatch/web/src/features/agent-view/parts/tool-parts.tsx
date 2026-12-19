@@ -243,8 +243,10 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
   );
 }
 
-/** What a subagent call asked for, where no subagent of it is known yet, each task in the task
- *  card's pending state, with how many tasks its publisher left out, and what it answered. */
+/** What a subagent call asked for, where no subagent of it is known, each task in a task card
+ *  with no state: the call's own status says nothing of its children's, and a page whose server
+ *  relays no `subagents` frame never learns one. Then how many tasks its publisher left out, and
+ *  what it answered. */
 function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
   const view =
     artifact.subagents === undefined && artifact.view?.kind === "subagent"
@@ -258,7 +260,7 @@ function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode 
             <TaskCard
               // biome-ignore lint/suspicious/noArrayIndexKey: a task the call asked for has no id until its runtime starts a child for it, and the call's list never changes order.
               key={index}
-              subagent={{ ...task, state: "pending" }}
+              subagent={task}
             />
           ))}
         </div>
