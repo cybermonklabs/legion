@@ -11,5 +11,6 @@ const (
 	continuesMessage = "dispatch: the keyword fill continues: no answers read has taken or run longer than slow_read for slow_within"
 )
 
-// keywordPauseLines is the keyword fill's own words for the pause (sessionanswers.Pause).
+// keywordPauseLines is the keyword fill's own words for the pause it shares with the BM25 counts
+// fill (sessionanswers.Pause).
 var keywordPauseLines = sessionanswers.PauseLines{Paused: pausedMessage, Continues: continuesMessage}

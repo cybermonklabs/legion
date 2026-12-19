@@ -462,8 +462,10 @@ type bm25SearchItemsRead struct {
 }
 
 // planAliasNumber is the number EXPLAIN gives an alias the statement uses more than once (`c_5.`),
-// which a CTE that names the same aliases moves in every condition after it.
-var planAliasNumber = regexp.MustCompile(`\b([a-z]+)_[0-9]+\.`)
+// which a CTE that names the same aliases moves in every condition after it, and the number it gives
+// a branch of a UNION ALL (`"*SELECT* 2".`), which a read with one more branch moves: the stored
+// counts' lookup (searchBM25TermsScore) names the candidate's kind and id through that branch.
+var planAliasNumber = regexp.MustCompile(`\b([a-z]+)_[0-9]+\.|("\*SELECT\*) [0-9]+(")\.`)
 
 // bm25ReadsOutsideConditions is every read of a relation, and every bitmap index scan, in plan,
 // in the plan's order, but those in a condition-first CTE (condition_<kind>), and the nodes in
@@ -494,7 +496,7 @@ func bm25ReadsOutsideConditions(t testing.TB, plan json.RawMessage) (reads []bm2
 			parent = nodes[node.Parent].Type
 		}
 		reads = append(reads, bm25SearchItemsRead{Type: node.Type, Relation: node.Relation, Index: node.Index,
-			IndexCond: planAliasNumber.ReplaceAllString(node.IndexCond, "$1."), OrderBy: planAliasNumber.ReplaceAllString(node.OrderBy, "$1."),
+			IndexCond: planAliasNumber.ReplaceAllString(node.IndexCond, "$1$2$3."), OrderBy: planAliasNumber.ReplaceAllString(node.OrderBy, "$1$2$3."),
 			Parent: parent, Loops: node.Loops})
 	}
 	return reads, inConditions
