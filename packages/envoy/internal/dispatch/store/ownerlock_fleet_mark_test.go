@@ -98,37 +98,23 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			writerPID := writer.Conn().PgConn().PID()
+			// The earlier build's write runs on a connection of its own, and the wait reads that
+			// backend alone (awaitBlockedBy): another session waiting on this build's write would
+			// otherwise end the wait before the earlier build's write had queued.
+			racing, racingPID := singleConnection(t, s)
 			wrote := make(chan error, 1)
 			go func() {
-				_, err := raceWriter(ctx, t, s, rowFirstWriter, []Owner{issue}, []Owner{issue})
+				_, err := raceWriter(ctx, t, racing, rowFirstWriter, []Owner{issue}, []Owner{issue})
 				wrote <- err
 			}()
 			// The earlier build's write either queues behind this build's write, which Postgres
 			// records as backend writerPID blocking it, or goes through, which is the defect. The
 			// wait ends on whichever comes first, and gives up only 30 s before the test binary's
 			// deadline (testwait.Until), so a write that is merely slow to start is no failure.
-			type earlyWrite struct {
-				ended bool
-				err   error
-			}
-			early := testwait.Until(t, "the earlier build's write to queue behind this build's write, or to end", func() (earlyWrite, bool) {
-				select {
-				case err := <-wrote:
-					return earlyWrite{ended: true, err: err}, true
-				default:
-				}
-				var queued bool
-				if err := s.Pool.QueryRow(ctx, `
-					select exists (select from pg_stat_activity where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))`,
-					writerPID).Scan(&queued); err != nil {
-					t.Fatal(err)
-				}
-				return earlyWrite{}, queued
-			})
-			ended := early.ended
+			wroteErr, ended := awaitBlockedBy(t, s, writerPID, racingPID, wrote)
 			if ended {
-				if early.err != nil {
-					t.Fatalf("the earlier build's write: %v", early.err)
+				if wroteErr != nil {
+					t.Fatalf("the earlier build's write: %v", wroteErr)
 				}
 				t.Errorf("the earlier build's write went through while this build's write was between its owner lock and its write phase; want it to wait for the owner's row")
 			}

@@ -366,9 +366,9 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
-		`, writers).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the writes: %v", err)
+			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $2::int[])
+		`, migrationLockKey, writers).Scan(&waits); err != nil {
+			t.Fatalf("read whether the runner's migration waits behind the writes: %v", err)
 		}
 		if waits {
 			return "a migration waits behind the writes of issues", true
@@ -486,15 +486,15 @@ var aboveShareUpdateExclusive = map[string]bool{
 // uncommitted write of issues, as a request's transaction does. A concurrent build waits for every
 // transaction that holds a lock on its table when it begins, so the build waits for that one.
 //
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session, which
-// is the build's, the test reads that backend's locks on issues in pg_locks, granted or not. It fails
-// on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds
-// SHARE UPDATE EXCLUSIVE on issues, which a concurrent build holds while it waits. Then a third
-// session writes another issue, outside any transaction, and the test holds that the write commits
-// rather than queue behind the build (lockwaittest.Waiting), and that the build still waits behind
-// the second session once it has. Last, it commits the second session's write and holds that the
-// build's attempt ends without an error, that the runner recorded the migration, and that the index
-// is valid and ready.
+// Once pg_blocking_pids says the runner's backend, the session that holds the migration key
+// (runnerBackend), which is the build's, waits behind the second session, the test reads that
+// backend's locks on issues in pg_locks, granted or not. It fails on each mode above SHARE UPDATE
+// EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds SHARE UPDATE EXCLUSIVE on
+// issues, which a concurrent build holds while it waits. Then a third session writes another issue,
+// outside any transaction, and the test holds that the write commits rather than queue behind the
+// build (lockwaittest.Waiting), and that the build still waits behind the second session once it
+// has. Last, it commits the second session's write and holds that the build's attempt ends without
+// an error, that the runner recorded the migration, and that the index is valid and ready.
 //
 // A pass shows that the boot that applies this migration in production waits for a request's open
 // write of issues and holds off no new one. It does not show how long the build waits.
@@ -587,15 +587,15 @@ type concurrentBuild struct {
 // write uncommitted, as a request's transaction does. A concurrent build waits for every
 // transaction that holds a lock on its table when it begins, so the build waits for that one.
 //
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session,
-// which is the build's, it reads that backend's locks on the table in pg_locks, granted or not. It
-// fails on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the
-// backend holds SHARE UPDATE EXCLUSIVE on the table, which a concurrent build holds while it waits.
-// Then a third session runs build's write beside it, outside any transaction, and it holds that the
-// write commits rather than queue behind the build (lockwaittest.Waiting), and that the build still
-// waits behind the second session once it has. Last, it commits the second session's write and
-// holds that the build's attempt ends without an error, that the runner recorded the migration, and
-// that the index is valid and ready.
+// Once pg_blocking_pids says the runner's backend, the session that holds the migration key
+// (runnerBackend), which is the build's, waits behind the second session, it reads that backend's
+// locks on the table in pg_locks, granted or not. It fails on each mode above SHARE UPDATE
+// EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds SHARE UPDATE EXCLUSIVE on the
+// table, which a concurrent build holds while it waits. Then a third session runs build's write
+// beside it, outside any transaction, and it holds that the write commits rather than queue behind
+// the build (lockwaittest.Waiting), and that the build still waits behind the second session once
+// it has. Last, it commits the second session's write and holds that the build's attempt ends
+// without an error, that the runner recorded the migration, and that the index is valid and ready.
 func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuild) {
 	t.Helper()
 	ctx := context.Background()
@@ -628,9 +628,9 @@ func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuil
 		var pid int
 		if err := db.Pool.QueryRow(ctx, `
 			select coalesce((select pid from pg_stat_activity
-			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
-			t.Fatalf("read which backend waits behind the older write: %v", err)
+			                 where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid))
+			                 limit 1), 0)`, migrationLockKey, olderPID).Scan(&pid); err != nil {
+			t.Fatalf("read whether the runner's build waits behind the older write: %v", err)
 		}
 		return pid, pid != 0
 	})
