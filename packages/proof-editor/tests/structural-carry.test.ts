@@ -33,7 +33,7 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import type { ItemId } from "../src/item-ranges";
+import { type ItemId, ItemRangeSet } from "../src/item-ranges";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
 import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
 import { planCarry } from "../src/structural-carry";
@@ -42,7 +42,7 @@ import * as alignment from "../src/structural-carry-alignment";
 import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
 import * as carryRead from "../src/structural-carry-read";
-import { UnlikePool } from "../src/structural-carry-spare";
+import { sparePool, UnlikePool } from "../src/structural-carry-spare";
 import {
   type CarriedNode,
   type CarryPlan,
@@ -3675,6 +3675,95 @@ describe("the unlike pool", () => {
   test("an a the replacer wrote after her copy, matched to another writer's in other marks, is no spare of the page's a in her look; one of her copy is", () => {
     expect(new UnlikePool(unitWith(true)).take("a", hers, 1, 0, true)).toBe(false);
     expect(new UnlikePool(unitWith(false)).take("a", hers, 1, 0, true)).toBe(true);
+  });
+});
+
+describe("the spare pool's counts by run", () => {
+  const hers = '{"proofAuthored":"alice"}';
+  const his = '{"proofAuthored":"bob"}';
+  /** An a of the replacer's copy, in her look. */
+  const copied = (clock: number): alignment.TargetToken => ({
+    client: ALICE,
+    clock,
+    fresh: true,
+    key: "a",
+    later: false,
+    length: 1,
+    live: true,
+    marks: hers,
+    offset: clock,
+  });
+  /** A unit whose target holds two a's of her copy and nothing matched, with `tokens`. */
+  const unitOf = (tokens: AlignedUnit["tokens"], fallback: boolean): AlignedUnit => ({
+    absent: new Map(),
+    copyClock: 0,
+    deletes: [],
+    element: undefined,
+    fallback: fallback ? [tokens.length, 2] : undefined,
+    fallsBack: false,
+    logged: [],
+    matches: new Int32Array(tokens.length).fill(-1),
+    moves: [],
+    order: { children: [], hidden: [], origins: [] },
+    record: undefined,
+    replacer: ALICE,
+    target: new Y.XmlElement("paragraph"),
+    targetBlockId: "unit",
+    targetLength: 2,
+    targetTokens: [copied(0), copied(1)],
+    tokens,
+  });
+  /** An a of the unit, the page's own or Carol's. */
+  const letter = (own: boolean): AlignedUnit["tokens"][number] => ({
+    client: own ? PAGE : CAROL,
+    clock: 0,
+    key: "a",
+    length: 1,
+    marks: his,
+    node: { kind: "text", marks: { proofAuthored: "bob" }, text: "a" },
+    own,
+  });
+
+  test("a count of a's that a throw cuts short leaves none behind: once keepSurplus throws after counting Carol's a, a fresh pool of the copy's two a's holds both", () => {
+    new Y.Doc().transact((transaction) => {
+      const reading = { transaction, unwritten: new ItemRangeSet([]) };
+      // Carol's a is counted, then the boundary of the page's own a throws.
+      const fails = unitOf([letter(false), letter(true)], true);
+      expect(() =>
+        sparePool(reading, NO_LOG, fails, () => {
+          throw new Error("boundary");
+        })
+      ).toThrow("boundary");
+      const pool = sparePool(reading, NO_LOG, unitOf([], false), () => -1);
+      expect(pool.size).toBe(2);
+      expect([1, 2, 3].map(() => pool.take("a", hers))).toEqual([true, true, false]);
+    });
+  });
+
+  test("a copy whose inline node holds a BigInt attribute throws in a unit that falls back by its sizes after its a's are counted; the next pool of the copy's two a's holds both", () => {
+    const doc = new Y.Doc();
+    doc.transact((transaction) => {
+      const target = new Y.XmlElement("paragraph");
+      doc.getXmlFragment("prosemirror").insert(0, [target]);
+      const text = new Y.XmlText();
+      const node = new Y.XmlElement("hardbreak");
+      target.insert(0, [text, node]);
+      text.insert(0, "aa");
+      // `inlineKey` writes a node's attributes as JSON, which holds no BigInt.
+      node.setAttribute("n", 1n as unknown as string);
+      const reading = { transaction, unwritten: new ItemRangeSet([]) };
+      const fallsBack: AlignedUnit = {
+        ...unitOf([], true),
+        fallsBack: true,
+        replacer: doc.clientID,
+        target,
+        targetTokens: [],
+      };
+      expect(() => sparePool(reading, NO_LOG, fallsBack, () => -1)).toThrow(TypeError);
+      const pool = sparePool(reading, NO_LOG, unitOf([], false), () => -1);
+      expect(pool.size).toBe(2);
+      expect([1, 2, 3].map(() => pool.take("a", hers))).toEqual([true, true, false]);
+    });
   });
 });
 

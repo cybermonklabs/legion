@@ -35,16 +35,10 @@ export class LookCounts {
   }
 
   add(key: string, marks: string | undefined): void {
-    let keys = this.counts.get(marks);
-    if (keys === undefined) {
-      keys = new Map();
-      this.counts.set(marks, keys);
-    }
-    keys.set(key, (keys.get(key) ?? 0) + 1);
-    this.total += 1;
+    this.addMany(key, marks, 1);
   }
 
-  /** Puts `count` of `key` in `marks` in the pool at once, as `count` calls of `add` would. */
+  /** Puts `count` of `key` in `marks` in the pool. */
   addMany(key: string, marks: string | undefined, count: number): void {
     let keys = this.counts.get(marks);
     if (keys === undefined) {
@@ -70,20 +64,13 @@ export class LookCounts {
    * `key` in any look, where one is left.
    */
   takeInLookOrAny(key: string, marks: string | undefined): void {
-    if (this.take(key, marks)) return;
-    for (const keys of this.counts.values()) {
-      const left = keys.get(key) ?? 0;
-      if (left <= this.everyLook) continue;
-      keys.set(key, left - 1);
-      this.total -= 1;
-      return;
-    }
+    this.takeInLookOrAnyMany(key, marks, 1);
   }
 
   /**
-   * `count` calls of `takeInLookOrAny` at once: one of `key` takes only from a look that still
-   * has one, so its own look gives what it has left first, then each look in turn, in the order
-   * the pool first held them.
+   * `count` of `takeInLookOrAny` at once: one of `key` takes only from a look that still has one,
+   * so its own look gives what it has left first, then each look in turn, in the order the pool
+   * first held them.
    */
   takeInLookOrAnyMany(key: string, marks: string | undefined, count: number): void {
     let wanted = count;
@@ -109,43 +96,52 @@ export class LookCounts {
   }
 }
 
-/** The per-letter counts a `RunTally` gathers, zero between runs: one array for every tally. */
+/** The per-letter counts `byRun` gathers, zero between runs: one array for every run. */
 const TALLIED = new Int32Array(0x10000);
 
 /**
- * A run of tokens of one look, counted by letter and handed on in one call per letter of the run
- * when the run ends (`end`), or when a token of another look comes: a pool of a million letters
- * then makes a few dozen updates of its maps, not a million. The counts of two letters never
- * meet, and the calls for one letter in one look are alike, so batching them changes no count.
- * A key of more than one code unit is not tallied: the caller hands it on itself.
+ * Runs `fill`, which hands `add` its tokens' keys and marks in order, and hands them on to
+ * `handOn` by run: a run of tokens of one look counted by letter and handed on in one call per
+ * letter when the run ends, or when a token of another look comes, and a key of more than one
+ * code unit at once, as one. A pool of a million letters then makes a few dozen updates of its
+ * maps, not a million. The counts of two letters never meet, and the calls for one letter in one
+ * look are alike, so batching them changes no count. The counts are cleared however `fill` or
+ * `handOn` ends: a page goes on after a throw inside the carry, and a count left behind would
+ * hide that letter from every later run on the page.
  */
-class RunTally {
-  private readonly codes: number[] = [];
-  private marks: string | undefined;
-
-  constructor(
-    private readonly handOn: (key: string, marks: string | undefined, count: number) => void
-  ) {}
-
-  /** Counts `key` in `marks`, answering false for a key it does not tally. */
-  add(key: string, marks: string | undefined): boolean {
-    if (marks !== this.marks) {
-      this.end();
-      this.marks = marks;
+function byRun(
+  handOn: (key: string, marks: string | undefined, count: number) => void,
+  fill: (add: (key: string, marks: string | undefined) => void) => void
+): void {
+  const codes: number[] = [];
+  let runMarks: string | undefined;
+  const clear = () => {
+    for (const code of codes) TALLIED[code] = 0;
+    codes.length = 0;
+  };
+  const end = () => {
+    try {
+      for (const code of codes) handOn(String.fromCharCode(code), runMarks, TALLIED[code]);
+    } finally {
+      clear();
     }
-    if (key.length !== 1) return false;
-    const code = key.charCodeAt(0);
-    if (TALLIED[code]++ === 0) this.codes.push(code);
-    return true;
-  }
-
-  /** Hands on the run's counts and clears them. */
-  end(): void {
-    for (const code of this.codes) {
-      this.handOn(String.fromCharCode(code), this.marks, TALLIED[code]);
-      TALLIED[code] = 0;
-    }
-    this.codes.length = 0;
+  };
+  try {
+    fill((key, marks) => {
+      if (marks !== runMarks) {
+        end();
+        runMarks = marks;
+      }
+      if (key.length !== 1) {
+        handOn(key, marks, 1);
+        return;
+      }
+      const code = key.charCodeAt(0);
+      if (TALLIED[code]++ === 0) codes.push(code);
+    });
+    end();
+  } finally {
+    clear();
   }
 }
 
@@ -172,18 +168,18 @@ export function sparePool(
   }
   const deleted = new Set(unit.deletes.map(({ id }) => itemKey(id)));
   const pool = new LookCounts();
-  const tally = new RunTally((key, marks, count) => pool.addMany(key, marks, count));
-  const put = (key: string, marks: string | undefined) => {
-    if (!tally.add(key, marks)) pool.add(key, marks);
-  };
-  if (unit.fallsBack) forEachCopyToken(reading, unit.target, replacer, put);
-  for (let at = 0; at < targetTokens.length; at++) {
-    const token = targetTokens[at];
-    if (taken[at] === 1 || !token.live || !inCopy(token, replacer)) continue;
-    if (deleted.size !== 0 && deleted.has(itemKey(token))) continue;
-    put(token.key, token.marks);
-  }
-  tally.end();
+  byRun(
+    (key, marks, count) => pool.addMany(key, marks, count),
+    (add) => {
+      if (unit.fallsBack) forEachCopyToken(reading, unit.target, replacer, add);
+      for (let at = 0; at < targetTokens.length; at++) {
+        const token = targetTokens[at];
+        if (taken[at] === 1 || !token.live || !inCopy(token, replacer)) continue;
+        if (deleted.size !== 0 && deleted.has(itemKey(token))) continue;
+        add(token.key, token.marks);
+      }
+    }
+  );
   if (unit.fallback !== undefined) keepSurplus(reading, log, unit, pool, boundary);
   return pool;
 }
@@ -274,13 +270,16 @@ function keepSurplus(
   if (spare.size === 0) return;
   // The count leans to carrying: a letter counted that she never held can make one of the
   // page's letters read twice, but one left out that she held would lose a typed letter.
-  const tally = new RunTally((key, marks, count) => spare.takeInLookOrAnyMany(key, marks, count));
-  for (let at = 0; at < unit.tokens.length; at++) {
-    const { client, clock, key, marks, own } = unit.tokens[at];
-    if (own && clock > boundary(client)) continue;
-    if (!tally.add(key, marks)) spare.takeInLookOrAny(key, marks);
-  }
-  tally.end();
+  byRun(
+    (key, marks, count) => spare.takeInLookOrAnyMany(key, marks, count),
+    (add) => {
+      for (let at = 0; at < unit.tokens.length; at++) {
+        const { client, clock, key, marks, own } = unit.tokens[at];
+        if (own && clock > boundary(client)) continue;
+        add(key, marks);
+      }
+    }
+  );
   for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
