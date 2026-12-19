@@ -19,20 +19,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// On a real nats-server holding the notification stream made with the bus's own subjects,
-// Dispatch's user runs its CI intake's durable dispatch-ci and publishes a repair message on
-// GitHub's lane. It creates the durable with several filter subjects, on the create subject that
-// names no filter and with action create, and reads its info. It publishes a repository's CI repair
-// message, which the stream acknowledges, pulls that message from dispatch-ci and acknowledges it,
-// and the durable then shows the acknowledgement: nothing waits for one, and its acknowledgement
-// floor is the message's stream sequence. The control is the same grant with GitHub's lane put
-// back on its publish deny, as Dispatch's grant held it before: the server refuses that user the
-// same repair publish by name. The control publishes first, so a deny that stopped nothing fails
-// the test at the wait for its refusal, and the stream holds Dispatch's repair message alone.
-func TestDispatchsUserRunsItsCIDurableAndPublishesRepairMessagesOnGitHubsLane(t *testing.T) {
+// The hub enforces the same grant used by Dispatch's intake and repair publisher.
+func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) {
 	t.Parallel()
 	const durable = bus.DispatchCIDurable
-	repair := contracts.GithubCIRepairSubject("octo-org", "octo-repo")
+	repair := contracts.GithubCIRepairSubject("acme", "widgets")
 	dispatchGrant := natsgrant.Dispatch("example-dispatch")
 	deniedGrant := natsgrant.Dispatch("example-dispatch")
 	deniedGrant.PublishDeny = append(slices.Clone(deniedGrant.PublishDeny), contracts.GithubTopicPrefix+">")
@@ -81,12 +72,7 @@ func TestDispatchsUserRunsItsCIDurableAndPublishesRepairMessagesOnGitHubsLane(t 
 		Action string                `json:"action"`
 	}{
 		Stream: bus.Stream,
-		Config: natsgo.ConsumerConfig{
-			Durable:        durable,
-			FilterSubjects: filters,
-			AckPolicy:      natsgo.AckExplicitPolicy,
-			DeliverPolicy:  natsgo.DeliverAllPolicy,
-		},
+		Config: bus.DispatchCIDurableConfig(),
 		Action: "create",
 	})
 	if err != nil {
@@ -112,6 +98,26 @@ func TestDispatchsUserRunsItsCIDurableAndPublishesRepairMessagesOnGitHubsLane(t 
 	if published.Error != nil || published.Stream != bus.Stream || published.Sequence == 0 {
 		t.Fatalf("the stored publish of %s was acknowledged %+v, want a sequence of %s", repair, published, bus.Stream)
 	}
+	var streamInfo struct {
+		State natsgo.StreamState `json:"state"`
+		Error *natsgo.APIError   `json:"error"`
+	}
+	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, "$JS.API.STREAM.INFO."+bus.Stream, nil), &streamInfo)
+	if streamInfo.Error != nil || streamInfo.State.LastSeq != published.Sequence {
+		t.Fatalf("stream info = %+v, want sequence %d", streamInfo, published.Sequence)
+	}
+	var stored struct {
+		Message struct {
+			Subject  string `json:"subject"`
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+		Error *natsgo.APIError `json:"error"`
+	}
+	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, "$JS.API.STREAM.MSG.GET."+bus.Stream,
+		[]byte(`{"seq":1,"next_by_subj":"notifications.github.*.*.ci.repair"}`)), &stored)
+	if stored.Error != nil || stored.Message.Subject != repair || stored.Message.Sequence != published.Sequence {
+		t.Fatalf("next stored message = %+v, want %s at %d", stored, repair, published.Sequence)
+	}
 
 	pulled := dispatchCIRequest(t, conn, refusals, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+durable, []byte(`{"batch":1,"expires":10000000000}`))
 	if status := pulled.Header.Get("Status"); status != "" {
@@ -126,6 +132,34 @@ func TestDispatchsUserRunsItsCIDurableAndPublishesRepairMessagesOnGitHubsLane(t 
 		info := dispatchCIInfo(t, conn, refusals, durable)
 		return info, info.NumAckPending == 0 && info.AckFloor.Stream == published.Sequence && info.AckFloor.Consumer == 1
 	})
+	deleteSubject := "$JS.API.CONSUMER.DELETE." + bus.Stream + "." + durable
+	answers := make(chan *natsgo.Msg, 1)
+	sub, err := conn.ChanSubscribe(natsgo.NewInbox(), answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.PublishRequest(deleteSubject, sub.Subject, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testnats.Context(t)
+	for {
+		select {
+		case msg := <-answers:
+			t.Fatalf("delete was permitted: %s", msg.Data)
+		case err := <-refusals:
+			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `"`+deleteSubject+`"`) {
+				goto refused
+			}
+			t.Logf("another asynchronous error: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("delete drew neither an answer nor a refusal: %v", ctx.Err())
+		}
+	}
+refused:
 
 	stream, err := js.StreamInfo(bus.Stream)
 	if err != nil {

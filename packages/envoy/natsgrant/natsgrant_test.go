@@ -147,7 +147,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+	require.NotContains(t, natsgrant.DispatchDurables(), "dispatch-ci")
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
@@ -171,12 +172,7 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// withDispatchCIDurable is dispatch, a Dispatch set of the merge-base fixture with the Legion state
-// intake's durable (withLegionStateDurable), with the grant Dispatch gained for its CI intake's
-// durable dispatch-ci, which DispatchDurables names last: its four per-durable calls after
-// legion-state-events' acknowledgement, then the create with no filter token that a create of
-// several filter subjects is sent on, and the durable's pull (CONSUMER.MSG.NEXT). Nothing else of
-// the set moves here.
+// withDispatchCIDurable adds the CI intake's four calls after the Legion state durable.
 func withDispatchCIDurable(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
@@ -184,11 +180,9 @@ func withDispatchCIDurable(t *testing.T, dispatch set) set {
 	return set{
 		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci.>",
-			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 		),
 		Subscribe: dispatch.Subscribe,
 	}

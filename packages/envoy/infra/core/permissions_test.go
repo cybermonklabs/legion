@@ -373,13 +373,7 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 }
 
-// Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call; for its CI intake's durable dispatch-ci it also holds the
-// create with no filter token, which a create of several filter subjects is sent on, and the pull
-// (CONSUMER.MSG.NEXT). Its publish deny is the base grant's with Dispatch's lane, GitHub's lane and
-// the CI lane taken off, envoy-dispatch publishing every event on its own lane and its CI repair
-// messages on GitHub's, then the listener's resume lane, which only a listener holding the session
-// consumers' calls writes.
+// The CI intake creates its multi-filter durable without a filter token and never deletes it.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -396,11 +390,9 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci.>",
-		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -422,6 +414,7 @@ func TestDispatchPermissions(t *testing.T) {
 	}
 	got := core.DispatchPermissions("example-host-a")
 	require.Equal(t, want, got)
+	require.NotContains(t, core.DispatchDurables(), "dispatch-ci")
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {
