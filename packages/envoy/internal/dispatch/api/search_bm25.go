@@ -1174,7 +1174,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25KeywordTotals(projects, kinds, p, missing) +
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) +
 		searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
