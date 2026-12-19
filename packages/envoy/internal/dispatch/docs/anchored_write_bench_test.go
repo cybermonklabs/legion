@@ -181,7 +181,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 		_, err = tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, fixture.artifactID, canonical)
+		`, fixture.artifactID, canonical.Markdown)
 		return err
 	})
 	for index := range anchors {

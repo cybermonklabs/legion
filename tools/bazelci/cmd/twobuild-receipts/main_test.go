@@ -50,7 +50,7 @@ func TestAReceiptOfTheRunsCommitIsBound(t *testing.T) {
 	dir := t.TempDir()
 	writeReceipt(t, filepath.Join(dir, "test.outputs"), "a", `"commit": "`+runCommit+`",`, `"tree_status_bytes": 0`)
 	code, out, errs := reader(t, "--commit", runCommit, dir)
-	if code != 0 || !strings.Contains(out, "1 receipt(s), each bound to "+runCommit) {
+	if code != 0 || !strings.Contains(out, "1 receipt(s), each bound to its commit") || !strings.Contains(out, "it names commit "+runCommit+", the run's") {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and the receipt bound", code, out, errs)
 	}
 }
@@ -61,6 +61,45 @@ func TestAReceiptOfAnotherCommitIsRefused(t *testing.T) {
 	code, out, _ := reader(t, "--commit", runCommit, dir)
 	if code != 1 || !strings.Contains(out, "it names commit "+otherCommit+", and the run tested "+runCommit) {
 		t.Fatalf("exit %d, stdout %q; want 1 and the other commit named", code, out)
+	}
+}
+
+// writeDeclared writes a declared receipt as twobuild_consumption_test.go writes one under a Bazel
+// target that declares this tree's side: builder bazel, declared true, the target's commit, and no
+// tree status.
+func writeDeclared(t *testing.T, dir, name, commitField string) {
+	t.Helper()
+	content := `{"schema": 1, "kind": "current-build", "component": "envoy-dispatch", "path": "/runfiles/envoy-dispatch",
+  "builder": "bazel", ` + commitField + ` "tree_status_sha256": "", "tree_status_bytes": 0, "declared": true}
+`
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "twobuild-current-build-"+name+".json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADeclaredReceiptIsHeldToTheDeclaredCommit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		commitField string
+		args        []string
+		code        int
+		names       string
+	}{
+		"bound":          {`"commit": "` + otherCommit + `",`, []string{"--declared-commit", otherCommit}, 0, "it names commit " + otherCommit + ", the commit its target declares"},
+		"another commit": {`"commit": "` + runCommit + `",`, []string{"--declared-commit", otherCommit}, 1, "it names commit " + runCommit + ", and the targets declare " + otherCommit},
+		"no commit":      {``, []string{"--declared-commit", otherCommit}, 1, "it names no commit"},
+		"no flag":        {`"commit": "` + otherCommit + `",`, nil, 1, "no --declared-commit names the commit its target declares"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeDeclared(t, dir, "a", tc.commitField)
+			code, out, errs := reader(t, append(append([]string{"--commit", runCommit}, tc.args...), dir)...)
+			if code != tc.code || !strings.Contains(out, tc.names) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %d and %q", code, out, errs, tc.code, tc.names)
+			}
+		})
 	}
 }
 

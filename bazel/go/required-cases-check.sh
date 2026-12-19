@@ -18,7 +18,7 @@
 # <name> begins each line it writes. TEST_TARGET, which Bazel sets, names the target.
 #
 # test.xml holds a case that passed or skipped only when rules_go's wrapper ran the test with
-# -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
+# -test.v=test2json, which --config=ci asks for (bazel/rc/ci.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
 # Without it the proof cannot be judged: in CI (CI set) that fails the target; elsewhere the check
 # says so and passes, as the proof was judged in CI alone.
 #

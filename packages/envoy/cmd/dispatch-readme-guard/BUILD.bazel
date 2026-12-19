@@ -29,22 +29,22 @@ go_test(
 
 # Job test-arm64: the server README guard: this command with `--base`, the commit the change lands
 # onto (LEGION_BASE_SHA, which checkout.sh reads from the leg's change-range file when the test
-# runs, so the base is in no action key), from packages/envoy. Where the server README is unchanged
-# since the base, the command passes without building a server. Otherwise, on a run that checks a
-# merged range
+# runs, so the base is in no action key), from packages/envoy. On a run that checks a merged range
 # (REGISTRY_MODE=merged-range, which ci-leg.sh exports on a merge group, a dispatch of main and the
-# merge bot's group route), it judges each first-parent entry of base..HEAD on its own: for each
-# entry that edits the README and changes more than the README, it builds the server below the
-# entry (a git worktree) and at the entry with the host go, and refuses the edit beside a new
-# setting, route or mounted path that the entry adds, naming the entry's commit and subject. On
-# every other run (REGISTRY_MODE=head, or none outside CI) it judges the whole range as one change:
-# the server at the base against the server at the head. It exits 2 where it could not judge. It runs
-# in the checkout, for git and the host go; its data are the README and the server's module. `env`
-# runs the command by its runfiles path, which checkout.sh expands.
+# merge bot's group route), it judges each first-parent entry of base..HEAD on its own, whatever
+# the README reads at HEAD: for each entry that edits the README and changes more than the README,
+# it builds the server below the entry (a git worktree) and at the entry with the host go, and
+# refuses the edit beside a new setting, route, mounted path or migration that the entry adds,
+# naming the entry's commit and subject. On every other run (REGISTRY_MODE=head, or none outside
+# CI) it judges the whole range as one change, and where the server README is unchanged since the
+# base it passes without building a server; otherwise it compares the server at the base with the
+# server at the head. It exits 2 where it could not judge. It runs in the checkout, for git and
+# the host go; its data are the README and the server's module. `env` runs the command by its
+# runfiles path, which checkout.sh expands.
 # keep
 step_test(
     name = "readme_guard",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 586.5 s
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath :dispatch-readme-guard)",
