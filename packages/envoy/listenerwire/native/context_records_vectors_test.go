@@ -96,6 +96,7 @@ type contextRecordVectors struct {
 		Body string `json:"body"`
 	} `json:"part_request_refused"`
 	Manifests         []recordVector  `json:"manifests"`
+	ManifestOrders    []orderVector   `json:"manifest_orders"`
 	ManifestRefused   []refusedVector `json:"manifest_refused"`
 	PartAnswers       []recordVector  `json:"part_answers"`
 	PartAnswerRefused []refusedVector `json:"part_answer_refused"`
@@ -131,12 +132,17 @@ type contextRecordVectors struct {
 	} `json:"source_limit"`
 }
 
-// orderVector is a form whose members come in another order than its encoder writes them, and the
-// canonical text its decoded value encodes to.
+// orderVector is a form its encoder does not write, its members in another order or padded with
+// white space, and the canonical text its decoded value encodes to.
 type orderVector struct {
 	Name      string `json:"name"`
 	Value     string `json:"value"`
 	Canonical string `json:"canonical"`
+}
+
+// pastMaximum is whether rows hold a refused value one byte longer than maxBytes.
+func pastMaximum(rows []refusedVector, maxBytes int) bool {
+	return slices.ContainsFunc(rows, func(row refusedVector) bool { return len(row.Value) == maxBytes+1 })
 }
 
 // historyRestores is a history vector's restores as JSON names them.
@@ -426,8 +432,11 @@ func challengeFields(a native.ContextChallenge) map[string]any {
 // Each change codec writes its vector's bytes from its record and reads its record back from them:
 // a commit answer naming registration_seq and registration_stream, a part request whose items give
 // back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind, a part answer and
-// a refusal answer of each of the nine words, retired and unknown among them; and each refused
-// vector is refused, for its reason where it names one, a body that is not UTF-8 among them.
+// a refusal answer of each of the nine words, retired and unknown among them; a manifest padded
+// with white space to exactly ContextManifestMaxBytes, or its acknowledges to the binding's
+// maximum, decodes to the record its canonical text encodes; and each refused vector is refused,
+// for its reason where it names one, a body that is not UTF-8 and a manifest a byte past its
+// maximum among them.
 func TestContextChangeCodecVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -436,7 +445,8 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "part requests", len(vectors.PartRequests), 4)
 	atLeast(t, "part request refusals", len(vectors.PartRequestRefused), 14)
 	atLeast(t, "manifests", len(vectors.Manifests), 5)
-	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 22)
+	atLeast(t, "manifest orders", len(vectors.ManifestOrders), 2)
+	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 23)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
 	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
@@ -473,6 +483,15 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	for _, kind := range []string{native.ContextChangeRegistration, native.ContextChangeFollow, native.ContextChangeUnfollow, native.ContextChangeRetirement} {
 		if !kinds[kind] {
 			t.Errorf("no manifest vector of the kind %s", kind)
+		}
+	}
+	manifestAtMaximum := false
+	for _, row := range vectors.ManifestOrders {
+		manifestAtMaximum = manifestAtMaximum || len(row.Value) == native.ContextManifestMaxBytes
+		m, err := native.DecodeContextManifest([]byte(row.Value))
+		encoded, encodeErr := native.EncodeContextManifest(m)
+		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
+			t.Errorf("%s: decoded and encoded again to %s (%v, %v), want %s", row.Name, encoded, err, encodeErr, row.Canonical)
 		}
 	}
 	for _, row := range vectors.PartAnswers {
@@ -564,22 +583,26 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	if !slices.ContainsFunc(vectors.ManifestRefused, func(row refusedVector) bool { return row.Name == "a manifest of another kind" }) {
 		t.Errorf("no manifest refusal of another kind")
 	}
+	if !manifestAtMaximum || !pastMaximum(vectors.ManifestRefused, native.ContextManifestMaxBytes) {
+		t.Errorf("the manifest vectors do not hold both a manifest of ContextManifestMaxBytes bytes and one a byte longer")
+	}
 }
 
 // TestContextChallengeVectors runs the binding and challenge answer vectors, which
 // src/envoy-native-context-records.test.ts runs too: each encodes to its value from its record and
 // decodes back to its record, a retired binding with its retirement's pair and an unknown one with
-// none, an answer with and without generation_seen; each decodes from its members in any order to
-// the record its canonical text encodes; and each refused vector is refused, for its reason where
-// it names one.
+// none, an answer with and without generation_seen; each decodes from its members in any order, or
+// padded with white space to exactly its maximum (a binding in a challenge answer to the
+// binding's), to the record its canonical text encodes; and each refused vector is refused, for its
+// reason where it names one, each form a byte past its maximum among them.
 func TestContextChallengeVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
 	atLeast(t, "bindings", len(vectors.Bindings), 2)
-	atLeast(t, "binding orders", len(vectors.BindingOrders), 2)
+	atLeast(t, "binding orders", len(vectors.BindingOrders), 3)
 	atLeast(t, "binding refusals", len(vectors.BindingRefused), 27)
 	atLeast(t, "challenges", len(vectors.Challenges), 2)
-	atLeast(t, "challenge orders", len(vectors.ChallengeOrders), 1)
+	atLeast(t, "challenge orders", len(vectors.ChallengeOrders), 3)
 	atLeast(t, "challenge refusals", len(vectors.ChallengeRefused), 12)
 
 	var reasons []string
@@ -613,7 +636,9 @@ func TestContextChallengeVectors(t *testing.T) {
 			t.Errorf("%s: EncodeContextChallenge = %s, %v; want %s", row.Name, encoded, err, row.Value)
 		}
 	}
+	var bindingAtMaximum, challengeAtMaximum bool
 	for _, row := range vectors.BindingOrders {
+		bindingAtMaximum = bindingAtMaximum || len(row.Value) == native.ContextBindingMaxBytes
 		b, err := native.DecodeContextBinding([]byte(row.Value))
 		encoded, encodeErr := native.EncodeContextBinding(b)
 		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
@@ -621,6 +646,7 @@ func TestContextChallengeVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.ChallengeOrders {
+		challengeAtMaximum = challengeAtMaximum || len(row.Value) == native.ContextChallengeMaxBytes
 		a, err := native.DecodeContextChallenge([]byte(row.Value))
 		encoded, encodeErr := native.EncodeContextChallenge(a)
 		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
@@ -639,6 +665,12 @@ func TestContextChallengeVectors(t *testing.T) {
 				t.Errorf("%s %s: decoded (%v), want a refusal %s", form, row.Name, err, row.Reason)
 			}
 		}
+	}
+	if !bindingAtMaximum || !pastMaximum(vectors.BindingRefused, native.ContextBindingMaxBytes) {
+		t.Errorf("the binding vectors do not hold both a binding of ContextBindingMaxBytes bytes and one a byte longer")
+	}
+	if !challengeAtMaximum || !pastMaximum(vectors.ChallengeRefused, native.ContextChallengeMaxBytes) {
+		t.Errorf("the challenge vectors do not hold both a challenge answer of ContextChallengeMaxBytes bytes and one a byte longer")
 	}
 }
 
@@ -756,7 +788,8 @@ func filledContextItems(bodyBytes int) []native.ContextPartItem {
 // ContextPartRequestMaxBytes and a manifest of one topic more than ContextManifestMaxTopics. The
 // binding at 509 bytes, the challenge answer at 624 and the manifest that acknowledges it at 43,130
 // are the largest with 16-digit numbers, within the declared 517, 632 and 43,144, which count
-// 20-digit numbers.
+// 20-digit numbers. The binding_orders, challenge_orders and manifest_orders vectors reach each
+// maximum exactly with white space.
 func TestContextChangeCodecSizes(t *testing.T) {
 	t.Parallel()
 	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextBindingMaxBytes, native.ContextChallengeMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}
