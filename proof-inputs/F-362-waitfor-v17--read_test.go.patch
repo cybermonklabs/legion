@@ -1,0 +1,20 @@
+--- a/internal/session/read_test.go
++++ b/internal/session/read_test.go
+@@ -60,7 +60,17 @@
+ 	afterSweep func()
+ }
+ 
++// forcingWaitforOnce runs the F-362-waitfor forcing once and prints its marker (forced-run.sh).
++var forcingWaitforOnce sync.Once
++
+ func (c *holdingCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
++	// F-362-waitfor: the first apply of ses_beat waits 6 s before the cache takes it.
++	if entry.Key == "ses_beat" {
++		forcingWaitforOnce.Do(func() {
++			println("FORCING FIRED: F-362-waitfor")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	c.mu.Lock()
+ 	g := c.applies[entry.Key]
+ 	delete(c.applies, entry.Key)

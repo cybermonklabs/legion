@@ -1,0 +1,55 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +60,15 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// C-4947-registry-784: forcingOrdinal numbers each watcher New builds, in the order it builds
++// them, and forcingOnce runs the forcing once (forced-run.sh).
++var (
++	forcingMu      sync.Mutex
++	forcingBuilt   int
++	forcingOrdinal = map[*Watcher]int{}
++	forcingOnce    sync.Once
++)
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -311,6 +321,10 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	forcingMu.Lock()
++	forcingBuilt++
++	forcingOrdinal[w] = forcingBuilt
++	forcingMu.Unlock()
+ 	return w
+ }
+ 
+@@ -855,6 +869,17 @@
+ 			return
+ 		}
+ 	}
++	// C-4947-registry-784: the first read of the second watcher New builds (useKV's rebuilt one)
++	// waits 6 s before it completes; the first watcher's read is not held.
++	forcingMu.Lock()
++	second := forcingOrdinal[w] == 2
++	forcingMu.Unlock()
++	if second {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-registry-784")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	w.mu.Lock()

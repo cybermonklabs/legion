@@ -1,0 +1,35 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"log/slog"
+ 	"reflect"
+ 	"runtime/debug"
+@@ -16,6 +18,9 @@
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// forcingTTLExpiryOnce runs the F-362-ttlexpiry forcing once and prints its marker (forced-run.sh).
++var forcingTTLExpiryOnce sync.Once
++
+ // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
+ // checks only the characters a key may hold: a key whose subject would reach past maxSubjectBytes is
+ // ErrTooLarge, and one NATS would not accept in a subject (an empty token, `a..b`, which nats.go
+@@ -1349,6 +1354,14 @@
+ // existsOnMismatch is an Update's refusal matching nats.ErrKeyExists whichever wrong-last-sequence
+ // code the stream sent (Update).
+ func existsOnMismatch(err error) error {
++	// F-362-ttlexpiry: the first write of key ses_expiry returns 2.5 s after the server
++	// acknowledged it.
++	if err == nil && key == "ses_expiry" {
++		forcingTTLExpiryOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-ttlexpiry")
++			time.Sleep(2500 * time.Millisecond)
++		})
++	}
+ 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
+ 		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+ 	}

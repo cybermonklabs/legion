@@ -1,0 +1,3 @@
+{
+  "internal/session/expiry.go": "G3-expiry-keeps-live-row--expiry.go.patch"
+}

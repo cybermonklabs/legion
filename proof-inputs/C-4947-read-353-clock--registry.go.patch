@@ -1,0 +1,72 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,9 +7,11 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -20,6 +22,32 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-read-353-clock forcing (forced-run.sh): forcingGetOnce prints its marker once,
++// forcingGetTaken is set by the Get it holds, and forcingPutsOfA counts each registry's Puts of
++// ses_a. In TestAResultFromABucketSinceRecreatedIsDropped the subtest "a heartbeat" puts ses_a
++// twice (its first Put and the delayed call) and "a bucket read" once, so a registry with two is
++// the heartbeat's.
++var (
++	forcingGetOnce  sync.Once
++	forcingGetTaken atomic.Bool
++	forcingPutsMu   sync.Mutex
++	forcingPutsOfA  = map[*SessionRegistry]int{}
++)
++
++// forcingPutOfA counts one Put of ses_a by r.
++func forcingPutOfA(r *SessionRegistry) {
++	forcingPutsMu.Lock()
++	defer forcingPutsMu.Unlock()
++	forcingPutsOfA[r]++
++}
++
++// forcingHeartbeatRegistry reports whether r has put ses_a twice: the subtest "a heartbeat"'s.
++func forcingHeartbeatRegistry(r *SessionRegistry) bool {
++	forcingPutsMu.Lock()
++	defer forcingPutsMu.Unlock()
++	return forcingPutsOfA[r] >= 2
++}
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -1049,6 +1077,9 @@
+ // Put is PutWithin with no deadline of its own, for a caller that answers no request and so has no
+ // use for the registration time the write stamped.
+ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
++	if sessionID == "ses_a" {
++		forcingPutOfA(r)
++	}
+ 	_, err := r.PutWithin(context.Background(), sessionID, entry)
+ 	return err
+ }
+@@ -1535,6 +1566,14 @@
+ // record itself (StateOf), since a record this answers can be two hours old. It takes only the
+ // shared lock and changes nothing: the expiry timer, not a read, removes an expired entry.
+ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
++	// C-4947-read-353-clock: in the subtest "a heartbeat", the first Get of ses_a (titleOf), once it
++	// has its answer, waits 305 s before it returns.
++	if sessionID == "ses_a" && forcingHeartbeatRegistry(r) && forcingGetTaken.CompareAndSwap(false, true) {
++		defer func() {
++			forcingGetOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-353-clock") })
++			time.Sleep(305 * time.Second)
++		}()
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)
