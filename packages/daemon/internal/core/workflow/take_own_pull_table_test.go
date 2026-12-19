@@ -39,7 +39,7 @@ func takeOwnState(xPull, mPull string) State {
 
 // takeOwnReport is x's implementer completing at x1.
 var takeOwnReport = Report{Key: "impl-x", Claim: "LEG-7/impl-x", Role: Implementer, Task: "x", Generation: 3, Serving: 3,
-	Entry: 1, Commit: "x1", Body: "{}", Write: WriteWritten, Record: "rec-x", Version: 1, Session: "s-x"}
+	Entry: 1, Commit: "x1", Body: "{}", Record: "rec-x", Version: 1, Session: "s-x"}
 
 func TestTakeMergeReadsTheMovingTasksOwnPullRequest(t *testing.T) {
 	t.Parallel()

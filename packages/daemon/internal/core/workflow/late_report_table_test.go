@@ -49,7 +49,7 @@ func lateReportState(completed, aMerged bool) State {
 func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "c1", Summary: "review", Body: `{"review":1}`, Write: WriteWritten, Record: "rec-rev", Version: 1,
+		Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1,
 		Session: "s-rev"}
 	for _, tc := range []struct {
 		name               string

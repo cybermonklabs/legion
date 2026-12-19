@@ -2115,7 +2115,7 @@ func (g *stepGen) moves(t workflow.Task) bool {
 func (g *stepGen) written(rep *workflow.Report) {
 	r := g.r
 	rep.Body = genBodies[r.IntN(len(genBodies))]
-	rep.Write, rep.Record, rep.Version, rep.Session = workflow.WriteWritten, "rec-"+rep.Key, 1+r.Int64N(3), "s-"+rep.Role
+	rep.Record, rep.Version, rep.Session = "rec-"+rep.Key, 1+r.Int64N(3), "s-"+rep.Role
 }
 
 // mutate breaks one field of rep, each case aimed at a rule of doc.go.
@@ -2147,7 +2147,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		if rep.Body == "" {
 			g.written(rep)
 		} else {
-			rep.Body, rep.Write, rep.Record, rep.Version, rep.Session = "", workflow.WriteNone, "", 0, ""
+			rep.Body, rep.Record, rep.Version, rep.Session = "", "", 0, ""
 		}
 	case 9:
 		if rep.Rating != 0 {
@@ -2869,7 +2869,7 @@ func caseReport(key, role string, entry int64, verdict, summary, body string) wo
 	r := workflow.Report{Key: key, Claim: genClaim(role), Role: role, Task: "a", Generation: 3, Serving: 3, Entry: entry,
 		Commit: "h2", Verdict: verdict, Summary: summary, Body: body}
 	if body != "" {
-		r.Write, r.Record, r.Version, r.Session = workflow.WriteWritten, "rec-"+key, 1, "s-"+role
+		r.Record, r.Version, r.Session = "rec-"+key, 1, "s-"+role
 	}
 	return r
 }
@@ -2975,7 +2975,7 @@ func takeOwnStart(xPull, mPull string) workflow.State {
 // takeOwnReport is x's implementer completing at x1 (xDone).
 func takeOwnReport() workflow.Report {
 	return workflow.Report{Key: "impl-x", Claim: "LEG-7/impl-x", Role: workflow.Implementer, Task: "x", Generation: 3,
-		Serving: 3, Entry: 1, Commit: "x1", Body: "{}", Write: workflow.WriteWritten, Record: "rec-x", Version: 1, Session: "s-x"}
+		Serving: 3, Entry: 1, Commit: "x1", Body: "{}", Record: "rec-x", Version: 1, Session: "s-x"}
 }
 
 // takeOwnCheck holds Go's answer to x's report: x done, m at its merge in state want, and either the take of
@@ -4068,7 +4068,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
 func lateReviewReport() workflow.Report {
 	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Write: workflow.WriteWritten, Record: "rec-rev",
+		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
 		Version: 1, Session: "s-rev"}
 }
 
@@ -4212,7 +4212,7 @@ func mergingDigestHead() workflow.State {
 func mergingReport() workflow.Report {
 	return workflow.Report{Key: "m-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "m", Generation: 3, Serving: 3,
 		Entry: 1, Commit: "m1", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: caseTestBody,
-		Write: workflow.WriteWritten, Record: "rec-m", Version: 1, Session: "s-tester",
+		Record: "rec-m", Version: 1, Session: "s-tester",
 		Read: workflow.AttestationRead{Task: "m", Position: 2, Head: "m1", Entry: 1, Inputs: []workflow.Input{{Key: "m", Head: "m1"}}}}
 }
 
@@ -4293,7 +4293,7 @@ func integrationWithD() workflow.State {
 func integrationFails() workflow.Report {
 	return workflow.Report{Key: "t-fail", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "t", Generation: 3, Serving: 3,
 		Entry: 1, Commit: "t1", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: caseFailBody,
-		Write: workflow.WriteWritten, Record: "rec-t", Version: 1, Session: "s-tester", FailedTasks: []string{"a", "c"},
+		Record: "rec-t", Version: 1, Session: "s-tester", FailedTasks: []string{"a", "c"},
 		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
 			Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}}
 }

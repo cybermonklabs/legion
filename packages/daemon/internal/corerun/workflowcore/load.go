@@ -34,7 +34,8 @@ import (
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
-// issue applied.
+// issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
+// it (mergeContract).
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -97,6 +98,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}
 		s.Tasks = append(s.Tasks, task)
+	}
+	if err := mergeContract(s.Tasks); err != nil {
+		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
@@ -162,10 +166,31 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	return s, nil
 }
 
+// mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
+// contract on the tasks that merge that a stored row can break (the copy's MergeContract, which the
+// core's guarantee that a task that merges is made verifying or done only once its work is on main
+// reads): a task whose line holds the merge stored passed, or a task stored waiting for attestation
+// at its merge. Neither main's engine nor the core writes either row: each makes a task that merges
+// done past its line, never passed, and sets the attestation wait only where the task stands at a
+// step, which every move of the task ends (record.Store.MoveTask). The contract's other two parts,
+// that a merge ends its line and attests nothing, hold of every line linesOf and lineSteps build,
+// whatever the record holds.
+func mergeContract(tasks []workflow.Task) error {
+	for _, t := range tasks {
+		if t.State == workflow.TaskPassed && slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
+			return fmt.Errorf("task %s merges and is stored passed", t.ID)
+		}
+		if t.Wait == workflow.WaitAttestation && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging {
+			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
+		}
+	}
+	return nil
+}
+
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else a
-// task held for its children.
+// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
+// a task held for its children.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
@@ -392,8 +417,8 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 // record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
 // inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
 // read that compared other inputs or a record with no such key, they are none and false. The record
-// keeps only the digest, so the loader compares it here, and the core compares ReadCompared with the
-// inputs the task needs at each point of the step.
+// keeps only the digest (record/attestations.go), so the loader compares it here, and the core
+// compares ReadCompared with the inputs the task needs at each point of the step.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
 		row, ok := stored.TaskOf(tasks[i].ID)
@@ -538,8 +563,9 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 // start raised among them), but where a run of the same task, place and role is already read and
 // either has entry 0: that one is the later run. So an entry-0 run is read at its task's place
 // alone, or as the report's own run, and never beside another run of its task, place and role
-// (the later run of a task, place and role is current, by the runs' start, and the loader gives it
-// alone). All are at a place of their task's line, in the order of task, place, role and entry.
+// (the loader's contract on runs: the later run of a task, place and role is current, by the runs'
+// start, and the loader gives it alone). All are at a place of their task's line, in the order of
+// task, place, role and entry.
 func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {

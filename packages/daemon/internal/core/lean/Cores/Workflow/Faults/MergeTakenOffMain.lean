@@ -83,7 +83,7 @@ def oneMerge (xp mp : String) : State :=
 def xDone : Event := NewReport 200
   { (default : Report) with
     key := "impl-x", claim := "LEG-7/impl-x", role := Implementer, task := "x", generation := 3, serving := 3,
-    entry := 1, commit := "x1", body := "{}", write := WriteWritten, record := "rec-x", version := 1, session := "s-x" }
+    entry := 1, commit := "x1", body := "{}", record := "rec-x", version := 1, session := "s-x" }
 
 /-- The take the copy before the rule emitted: `m`'s merge, named by the event's pull request #31. -/
 def takeOf (task : String) (number : Int64) : Effect :=
@@ -173,7 +173,7 @@ def twoIn : State :=
 def mergerDone : Event := NewReport 200
   { (default : Report) with
     key := "merger-u", claim := "LEG-7/merger", role := Merger, task := "u", generation := 3, serving := 3, entry := 1,
-    commit := "u1", write := WriteNone, record := "rec-m", version := 1, session := "s-m" }
+    commit := "u1", record := "rec-m", version := 1, session := "s-m" }
 
 /-- The copy before the rule: `a` verifying, the take of #21 added. -/
 def twoOut : State × List Effect :=

@@ -77,7 +77,7 @@ def avail : Event := NewAgentAvailable 600 3
 def xPass : Report :=
   { (default : Report) with
     key := "x-tested", claim := "LEG-7/k", role := Tester, task := "x", generation := 3, serving := 3, entry := 1,
-    commit := "hx", verdict := VerdictPass, summary := "tested", body := "{}", write := WriteWritten,
+    commit := "hx", verdict := VerdictPass, summary := "tested", body := "{}",
     record := "rec-x", version := 1, session := "s" }
 
 /-- Each effect's kind, its subject (owed task, opened, closed or withdrawn obligation) and its outcome. -/

@@ -18,8 +18,9 @@ import (
 // no
 // obligation for: p's as a release before the core wrote it (mark 0), q's with the mark of a wait
 // whose obligation is gone (mark 5). s's implementation passes, which frees k, and the fact settles
-// the issue (Events.Settle, then the core's agent_available). The core opens no obligation of p or
-// q, makes no start of either, and neither row's wait or mark is written.
+// the issue (Events.Settle, then, once the settle's starts are given, Events.AgentAvailable). The
+// core opens no obligation of p or q, makes no start of either, and neither row's wait or mark is
+// written.
 //
 // The fault it catches is a settle that adopts such waits, handing the core each one as a busy start
 // before its Settle, under which p's step starts on k and q waits on a wait the core opened for it

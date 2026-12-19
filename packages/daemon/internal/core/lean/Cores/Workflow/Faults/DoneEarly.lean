@@ -33,7 +33,7 @@ def early : State :=
 def implDone : Event := NewReport 200
   { (default : Report) with
     key := "impl-1", claim := "i", role := Implementer, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 theorem early_nodup : (early.tasks.map (·.id)).Nodup := by decide
 

@@ -121,75 +121,76 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	return result, nil
 }
 
-func (c *apiClient) legCacheEvidence(ctx context.Context, repo, leg string, artifacts []artifact) (legAttempt, []cacheInvocation, error) {
-	var attempt legAttempt
-	name := "bazel-bep-" + leg
-	var selected *artifact
-	for i := range artifacts {
-		if artifacts[i].Name == name {
-			if selected != nil {
-				return attempt, nil, fmt.Errorf("leg %s has ambiguous %s artifacts", leg, name)
-			}
-			selected = &artifacts[i]
-		}
+type cacheIdentity struct {
+	RunID   int64  `json:"run_id"`
+	HeadSHA string `json:"head_sha"`
+}
+
+type stagingCache struct {
+	Identity    cacheIdentity     `json:"identity"`
+	EmptyPart   bool              `json:"empty_part,omitempty"`
+	Invocations []cacheInvocation `json:"invocations"`
+}
+
+func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
+	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
+	if a.Expired {
+		return evidence, fmt.Errorf("artifact %s expired", a.Name)
 	}
-	if selected == nil {
-		return attempt, nil, fmt.Errorf("leg %s has no %s artifact", leg, name)
-	}
-	if selected.Expired {
-		return attempt, nil, fmt.Errorf("leg %s artifact %s expired", leg, name)
-	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, selected.ID), nil)
+	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
 	if err != nil {
-		return attempt, nil, err
+		return evidence, err
 	}
 	archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
-		return attempt, nil, fmt.Errorf("leg %s artifact is unreadable", leg)
+		return evidence, fmt.Errorf("artifact %s is unreadable", a.Name)
 	}
-	var attemptData, bepData []byte
+	var bepData []byte
 	for _, file := range archive.File {
-		var dest *[]byte
 		switch file.Name {
-		case "attempt.json":
-			dest = &attemptData
+		case "empty-part":
+			evidence.EmptyPart = true
+			continue
 		case "ordinary/bep.json":
-			dest = &bepData
 		default:
 			continue
 		}
-		if *dest != nil {
-			return attempt, nil, fmt.Errorf("leg %s has duplicate %s", leg, file.Name)
+		if bepData != nil {
+			return evidence, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
 		}
 		reader, err := file.Open()
 		if err != nil {
-			return attempt, nil, fmt.Errorf("leg %s %s is unreadable", leg, file.Name)
+			return evidence, fmt.Errorf("artifact %s %s is unreadable", a.Name, file.Name)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
 		closeErr := reader.Close()
 		if readErr != nil || closeErr != nil || len(data) > inputLimit {
-			return attempt, nil, fmt.Errorf("leg %s %s is unreadable or too large", leg, file.Name)
+			return evidence, fmt.Errorf("artifact %s %s is unreadable or too large", a.Name, file.Name)
 		}
-		*dest = data
-	}
-	if attemptData == nil || json.Unmarshal(attemptData, &attempt) != nil {
-		return attempt, nil, fmt.Errorf("leg %s attempt.json is missing or unreadable", leg)
+		bepData = data
 	}
 	if bepData == nil {
-		return attempt, nil, fmt.Errorf("leg %s ordinary/bep.json is missing", leg)
+		if evidence.EmptyPart {
+			return evidence, nil
+		}
+		return evidence, fmt.Errorf("artifact %s holds neither ordinary/bep.json nor empty-part", a.Name)
+	}
+	if evidence.EmptyPart {
+		return evidence, fmt.Errorf("artifact %s holds both ordinary/bep.json and empty-part", a.Name)
 	}
 	invocation, err := decodeCacheInvocation(bytes.NewReader(bepData))
 	if err != nil {
-		return attempt, nil, fmt.Errorf("leg %s: %w", leg, err)
+		return evidence, fmt.Errorf("artifact %s: %w", a.Name, err)
 	}
-	return attempt, []cacheInvocation{invocation}, nil
+	evidence.Invocations = []cacheInvocation{invocation}
+	return evidence, nil
 }
 
-func checkNativeCache(j job, invocations []cacheInvocation, out *result) {
+func checkNativeCache(name string, invocations []cacheInvocation, out *result) {
 	work := 0
 	for _, invocation := range invocations {
 		if invocation.ID == "" || invocation.Command == "" || invocation.Options == nil {
-			out.unread("job %s (%d) invocation facts are unreadable", j.Name, j.ID)
+			out.unread("artifact %s invocation facts are unreadable", name)
 			continue
 		}
 		switch invocation.Command {
@@ -199,23 +200,23 @@ func checkNativeCache(j job, invocations []cacheInvocation, out *result) {
 		}
 		work++
 		if invocation.Options["remote_cache"] == "" {
-			out.fail("job %s invocation %s has no remote cache", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s has no remote cache", name, invocation.ID)
 		}
 		writes, err := strconv.ParseBool(invocation.Options["remote_upload_local_results"])
 		if err != nil || !writes {
-			out.fail("job %s invocation %s has no native writes (--remote_upload_local_results)", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s has no native writes (--remote_upload_local_results)", name, invocation.ID)
 		}
 		if value, present := invocation.Options["remote_accept_cached"]; present {
 			reads, err := strconv.ParseBool(value)
 			if err != nil || !reads {
-				out.fail("job %s invocation %s disables the cache read", j.Name, invocation.ID)
+				out.fail("artifact %s invocation %s disables the cache read", name, invocation.ID)
 			}
 		}
 		if value, present := invocation.Options["cache_test_results"]; present && value != "auto" && value != "yes" && value != "true" && value != "1" {
-			out.fail("job %s invocation %s disables cached test results", j.Name, invocation.ID)
+			out.fail("artifact %s invocation %s disables cached test results", name, invocation.ID)
 		}
 	}
 	if work == 0 {
-		out.unread("job %s (%d) enumerated no build, test or run invocation evidence", j.Name, j.ID)
+		out.unread("artifact %s enumerated no build, test or run invocation evidence", name)
 	}
 }

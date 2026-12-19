@@ -65,7 +65,12 @@ def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
 - `notPassed`: a task that merges is not passed (the copy makes a task that merges done past its line, `doneState`, and
   never passed; the loader gives the record's states, which only the core writes);
 - `noWaitAtMerge`: no task waits for attestation at its merge (the core sets that wait only at a step place:
-  `passAttested`'s gate at the last step place, `returnAttested` at an attesting step). -/
+  `passAttested`'s gate at the last step place, `returnAttested` at an attesting step).
+
+The loader keeps all four: `TestTheLoaderKeepsTheMergeContract` (`corerun/workflowcore/merge_contract_test.go`) loads
+each from the store, on rows as main's engine writes them; and it refuses a stored task that breaks `notPassed` or
+`noWaitAtMerge`, naming the task (`mergeContract`, `corerun/workflowcore/load.go`;
+`TestTheLoaderRefusesAStateThatBreaksTheMergeContract`). -/
 structure MergeContract (s : State) : Prop where
   last : ∀ t ∈ s.tasks, ∀ k < t.line.length, (t.line.getD k default).phase = Merging → k + 1 = t.line.length
   unattesting : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.attests = true → step.phase ≠ Merging
