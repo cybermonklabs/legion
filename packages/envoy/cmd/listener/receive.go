@@ -113,8 +113,9 @@ import (
 // settled, queued or in hand, so none waits out the ack wait while this pod is alive. On a
 // shutdown the message in hand gets inflightGrace to finish before its handling context is
 // cancelled. The cancel stops no delivery call: each runs to its own time limit. It changes what
-// the handler decides next (message.cancelled): a retry is NAKed with no delay, and an agent
-// delivery skips its wait. inflightCancelWait bounds the wait for the handler to return after
+// the handler decides next (message.cancelled): an agent delivery skips its wait, and a retry is
+// NAKed with no delay, or with handBackDelay when a holder's graceful stop cancelled it
+// (handBackCancel). inflightCancelWait bounds the wait for the handler to return after
 // the cancel, and a handler still in a delivery call is left running past it.
 //
 // A holder's graceful stop hands its messages back (durableReceiver.handBack) and keeps its
@@ -124,22 +125,24 @@ import (
 // then leaves the pending list at its ack wait and is never redelivered, lost for good, while on
 // v2.15.0 or later, which this listener requires, it costs a whole ack wait, since the server
 // redelivers it only then. It NAKs what it holds with handBackDelay, so the durable
-// redelivers it once the next holder has subscribed, releases the lease unsettled, so the next
-// holder settles, and then lingers: it NAKs, with the same delay, each message that reaches it, a
-// repeat of one it already handed back included (handBackNaksMax NAKs of one message at most), and
-// reads the lease record every lingerPoll until it names another holder that is receiving, or
-// until lingerMax after the batch was NAKed. A record no other pod has taken ends the linger too:
-// a running standby takes a released record at its next poll, so there is none to wait for. No end
-// but a receiving holder comes before lingerUntaken and a poll have passed since the release, so
-// a standby that is still taking the record has the deliver subject held for it. Then it drains
-// its subscription, waiting handBackDrainWait at most for the server's word that it sends no
-// more, and writes the lease's clean-hand-back mark for the record it released when all of this
-// went through: its own release wrote that record, the term had no lost node's binding open, the
-// message in hand's handler returned, the linger ended with another pod receiving, and the server
-// confirmed the drain. The next holder's settle hold reads that mark and ends at 3 s rather than
-// 7 s (lease.MarkHandBack, durableReceiver.handBack); a stop that falls short of any of it writes
-// nothing and leaves the next holder the 7 s hold. handBackReleaseWait bounds the wait for the
-// lease's loop to stop before the release, and listenerStateRequestWait the mark's write.
+// redelivers it once the next holder has subscribed, and the handler's retry of the message in
+// hand waits the same delay (handBackCancel) rather than coming straight back to this pod; it
+// releases the lease unsettled, so the next holder settles, and then lingers: it NAKs, with the
+// same delay, each message that reaches it, a repeat of one it already handed back included
+// (handBackNaksMax NAKs of one message at most), and reads the lease record every lingerPoll until
+// it names another holder that is receiving, or until lingerMax after the batch was NAKed. A
+// record no other pod has taken ends the linger too: a running standby takes a released record at
+// its next poll, so there is none to wait for. No end but a receiving holder comes before
+// lingerUntaken and a poll have passed since the release, so a standby that is still taking the
+// record has the deliver subject held for it. Then it drains its subscription, waiting
+// handBackDrainWait at most for the server's word that it sends no more, and writes the lease's
+// clean-hand-back mark for the record it released when all of this went through: its own release
+// wrote that record, the term had no lost node's binding open, the message in hand's handler
+// returned, the linger ended with another pod receiving, and the server confirmed the drain. The
+// next holder's settle hold reads that mark and ends at 3 s rather than 7 s (lease.MarkHandBack,
+// durableReceiver.handBack); a stop that falls short of any of it writes nothing and leaves the
+// next holder the 7 s hold. handBackReleaseWait bounds the wait for the lease's loop to stop
+// before the release, and listenerStateRequestWait the mark's write.
 // The 3 s grace, its cancel's 1 s, lingerMax (the flush and the release inside it), the 2 s drain
 // and the mark's 2 s write come to 11 s at most besides a lease call that hangs; a flush and a
 // release that both run to their bounds (1 s and 2 s) leave the linger holding its floor past
@@ -1241,12 +1244,12 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 		holding:     hold > 0,
 		settleAsked: make(chan struct{}),
 	}
-	handling, cancel := context.WithCancel(context.Background())
+	handling, cancel := context.WithCancelCause(context.Background())
 	t.handling, t.cancel = handling, cancel
 	r.mu.Lock()
 	if err := r.subscribeLocked(t, subject); err != nil {
 		r.mu.Unlock()
-		t.cancel()
+		t.cancel(nil)
 		return err
 	}
 	r.term, r.state = t, receiveActive

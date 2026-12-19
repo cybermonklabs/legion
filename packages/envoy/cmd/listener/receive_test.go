@@ -66,6 +66,17 @@ func testLeaseTiming() leaseConfig {
 	return leaseConfig{renewEvery: 100 * time.Millisecond, ttl: 600 * time.Millisecond, margin: 200 * time.Millisecond, standbyPoll: 50 * time.Millisecond, receiveLost: 300 * time.Millisecond}
 }
 
+// patientLeaseTiming is testLeaseTiming with a lease that outlasts late renewals: its holder's
+// term lasts 2 s past the start of its last renewal that landed (ttl less margin), where
+// testLeaseTiming's lasts 400 ms, and a standby takes a record its holder left 3 s after the
+// holder's last write. A row that holds one term for seconds and claims nothing about how soon a
+// standby takes over uses it: on a loaded machine one renewal 400 ms late ends testLeaseTiming's
+// term mid-row, its receive drops what it held ("listener lease lost"), and those messages come
+// back as redeliveries the row did not ask for.
+func patientLeaseTiming() leaseConfig {
+	return leaseConfig{renewEvery: 500 * time.Millisecond, ttl: 3 * time.Second, margin: time.Second, standbyPoll: 50 * time.Millisecond, receiveLost: 300 * time.Millisecond}
+}
+
 // receivedMessage is one message a test receiver's handler took, and the delivery count the
 // durable's metadata gave it.
 type receivedMessage struct {
@@ -228,13 +239,16 @@ func describeReceived(msg *natsgo.Msg) receivedMessage {
 	return message
 }
 
-// publishDurable stores data on receiveTestSubject. The publish is the test's setup, not what it
-// measures, so it waits until the test's give-up (testwait.Context), not nats.go's own 5 s bound.
-func publishDurable(t *testing.T, client *bus.Client, data string) {
+// publishDurable stores data on receiveTestSubject and returns its stream sequence. The publish is
+// the test's setup, not what it measures, so it waits until the test's give-up
+// (testwait.Context), not nats.go's own 5 s bound.
+func publishDurable(t *testing.T, client *bus.Client, data string) uint64 {
 	t.Helper()
-	if _, err := client.JS().Publish(receiveTestSubject, []byte(data), natsgo.Context(testwait.Context(t))); err != nil {
+	ack, err := client.JS().Publish(receiveTestSubject, []byte(data), natsgo.Context(testwait.Context(t)))
+	if err != nil {
 		t.Fatalf("publish %q: %v", data, err)
 	}
+	return ack.Sequence
 }
 
 func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Duration, what string) receivedMessage {

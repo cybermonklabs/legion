@@ -497,7 +497,8 @@ type deliveryMessage struct {
 }
 
 // cancelled reports whether the receiver cut this message's handling short. Whatever the
-// handling had reached is then a retryable failure: the next holder of the lease delivers it.
+// handling had reached is then a retryable failure: the next holder of the lease delivers it, at
+// once or after a graceful stop's hand-back delay (cancelledRetryDelay).
 func (message deliveryMessage) cancelled() bool {
 	return message.ctx != nil && message.ctx.Err() != nil
 }
@@ -546,16 +547,18 @@ func (message deliveryMessage) finalize(retry bool) {
 // retryAfter asks the stream to redeliver this durable message after delay, for a path whose own
 // bound sets the pace of its retries rather than finalize's standard one: the agent wait of a
 // message to a session with no record, and the hold a copy takes for its session's consumer
-// (consumerCopyHold). It asks at once when the receiver cancelled the message's handling on a
-// shutdown, so the pod that takes the lease next delivers it first rather than after the messages
-// behind it. Like finalize, it does nothing to a core message: nothing redelivers one, so there is
-// no request to make.
+// (consumerCopyHold). When the receiver cancelled the message's handling on a shutdown it asks
+// for the delay the cancel carries instead (cancelledRetryDelay): none, so the pod that takes the
+// lease next delivers it first rather than after the messages behind it, or a holder's graceful
+// stop's hand-back delay, with which the message goes back beside the ones that stop hands back.
+// Like finalize, it does nothing to a core message: nothing redelivers one, so there is no request
+// to make.
 func (message deliveryMessage) retryAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
 	if message.cancelled() {
-		delay = 0
+		delay = cancelledRetryDelay(message.ctx)
 	}
 	_ = message.msg.NakWithDelay(delay)
 }
@@ -1312,9 +1315,10 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	if message.cancelled() {
 		// The receiver cut this message's handling short on a shutdown: no wait to start and no
-		// report to make, but a retry, at once, for whichever pod holds the lease next
-		// (sendAgentMessageBack). The attempt taken above is given up, so the pod that takes the
-		// lease decides the message rather than skipping it as one already on its way.
+		// report to make, but a retry for whichever pod holds the lease next, at once or with a
+		// graceful stop's hand-back delay (sendAgentMessageBack, retryAfter). The attempt taken
+		// above is given up, so the pod that takes the lease decides the message rather than
+		// skipping it as one already on its way.
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent delivery cancelled at shutdown", sessionID, item.Topic, item.EventID, "retry")
 		sendAgentMessageBack(cfg, message, item, sessionID, attempt)
 		return

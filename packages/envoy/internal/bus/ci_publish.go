@@ -62,7 +62,3 @@ func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return r.client.requestConfirmed(ctx, subject, data)
 }
-
-// StartHangGuard is the start's hang guard of c, the bound of each step of a start that waits on
-// the cluster (WithStartHangGuard): 36 s in every deployed build.
-func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }

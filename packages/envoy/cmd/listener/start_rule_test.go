@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -10,13 +11,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
 // The start rule asks its classes in one order for every step (startStep.classify). Each row is a
 // step built by the constructor main's start calls (connectListenerStep, startStoreStep,
-// spentProofStep, deliveryLeaseStep, startConnectionStep) and one failure of it, so a step that
-// drops one of its readers or its copies fails a row. Two rows pin where two copies of the rule
-// once disagreed:
+// spentProofStep, deliveryLeaseStep, ciEventsStreamStep, startConnectionStep) and one failure of
+// it, so a step that drops one of its readers or its copies fails a row. Two rows pin where two
+// copies of the rule once disagreed:
 //   - a store open the server answered from its cluster's state while the connection's last error
 //     changed to a refusal of one of the store's buckets is the cluster's state: a request the
 //     grant refuses gets no answer, so the answer says the server took the open, and the refusal
@@ -39,8 +41,14 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	connect := connectListenerStep(config.Service{NATSReplicas: 3}, nil, nil, start)
 	spentProof := spentProofStep(nil, listenerGrant, 3, &stepConn{})
 	deliveryLease := deliveryLeaseStep(3, nil, start, &stepConn{})
+	ciLane := ciEventsStreamStep(nil, 3)
 	noPeers := &natsgo.APIError{Code: http.StatusInternalServerError, ErrorCode: 10005, Description: "no suitable peers for placement"}
 	maxStreams := &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10027, Description: "maximum number of streams reached"}
+	// ciAnswer is a read of the CI events stream that the hub answered with an error, as the
+	// topology package returns it (reconcile.CreateOnly).
+	ciAnswer := func(status int, code uint16, description string) error {
+		return fmt.Errorf("read stream %s: %w", ciLaneStreamName, &reconcile.APIError{Code: status, ErrCode: code, Description: description})
+	}
 	for _, row := range []struct {
 		name string
 		step startStep
@@ -69,6 +77,12 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		{name: "the listener state bucket's connection a connection limit refused", step: deliveryLease, err: natsgo.ErrMaxAccountConnectionsExceeded, want: classConnectionLimit},
 		{name: "the listener state bucket the account's limit refused", step: deliveryLease, err: maxStreams, want: classAccountState},
 		{name: "the listener state bucket nothing answered", step: deliveryLease, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "the CI events stream's read refused by the grant", step: ciLane, err: fmt.Errorf("read stream %s: bus: %w to %q", ciLaneStreamName, bus.ErrPublishDenied, "$JS.API.STREAM.INFO."+ciLaneStreamName), want: classGrantRefused},
+		{name: "the CI events stream answered with no leader", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"), want: classClusterState},
+		{name: "the CI events stream answered with no suitable peers", step: ciLane, err: ciAnswer(http.StatusBadRequest, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement"), want: classClusterState},
+		{name: "the CI events stream answered with insufficient resources", step: ciLane, err: ciAnswer(http.StatusServiceUnavailable, 10023, "insufficient resources"), want: classClusterState},
+		{name: "the CI events stream's read nothing answered", step: ciLane, err: fmt.Errorf("read stream %s: %w", ciLaneStreamName, context.DeadlineExceeded), want: classUnreachable},
+		{name: "the CI events stream's read the hub refused as asked", step: ciLane, err: ciAnswer(http.StatusBadRequest, 10039, "jetstream not enabled for account"), want: classOther},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.step.classify(row.err).class; got != row.want {

@@ -50,7 +50,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 	default:
 		r.endLost(ctx, t)
 	}
-	t.cancel()
+	t.cancel(nil)
 	close(t.stopped)
 }
 
@@ -80,7 +80,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 		// runs out.
 		return
 	}
-	r.settleInHand(t)
+	r.settleInHand(t, nil)
 	queued := t.takeQueued()
 	for _, m := range queued {
 		_ = m.Nak()
@@ -93,7 +93,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 // queued is NAKed at once, in stream order, and flushed.
 func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	t.stopHandling()
-	r.settleInHand(t)
+	r.settleInHand(t, nil)
 	conn, _ := r.drain(t)
 	t.close()
 	queued := t.takeQueued()
@@ -108,19 +108,20 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 }
 
 // handBack is a holder's graceful stop. The handler takes no more messages while the subscription
-// stays and what arrives is queued; the message in hand gets inflightGrace. Then every message
-// queued or held is NAKed with handBackDelay, as one batch in stream order, the lease's term is
-// marked unsettled, so the next holder settles, and the NAKs are flushed before the lease is
-// released, which writes the ack wait the term still owes (leaseTerm.ackWaitOwed). The pod then
-// lingers on its subscription, so the deliver subject keeps a subscriber while the server pushes
-// to it: each message that reaches it is NAKed with the same delay, up to handBackNaksMax times
-// for one stream sequence, so a repeat that reached this pod alone before the next holder
-// subscribed comes back to it after the delay; a repeat past that is dropped with neither ack nor
-// NAK (it comes back at its ack wait). The linger ends once the lease record names another holder
-// that is receiving, or lingerMax after the batch was NAKed, the flush and the release included,
-// or once no other pod has taken the record; no end but a receiving holder comes before
-// lingerUntaken and a poll have passed since the release, so a standby still taking the record
-// finds the deliver subject held for it. Then the subscription drains.
+// stays and what arrives is queued; the message in hand gets inflightGrace, and a handling still
+// running then is cancelled with handBackCancel, so the handler's retry of that message waits
+// handBackDelay too. Then every message queued or held is NAKed with handBackDelay, as one batch
+// in stream order, the lease's term is marked unsettled, so the next holder settles, and the NAKs
+// are flushed before the lease is released, which writes the ack wait the term still owes
+// (leaseTerm.ackWaitOwed). The pod then lingers on its subscription, so the deliver subject keeps
+// a subscriber while the server pushes to it: each message that reaches it is NAKed with the same
+// delay, up to handBackNaksMax times for one stream sequence, so a repeat that reached this pod
+// alone before the next holder subscribed comes back to it after the delay; a repeat past that is
+// dropped with neither ack nor NAK (it comes back at its ack wait). The linger ends once the lease
+// record names another holder that is receiving, or lingerMax after the batch was NAKed, the flush
+// and the release included, or once no other pod has taken the record; no end but a receiving
+// holder comes before lingerUntaken and a poll have passed since the release, so a standby still
+// taking the record finds the deliver subject held for it. Then the subscription drains.
 //
 // A stop that went through all of that writes the lease's clean-hand-back mark for the record it
 // released (markHandBack), which is the whole of what its successor's settle hold rests on: its
@@ -136,7 +137,7 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 // let go. A standby that takes that record must settle for an ack wait.
 func (r *durableReceiver) handBack(t *receiveTerm) {
 	t.stopHandling()
-	handled := r.settleInHand(t)
+	handled := r.settleInHand(t, handBackCancel{delay: r.timing.handBackDelay})
 	deadline := time.Now().Add(r.timing.lingerMax)
 	t.handBack(r.timing.handBackDelay)
 	r.lease.Load().Unsettle(t.leaseTerm)
@@ -277,6 +278,36 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 	}
 }
 
+// handBackCancel is the cause a holder's graceful stop cancels the message in hand's handling with
+// (durableReceiver.handBack): the handler's retry of that message waits delay, the hand-back's
+// own, as every message the stop hands back does (cancelledRetryDelay). A retry due at once would
+// be pushed back to the stopping pod while it still holds the deliver subject, and reach the next
+// holder only once that pod's hand-back NAKed it again, one delivery more; and one that lands
+// after the drain's unsubscribe and before the next holder subscribes, as the retry of a handler
+// still running past its cancel can, reaches no subscriber: the server then leaves the message to
+// its ack wait, and the next holder's settle hold holds every message behind it until it comes
+// back.
+type handBackCancel struct {
+	delay time.Duration
+}
+
+func (handBackCancel) Error() string {
+	return "the listener handed the message back to the next holder of its lease"
+}
+
+// cancelledRetryDelay is the delay of the retry a handler asks for once the receiver has cancelled
+// its message's handling (deliveryMessage.retryAfter): the hand-back's delay when a holder's
+// graceful stop cancelled it (handBackCancel), and none on any other shutdown, so the pod that
+// takes the lease next delivers the message first. After a hand-back the next holder's settle hold
+// keeps that order: the message comes back with the ones the stop handed back, and the hold
+// delivers them all in stream order.
+func cancelledRetryDelay(ctx context.Context) time.Duration {
+	if cancel, ok := context.Cause(ctx).(handBackCancel); ok {
+		return cancel.delay
+	}
+	return 0
+}
+
 // drain ends the term's subscription as nats.go drains one: the server is told to stop sending,
 // and what it sent before that still reaches intake. It waits handBackDrainWait at most, then
 // unsubscribes, and returns the subscription's connection (nil when there was none) and whether
@@ -307,14 +338,15 @@ func (r *durableReceiver) drain(t *receiveTerm) (*nats.Conn, bool) {
 	}
 }
 
-// settleInHand gives the message in hand inflightGrace to settle, then cancels its handling and
-// waits inflightCancelWait more for the handler to return. The cancel stops no delivery call under
-// way, which runs to its own time limit: it makes a retry the handler asks for next a NAK with no
-// delay, and has an agent delivery skip its wait (deliveryMessage.cancelled). It reports whether
-// the handler returned: one still running holds a message this pod can no longer keep alive,
-// which comes back at its ack wait, long after the next holder's 3 s hold would have ended, so a
-// graceful stop writes no clean-hand-back mark for it (markHandBack).
-func (r *durableReceiver) settleInHand(t *receiveTerm) bool {
+// settleInHand gives the message in hand inflightGrace to settle, then cancels its handling with
+// cause and waits inflightCancelWait more for the handler to return. The cancel stops no delivery
+// call under way, which runs to its own time limit: it makes a retry the handler asks for next a
+// NAK with the delay cause carries (cancelledRetryDelay), the hand-back's for handBackCancel and
+// none for a nil cause, and has an agent delivery skip its wait (deliveryMessage.cancelled). It
+// reports whether the handler returned: one still running holds a message this pod can no longer
+// keep alive, which comes back at its ack wait, long after the next holder's 3 s hold would have
+// ended, so a graceful stop writes no clean-hand-back mark for it (markHandBack).
+func (r *durableReceiver) settleInHand(t *receiveTerm, cause error) bool {
 	grace := time.NewTimer(r.timing.inflightGrace)
 	defer grace.Stop()
 	select {
@@ -323,7 +355,7 @@ func (r *durableReceiver) settleInHand(t *receiveTerm) bool {
 	case <-grace.C:
 	}
 	r.logger.Info("cancelling the message in hand after the shutdown grace", slog.String("consumer", r.consumer), slog.String("grace", r.timing.inflightGrace.String()))
-	t.cancel()
+	t.cancel(cause)
 	wait := time.NewTimer(inflightCancelWait)
 	defer wait.Stop()
 	select {

@@ -200,9 +200,10 @@ func startLastSeenBucket(ctx context.Context, client *bus.Client, replicas int, 
 func lastSeenStep(replicas int, logger *logging.Logger) startStep {
 	bucket := slog.String("bucket", bus.LastSeenBucket)
 	return startStep{
-		logger:   logger,
-		what:     []slog.Attr{bucket},
-		replicas: replicas,
+		logger:       logger,
+		what:         []slog.Attr{bucket},
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
 		grantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, bus.ErrPublishDenied) {
 				return nil, nil

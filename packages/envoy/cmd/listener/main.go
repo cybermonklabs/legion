@@ -1549,14 +1549,18 @@ func main() {
 				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp))
 			})
 		})
-		// The CI lane's stream, before the webhooks open: a start that cannot read or make it ends
-		// here, naming what the hub refused, rather than answering every CI-lane delivery 503.
+		// The CI lane's stream, before the webhooks open, by the start rule (openCIEventsStream):
+		// the start waits here while NATS does not answer its read or create, or the grant, the
+		// cluster's state or the hub refuses it, rather than answering every CI-lane delivery 503.
+		// A topology table that declares no such stream is the listener's code, and ends it.
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
-				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
+			row, declared := ciLaneRow()
+			if !declared {
+				logger.Error(webhook.CILaneEnvVar+"=on: the topology table declares no "+topology.CIEventsStream+" stream", slog.String("stream", topology.CIEventsStream))
 				client.Conn.Close()
 				os.Exit(1)
 			}
+			openCIEventsStream(starting, client.APIRequester(), row, logger)
 			ciLane = client
 			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 		} else {

@@ -21,9 +21,11 @@ type receiveTerm struct {
 	conn    *nats.Conn
 
 	queue chan *nats.Msg
-	// handling is the context every message of the term is handled under; cancel ends it.
+	// handling is the context every message of the term is handled under; cancel ends it, with
+	// the cause the handler's retry of a cancelled message reads its delay from
+	// (cancelledRetryDelay).
 	handling context.Context
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 	// closing is closed once the handler takes no more messages (stopHandling), handled once the
 	// handler has returned, and stopped once the term is over, which ends the InProgress ticker.
 	closing     chan struct{}

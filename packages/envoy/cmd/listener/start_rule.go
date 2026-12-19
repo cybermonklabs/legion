@@ -118,11 +118,15 @@ const (
 // empty is not one of its classes, and a failure of that class falls to a later one.
 type startStep struct {
 	logger *logging.Logger
-	// what names what the step opens, on the cluster's and the account's lines; replicas is the
-	// copies it asks for, which the cluster's line names, and zero for a step that opens nothing
-	// at copies, whose failures are not read as the cluster's state.
-	what     []slog.Attr
-	replicas int
+	// what names what the step opens, on the cluster's and the account's lines.
+	what []slog.Attr
+	// clusterState reads an answer from the NATS cluster's state in a failure, with the answer's
+	// code, and copies names the copies the step asks for, and what chose them, on the cluster's
+	// line: bus.ClusterStateAnswer and the setting (replicasSetting) for a step whose copies
+	// ENVOY_NATS_REPLICAS chooses. clusterState is nil for a step that opens nothing at copies,
+	// whose failures are not read as the cluster's state.
+	clusterState func(err error) (code int, ok bool)
+	copies       slog.Attr
 	// credentialRefused reports a credential refused at the step's last try; nil for a step whose
 	// connect is already made.
 	credentialRefused func(err error) bool
@@ -138,17 +142,25 @@ type startStep struct {
 	// accountLine is its line.
 	accountState func(err error) (code int, ok bool)
 	accountLine  string
-	// other is the line a later connection logs for every other failure, which it tries again;
-	// empty, every other failure ends the start.
+	// other is the line a step logs for every other failure, which it tries again; empty, every
+	// other failure ends the start.
 	other startLine
 	// answered is told of a refusal the server sent after the step's connect got in
 	// (natsStart.admitted); nil for none.
 	answered func()
-	// ends logs the step's last line for err and exits. It never returns. It is nil for an open
-	// that runs past the start, which ends nothing: a failure that would end a start is tried
-	// again there as a NATS that did not answer is (startStep.logFailure).
+	// ends logs the step's last line for err and exits. It never returns. It is nil for a step no
+	// failure ends: one whose other line is set and whose connect is already made. It is nil too
+	// for an open that runs past the start, which ends nothing: a failure that would end a start
+	// is tried again there as a NATS that did not answer is (startStep.logFailure).
 	ends  func(err error)
 	hooks []startHook
+}
+
+// replicasSetting names on the cluster's line the copies a step asks for when ENVOY_NATS_REPLICAS
+// chose them (startStep.copies): the setting that an operator lowers where the hub cannot place
+// them.
+func replicasSetting(replicas int) slog.Attr {
+	return slog.String("setting", fmt.Sprintf("%s=%d", bus.ReplicasEnvVar, replicas))
 }
 
 // startBackoff is a step's backoff, one doubling wait per class, and when its first "temporarily
@@ -220,8 +232,8 @@ func (s *startStep) classify(err error) startFailure {
 		return startFailure{class: classCredentialRefused}
 	}
 	last := bus.LastTryError(err)
-	if s.replicas > 0 {
-		if code, ok := bus.ClusterStateAnswer(last); ok {
+	if s.clusterState != nil {
+		if code, ok := s.clusterState(last); ok {
 			return startFailure{class: classClusterState, code: code}
 		}
 	}
@@ -269,8 +281,7 @@ func (s *startStep) logFailure(backoff *startBackoff, err error) time.Duration {
 	failure := s.classify(err)
 	switch failure.class {
 	case classClusterState:
-		attrs := slices.Concat(s.what, []slog.Attr{
-			slog.String("setting", fmt.Sprintf("%s=%d", bus.ReplicasEnvVar, s.replicas)), slog.Int("code", failure.code)})
+		attrs := slices.Concat(s.what, []slog.Attr{s.copies, slog.Int("code", failure.code)})
 		return backoff.log(s.logger, classClusterState, backoff.clusterLevel(failure.code), clusterStateLine, err, attrs...)
 	case classGrantRefused:
 		s.admit()
@@ -352,6 +363,9 @@ const (
 	// streamRefusedLine is the notification stream's read or create (connectListener), with the
 	// stream and the grant.
 	streamRefusedLine = "notification stream refused by the NATS grant; retrying"
+	// ciEventsStreamRefusedLine is the CI events stream's read or create (openCIEventsStream), with
+	// the stream and the grant.
+	ciEventsStreamRefusedLine = "CI events stream refused by the NATS grant; retrying"
 )
 
 // The ERRORs the start logs at each try of a step that the account's JetStream limits or the
@@ -407,6 +421,11 @@ const listenerGrant = "infra/core ListenerPermissions"
 // edgeListenerGrant names an edge listener's grant (natsgrant.Edge) in the start's bucket and
 // stream refusal lines (grantName): that grant creates and raises no bucket and creates no stream.
 const edgeListenerGrant = "infra/core EdgePermissions"
+
+// webhookListenerGrant names the grant of the listener that receives GitHub's webhook
+// (natsgrant.WebhookListenerHost), which holds the CI events stream's read and create, in that
+// stream's refusal line (ciEventsStreamStep).
+const webhookListenerGrant = "infra/core WebhookListenerHostPermissions"
 
 // grantName is the grant the bucket and stream refusal lines of the listener's start name:
 // edgeListenerGrant for an edge listener (edge set), listenerGrant for every other.
@@ -512,7 +531,8 @@ func connectListenerStep(cfg config.Service, edge *edgeGrant, logger *logging.Lo
 	return startStep{
 		logger:            logger,
 		what:              []slog.Attr{stream},
-		replicas:          cfg.NATSReplicas,
+		clusterState:      bus.ClusterStateAnswer,
+		copies:            replicasSetting(cfg.NATSReplicas),
 		credentialRefused: startCredentialRefused,
 		grantRefusal: func(err error) (error, []slog.Attr) {
 			last := bus.LastTryError(err)
@@ -610,9 +630,10 @@ func openStartStore[T any](client *bus.Client, logger *logging.Logger, grant, wh
 func startStoreStep(logger *logging.Logger, grant, what string, buckets []string, replicas int, try *storeTry) startStep {
 	named := slog.String("buckets", strings.Join(buckets, ","))
 	return startStep{
-		logger:   logger,
-		what:     []slog.Attr{named},
-		replicas: replicas,
+		logger:       logger,
+		what:         []slog.Attr{named},
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
 		grantRefusal: func(err error) (error, []slog.Attr) {
 			bucket, violation := bucketRefusal(buckets, err, try.before, try.after)
 			if violation == nil {
@@ -658,9 +679,10 @@ func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *loggi
 func spentProofStep(logger *logging.Logger, grant string, replicas int, opened *stepConn) startStep {
 	bucket := slog.String("bucket", bus.DPoPProofBucket)
 	return startStep{
-		logger:   logger,
-		what:     []slog.Attr{bucket},
-		replicas: replicas,
+		logger:       logger,
+		what:         []slog.Attr{bucket},
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
 		grantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, bus.ErrPublishDenied) {
 				return nil, nil
@@ -759,7 +781,8 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 	return startStep{
 		logger:       logger,
 		what:         []slog.Attr{bucket},
-		replicas:     replicas,
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
 		limit:        failed,
 		unreachable:  failed,
 		accountState: bus.BucketAccountStateAnswer,
@@ -895,9 +918,10 @@ func startLeaseJoin(receiver *durableReceiver, open leaseBucketOpen, client *bus
 func leaseJoinStep(replicas int, logger *logging.Logger) startStep {
 	bucket := slog.String("bucket", bus.ListenerStateBucket)
 	return startStep{
-		logger:   logger,
-		what:     []slog.Attr{bucket},
-		replicas: replicas,
+		logger:       logger,
+		what:         []slog.Attr{bucket},
+		clusterState: bus.ClusterStateAnswer,
+		copies:       replicasSetting(replicas),
 		grantRefusal: func(err error) (error, []slog.Attr) {
 			if !errors.Is(err, errListenerStateRefused) {
 				return nil, nil
