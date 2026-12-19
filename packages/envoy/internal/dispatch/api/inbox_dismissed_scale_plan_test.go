@@ -564,11 +564,26 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 
 // dismissedScaleControlAgentCount is the shape this change replaced, kept here and nowhere else:
 // the Dismissed view's Agent count read over one recursive CTE of every one-off message the person
-// ever sent, with one lateral per dismissed root scanning that whole CTE again. It is a14's
-// negative control - put the per-root Agent count back and the Dismissed pages go far above their
-// bound - so it is spelled out rather than built from the live constants, which no longer hold it.
+// ever sent, walked by a plain join at each depth, with one lateral per dismissed root scanning
+// that whole CTE again. It is a14's negative control - put the per-root Agent count back and the
+// Dismissed pages go far above their bound - so it is spelled out rather than built from the live
+// constants, which no longer hold it. $1 is the person's canonical login, $2 the session or null.
 const dismissedScaleControlAgentCount = `
-	with recursive` + unreadDirectRepliesCTE + `,
+	with recursive
+	direct_roots as (
+		select id as root_id, substr(target, length('session:') + 1) as session_id
+		from messages
+		where issue_key is null and in_reply_to is null and target like 'session:%'
+		  and author->>'kind' = 'user' and lower(author->>'id') = $1
+		  and ($2::text is null or target = 'session:' || $2::text)
+	),
+	direct_thread as (
+		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
+		union all
+		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
+		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+	),
 	one_off_replies as (
 		select dt.root_id, dt.session_id, dt.id as reply_id, dt.created_at, dt.author
 		from direct_thread dt
@@ -615,7 +630,7 @@ func dismissedScaleNegativeControl(
 	defer connection.Release()
 	control, _ := countDismissedScale(t, connection.Conn(),
 		"negative control (the per-root Agent count over the recursive thread query) @ "+shape.name,
-		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, dismissedScaleLogin, nil}, false)
+		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, nil}, false)
 	with := page
 	with.add(control)
 	rows, buffers := with.rows/baseline.rows, with.buffers/baseline.buffers
