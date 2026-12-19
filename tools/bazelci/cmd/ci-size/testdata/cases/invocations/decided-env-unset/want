@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web	DISPATCH_E2E_B=1	bunx playwright test --config e2e/playwright.config.ts --project=two	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/two.sh
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web	DISPATCH_E2E_STALL=/tmp/stall	bunx playwright test --config e2e/playwright.config.ts --project=one	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/two.sh

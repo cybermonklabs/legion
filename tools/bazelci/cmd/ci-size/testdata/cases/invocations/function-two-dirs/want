@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / Run both packages' rows	packages/a		bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/a.e2e.ts	1 spec files, config packages/a/e2e/playwright.config.ts	run by .github/scripts/two-dirs.sh
-invocation	playwright test	.github/workflows/w.yaml#e2e / Run both packages' rows	packages/b		bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/a.e2e.ts	1 spec files, config packages/b/e2e/playwright.config.ts	run by .github/scripts/two-dirs.sh
