@@ -21,14 +21,14 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, and
-their package's own package.json, not every workspace's manifest: an edit to a field no install
-reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
-those of its package and those that read it by path, which name it. A deadline bounds
-the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
-bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
-their build copy.
+also hold the install's files and links (@bun_deps//:install, bazel/bun/install.bzl),
+//:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no install reads),
+the install's workspace list, beside which the runner finds node_modules, and their package's own
+package.json, not every workspace's manifest: an edit to a field no install reads (a script, a
+version, a note) reruns only the targets that hold that manifest themselves, those of its package
+and those that read it by path, which name it. A deadline bounds the whole run through
+//bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and bazel/bun/output.sh
+and the declared @bun_checkout//:install archive to publish the install into their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
@@ -60,11 +60,14 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
-# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
-# it), and the install's workspace list, which the runner finds node_modules beside and whose
-# bytes change only when the workspaces do.
+# The install a target runs on: its files and links (@bun_deps//:install, bazel/bun/install.bzl),
+# which the hermetic sandbox shows the test as the install's own layout, its key
+# (//:bun_install_key, whose srcs are the install's inputs, so bazel-diff selects the target when
+# one changes and bazel/test-inventory.sh finds them reaching it), and the install's workspace
+# list, which the runner finds node_modules beside and whose bytes change only when the workspaces
+# do.
 _INSTALL = [
+    "@bun_deps//:install",
     "@bun_deps//:workspaces.txt",
     "//:bun_install_key",
 ]
@@ -382,7 +385,9 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks. A clean
+        checkout tracks each of them; on a developer's machine, a file a target's glob takes that
+        git does not track (untracked, ignored) is tracked in the copy.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
@@ -456,8 +461,6 @@ def bun_script_test(
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
 
 def _bun_build_impl(ctx):
-    if bool(ctx.attr.script) == bool(ctx.attr.command):
-        fail("%s: give script (a package.json script) or command (a command and its arguments), exactly one" % ctx.label)
     directory = ctx.attr.directory or ctx.label.package
     sources = {}
     for file in ctx.files.srcs + ctx.files._install_inputs:
@@ -478,7 +481,7 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
-        ] + ctx.attr.command,
+        ],
         inputs = depset(
             [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
@@ -488,7 +491,7 @@ def _bun_build_impl(ctx):
         # as bun, bunx and node.
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
-        progress_message = "Building %%{label} (%s in %s)" % ("bun run " + ctx.attr.script if ctx.attr.script else " ".join(ctx.attr.command), directory),
+        progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -500,8 +503,7 @@ bun_build = rule(
             mandatory = True,
             doc = "Every file the script reads, each a source file, copied under its path from the root.",
         ),
-        "script": attr.string(doc = "The package.json script, run as `bun --bun run <script>`; or else command."),
-        "command": attr.string_list(doc = "A command and its arguments, run as it is with the pinned Bun first on PATH; or else script."),
+        "script": attr.string(mandatory = True, doc = "The package.json script, run as `bun --bun run <script>`."),
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
@@ -511,7 +513,7 @@ bun_build = rule(
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
-    doc = "A package script's or a command's output directory, built with the pinned Bun and the workspace's install.",
+    doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
 )
 
 def _bun_output_impl(ctx):
