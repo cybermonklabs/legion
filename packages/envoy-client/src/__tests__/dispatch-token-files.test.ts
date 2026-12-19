@@ -51,7 +51,7 @@ beforeEach(() => {
 const READ_ONLY_REFUSAL = {
   code: DISPATCH_READ_ONLY_TOKEN,
   error:
-    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran",
+    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran",
 };
 
 /** One request a stand-in was sent: its method and URL, and the credential it carried. */

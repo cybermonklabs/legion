@@ -129,10 +129,11 @@
 # (BROKER_EXCHANGE_ACCOUNTS). The token its pod exchanges for holds the scope read alone, the
 # project scope none, the service READ_SERVICE and the session READ_SESSION, and names no person
 # and no project. Dispatch serves it on GET routes it classes as reads and on
-# caller-introspection routes, currently GET /api/v2/openapi. Other routes refuse it with
-# 403 READ_ONLY_TOKEN. The read-token proof (packages/dispatch/e2e/read-token-live.ts) runs
-# against this stack and a local Dispatch. A read entry fixes its session, so its pod needs no
-# registration below, and the broker refuses one with 409 SESSION_FIXED.
+# caller-introspection routes, currently POST /api/v2/me/capability-checks and
+# GET /api/v2/openapi. Other routes refuse it with 403 READ_ONLY_TOKEN. The read-token proof
+# (packages/dispatch/e2e/read-token-live.ts) runs against this stack and a local Dispatch. A read
+# entry fixes its session, so its pod needs no registration below, and the broker refuses one
+# with 409 SESSION_FIXED.
 #
 # Two job entries are listed beside them, each a job that writes for no person. JOB_ACCOUNT is a job
 # pod (BROKER_EXCHANGE_JOB_ACCOUNTS): its pod token, job-token, exchanges under JOB_SESSION for a
