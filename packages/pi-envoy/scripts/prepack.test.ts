@@ -57,6 +57,7 @@ describe("omp.skills / prepack manifest contract", () => {
         "agent-secrets",
         "asd-ste100",
         "asking-well",
+        "dispatch-decision-support",
         "dispatch-first",
         "dispatch-writing-specs",
         "envoy",

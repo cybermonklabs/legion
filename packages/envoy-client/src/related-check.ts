@@ -8,6 +8,9 @@ import {
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 
+export const DECISION_SUPPORT_LINE =
+  "Before asking a person, run skill://dispatch-decision-support.";
+
 /** What a not-made line needs to name the search to run by hand, and what an item's link is made
  *  absolute against. */
 export interface RelatedCheckContext {
