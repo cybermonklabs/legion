@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,6 +89,19 @@ func requireLossLines(t *testing.T, logs *storetest.LockedLog, path, cause strin
 		if !strings.Contains(linesHolding(lines, loss), "cause="+cause) {
 			t.Fatalf("no loss line with path=%s, %s and cause=%s:\n%s", path, loss, cause, lines)
 		}
+	}
+}
+
+// requireBothCauses fails unless the loss lines logged under path are, and are only, one for each
+// of a near-cap history's HTML values (nearCapHTML) with cause=decode-cap, and one for a title with
+// cause=bound.
+func requireBothCauses(t *testing.T, logs *storetest.LockedLog, path string) {
+	t.Helper()
+	lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path+" ")
+	html := strings.Count(linesHolding(linesHolding(lines, "writer=html"), "cause=decode-cap"), roundTripLossLine)
+	titles := strings.Count(linesHolding(linesHolding(lines, "writer=title"), "cause=bound"), roundTripLossLine)
+	if html != nearCapHTML || titles != 1 || strings.Count(lines, roundTripLossLine) != nearCapHTML+1 {
+		t.Fatalf("%d HTML lines with cause=decode-cap and %d title lines with cause=bound under path=%s, want %d and 1 alone:\n%s", html, titles, path, nearCapHTML, lines)
 	}
 }
 
@@ -313,6 +324,39 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		requireLossLines(t, logs, "settlement-repair", "nearest-spelling", roundTripLosses...)
 	})
 
+	// The version writes that take the room as it stands, with no write of their transaction: each
+	// logs what it stores otherwise than as written under its own path.
+	versionWrites := []struct {
+		path  string
+		write func(ctx context.Context, service *Service, artifactID string) error
+	}{
+		{"snapshot", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.SnapshotVersion(ctx, artifactID, alice)
+			return err
+		}},
+		{"named-version", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.NamedVersion(ctx, artifactID, "Named.", alice)
+			return err
+		}},
+	}
+
+	// A version of a room no settlement has repaired yet stores the room's shapes no markdown spells
+	// in their nearest spelling.
+	for _, version := range versionWrites {
+		t.Run("a "+version.path+" of the unsettled room", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, logs := roundTripService(t)
+			seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
+			if err := joinedWrite(service, func(ctx context.Context) error { return version.write(ctx, service, artifactID) }); err != nil {
+				t.Fatalf("%s: %v", version.path, err)
+			}
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != roundTripSpelledRoom {
+				t.Fatalf("the %s stores %q, want the room's nearest spelling %q", version.path, stored, roundTripSpelledRoom)
+			}
+			requireLossLines(t, logs, version.path, "nearest-spelling", roundTripLosses...)
+		})
+	}
+
 	t.Run("a peer's edit during settlement", func(t *testing.T) {
 		t.Parallel()
 		lossyEdit := func(text string) func(*pmdoc.Node) *pmdoc.Node {
@@ -421,6 +465,26 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, filler+titled(spacedBreaks), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
+		// A version of the room the browser left, which no settlement has repaired, stores it within
+		// the bound as the settlement would, the room as written.
+		for _, version := range versionWrites {
+			t.Run("a "+version.path+" of a browser's title of many line breaks", func(t *testing.T) {
+				t.Parallel()
+				service, artifactID, logs := roundTripService(t)
+				filler := plain(pmdoc.MaxDocumentBytes - 2 - len(titled(breaks)))
+				seedRoom(t, service, artifactID, "Start.\n", parsed(t, filler+titled(spelledBreaks)))
+				if err := joinedWrite(service, func(ctx context.Context) error { return version.write(ctx, service, artifactID) }); err != nil {
+					t.Fatalf("%s: %v", version.path, err)
+				}
+				if stored, want := latestVersionMarkdown(t, service, artifactID), filler+titled(spacedBreaks); stored != want {
+					t.Fatalf("the %s stores %d bytes, want %d, the title's line breaks spaces", version.path, len(stored), len(want))
+				}
+				if !holdsTitle(liveTree(t, service, artifactID), strings.Repeat("a\n\n", 200)+"b") {
+					t.Fatal("the room lost the written title, want it as the browser wrote it")
+				}
+				requireLossLines(t, logs, version.path, "bound", "writer=title shape=line-break")
+			})
+		}
 		t.Run("a seed at the limit holding a title of many line breaks", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
@@ -606,6 +670,89 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				requireHistoryKept(t, service, artifactID, head)
 			})
 		}
+		// A browser wrote a link title holding a blank line, which this build spells `a\n&#10;b`, four
+		// bytes longer than the base's `a\n\nb`. The insert takes the base's bytes of the document to
+		// two short of the bound, so this build's faithful spelling passes it and the title's fallback
+		// brings it within, and its spelling's rewrite of the title and of every HTML value passes the
+		// cap where the insert as written does not. The base takes the insert, so the write runs
+		// unspelled within the bound: the history keeps the written tree, and the store holds the
+		// rendering the fallbacks bring within the bound. The base versions the room in its own bytes,
+		// which fit, so the next settlement, whose repair would pass the cap too, versions that
+		// rendering of its read.
+		for _, open := range []bool{false, true} {
+			name := "no room open"
+			if open {
+				name = "a room open"
+			}
+			t.Run("an insert at the byte bound whose spelling would pass the cap, "+name, func(t *testing.T) {
+				service, artifactID, logs := roundTripService(t)
+				const title = "a\n\nb"
+				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
+				inserted := paddedParagraph(t, written, "Inserted", pmdoc.MaxDocumentBytes-2, pmdoc.BaseBytes)
+				if open {
+					liveTree(t, service, artifactID)
+				}
+				head := historyHeadOf(t, service, artifactID)
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: inserted + "\n"}}, alice, nil); err != nil {
+						return err
+					}
+					_, err := service.SnapshotVersion(ctx, artifactID, alice)
+					return err
+				}); err != nil {
+					t.Fatalf("insert: %v", err)
+				}
+				room := pmdoc.StripAnchorMarks(liveTree(t, service, artifactID))
+				faithful, err := pmdoc.Render(room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spelled, err := settlementSpelling(room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored := latestVersionMarkdown(t, service, artifactID); stored != spelled.Markdown || len(stored) > pmdoc.MaxDocumentBytes || len(faithful) <= pmdoc.MaxDocumentBytes {
+					t.Fatalf("the version stores %d bytes, want the %d of the room's spelling within the bound, whose faithful spelling is %d", len(stored), len(spelled.Markdown), len(faithful))
+				}
+				for name, tree := range map[string]*pmdoc.Node{"room": room, "history": nearCapStoredTree(t, service, artifactID)} {
+					if !holdsHTML(tree, "~~~") || !holdsTitle(tree, title) {
+						t.Fatalf("the %s lost the written HTML value or title", name)
+					}
+				}
+				requireBothCauses(t, logs, "edit")
+				// A browser's edit of the inserted paragraph, which keeps the document's bytes, leaves
+				// the next settlement a read whose repair would pass the cap: it versions the read's
+				// spelling within the bound, and the room and the history keep the written tree.
+				versions := versionNumber(t, service, artifactID)
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					text := tree.Children[len(tree.Children)-1].Children[0]
+					text.Text = strings.TrimSuffix(text.Text, "x") + "y"
+					return tree
+				})
+				settleBrowserWrite(t, service, artifactID)
+				if after := versionNumber(t, service, artifactID); after != versions+1 {
+					t.Fatalf("the next settlement wrote version %d, want %d", after, versions+1)
+				}
+				room = pmdoc.StripAnchorMarks(liveTree(t, service, artifactID))
+				if spelled, err = settlementSpelling(room); err != nil {
+					t.Fatal(err)
+				}
+				stored := latestVersionMarkdown(t, service, artifactID)
+				if stored != spelled.Markdown || len(stored) > pmdoc.MaxDocumentBytes {
+					t.Fatalf("the settlement versions %d bytes, want the %d of the read's spelling within the bound", len(stored), len(spelled.Markdown))
+				}
+				if back, err := pmdoc.ParseRendering(stored); err != nil || !back.Equal(heldAs(t, spelled.Tree)) {
+					t.Fatalf("the settlement's version does not read back as its spelling's tree (%v)", err)
+				}
+				for name, tree := range map[string]*pmdoc.Node{"room": room, "history": nearCapStoredTree(t, service, artifactID)} {
+					if !holdsHTML(tree, "~~~") || !holdsTitle(tree, title) {
+						t.Fatalf("the %s lost the written HTML value or title after the settlement", name)
+					}
+				}
+				requireBothCauses(t, logs, "settlement")
+				requireHistoryKept(t, service, artifactID, head)
+			})
+		}
 		t.Run("a settlement at the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, nil)
@@ -628,6 +775,38 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				t.Fatalf("the next settlement wrote version %d, want none past %d", after, versions)
 			}
 			requireHistoryKept(t, service, artifactID, head)
+		})
+		// A browser's paragraph takes this build's faithful spelling of the document two bytes past
+		// the byte bound, so the read's spelling within it takes the title's fallback. The capped
+		// settlement versions that spelling, which fits as the base's own bytes do, the room as
+		// written, and logs what it stores: each HTML value at the decode cap, the title at the bound.
+		t.Run("a settlement at the cap of a document past the byte bound", func(t *testing.T) {
+			service, artifactID, logs := roundTripService(t)
+			written := nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return 16 }, nearBoundText(), titledParagraph("a\n\nb"))
+			typed := paddedParagraph(t, written, "Typed", pmdoc.MaxDocumentBytes+2, pmdoc.Render)
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: typed}}})
+				pmdoc.EnsureBlockIDs(tree)
+				return tree
+			})
+			waitForLandedAppends(t, service, artifactID)
+			spelling, err := settlementSpelling(pmdoc.StripAnchorMarks(liveTree(t, service, artifactID)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(spelling.Losses, func(loss pmdoc.Loss) bool { return loss.Writer == "title" && loss.Cause == pmdoc.CauseBound }) {
+				t.Fatalf("the read's spelling loses %+v, want the title's fallback among them", spelling.Losses)
+			}
+			settleBrowserWrite(t, service, artifactID)
+			requireCapped(t, service, artifactID, logs)
+			requireBothCauses(t, logs, "settlement")
+			stored := latestVersionMarkdown(t, service, artifactID)
+			if back, err := pmdoc.ParseRendering(stored); len(stored) > pmdoc.MaxDocumentBytes || err != nil || !back.Equal(heldAs(t, spelling.Tree)) {
+				t.Fatalf("the settlement versions %d bytes, want its read's spelling within the bound, reading back as its tree (%v)", len(stored), err)
+			}
+			if !holdsTitle(liveTree(t, service, artifactID), "a\n\nb") {
+				t.Fatal("the room lost the written title, want the repair skipped")
+			}
 		})
 		t.Run("a settlement whose estimate passes the cap and whose repair fits", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
@@ -654,245 +833,6 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			nearCapStoredTree(t, service, artifactID)
 		})
 	})
-}
-
-// nearCapHTML is how many paragraphs, each the text x and an HTML value `~~~`, the last tree of a
-// history nearCapHistory builds holds: each one's spelling rewrites its paragraph, so the rewrite of
-// them all adds that many structs or more. The value follows text so that the release before reads
-// it back inside its own paragraph: an API write beside it is then judged as that release judges
-// it, and taken. Alone in its paragraph, `~~~` would open a fence there, and that release refuses
-// every write that changes the blocks after it.
-const nearCapHTML = 20
-
-// nearCapHistory stores a history of artifactID whose state holds maxUpdateItems structs less what
-// room answers for its last tree (none for a nil room). It is built as
-// TestAnUploadPastTheDecodeCapRebuildsTheDocument builds one - versions of letter paragraphs each
-// written over the last in a scratch document (pmdoc.Update), stored as one update - with a last
-// tree of nearCapHTML paragraphs each the text x and an HTML value `~~~`, then a paragraph, a
-// paragraph of padding text, and filler paragraphs and the deletions of characters of the padding
-// that bring the state to the count, one struct at a time at the end. It returns that last tree.
-func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(last *pmdoc.Node) int) *pmdoc.Node {
-	t.Helper()
-	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
-	var fixed []*pmdoc.Node
-	for range nearCapHTML {
-		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}, htmlNode("~~~")}})
-	}
-	fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
-	padding := []byte("p" + strings.Repeat("abcdefghij", 10))
-	kept := slices.Repeat([]bool{true}, len(padding))
-	paddingNode := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text"}}}
-	var fillers []*pmdoc.Node
-	last := func(fillerCount int) *pmdoc.Node {
-		var text strings.Builder
-		for index, char := range padding {
-			if kept[index] {
-				text.WriteByte(char)
-			}
-		}
-		paddingNode.Children[0].Text = text.String()
-		for len(fillers) < fillerCount {
-			fillers = append(fillers, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "f"}}})
-		}
-		tree := &pmdoc.Node{Type: "doc", Children: append(append(slices.Clone(fixed), paddingNode), fillers[:fillerCount]...)}
-		pmdoc.EnsureBlockIDs(tree)
-		return tree
-	}
-	target := maxUpdateItems
-	if room != nil {
-		target -= room(last(0))
-	}
-
-	writer := crdt.New(crdt.WithClientID(7))
-	version := func(index int) *pmdoc.Node {
-		return parsed(t, strings.Repeat(string(rune('a'+index%26))+"\n\n", 4096))
-	}
-	write(writer, version(0))
-	first := writer.StructCount()
-	write(writer, version(1))
-	added := writer.StructCount() - first
-	for index := 2; writer.StructCount()+2*added < target; index++ {
-		write(writer, version(index))
-	}
-	fillerCount := 0
-	write(writer, last(fillerCount))
-	for per := 0; ; {
-		gap := target - writer.StructCount()
-		if per > 0 && gap < 2*per+8 {
-			break
-		}
-		step := 1
-		if per > 0 {
-			step = (gap - per - 8) / per
-		}
-		before := writer.StructCount()
-		fillerCount += step
-		write(writer, last(fillerCount))
-		if per == 0 {
-			per = writer.StructCount() - before
-		}
-	}
-	interior := 1
-	for steps := 0; writer.StructCount() < target; steps++ {
-		if steps == 32 {
-			t.Fatalf("the history holds %d structs after %d deletions, want %d", writer.StructCount(), steps, target)
-		}
-		if target-writer.StructCount() >= 2 {
-			kept[interior] = false
-			interior += 2
-		} else {
-			kept[len(kept)-1] = false
-		}
-		write(writer, last(fillerCount))
-	}
-	if count := writer.StructCount(); count != target {
-		t.Fatalf("the history holds %d structs, want %d", count, target)
-	}
-	tree := last(fillerCount)
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	writer = nil
-	replay := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(replay, stored, nil); err != nil {
-		t.Fatalf("the history does not decode: %v", err)
-	}
-	if count := replay.StructCount(); count != target {
-		t.Fatalf("the history replays as %d structs, want the %d it was written with", count, target)
-	}
-	replay = nil
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
-	return tree
-}
-
-// writeTreeInto writes tree into doc's document fragment in one transaction (pmdoc.Update).
-func writeTreeInto(t *testing.T, doc *crdt.Doc, tree *pmdoc.Node) {
-	t.Helper()
-	fragment := doc.GetXmlFragment(fragmentName)
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
-		t.Fatalf("write a tree: %v", err)
-	}
-}
-
-// insertRoom is the room nearCapHistory leaves for an insert of inserted after its last tree: the
-// structs a write of that tree with inserted after it adds, and half of nearCapHTML more, so the
-// insert as written fits and its spelling's rewrite of every HTML value too does not.
-func insertRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
-	return func(last *pmdoc.Node) int {
-		pmdoc.EnsureBlockIDs(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{inserted}})
-		scratch := crdt.New()
-		writeTreeInto(t, scratch, last)
-		before := scratch.StructCount()
-		writeTreeInto(t, scratch, &pmdoc.Node{Type: "doc", Children: append(slices.Clone(last.Children), inserted)})
-		return scratch.StructCount() - before + nearCapHTML/2
-	}
-}
-
-// deletedText stores a history of artifactID whose clock sum passes maxUpdateItems through long
-// text written and deleted, while its structs stay far under it, its tree holding an HTML value
-// `~~~` before a paragraph, each block with its id.
-func deletedText(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	long := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("long ", maxUpdateItems/5+1024)}}}}}
-	pmdoc.EnsureBlockIDs(long)
-	storeTrees(t, service, artifactID, long, htmlBeforeAParagraph())
-}
-
-// storeTrees stores a history of artifactID that writes each of trees in turn in a scratch document
-// of client 7, as one update.
-func storeTrees(t *testing.T, service *Service, artifactID string, trees ...*pmdoc.Node) {
-	t.Helper()
-	writer := crdt.New(crdt.WithClientID(7))
-	for _, tree := range trees {
-		writeTreeInto(t, writer, tree)
-	}
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, crdt.EncodeStateAsUpdateV1(writer, nil))
-}
-
-// htmlNode is an inline HTML node of value.
-func htmlNode(value string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
-}
-
-// htmlBeforeAParagraph is a tree holding an HTML value `~~~` before a paragraph, with block ids.
-func htmlBeforeAParagraph() *pmdoc.Node {
-	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-		{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}},
-		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}},
-	}}
-	pmdoc.EnsureBlockIDs(tree)
-	return tree
-}
-
-// withHTMLParagraph is tree with a paragraph holding an HTML node of value after its blocks, given
-// a block id as a browser's editor gives each block it adds.
-func withHTMLParagraph(tree *pmdoc.Node, value string) *pmdoc.Node {
-	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode(value)}})
-	pmdoc.EnsureBlockIDs(tree)
-	return tree
-}
-
-// holdsHTML reports whether tree holds an HTML node of value.
-func holdsHTML(tree *pmdoc.Node, value string) bool {
-	held := false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		html, ok := node.Attrs.Core.(pmdoc.HTMLAttrs)
-		held = node.Type == "html" && ok && html.Value.Value() == value
-		return !held
-	})
-	return held
-}
-
-// nearCapStoredTree is the stored history's tree, read in newDocumentCopy, which fails unless it
-// decodes.
-func nearCapStoredTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
-	t.Helper()
-	loaded, err := NewPgVersioned(service.store).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load the stored history: %v", err)
-	}
-	doc := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("the stored history does not decode: %v", err)
-	}
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
-// historyHead is the lowest stored update version of a document and the count of its retired
-// clients, which a rebuild would replace and add to.
-type historyHead struct{ first, retired int }
-
-func historyHeadOf(t *testing.T, service *Service, artifactID string) historyHead {
-	t.Helper()
-	var head historyHead
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select coalesce(min(version), 0), (select count(*) from doc_retired_clients where artifact_id = $1)
-		from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&head.first, &head.retired); err != nil {
-		t.Fatalf("read the stored history's head: %v", err)
-	}
-	return head
-}
-
-// requireHistoryKept fails unless artifactID's stored history was neither replaced nor given a
-// retired client since head, and it decodes.
-func requireHistoryKept(t *testing.T, service *Service, artifactID string, head historyHead) {
-	t.Helper()
-	if now := historyHeadOf(t, service, artifactID); now != head {
-		t.Fatalf("the stored history's head is %+v, was %+v: it was rebuilt", now, head)
-	}
-	nearCapStoredTree(t, service, artifactID)
-}
-
-func versionNumber(t *testing.T, service *Service, artifactID string) int {
-	t.Helper()
-	var number int
-	if err := service.store.Pool.QueryRow(context.Background(), `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&number); err != nil {
-		t.Fatalf("read the latest version's number: %v", err)
-	}
-	return number
 }
 
 // TestEveryWriteOfALiveTreeSpellsIt is the inventory of every write's spelling: every pmdoc.Update, UpdateDocument and

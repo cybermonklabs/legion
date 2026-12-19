@@ -110,6 +110,7 @@ go_library(
         "settlement_ask_facts.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_spelling.go",
         "settlement_version.go",
         "shadow.go",
         "socket_admission.go",
@@ -373,6 +374,7 @@ go_test(
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "mutation_test.go",
+        "near_cap_history_test.go",
         "newer_content_test.go",
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
@@ -799,6 +801,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage:all_files",
     ],
     visibility = ["//visibility:public"],
 )

@@ -236,6 +236,8 @@ const (
 	pathRebuild          = "rebuild"
 	pathSettlementRepair = "settlement-repair"
 	pathSettlement       = "settlement"
+	pathSnapshot         = "snapshot"
+	pathNamedVersion     = "named-version"
 )
 
 // spellWrite is tree as the write running in ctx on artifactID puts it in the document, in form

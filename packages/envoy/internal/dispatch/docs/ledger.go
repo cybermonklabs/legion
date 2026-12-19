@@ -239,8 +239,9 @@ type Ledger struct {
 	membersAhead map[string]roomMembersRead
 	// losses are what the writes this transaction stored lose of the five writers that write their
 	// text as it stands: each live write's operation moves its spelling's losses here as it records
-	// the write (recordLiveOperation), a seed and a rebuild theirs as they write, and the commit
-	// logs each once it has committed (logLosses). A transaction that rolls back logs nothing.
+	// the write (recordLiveOperation), a seed and a rebuild theirs as they write, a version of a room
+	// what it stores otherwise than written (stageVersionLosses), and the commit logs each once it
+	// has committed (logLosses). A transaction that rolls back logs nothing.
 	losses []stagedLoss
 }
 
@@ -258,6 +259,26 @@ func (l *Ledger) stageLosses(artifactID, path string, losses []pmdoc.Loss) {
 	}
 	for _, loss := range losses {
 		l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+	}
+}
+
+// stageVersionLosses records, for the commit to log, each of losses, what a version of artifactID
+// stores otherwise than its tree is written (renderedTree.versionLosses), that no loss this
+// transaction staged before names: the room's shapes no write of the transaction spelled, which a
+// version of the room holds until a settlement repairs it, and the fallbacks that bring its
+// rendering within the byte bound, path naming the version's write. A loss a write staged names the
+// same node of the same rendering, whatever its cause.
+func (l *Ledger) stageVersionLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	staged := len(l.losses)
+	for _, loss := range losses {
+		if !slices.ContainsFunc(l.losses[:staged], func(earlier stagedLoss) bool {
+			return earlier.artifactID == artifactID && earlier.loss.BlockID == loss.BlockID && earlier.loss.Writer == loss.Writer && earlier.loss.Shape == loss.Shape
+		}) {
+			l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+		}
 	}
 }
 

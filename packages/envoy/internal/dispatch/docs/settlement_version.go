@@ -40,13 +40,18 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// read is the settlement's private copy of the document (readSettlementTree), and nothing but
 	// planRepairs changes it in place, which records each change it makes (changedTree).
 	// versioned is another tree once a stamp replaced the read or a write read the document again.
-	// So the version takes the rendering of the read when it is that tree, unchanged.
+	// So the version takes the rendering of the read when it is that tree, unchanged; where the
+	// settlement skipped its spelling repair at the decode cap, it takes the read's spelling within
+	// the byte bound instead (capped).
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
-	reused := st.versioned == st.read && !st.reconciliation.changedTree()
+	reused := st.versioned == st.read && !st.reconciliation.changedTree() && st.capped == nil
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
-	if !reused {
+	switch {
+	case st.capped != nil:
+		markdown, offsets, err = st.capped.Markdown, st.capped.Offsets, nil
+	case !reused:
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
 	if err != nil {
@@ -298,13 +303,16 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.events.Publish(event)
 	}
 	st.reconciliation.logCopiedBlocks(s.logger, room)
-	// One line for each loss the commit stored: each spelling repair's, and the read's it versioned
-	// with no repair where the repair's update would pass the decode cap (repairSpellings).
+	// One line for each loss the commit stored: each spelling repair's, and, where it wrote a
+	// version, what the spelling of a read it versioned with no repair stores otherwise than
+	// written (repairSpellings).
 	for _, loss := range st.repaired {
 		logLoss(s.logger, room, pathSettlementRepair, loss)
 	}
-	for _, loss := range st.capped {
-		logLoss(s.logger, room, pathSettlement, loss)
+	if versioning && st.capped != nil {
+		for _, loss := range st.capped.Losses {
+			logLoss(s.logger, room, pathSettlement, loss)
+		}
 	}
 	if st.deferred {
 		s.scheduleSettle(room)

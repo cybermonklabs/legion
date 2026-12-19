@@ -2336,7 +2336,11 @@ func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor mo
 // phases of the decisions step whose own write the version is (versionWrite.steps): the step's own
 // version write passes them (issueRestore.writeVersion), and every other caller the zero value.
 // Where it writes no version, because the latest version holds the live document, it answers the
-// rendering of the live document it compared with that version (VersionResult.held).
+// rendering of the live document it compared with that version (VersionResult.held). A version it
+// writes of a room that no write of the transaction spelled stores each shape no markdown spells in
+// its nearest spelling, until a settlement repairs the room, and a rendering past the document
+// byte bound within it where the fallbacks bring it there (withinTheBound); what it so stores
+// otherwise than written is logged once the transaction commits (Ledger.stageVersionLosses).
 func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
@@ -2408,6 +2412,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
+	ledgerFrom(ctx).stageVersionLosses(artifactID, pathSnapshot, rendered.versionLosses())
 	if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
@@ -3034,7 +3039,8 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 // owner's lock first, the lock its capture's read takes (joinRead) and holds to the version's
 // write, and refuses there a closed issue's document (ErrIssueClosed) and a retired document
 // (RetireDocument), which takes no new text, with a RetiredDocumentError (retiredWriteRefusal):
-// neither is read, so no room of a retired document is loaded for it, and neither is versioned.
+// neither is read, so no room of a retired document is loaded for it, and neither is versioned. It
+// stores and logs a room no write of its transaction spelled as a snapshot does (snapshotVersion).
 func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -3068,6 +3074,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err != nil {
 		return VersionResult{}, err
 	}
+	ledgerFrom(ctx).stageVersionLosses(artifactID, pathNamedVersion, rendered.versionLosses())
 	// A person's credit in this version opens the edit notice: the owner lock this transaction
 	// holds keeps the sweep's lock order (sendEditNotice).
 	if err := s.recordEditNotice(ctx, tx, artifactID, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
@@ -3186,6 +3193,10 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // (storedWithUpdates). The mark such a version pins is the store's too: VerifyMark reads the
 // same stored tree for it, so a mark only the room holds is no anchor at all
 // (closedIssueCommentAnchor).
+//
+// Without a write of its own, nothing spelled the tree it reads, so where that tree's rendering
+// passes the document byte bound, the version stores the rendering the fallbacks bring within it,
+// the tree unchanged (withinTheBound).
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
 	tx, _ := txFromContext(ctx)
 	if write := joinedLiveWrite(ctx, room); write != nil {
@@ -3281,7 +3292,27 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}
+	if len(markdown) > pmdoc.MaxDocumentBytes {
+		if rendered, err = withinTheBound(rendered); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
+	}
+	return rendered, capture, nil
+}
+
+// withinTheBound is rendered, a version's rendering of the room that no write of its transaction
+// spelled (captureLiveTextAndAuthors), past the document byte bound, as the version stores it: the
+// rendering the fallbacks bring within the bound where they do (pmdoc.Spell), the tree unchanged,
+// as the base versions the room in its own bytes, which fit, with the losses of that spelling;
+// rendered itself where they do not.
+func withinTheBound(rendered renderedTree) (renderedTree, error) {
+	spelling, err := settlementSpelling(rendered.tree)
+	if err != nil || !spelling.Rendered || !spelling.Fits {
+		return rendered, err
+	}
+	rendered.markdown, rendered.offsets, rendered.losses = spelling.Markdown, spelling.Offsets, spelling.Losses
+	return rendered, nil
 }
 
 // storableVersionTree is tree, the document artifactID a version write takes without settling it
@@ -3583,6 +3614,19 @@ type renderedTree struct {
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the
 	// version records as its update cursor; nil when the capture read none.
 	head *int64
+	// losses are what the rendering stores otherwise than tree is written where a version's capture
+	// of the room brought it within the document byte bound (withinTheBound); nil otherwise.
+	losses []pmdoc.Loss
+}
+
+// versionLosses is what a version of r stores otherwise than r's tree is written: the losses of the
+// spelling its capture brought within the byte bound, or each node its rendering writes in its
+// nearest spelling (pmdoc.NearestLosses).
+func (r renderedTree) versionLosses() []pmdoc.Loss {
+	if r.losses != nil {
+		return r.losses
+	}
+	return pmdoc.NearestLosses(r.tree)
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:

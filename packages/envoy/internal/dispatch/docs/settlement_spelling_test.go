@@ -19,7 +19,7 @@ import (
 // transaction. Unless a row says otherwise, the history's clock estimate passes the decode cap and
 // its bound stays within it, so the bound is computed.
 func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
-	// Not parallel: two rows hold a history of a million structs (nearCapHistory).
+	// Not parallel: most rows hold a history of a million structs (nearCapHistory).
 	// peerParagraph adds a paragraph of text with a block id of its own, as a browser's editor adds
 	// one.
 	peerParagraph := func(text string) func(*pmdoc.Node) *pmdoc.Node {
@@ -185,8 +185,8 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 			padding.Text = padding.Text[:len(padding.Text)/2] + padding.Text[len(padding.Text)/2+1:]
 			return tree
 		})
-		if structs, err := updateStructs(update); err != nil || structs != 0 {
-			t.Fatalf("the peer's update holds %d structs, %v, want a delete alone", structs, err)
+		if ids, err := crdt.ContentIDsFromUpdateV1(update); err != nil || !ids.Inserts.IsEmpty() {
+			t.Fatalf("the peer's update inserts %v, %v, want a delete alone", ids.Inserts, err)
 		}
 		fired := false
 		service.afterSettleStateRead = func(name string) {
@@ -251,12 +251,95 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 		}
 		requireCapped(t, service, artifactID, logs)
 	})
+
+	t.Run("a repair whose structs outnumber the places it inserts at", func(t *testing.T) {
+		service, artifactID, _ := roundTripService(t)
+		// An HTML value alone in its paragraph is repaired by a new text node and its text: two
+		// structs at one place, or at none where the node opens its paragraph. The room the history
+		// leaves is one short of what a count of the repair's structs as places adds, and a count of
+		// its places adds less.
+		var alone []*pmdoc.Node
+		for range nearCapHTML {
+			alone = append(alone, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}})
+		}
+		nearCapHistory(t, service, artifactID, func(last *pmdoc.Node) int { return structCountRoom(t, last) - 1 }, alone...)
+		room, log := open(t, service, artifactID)
+		bounds := service.spellingRepairs.bounds.Load()
+		settleBrowserWrite(t, service, artifactID)
+		if service.spellingRepairs.bounds.Load() == bounds {
+			t.Fatal("the settlement computed no bound, want the estimate past the cap")
+		}
+		requireOneRepair(t, service, artifactID, room, log)
+		if structs := room.StructCount(); structs > maxUpdateItems {
+			t.Fatalf("the room holds %d structs after the repair, past the cap of %d", structs, maxUpdateItems)
+		}
+	})
+
+	t.Run("a room whose own encoding passes the cap", func(t *testing.T) {
+		service, artifactID, logs := roundTripService(t)
+		// The room types twice the room the history leaves, one struct a character, which a replay
+		// of its state joins into one.
+		const left = 64
+		nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return left })
+		room, log := open(t, service, artifactID)
+		typeOneCharacterAtATime(t, room, 2*left)
+		waitForLandedAppends(t, service, artifactID)
+		if structs := room.StructCount(); structs <= maxUpdateItems {
+			t.Fatalf("the room holds %d structs, want past the cap of %d", structs, maxUpdateItems)
+		}
+		log.Drain()
+		settleBrowserWrite(t, service, artifactID)
+		if _, updates := log.Drain(); len(updates) != 0 {
+			t.Fatalf("the room committed %d updates, want the repair skipped", len(updates))
+		}
+		// The history holds each typed character as the update that typed it, and so passes the
+		// cap as the room does: it is not decoded.
+		requireCappedVersion(t, service, artifactID, logs)
+	})
+
+	t.Run("a parked peer update near the cap", func(t *testing.T) {
+		service, artifactID, logs := roundTripService(t)
+		// The room holds as many parked structs as the history leaves room for, less one for the
+		// skip struct its encoding writes before them: the encoding is at the cap, and the clocks
+		// alone are within it by more than the repair replaces.
+		const parked = 512
+		nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return parked + 1 })
+		room, log := open(t, service, artifactID)
+		parkPeerCharacters(t, room, parked)
+		if items := room.PendingStats().Items; items != parked {
+			t.Fatalf("the room holds %d parked structs, want %d", items, parked)
+		}
+		var clocks uint64
+		for _, clock := range room.StateVector() {
+			clocks += clock
+		}
+		if clocks+2*parked <= maxUpdateItems || clocks+256 > maxUpdateItems {
+			t.Fatalf("the room's clocks sum to %d, want within the cap by 256 and past it with twice %d parked structs", clocks, parked)
+		}
+		log.Drain()
+		settleBrowserWrite(t, service, artifactID)
+		if _, updates := log.Drain(); len(updates) != 0 {
+			t.Fatalf("the room committed %d updates, want the repair skipped", len(updates))
+		}
+		if err := crdt.ApplyUpdateV1(newDocumentCopy(), crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+			t.Fatalf("the room's encoding does not decode: %v", err)
+		}
+		requireCapped(t, service, artifactID, logs)
+	})
 }
 
-// requireCapped fails unless the settlement skipped its repair at the decode cap: it logged each HTML
-// value with cause=decode-cap path=settlement, the room keeps the HTML values, the version is the
-// room's tree's nearest spelling, and the stored history decodes.
+// requireCapped fails unless the settlement skipped its repair at the decode cap
+// (requireCappedVersion) and the stored history decodes.
 func requireCapped(t *testing.T, service *Service, artifactID string, logs interface{ String() string }) {
+	t.Helper()
+	requireCappedVersion(t, service, artifactID, logs)
+	nearCapStoredTree(t, service, artifactID)
+}
+
+// requireCappedVersion fails unless the settlement skipped its repair at the decode cap: it logged
+// each HTML value with cause=decode-cap path=settlement, the room keeps the HTML values, and the
+// version is the room's tree's spelling within the byte bound (settlementSpelling).
+func requireCappedVersion(t *testing.T, service *Service, artifactID string, logs interface{ String() string }) {
 	t.Helper()
 	lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "path=settlement ")
 	if got := strings.Count(linesHolding(lines, "cause=decode-cap"), roundTripLossLine); got != nearCapHTML {
@@ -267,14 +350,13 @@ func requireCapped(t *testing.T, service *Service, artifactID string, logs inter
 	if !holdsHTML(room, "~~~") {
 		t.Fatal("the room lost its HTML values, want the repair skipped")
 	}
-	want, err := pmdoc.Render(pmdoc.StripAnchorMarks(room))
+	want, err := settlementSpelling(pmdoc.StripAnchorMarks(room))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
-		t.Fatalf("the settlement versions %d bytes, want the room's nearest spelling, %d", len(stored), len(want))
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != want.Markdown {
+		t.Fatalf("the settlement versions %d bytes, want the room's spelling within the bound, %d", len(stored), len(want.Markdown))
 	}
-	nearCapStoredTree(t, service, artifactID)
 }
 
 // repairOverhead is what the bound of a repair of last adds to the structs of the state it is
@@ -293,6 +375,40 @@ func repairOverhead(t *testing.T, last *pmdoc.Node) int {
 		t.Fatal(err)
 	}
 	return int(overhead)
+}
+
+// structCountRoom is what a count of the structs of the repair of last as the places it inserts at
+// adds to the structs of the state it is written on: two for each struct of the repair's update and
+// two for each range it deletes, measured on a document holding last alone.
+func structCountRoom(t *testing.T, last *pmdoc.Node) int {
+	t.Helper()
+	small := crdt.New()
+	writeTreeInto(t, small, last)
+	spelling, err := settlementSpelling(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var update []byte
+	stop := small.OnUpdate(func(written []byte, _ any) { update = slices.Clone(written) })
+	writeTreeInto(t, small, spelling.Tree)
+	stop()
+	decoder := encoding.NewDecoder(update)
+	if clients, err := decoder.ReadVarUint(); err != nil || clients != 1 {
+		t.Fatalf("the repair's update names %d clients, %v, want one", clients, err)
+	}
+	structs, err := decoder.ReadVarUint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := 0
+	for _, client := range ids.Deletes.Clients() {
+		deleted += len(ids.Deletes.Ranges(client))
+	}
+	return 2*int(structs) + 2*deleted
 }
 
 // typeOneCharacterAtATime types count characters into a new paragraph at the end of room, one per
@@ -323,6 +439,37 @@ func typeOneCharacterAtATime(t *testing.T, room *crdt.Doc, count int) {
 			}
 		}
 		updates = updates[:0]
+	}
+}
+
+// parkPeerCharacters applies to room the second of two updates a peer writes on room's state: the
+// first, which room never receives, adds a paragraph, and the second types count characters into
+// it, each at its start, so each is a struct of its own and all of them park.
+func parkPeerCharacters(t *testing.T, room *crdt.Doc, count int) {
+	t.Helper()
+	peer := crdt.New()
+	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := treeOf(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Peer."}}})
+	pmdoc.EnsureBlockIDs(tree)
+	writeTreeInto(t, peer, tree)
+	children := peer.GetXmlFragment(fragmentName).Children()
+	text := children[len(children)-1].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+	var update []byte
+	stop := peer.OnUpdate(func(written []byte, _ any) { update = slices.Clone(written) })
+	peer.Transact(func(txn *crdt.Transaction) {
+		for range count {
+			text.Insert(txn, 0, "c", nil)
+		}
+	})
+	stop()
+	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+		t.Fatalf("apply the peer's typing: %v", err)
 	}
 }
 
