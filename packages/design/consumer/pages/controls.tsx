@@ -96,9 +96,11 @@ export function Page() {
         </RadioGroup>
       </Section>
       <Section heading="Disclosure">
-        <Collapsible label="Details">
-          <p>The panel the button opens.</p>
-        </Collapsible>
+        <div className={CONTROL_ROW} data-row="disclosure">
+          <Collapsible label="Details">
+            <p>The panel the button opens.</p>
+          </Collapsible>
+        </div>
       </Section>
       <Section heading="Labels">
         <div className={CONTROL_ROW} data-row="labels">
@@ -124,7 +126,7 @@ export function Page() {
             <Tooltip label="Order by priority">
               <Button icon="order">Order</Button>
             </Tooltip>
-            <Tooltip label="Assign" shortcut="A">
+            <Tooltip label="Assign to someone" shortcut="A">
               <IconButton icon="assign" label="Assign" />
             </Tooltip>
           </div>

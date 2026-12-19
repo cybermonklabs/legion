@@ -113,7 +113,8 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
 }
 
 /** A one-line field. Its frame holds the coarse pointer's target, and a press on the frame
- *  outside the input puts the focus in the input. */
+ *  outside the input puts the focus in the input. The input is positioned, so it paints above
+ *  the target and a press on it places the caret. */
 export function Input({ type = "text", ref, ...props }: InputProps) {
   const { id, describedBy, invalid } = useFieldControl();
   const input = useRef<HTMLInputElement | null>(null);
@@ -131,7 +132,7 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
         {...props}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`${CONTROL_FACE} ${CONTROL_LOOK}`}
+        className={`relative ${CONTROL_FACE} ${CONTROL_LOOK}`}
         id={id}
         ref={(node) => {
           input.current = node;

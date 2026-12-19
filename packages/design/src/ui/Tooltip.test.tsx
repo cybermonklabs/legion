@@ -16,7 +16,7 @@ test("a closed tooltip draws its trigger with no popup and no description", () =
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
-test("inside TooltipsOff a trigger with no name of its own takes the label as its name", () => {
+test("inside TooltipsOff a trigger with no aria-label takes the label as its name", () => {
   render(
     <TooltipsOff>
       <Tooltip label="Order by priority" shortcut="O">
@@ -34,7 +34,7 @@ test("inside TooltipsOff a trigger keeps the name it gives itself", () => {
       <Tooltip label="Assign to someone">
         <Button aria-label="Assign">Assign</Button>
       </Tooltip>
-      <Tooltip label="Assign" shortcut="A">
+      <Tooltip label="Assign to someone" shortcut="A">
         <IconButton icon="assign" label="Assign" />
       </Tooltip>
     </TooltipsOff>

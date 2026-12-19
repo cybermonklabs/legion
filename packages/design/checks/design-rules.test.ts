@@ -70,9 +70,29 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     'document.createElement("button");\ndocument.createElement("div");',
     ["nativeControl"],
   ],
+  [
+    "native-made-bare.ts",
+    'import { createElement } from "react";\ncreateElement("button", null);',
+    ["nativeControl"],
+  ],
   ["render-element.tsx", '<Trigger render={<button type="button" />} />;', []],
   ["render-function.tsx", "<Trigger render={(props) => <input {...props} />} />;", []],
   ["render-inner.tsx", "<Trigger render={<span><button /></span>} />;", ["nativeControl"]],
+  [
+    "render-returned.tsx",
+    "<Trigger render={(props) => {\n  if (wide) return <button {...props} />;\n  return open ? <input {...props} /> : (<textarea {...props} />);\n}} />;",
+    [],
+  ],
+  [
+    "render-held.tsx",
+    "<Trigger render={(props) => {\n  const inner = <button />;\n  return <span {...props}>{inner}</span>;\n}} />;",
+    ["nativeControl"],
+  ],
+  [
+    "render-mapped.tsx",
+    "<Trigger render={() => items.map((item) => <input key={item} />)} />;",
+    ["nativeControl"],
+  ],
   ["apply.css", ".a { @apply p-4; }", ["apply"]],
   ["style-key.tsx", '<div style={{ color: "red" }} />;', ["style"]],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
@@ -291,13 +311,25 @@ test("a native control's finding names the package's control to use", () => {
   expect(
     found
       .filter(({ rule }) => rule === "nativeControl")
-      .filter(({ file }) => ["native-select.tsx", "native-made.ts", "check.tsx"].includes(file))
+      .filter(({ file }) =>
+        [
+          "native-select.tsx",
+          "native-made.ts",
+          "native-made-bare.ts",
+          "render-held.tsx",
+          "render-mapped.tsx",
+          "check.tsx",
+        ].includes(file)
+      )
       .map(({ file, line, text }) => [file, line, text])
       .sort(([one], [other]) => String(one).localeCompare(String(other)))
   ).toEqual([
     ["check.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
+    ["native-made-bare.ts", 2, "<button>: use Button or IconButton"],
     ["native-made.ts", 1, "<button>: use Button or IconButton"],
     ["native-select.tsx", 1, "<select>: use Select"],
+    ["render-held.tsx", 2, "<button>: use Button or IconButton"],
+    ["render-mapped.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
   ]);
 });
 

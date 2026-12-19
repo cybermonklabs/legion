@@ -1,6 +1,7 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
 import { CHOICE } from "./control-size";
+import { passSendKey } from "./send-key";
 
 export type CheckboxProps = Omit<
   BaseCheckbox.Root.Props,
@@ -10,7 +11,7 @@ export type CheckboxProps = Omit<
 };
 
 /** The mark and its label are one control: a press on either changes it. */
-export function Checkbox({ label, id, ...props }: CheckboxProps) {
+export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
   return (
@@ -20,6 +21,7 @@ export function Checkbox({ label, id, ...props }: CheckboxProps) {
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-strong bg-bg text-on-primary data-[checked]:border-primary data-[checked]:bg-primary"
         id={controlId}
         nativeButton
+        onKeyDown={passSendKey(onKeyDown)}
         render={<button type="button" />}
       >
         <BaseCheckbox.Indicator className="inline-flex">

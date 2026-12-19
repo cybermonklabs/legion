@@ -1,3 +1,34 @@
+@base-ui/react 1.9.0 with four changes, each in both builds the package loads (.mjs and .js), and
+the first also in the types. All four are this repository's own, made in #8862; no upstream release
+carries them. The bytes below are #8862's patch at 24e89de2, unchanged.
+
+Combobox `externalInputElement` (AriaCombobox, ComboboxRoot): a combobox can take a text box the
+page already draws as its input, which takes the list's keys through `dispatchExternalKeyDown` and
+gets `role`, `aria-expanded`, `aria-controls` and `aria-activedescendant` for as long as it is the
+input. For every Combobox, with or without it, the highlight follows its item's value when the
+list changes under the same query, and moves to the first item, or to none, when that item leaves
+the list. Why: a text box keeps its own element and editor while it drives a list. Proved at
+24e89de2 by packages/design/tests/components/Combobox.test.tsx (commit 542bf71bda46); t-popups
+brings Combobox here with its rows.
+
+The composite no-op scroll guard (internals/composite, `scrollIntoViewIfNeeded`): a `scrollTo`
+that would leave the position where it is, on a box that neither scrolls (`overflow` auto or
+scroll) nor is the page, is skipped; every scroll that moves, and every scroll of a scrolling box
+or the page, still runs. Why: commit d6a8f0b97d59, "skip no-op composite scrolling without changing
+real scroll containers"; this package's RadioGroup moves its focus through composite. Proved by
+packages/design/test/composite-scroll.test.ts, #8862's test, which this package runs.
+
+The native TabsPanel id (TabsPanel): a panel keeps the `id` its caller gives, and its tab's
+`aria-controls` names that id, where Base UI wrote one of its own. Why: a page that links a tab to
+its panel by id keeps that link. Proved at 24e89de2 by
+packages/design/tests/components/TabsSegmented.test.tsx (commit 46db13df183e); t-popups brings
+Tabs here.
+
+SelectTrigger mounts its items on focus at once, where Base UI waited a 0 ms timeout. Why: a key
+typed as soon as a closed select takes the focus finds its items. Proved at 24e89de2 by
+packages/dispatch/web/src/components/MultiSelect.test.tsx (commit 0c08028a92d3); t-popups brings
+Select here.
+
 diff --git a/combobox/root/AriaCombobox.mjs b/combobox/root/AriaCombobox.mjs
 --- a/combobox/root/AriaCombobox.mjs
 +++ b/combobox/root/AriaCombobox.mjs

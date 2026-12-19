@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Radio, RadioGroup } from "./Radio";
 
 // A press on a radio or its label, and the arrow keys, are the browser row's
@@ -28,5 +28,41 @@ test("a radio group is named by its label, and each radio by its own", () => {
   expect([low.getAttribute("aria-checked"), high.getAttribute("aria-checked")]).toEqual([
     "false",
     "true",
+  ]);
+});
+
+test("a radio group draws its label above its radios, and that label names it", () => {
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio label="Low" value="low" />
+    </RadioGroup>
+  );
+  const group = screen.getByRole("radiogroup", { name: "Urgency" });
+  const label = screen.getByText("Urgency");
+  expect(group.hasAttribute("aria-label")).toBe(false);
+  expect(label.id).not.toBe("");
+  expect(group.getAttribute("aria-labelledby")).toBe(label.id);
+  expect(label.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone does not", () => {
+  const keys: [string, boolean][] = [];
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio
+        label="Low"
+        onKeyDown={(event) => keys.push([event.key, event.baseUIHandlerPrevented === true])}
+        value="low"
+      />
+    </RadioGroup>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  expect(fireEvent.keyDown(low, { key: "Enter", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(low, { key: "Enter", metaKey: true })).toBe(true);
+  expect(fireEvent.keyDown(low, { key: "Enter" })).toBe(false);
+  expect(keys).toEqual([
+    ["Enter", true],
+    ["Enter", true],
+    ["Enter", false],
   ]);
 });

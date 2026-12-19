@@ -61,14 +61,11 @@ function SchemeSwitch() {
   const [scheme, setScheme] = useState<Scheme>("browser");
   useEffect(() => drawScheme(scheme), [scheme]);
   return (
-    <div className="flex flex-col gap-2">
-      <p className="font-semibold">Scheme</p>
-      <RadioGroup<Scheme> label="Scheme" onValueChange={setScheme} value={scheme}>
-        {SCHEMES.map(([value, label]) => (
-          <Radio key={value} label={label} value={value} />
-        ))}
-      </RadioGroup>
-    </div>
+    <RadioGroup<Scheme> label="Scheme" onValueChange={setScheme} value={scheme}>
+      {SCHEMES.map(([value, label]) => (
+        <Radio key={value} label={label} value={value} />
+      ))}
+    </RadioGroup>
   );
 }
 

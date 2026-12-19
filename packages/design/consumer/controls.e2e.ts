@@ -1,17 +1,10 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { openPage, roleColour, SCHEMES, type Scheme, seriousAxeFindings } from "./rows";
 
 // The package's controls on the consumer page (pages/controls.tsx): their size, corner and focus
 // ring, the coarse pointer's targets, how a choice changes, a refused button, the tooltip and its
-// boundary, axe, focus under forced colours, and each control's size and place in its row at the
-// widths the design audits read.
-
-type Scheme = "light" | "dark";
-
-const ACCENT: Readonly<Record<Scheme, string>> = {
-  light: "rgb(29, 78, 216)",
-  dark: "rgb(81, 162, 255)",
-};
+// boundary, axe, focus and state under forced colours, and each control's size and place in its
+// row at the widths the design audits read.
 
 /** The rows of controls, whose faces the control size holds. */
 const CONTROL_ROWS = [
@@ -20,6 +13,7 @@ const CONTROL_ROWS = [
   "icons",
   "choices",
   "radios",
+  "disclosure",
   "tooltips-on",
   "tooltips-off",
 ] as const;
@@ -29,15 +23,11 @@ const ROWS = [...CONTROL_ROWS, "labels"] as const;
 /** The face's height at a viewport width: 28 px from 768 px up, 36 px below. */
 const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
-async function open(page: Page, width: number, scheme: Scheme = "light"): Promise<void> {
-  await page.emulateMedia({ colorScheme: scheme });
-  await page.setViewportSize({ width, height: 900 });
-  await page.goto("/#controls");
-  await expect(page.getByRole("heading", { level: 1, name: "Controls" })).toBeVisible();
-}
+const open = (page: Page, width: number, scheme: Scheme = "light") =>
+  openPage(page, { hash: "controls", heading: "Controls", scheme, width });
 
-/** An item of a row: its name, its box, its gap to the item before it and its vertical centre
- *  against the row's. */
+/** An item of a row: its name, its box, its gap to the item before it, its vertical centre
+ *  against the row's, and the right edges of the item and of its row. */
 interface Item {
   readonly name: string;
   readonly width: number;
@@ -45,6 +35,7 @@ interface Item {
   readonly gap: number;
   readonly center: number;
   readonly right: number;
+  readonly frameRight: number;
 }
 
 /** Each row's items, in their order; null for a row the page does not draw. */
@@ -77,6 +68,7 @@ function rowItems(page: Page, rows: readonly string[]): Promise<Record<string, I
               gap,
               center: own.top + own.height / 2 - (box.top + box.height / 2),
               right: own.right,
+              frameRight: box.right,
             };
           });
         return [row, items];
@@ -195,11 +187,16 @@ for (const width of [1440, 390]) {
     expect(wrongFaces).toEqual([]);
 
     const corners = await page.evaluate(() =>
-      [...document.querySelectorAll("main [data-row] > button")].map((button) => ({
+      [
+        ...document.querySelectorAll(
+          'main [data-row] > button, main [data-row="disclosure"] button'
+        ),
+      ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
         radius: getComputedStyle(button).borderTopLeftRadius,
       }))
     );
+    expect(corners.map(({ name }) => name)).toContain("Details");
     expect(corners.length).toBeGreaterThan(10);
     expect(
       [...corners, ...fieldsDrawn].filter(({ radius }) => radius !== "6px").map(({ name }) => name)
@@ -208,6 +205,7 @@ for (const width of [1440, 390]) {
     expect(await mark.evaluate((node) => getComputedStyle(node).borderTopLeftRadius)).toBe("2px");
 
     const rings = await tabRings(page);
+    const accent = roleColour("accent", "light");
     expect(FOCUSABLE.filter((name) => !rings.some((ring) => ring.name === name))).toEqual([]);
     expect(
       rings
@@ -217,84 +215,130 @@ for (const width of [1440, 390]) {
             ring.style !== "solid" ||
             ring.width !== "2px" ||
             ring.offset !== "2px" ||
-            ring.color !== ACCENT.light
+            ring.color !== accent
         )
         .map((ring) => `${ring.name}: ${ring.style} ${ring.width} ${ring.offset} ${ring.color}`)
     ).toEqual([]);
   });
 }
 
-test.describe("with a touch screen beside the fine pointer", () => {
+/** At 1440 px, each control's face is 28 px, its target at least 44 × 44 px, and no two targets
+ *  overlap. The target is the face grown by its holder's `::before`. A press at the target's top
+ *  edge reaches the holder, and a press at an input's centre reaches the input itself, not its
+ *  frame. */
+async function measureTargets(page: Page): Promise<void> {
+  const targets = await page.evaluate((rows) => {
+    const read = (face: Element, holder: Element) => {
+      holder.scrollIntoView({ block: "center" });
+      const box = face.getBoundingClientRect();
+      const own = holder.getBoundingClientRect();
+      const before = getComputedStyle(holder, "::before");
+      let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = own.left + own.width / 2;
+        const y = own.top + own.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      const hit = document.elementFromPoint(box.left + box.width / 2, top + 1);
+      const centre = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return {
+        name: face.getAttribute("aria-label") ?? (face.textContent ?? "").trim(),
+        face: box.height,
+        left: left + window.scrollX,
+        top: top + window.scrollY,
+        right: right + window.scrollX,
+        bottom: bottom + window.scrollY,
+        hits: hit !== null && holder.contains(hit),
+        centred: centre === face,
+      };
+    };
+    const controls = rows.flatMap((row) =>
+      [...(document.querySelector(`[data-row="${row}"]`)?.children ?? [])]
+        .filter((child) => getComputedStyle(child).position !== "absolute")
+        .map((child) => {
+          const control = child.matches("button, label")
+            ? child
+            : (child.querySelector("button") ?? child);
+          return { ...read(control, control), input: false };
+        })
+    );
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("main input")]
+      .filter((input) => !input.hidden && !["checkbox", "radio", "hidden"].includes(input.type))
+      .map((input) => ({
+        ...read(input, input.parentElement ?? input),
+        name: input.labels?.[0]?.textContent ?? "",
+        input: true,
+      }));
+    return [...controls, ...inputs];
+  }, CONTROL_ROWS);
+  expect(targets.length).toBeGreaterThan(20);
+  expect(
+    targets.filter(({ face }) => face !== 28).map(({ name, face }) => `${name}: ${face}`)
+  ).toEqual([]);
+  expect(
+    targets
+      .filter(({ left, top, right, bottom }) => right - left < 44 || bottom - top < 44)
+      .map(({ name, left, top, right, bottom }) => `${name}: ${right - left} × ${bottom - top}`)
+  ).toEqual([]);
+  expect(targets.filter(({ hits }) => !hits).map(({ name }) => name)).toEqual([]);
+  expect(
+    targets
+      .filter(({ input, centred }) => input && !centred)
+      .map(({ name }) => `${name}: a press on its face lands on its frame`)
+  ).toEqual([]);
+  const overlaps: string[] = [];
+  for (const [index, one] of targets.entries()) {
+    for (const other of targets.slice(index + 1)) {
+      const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
+      const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+      if (across > 0.5 && down > 0.5) overlaps.push(`${one.name} and ${other.name}`);
+    }
+  }
+  expect(overlaps).toEqual([]);
+}
+
+/** Whether the page reads a fine primary pointer and any coarse one. */
+const pointers = (page: Page) =>
+  page.evaluate(() => ({
+    anyCoarse: matchMedia("(any-pointer: coarse)").matches,
+    fine: matchMedia("(pointer: fine)").matches,
+  }));
+
+test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
+    await open(page, 1440);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    await measureTargets(page);
+  });
+});
+
+test.describe("with a fine primary pointer beside a touch screen", () => {
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "only Chromium can report a fine primary pointer beside a coarse one"
+  );
+  test.use({
+    launchOptions: {
+      args: [
+        "--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3",
+      ],
+    },
+  });
 
   test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ page }) => {
     await open(page, 1440);
-    const media = await page.evaluate(() => ({
-      anyCoarse: matchMedia("(any-pointer: coarse)").matches,
-      fine: matchMedia("(pointer: fine)").matches,
-    }));
-    test.info().annotations.push({ type: "media", description: JSON.stringify(media) });
+    const media = await pointers(page);
+    expect(media.fine, "UNKNOWN: (pointer: fine) does not match").toBe(true);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    const targets = await page.evaluate((rows) => {
-      const read = (face: Element, holder: Element) => {
-        holder.scrollIntoView({ block: "center" });
-        const box = face.getBoundingClientRect();
-        const own = holder.getBoundingClientRect();
-        const before = getComputedStyle(holder, "::before");
-        let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
-        if (before.position === "absolute") {
-          const width = Number.parseFloat(before.width);
-          const height = Number.parseFloat(before.height);
-          const x = own.left + own.width / 2;
-          const y = own.top + own.height / 2;
-          left = Math.min(left, x - width / 2);
-          right = Math.max(right, x + width / 2);
-          top = Math.min(top, y - height / 2);
-          bottom = Math.max(bottom, y + height / 2);
-        }
-        const hit = document.elementFromPoint(box.left + box.width / 2, top + 1);
-        return {
-          name: face.getAttribute("aria-label") ?? (face.textContent ?? "").trim(),
-          face: box.height,
-          left: left + window.scrollX,
-          top: top + window.scrollY,
-          right: right + window.scrollX,
-          bottom: bottom + window.scrollY,
-          hits: hit !== null && holder.contains(hit),
-        };
-      };
-      const controls = rows.flatMap((row) =>
-        [...(document.querySelector(`[data-row="${row}"]`)?.children ?? [])]
-          .filter((child) => getComputedStyle(child).position !== "absolute")
-          .map((child) => read(child, child))
-      );
-      const inputs = [...document.querySelectorAll<HTMLInputElement>("main input")]
-        .filter((input) => !input.hidden && !["checkbox", "radio", "hidden"].includes(input.type))
-        .map((input) => ({
-          ...read(input, input.parentElement ?? input),
-          name: input.labels?.[0]?.textContent ?? "",
-        }));
-      return [...controls, ...inputs];
-    }, CONTROL_ROWS);
-    expect(targets.length).toBeGreaterThan(20);
-    expect(
-      targets.filter(({ face }) => face !== 28).map(({ name, face }) => `${name}: ${face}`)
-    ).toEqual([]);
-    expect(
-      targets
-        .filter(({ left, top, right, bottom }) => right - left < 44 || bottom - top < 44)
-        .map(({ name, left, top, right, bottom }) => `${name}: ${right - left} × ${bottom - top}`)
-    ).toEqual([]);
-    expect(targets.filter(({ hits }) => !hits).map(({ name }) => name)).toEqual([]);
-    const overlaps: string[] = [];
-    for (const [index, one] of targets.entries()) {
-      for (const other of targets.slice(index + 1)) {
-        const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
-        const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
-        if (across > 0.5 && down > 0.5) overlaps.push(`${one.name} and ${other.name}`);
-      }
-    }
-    expect(overlaps).toEqual([]);
+    await measureTargets(page);
   });
 });
 
@@ -404,23 +448,23 @@ test("inside TooltipsOff no tooltip opens and the trigger keeps its accessible n
   }
 });
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of SCHEMES) {
   test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {
     await open(page, 1440, scheme);
-    const { violations } = await new AxeBuilder({ page }).analyze();
-    expect(
-      violations
-        .filter(({ impact }) => impact === "serious" || impact === "critical")
-        .map(({ id, nodes }) => `${id}: ${nodes.map(({ target }) => target.join(" ")).join(", ")}`)
-    ).toEqual([]);
+    expect(await seriousAxeFindings(page)).toEqual([]);
   });
+}
+
+/** Turns forced colours on, and fails as UNKNOWN unless the page reads them. */
+async function forceColours(page: Page): Promise<void> {
+  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
+  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
+  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
 }
 
 test("focus stays visible under forced colours", async ({ page }) => {
   await open(page, 1440);
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
+  await forceColours(page);
   const rings = await tabRings(page);
   expect(FOCUSABLE.filter((name) => !rings.some((ring) => ring.name === name))).toEqual([]);
   expect(
@@ -428,6 +472,41 @@ test("focus stays visible under forced colours", async ({ page }) => {
       .filter((ring) => ring.style === "none" || Number.parseFloat(ring.width) < 2)
       .map((ring) => `${ring.name}: ${ring.style} ${ring.width}`)
   ).toEqual([]);
+});
+
+test("a radio and a switch show their state under forced colours", async ({ page }) => {
+  await open(page, 1440);
+  await forceColours(page);
+  const fill = await page
+    .getByRole("button", { name: "Accept" })
+    .evaluate((node) => getComputedStyle(node).backgroundColor);
+  expect(fill, "UNKNOWN: forced colours do not reach the page's paint").not.toBe(
+    roleColour("primary", "light")
+  );
+  /** The control's background and its mark's: the radio's ring and dot, the switch's track and
+   *  thumb. */
+  const colours = (control: Locator) =>
+    control.evaluate((outer) => {
+      const mark = outer.firstElementChild;
+      return mark === null
+        ? null
+        : [getComputedStyle(outer).backgroundColor, getComputedStyle(mark).backgroundColor];
+    });
+  const unseen: string[] = [];
+  const low = page.getByRole("radio", { name: "Low" });
+  await expect(low).toHaveAttribute("aria-checked", "true");
+  const dot = await colours(low);
+  if (dot === null || dot[0] === dot[1]) unseen.push(`Low checked: ${JSON.stringify(dot)}`);
+  const live = page.getByRole("switch", { name: "Live" });
+  for (const on of [false, true]) {
+    if (on) await live.click();
+    await expect(live).toHaveAttribute("aria-checked", String(on));
+    const thumb = await colours(live);
+    if (thumb === null || thumb[0] === thumb[1]) {
+      unseen.push(`Live ${on ? "on" : "off"}: ${JSON.stringify(thumb)}`);
+    }
+  }
+  expect(unseen).toEqual([]);
 });
 
 test("each control keeps its size and its place in its row at 1440, 1024 and 390 px", async ({
@@ -472,8 +551,8 @@ test("each control keeps its size and its place in its row at 1440, 1024 and 390
         if (Math.abs(item.center) > 0.5) {
           moved.push(`${row} ${item.name} at ${width}: off the row's line by ${item.center} px`);
         }
-        if (item.right > width) {
-          moved.push(`${row} ${item.name} at ${width}: past the page's right edge`);
+        if (item.right > item.frameRight + 0.5) {
+          moved.push(`${row} ${item.name} at ${width}: past its row's right edge`);
         }
       }
     }
