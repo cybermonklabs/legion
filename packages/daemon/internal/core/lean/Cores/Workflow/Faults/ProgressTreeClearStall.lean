@@ -22,10 +22,12 @@ clear): the clear, then its close.
   every write relation that admits this write: after the fact `m` stands idle at its merge with no pull request, no
   owe and no run, and has no next move (`stuck`), in a result none of the close's exclusions names
   (`planted_excluded`).
-- `gitHub_admits`, `refutes_registered`: the engine's writes admit the same write as GitHub's state (`EngineWrite.gitHub`:
-  `GitHubWrite` leaves a pull request merged into another issue's branch free, and empties it here with no merge to
-  take), so the same fact refutes the guarantee at `EngineWrite` and `Contract` too, for every `K` that holds of
-  `ghBefore`: the copy's own stall, which the change of `treeClear` alone does not close.
+- `old_gitHub_admits`, `refutes_old_github`: the GitHub write without the named gap (`OldGitHub`, `EngineWrite.gitHub`
+  at 47b6ffbd: `GitHubWrite` leaves a pull request merged into another issue's branch free, and empties it here with
+  no merge to take) admits the same write, so the same fact refutes the guarantee at the engine's writes with that
+  GitHub write (`OldGitHubWrite`), for every `K` that holds of `ghBefore`. `gap_blocks`: the engine's `gitHub` now asks
+  `KeepsBranchMerge` (`Fact.lean` at 5ce6fcd8, pending LEGION's 23:31Z merger-no-pull-refused), which this write
+  breaks: the named gap is what keeps the write out of the registered writes.
 - `control`: the engine's `treeClear` leaves `m`'s start owed to its fact (`memberStarts`, `new_owes`); the fact that
   gives it by the engine's start of `m`'s merger run (`EngineWrite.startRun`; a merge's start is never handed to the
   core, `StartMatches`) meets the registered contract and leaves `m` its run's report (M3; no owe: the copy owes only
@@ -180,25 +182,38 @@ that `ghBefore` keeps (`Kept` among them, by `before_no_evidence`). -/
 theorem refutes (K : State → Prop) (hK : K ghBefore) : ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K step :=
   refutes_of PlantedWrite (Or.inr ⟨clear_old, rfl, rfl⟩) K hK
 
-/-! ## The same write as GitHub's state -/
+/-! ## The same write as GitHub's state, without the named gap -/
 
-/-- The engine's writes admit the same write as GitHub's state: `GitHubWrite` keeps a merge to main alone, so the pull
+/-- The GitHub write before the named gap `KeepsBranchMerge` (`EngineWrite.gitHub` at 47b6ffbd, `Fact.lean:564`):
+GitHub's state, leaving each merge it takes owed. -/
+def OldGitHub (s s' : State) (Q R : List (String × Int64)) : Prop :=
+  GitHubWrite s s' ∧ Q = mergeTakes s s'.pullRequest ∧ R = []
+
+/-- The engine's writes with the GitHub write without the gap. -/
+def OldGitHubWrite (s s' : State) (Q R : List (String × Int64)) : Prop :=
+  EngineWrite s s' Q R ∨ OldGitHub s s' Q R
+
+/-- The GitHub write without the gap admits the same write: `GitHubWrite` keeps a merge to main alone, so the pull
 request merged into another issue's branch may empty, and it leaves no merge to take (`mergeTakes`). -/
-theorem gitHub_admits : EngineWrite ghBefore tcAfter [] [] := by
+theorem old_gitHub_admits : OldGitHub ghBefore tcAfter [] [] := by
   have hT : mergeTakes ghBefore tcAfter.pullRequest = [] := by decide +kernel
-  have hG : GitHubWrite ghBefore tcAfter := by
-    refine ⟨fun h => absurd h.2 (by decide +kernel), fun _ _ _ => rfl, rfl, fun k hk => ⟨?_, id⟩, rfl⟩
-    obtain rfl : k = 0 := by have hk1 : k < 1 := hk; omega
-    rfl
-  have h := EngineWrite.gitHub ghBefore tcAfter hG
-  rw [hT] at h
-  exact h
+  refine ⟨?_, hT.symm, rfl⟩
+  refine ⟨fun h => absurd h.2 (by decide +kernel), fun _ _ _ => rfl, rfl, fun k hk => ⟨?_, id⟩, rfl⟩
+  obtain rfl : k = 0 := by have hk1 : k < 1 := hk; omega
+  rfl
 
-/-- **The registered writes stall too**: the same fact, made by GitHub's state, refutes the guarantee at `EngineWrite`
-and `Contract`, for every invariant of the evidence that `ghBefore` keeps. -/
-theorem refutes_registered (K : State → Prop) (hK : K ghBefore) :
-    ¬ FactKeepsProgressExcludedWith EngineWrite Contract K step :=
-  refutes_of EngineWrite gitHub_admits K hK
+/-- **The GitHub write without the gap stalls too**: the same fact, made by GitHub's state, refutes the guarantee at
+the engine's writes with that GitHub write, for every invariant of the evidence that `ghBefore` keeps. -/
+theorem refutes_old_github (K : State → Prop) (hK : K ghBefore) :
+    ¬ FactKeepsProgressExcludedWith OldGitHubWrite Contract K step :=
+  refutes_of OldGitHubWrite (Or.inr old_gitHub_admits) K hK
+
+/-- **Control: the named gap is what excludes it.** The engine's `gitHub` asks `KeepsBranchMerge` first, which this
+write breaks: `m` stands idle at its merge, its pull request merged into another issue's branch, and the write empties
+that pull request. -/
+theorem gap_blocks : ¬ KeepsBranchMerge ghBefore tcAfter := by
+  unfold KeepsBranchMerge
+  decide +kernel
 
 /-! ## The control: the engine's clear (PR-9, member scope) -/
 
@@ -269,13 +284,15 @@ info: 'Workflow.Faults.ProgressTreeClearStall.refutes_of' depends on axioms: [pr
 /-- info: 'Workflow.Faults.ProgressTreeClearStall.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 /--
-info: 'Workflow.Faults.ProgressTreeClearStall.gitHub_admits' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.ProgressTreeClearStall.old_gitHub_admits' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms gitHub_admits
+#guard_msgs in #print axioms old_gitHub_admits
 /--
-info: 'Workflow.Faults.ProgressTreeClearStall.refutes_registered' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.ProgressTreeClearStall.refutes_old_github' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms refutes_registered
+#guard_msgs in #print axioms refutes_old_github
+/-- info: 'Workflow.Faults.ProgressTreeClearStall.gap_blocks' depends on axioms: [propext] -/
+#guard_msgs in #print axioms gap_blocks
 /--
 info: 'Workflow.Faults.ProgressTreeClearStall.new_write' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
