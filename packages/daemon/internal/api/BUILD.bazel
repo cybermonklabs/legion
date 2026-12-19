@@ -103,6 +103,7 @@ go_library(
         "contract_20261216100342_narrowed-github-credentials.go",
         "contract_20261217042417_failed-inputs-on-main.go",
         "contract_20261217215649_sha256-defect-heads.go",
+        "contract_20261218021824_plan-task-work-kept.go",
         "contract_20261218140000_idle-release-removed.go",
         "contract_20261218140500_working-copy-command.go",
         "contract_20261218141000_claim-registration-view.go",

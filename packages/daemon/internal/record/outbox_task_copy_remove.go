@@ -2,12 +2,12 @@ package record
 
 // TaskCopyRemove removes the working copies of a task that a later version of the plan of the row's
 // issue removed: each agent session's jj workspace on the task's branch beside the issue's
-// workspace, on the daemon's host (the workspace package's TaskLocations). It runs on the
-// lifecycle lane, one at a time with the issue's starts, its stops and its workspace's removal.
-// Branch is the branch the removed task held, and never the issue's own, whose copies only the
-// issue's removal takes (WorkspaceRemove). A generation gives a
-// branch name to one task (Store.AssignTaskBranch), so a task the version adds back takes a
-// branch, and a working copy, of its own.
+// workspace, on the daemon's host (the workspace package's TaskLocations). The workflow queues none,
+// since it refuses a version that removes a task with a branch of its own (workflow's
+// compareVersion); the kind stays so that a row already in an outbox runs. It runs on the lifecycle
+// lane, one at a time with the issue's starts, its stops and its workspace's removal. Branch is the
+// branch the removed task held, and never the issue's own, whose copies only the issue's removal
+// takes (WorkspaceRemove).
 type TaskCopyRemove struct {
 	// Task is the id of the task the version removed, as the plan's rows named it.
 	Task string `json:"task"`
