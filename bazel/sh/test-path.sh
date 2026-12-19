@@ -17,13 +17,13 @@
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "test-path.sh: no test to run" >&2; exit 2; }
-# The filter needs bash 4's associative arrays: an older bash (macOS's /bin/bash) runs the test as
-# it is, and so does a find without GNU's -printf, whose listing is then empty.
-if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then exec "$@"; fi
 # Bazel names the test by its path from the runfiles directory, this program's working directory,
 # where test-setup.sh alone would have run it by its absolute path; a test that runs itself again
 # from another directory reads that path.
 case $1 in /*) ;; *) set -- "$PWD/${1#./}" "${@:2}" ;; esac
+# The filter needs bash 4's associative arrays: an older bash (macOS's /bin/bash) runs the test as
+# it is, and so does a find without GNU's -printf, whose listing is then empty.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then exec "$@"; fi
 
 IFS=: read -ra entries <<<"${PATH:-}"
 directories=()
