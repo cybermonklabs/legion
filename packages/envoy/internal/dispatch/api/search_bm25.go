@@ -1251,7 +1251,10 @@ const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^
 // a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
 // an em space is inside a word to it), and between its operator marks ( ) ! & | <, where it splits
 // a word into words side by side that phraseto_tsquery would read as a phrase: `v72(b)` and `f(x)`
-// are plain words, as they are to Postgres, and `f(-x)` still excludes x. A word alone that
+// are plain words, as they are to Postgres, and `f(-x)` still excludes x. websearch_to_tsquery
+// splits a word at a colon too (`foo:bar` is 'foo' & 'bar'), which this check does not follow, so
+// such a word still reads as an operator: a URL's scheme and the other colon words are left to a
+// rewrite of their own, which quotes them before websearch_to_tsquery reads them. A word alone that
 // Postgres reads as a phrase of its parts - a hyphenated word, an issue key, a date, a snake_case
 // or dotted name - is the same in both, so `search_items fill` and `INFRA-8556 bm25` are plain
 // words, which match any of their words, and only the quote tells `"search_items"`, the phrase
