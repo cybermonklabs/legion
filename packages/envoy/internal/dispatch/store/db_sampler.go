@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -118,18 +117,15 @@ func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration
 	return s
 }
 
-// Run reads at once and then every interval until ctx ends. A read that fails is logged at WARN and
-// leaves the last read in place, which the sampler stops serving once it is older than
-// dbSampleStale.
+// Run reads at once and then every interval until ctx ends, through runReads: a read that fails is
+// logged at WARN, leaves the last read in place, which the sampler stops serving once it is older
+// than dbSampleStale, and is read again after min(readRetry, interval). DBSampledAtMetric is the
+// time of its last complete read.
 func (s *DBSampler) Run(ctx context.Context) {
-	for {
-		if err := s.sample(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("dispatch: the database sampler read nothing", "error", err)
-		}
-		if s.clock.Sleep(ctx, s.interval) != nil {
-			return
-		}
-	}
+	runReads(ctx, s.clock, s.interval, "dispatch: the database sampler read nothing", func(ctx context.Context) (bool, error) {
+		err := s.sample(ctx)
+		return err == nil, err
+	})
 }
 
 // sample reads the database once, in a read-only transaction of the one statement dbSampleQuery

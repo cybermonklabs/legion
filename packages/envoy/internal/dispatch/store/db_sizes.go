@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -15,77 +17,75 @@ import (
 
 // The series of the size read (DBSizes).
 const (
-	DBTableBytesMetric = "envoy_dispatch_db_table_bytes"
-	DBIndexBytesMetric = "envoy_dispatch_db_index_bytes"
+	DBTableBytesMetric  = "envoy_dispatch_db_table_bytes"
+	DBIndexBytesMetric  = "envoy_dispatch_db_index_bytes"
+	DBSizesReadAtMetric = "envoy_dispatch_db_sizes_read_at_seconds"
 )
 
 // DBSizeInterval is how often each process reads the size of each table and index of the schema.
 const DBSizeInterval = 24 * time.Hour
 
 const (
-	// dbSizeLockTimeout is the read's lock_timeout. The read skips each relation an ACCESS
-	// EXCLUSIVE lock is granted on when it starts (dbSizeQuery), so it waits on a lock only where
-	// one is granted after that, or where its ACCESS SHARE queues behind an exclusive lock still
-	// asked for; while it waits it holds ACCESS SHARE on each relation it sized before, which
-	// holds a migration of those, so Postgres ends that wait here.
+	// dbSizeLockTimeout is each size statement's lock_timeout. A statement sizes one relation and
+	// holds no other lock, so a queued or granted ACCESS EXCLUSIVE on one relation holds that
+	// relation's statement alone, and a migration waits at most this long for the read.
 	dbSizeLockTimeout = 5 * time.Second
-	// dbSizeStatementTimeout is the read's statement_timeout.
+	// dbSizeStatementTimeout is each statement's statement_timeout.
 	dbSizeStatementTimeout = 30 * time.Second
-	// dbSizeTimeout is the client's bound on one read, its wait for a connection of the shared pool
-	// included, past the statement timeout so that Postgres ends a held read first.
-	dbSizeTimeout = dbSizeStatementTimeout + 5*time.Second
+	// dbSizeReadTimeout is the client's bound on one whole read, its wait for a connection of the
+	// shared pool included: about a thousand statements that each answer in a millisecond, and a
+	// few that wait out dbSizeLockTimeout.
+	dbSizeReadTimeout = 5 * time.Minute
 )
 
-// dbSizeQuery reads in one statement the bytes of each table of the schema, with its TOAST and its
-// indexes (pg_total_relation_size), and of each index (pg_relation_size), each row labelled by its
-// kind and its name, with whether a relation under that name was skipped.
-//
-// A relation is skipped, and not sized, where an ACCESS EXCLUSIVE lock is granted on it, as a
-// migration's, a VACUUM FULL's or a REINDEX's is, or for a table on its TOAST or one of its
-// indexes: each size opens those under ACCESS SHARE, which would wait for that lock.
+// dbSizeRelationsQuery lists, from the catalog alone, each table and index of the schema with the
+// name its size counts under and whether an ACCESS EXCLUSIVE lock is granted on it or, for a table,
+// on its TOAST or one of its indexes, each of which sizing it opens.
 //
 // A partition's name is not served. Dispatch makes a partition of meaning_vectors for each
-// project, so a series for each partition would grow with the projects. So a partition is counted
-// under the partitioned table at its root. An index attached to a partitioned index is counted
-// under that index. An index of a partition that is attached to none, as each project's _hnsw
-// graph is, is counted under the root table's name followed by what follows its partition's name in
-// its own (meaning_vectors_hnsw), or under <root>_partitions when its name does not start with its
-// partition's. A relation dropped during the read has no size.
-const dbSizeQuery = `
+// project, so a series for each partition would grow with the projects. So a partition counts
+// under the partitioned table at its root. An index of a partition counts under its parent index,
+// and one with no parent index, as each project's _hnsw graph is, under one name for the root
+// table and its access method, <table>_<pg_am.amname>: meaning_vectors_hnsw.
+const dbSizeRelationsQuery = `
 	with locked as (
 		select relation from pg_locks
 		where locktype = 'relation' and mode = 'AccessExclusiveLock' and granted
-			and database = (select oid from pg_database where datname = current_database())),
-	tables as (
-		select c.oid, coalesce(r.relname, c.relname) as name,
-			exists (select 1 from locked where relation in (c.oid, c.reltoastrelid)
-				or relation in (select indexrelid from pg_index where indrelid in (c.oid, c.reltoastrelid))) as skipped
-		from pg_class c
-		left join pg_class r on c.relispartition and r.oid = pg_partition_root(c.oid)
-		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')),
-	indexes as (
-		select i.oid, case
-				when i.relispartition then ri.relname
-				when t.relispartition and starts_with(i.relname, t.relname) then rt.relname || substr(i.relname, length(t.relname) + 1)
-				when t.relispartition then rt.relname || '_partitions'
-				else i.relname
-			end as name,
-			exists (select 1 from locked where relation = i.oid) as skipped
-		from pg_index x
-		join pg_class i on i.oid = x.indexrelid
-		join pg_class t on t.oid = x.indrelid
-		left join pg_class rt on t.relispartition and rt.oid = pg_partition_root(t.oid)
-		left join pg_class ri on i.relispartition and ri.oid = pg_partition_root(i.oid)
-		where t.relnamespace = current_schema()::regnamespace and t.relkind in ('r', 'p'))
-	select 'table', name, sum(case when skipped then null else pg_total_relation_size(oid) end)::bigint, bool_or(skipped)
-	from tables group by name
+			and database = (select oid from pg_database where datname = current_database()))
+	select 'table', coalesce(r.relname, c.relname), c.oid::bigint,
+		exists (select 1 from locked where relation in (c.oid, c.reltoastrelid)
+			or relation in (select indexrelid from pg_index where indrelid in (c.oid, c.reltoastrelid)))
+	from pg_class c
+	left join pg_class r on c.relispartition and r.oid = pg_partition_root(c.oid)
+	where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
 	union all
-	select 'index', name, sum(case when skipped then null else pg_relation_size(oid) end)::bigint, bool_or(skipped)
-	from indexes group by name`
+	select 'index', case
+			when i.relispartition then ri.relname
+			when t.relispartition then rt.relname || '_' || am.amname
+			else i.relname
+		end,
+		i.oid::bigint, exists (select 1 from locked where relation = i.oid)
+	from pg_index x
+	join pg_class i on i.oid = x.indexrelid
+	join pg_class t on t.oid = x.indrelid
+	join pg_am am on am.oid = i.relam
+	left join pg_class rt on t.relispartition and rt.oid = pg_partition_root(t.oid)
+	left join pg_class ri on i.relispartition and ri.oid = pg_partition_root(i.oid)
+	where t.relnamespace = current_schema()::regnamespace and t.relkind in ('r', 'p')`
+
+// dbSizeStatements size one relation each, by its oid: a table with its TOAST and its indexes, an
+// index alone. A relation dropped since the list was read has no size.
+var dbSizeStatements = map[string]string{
+	"table": `select pg_total_relation_size($1::bigint::oid)`,
+	"index": `select pg_relation_size($1::bigint::oid)`,
+}
 
 // dbSizes is one read, never changed once it is swapped in.
 type dbSizes struct {
 	tables, indexes []metrics.GaugeSample
+	// readAt is when the last complete read up to this one began, on the database's clock; nil
+	// before the first complete read.
+	readAt *time.Time
 }
 
 // size is the bytes d serves for kind's name, nil where it serves none.
@@ -105,12 +105,15 @@ func (d *dbSizes) size(kind, name string) *int64 {
 	return nil
 }
 
-// DBSizes reads the size of each table and index of the schema at once and then every interval,
-// on the shared pool, and serves what the last read found: DBTableBytesMetric by table and
-// DBIndexBytesMetric by index. One runs in every process, and every process serves the same
-// values, so a reader takes their max over the processes, never their sum. A read that fails
-// leaves the last read's sizes served, and a name the read skipped keeps the size its last read
-// served.
+// DBSizes reads the size of each table and index of the schema, through runReads, on a
+// connection of the shared pool, and serves what the last read found: DBTableBytesMetric by table,
+// DBIndexBytesMetric by index, and DBSizesReadAtMetric, when the last complete read began. One
+// runs in every process, and every process serves the same values, so a reader takes their max
+// over the processes, never their sum.
+//
+// A name a read could not size, because a lock held one of its relations, keeps the size its last
+// read served. A read is incomplete while a name has never had a size, and runReads reads again
+// within a minute until each has one.
 type DBSizes struct {
 	pool     *Pool
 	interval time.Duration
@@ -118,7 +121,7 @@ type DBSizes struct {
 	latest   atomic.Pointer[dbSizes]
 }
 
-// NewDBSizes registers the two size series on registry and answers the reader, which reads nothing
+// NewDBSizes registers the size series on registry and answers the reader, which reads nothing
 // until Run.
 func NewDBSizes(pool *Pool, registry *metrics.Registry, interval time.Duration) *DBSizes {
 	s := &DBSizes{pool: pool, interval: interval, clock: clock.Real()}
@@ -131,80 +134,155 @@ func NewDBSizes(pool *Pool, registry *metrics.Registry, interval time.Duration) 
 			return nil
 		})
 	registry.NewGaugeSetFunc(DBIndexBytesMetric,
-		"Bytes of each index of Dispatch's schema at the last size read (pg_relation_size), a partitioned index's partitions under its name",
+		"Bytes of each index of Dispatch's schema at the last size read (pg_relation_size), an index of a partition under its parent index or, with none, under <table>_<access method>",
 		func() []metrics.GaugeSample {
 			if read := s.latest.Load(); read != nil {
 				return read.indexes
 			}
 			return nil
 		})
+	registry.NewOptionalGaugeFunc(DBSizesReadAtMetric,
+		"The Unix time, on the database's clock, at which the last size read that sized every table and index of the schema began",
+		func() (int64, bool) {
+			if read := s.latest.Load(); read != nil && read.readAt != nil {
+				return read.readAt.Unix(), true
+			}
+			return 0, false
+		})
 	return s
 }
 
-// Run reads at once and then every interval until ctx ends. A read that fails is logged at WARN.
+// Run reads at once and then every interval until ctx ends, through runReads.
 func (s *DBSizes) Run(ctx context.Context) {
-	for {
-		if err := s.read(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("dispatch: the table and index sizes were not read", "error", err)
-		}
-		if s.clock.Sleep(ctx, s.interval) != nil {
-			return
-		}
-	}
+	runReads(ctx, s.clock, s.interval, "dispatch: the table and index sizes were not read", s.read)
 }
 
-// read runs dbSizeQuery once, in a read-only transaction bounded at dbSizeLockTimeout and
-// dbSizeStatementTimeout, and swaps the read in.
-func (s *DBSizes) read(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, dbSizeTimeout)
+// dbSizeName is a name a size counts under: one table or index, or a relation and its partitions.
+type dbSizeName struct {
+	kind, name string
+	bytes      int64
+	// sized is true once a relation under the name had a size this read; skipped is true where one
+	// could not be sized because a lock held it.
+	sized, skipped bool
+}
+
+// read lists the schema's relations (dbSizeRelationsQuery) and sizes each in a statement of its
+// own (dbSizeStatements) on one connection, bounded at dbSizeLockTimeout and
+// dbSizeStatementTimeout, then swaps the read in. It answers whether the read is complete: whether
+// each name has a size, this read's or its last read's.
+func (s *DBSizes) read(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbSizeReadTimeout)
 	defer cancel()
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	pooled, err := s.pool.Acquire(ctx)
 	if err != nil {
-		return fmt.Errorf("begin the size read: %w", err)
+		return false, fmt.Errorf("take a connection for the size read: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	bounds := fmt.Sprintf("%s; set local lock_timeout = %d", StatementTimeoutSetting(dbSizeStatementTimeout), dbSizeLockTimeout.Milliseconds())
-	if _, err := tx.Exec(ctx, bounds); err != nil {
-		return fmt.Errorf("bound the size read: %w", err)
+	// The session's timeouts are set on the connection, so it is closed and dropped from the pool
+	// rather than given back with them.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbSizeLockTimeout)
+		defer cancel()
+		_ = pooled.Conn().Close(cleanup)
+		pooled.Release()
+	}()
+	conn := pooled.Conn()
+	var startedAt time.Time
+	if err := conn.QueryRow(ctx, `select clock_timestamp(), set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)`,
+		strconv.FormatInt(dbSizeLockTimeout.Milliseconds(), 10),
+		strconv.FormatInt(StatementTimeout(dbSizeStatementTimeout).Milliseconds(), 10)).Scan(&startedAt, new(string), new(string)); err != nil {
+		return false, fmt.Errorf("bound the size read: %w", err)
 	}
-	rows, err := tx.Query(ctx, dbSizeQuery)
+	type relation struct {
+		kind, name string
+		oid        int64
+		held       bool
+	}
+	rows, err := conn.Query(ctx, dbSizeRelationsQuery)
 	if err != nil {
-		return fmt.Errorf("read the sizes: %w", err)
+		return false, fmt.Errorf("list the relations to size: %w", err)
 	}
-	previous := s.latest.Load()
-	var read dbSizes
-	var skipped []string
+	var relations []relation
 	for rows.Next() {
-		var kind, name string
-		var bytes *int64
-		var held bool
-		if err := rows.Scan(&kind, &name, &bytes, &held); err != nil {
+		var r relation
+		if err := rows.Scan(&r.kind, &r.name, &r.oid, &r.held); err != nil {
 			rows.Close()
-			return fmt.Errorf("read the sizes: %w", err)
+			return false, fmt.Errorf("list the relations to size: %w", err)
 		}
-		if held {
-			skipped = append(skipped, kind+" "+name)
-			bytes = previous.size(kind, name)
+		relations = append(relations, r)
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("list the relations to size: %w", err)
+	}
+	var names []*dbSizeName
+	byName := map[[2]string]*dbSizeName{}
+	for _, r := range relations {
+		n := byName[[2]string{r.kind, r.name}]
+		if n == nil {
+			n = &dbSizeName{kind: r.kind, name: r.name}
+			byName[[2]string{r.kind, r.name}] = n
+			names = append(names, n)
 		}
-		if bytes == nil {
+		if r.held {
+			n.skipped = true
 			continue
 		}
-		sample := metrics.GaugeSample{Labels: [][2]string{{kind, name}}, Value: *bytes}
-		if kind == "table" {
+		var bytes *int64
+		err := conn.QueryRow(ctx, dbSizeStatements[r.kind], r.oid).Scan(&bytes)
+		switch {
+		case err == nil:
+			if bytes != nil {
+				n.bytes += *bytes
+				n.sized = true
+			}
+		case ctx.Err() == nil && endedAtATimeout(err):
+			n.skipped = true
+		default:
+			return false, fmt.Errorf("size %s %s: %w", r.kind, r.name, err)
+		}
+	}
+	previous := s.latest.Load()
+	read := dbSizes{}
+	if previous != nil {
+		read.readAt = previous.readAt
+	}
+	complete := true
+	var skipped, unsized []string
+	for _, n := range names {
+		bytes := n.bytes
+		switch {
+		case n.skipped:
+			skipped = append(skipped, n.kind+" "+n.name)
+			last := previous.size(n.kind, n.name)
+			if last == nil {
+				complete = false
+				unsized = append(unsized, n.kind+" "+n.name)
+				continue
+			}
+			bytes = *last
+		case !n.sized:
+			continue
+		}
+		sample := metrics.GaugeSample{Labels: [][2]string{{n.kind, n.name}}, Value: bytes}
+		if n.kind == "table" {
 			read.tables = append(read.tables, sample)
 		} else {
 			read.indexes = append(read.indexes, sample)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the sizes: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the size read: %w", err)
+	if complete {
+		read.readAt = &startedAt
 	}
 	s.latest.Store(&read)
 	if len(skipped) > 0 {
-		slog.Warn("dispatch: the size read skipped what an ACCESS EXCLUSIVE lock held, and serves its last read's size", "skipped", skipped)
+		slog.Warn("dispatch: the size read skipped what a lock held, and serves the last size read of each",
+			"skipped", skipped, "never_sized", unsized)
 	}
-	return nil
+	return complete, nil
+}
+
+// endedAtATimeout reports whether err ended a size statement at its lock_timeout (55P03) or its
+// statement_timeout (57014).
+func endedAtATimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
 }

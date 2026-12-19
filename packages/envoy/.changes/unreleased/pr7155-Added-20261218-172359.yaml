@@ -12,7 +12,7 @@ body: |-
   published, webhook-to-projection time, the room round trip, rooms, sockets, editors, resident
   room bytes, the largest room append queue, room-sync sends, pool connections, the oldest head
   owed a CI read, and the size of each table and index of the schema, read at the start and then
-  once a day.
+  once a day, and again a minute after a read that could not size each of them.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

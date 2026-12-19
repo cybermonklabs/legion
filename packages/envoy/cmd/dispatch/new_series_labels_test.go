@@ -44,6 +44,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_access_lines_total":            false,
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
+	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
 // newSeriesLabels is every label key a new series may carry, but `le` on a histogram's buckets.
@@ -169,14 +170,14 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
 }
 
-// awaitDatabaseReads waits until process's /metrics serves the database sampler's group and the
-// table sizes, which it serves from each reader's first read on (store.DBSampler, store.DBSizes):
-// that read runs once at the start, and under load it can land after the scenario has ended, which
-// would leave the series out of one run's label sets and not the other's.
+// awaitDatabaseReads waits until process's /metrics serves the complete-read time of the database
+// sampler and of the size read (store.DBSampledAtMetric, store.DBSizesReadAtMetric), so each
+// reader's series are served: the first complete read can land after the scenario has ended,
+// which would leave the series out of one run's label sets and not the other's.
 func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	t.Helper()
-	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBTableBytesMetric + "{"}
-	testwait.Until(t, "the database sampler's and the size read's first reads on /metrics", func() (string, bool) {
+	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBSizesReadAtMetric + " "}
+	testwait.Until(t, "the database sampler's and the size read's complete reads on /metrics", func() (string, bool) {
 		answer, err := process.trySend(http.MethodGet, "/metrics", "", nil)
 		if err != nil {
 			return err.Error(), false

@@ -37,6 +37,7 @@ go_library(
         "moment.go",
         "operating_limits.go",
         "ownerlock.go",
+        "periodic_read.go",
         "pool.go",
         "pool_acquire.go",
         "pool_connections.go",
