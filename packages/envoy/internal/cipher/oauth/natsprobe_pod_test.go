@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // The daemon registers a role's key before the role trades its pod token. The probe must present
@@ -69,7 +71,8 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsprobe", Target: "../../../cmd/natsprobe"})
-	cmd := exec.CommandContext(t.Context(), binary, "--servers", "nats://127.0.0.1:1", "--publish", "test.subject")
+	// No NATS server listens, so after a successful trade the probe fails only at the connect.
+	cmd := exec.CommandContext(t.Context(), binary, "--servers", "nats://"+testport.Refused(t), "--publish", "test.subject")
 	cmd.Env = []string{
 		cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar + "=" + tokenFile,
@@ -77,7 +80,7 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 		cipherclient.SessionVar + "=" + roleA,
 		cipherclient.BrokerURLVar + "=" + server.URL,
 	}
-	output, _ := cmd.CombinedOutput()
+	output, err := cmd.CombinedOutput()
 	select {
 	case got := <-answered:
 		if got.status != http.StatusOK {
@@ -85,5 +88,9 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 		}
 	default:
 		t.Fatalf("natsprobe made no trade to the broker: %s", output)
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), "natsprobe: connect:") {
+		t.Fatalf("natsprobe after the trade: %v %s; want exit 1 at the connect to a hub that is not listening", err, output)
 	}
 }
