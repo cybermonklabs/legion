@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 
-import { endOf, expectElementEnd, judge, type OpenEvidence } from "../inbox-open-completion-page";
+import {
+  type Checkpoint,
+  checkpointDifferences,
+  endOf,
+  expectElementEnd,
+  judge,
+  type OpenEvidence,
+} from "../inbox-open-completion-page";
 
 const PREFIX = "inbox-open:2:thread-1:";
 
@@ -215,3 +222,39 @@ test.each([
     expect(() => expectElementEnd(open, "the open")).toThrow();
   }
 );
+
+/** Guard (c)'s checkpoint at the reselection holding `records`, `recordDraws`' form, and nothing
+ *  else that differs. */
+function reselection(records: readonly string[]): Checkpoint[] {
+  return [
+    {
+      dom: "",
+      focus: "none",
+      holders: [],
+      name: "the reselection",
+      records,
+      scroll: [],
+      selection: "none",
+    },
+  ];
+}
+
+const write = (attribute: string) =>
+  JSON.stringify({
+    added: [],
+    attribute,
+    removed: [],
+    target: "div class=dispatch-mermaid-preview in=reply-1",
+    type: "attributes",
+  });
+
+test("guard (c) counts equal style writes on one element once, since how many a swap makes follows its frames", () => {
+  const style = write("style");
+  expect(checkpointDifferences(reselection([style, style]), reselection([style]))).toEqual([]);
+  expect(checkpointDifferences(reselection([style]), reselection([]))).toHaveLength(1);
+});
+
+test("guard (c) counts every equal write of another attribute, so an armed run's second tag differs", () => {
+  const tag = write("elementtiming");
+  expect(checkpointDifferences(reselection([tag, tag]), reselection([tag]))).toHaveLength(1);
+});
