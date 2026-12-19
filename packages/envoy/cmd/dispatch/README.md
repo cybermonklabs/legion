@@ -2095,7 +2095,7 @@ From the repository root, run the reduced profile test against a private test Po
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
+go test -tags testhooks -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
 ```
 
 To trace the six API cases, make a fresh writable clone named `dispatch_press_trace` from the completed seed on a private PostgreSQL server listening on `127.0.0.1:5433`.
@@ -2105,7 +2105,7 @@ From the repository root, run:
 ```sh
 DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
 DISPATCH_EXPERT_PRESS_SCALE=1 \
-go test -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
+go test -tags testhooks -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
 ```
 
 Use `DISPATCH_EXPERT_PRESS_SCALE=0.001` for a clone of the reduced seed.
@@ -2132,7 +2132,7 @@ Run the statement-count regression test separately on a small fixture; it does n
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+go test -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
 Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
@@ -2143,7 +2143,7 @@ Check the same nine response bodies against the bytes the server answered at the
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+go test -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
 
 For the negative control, add `-args -expert-press-drop-claimant`.
@@ -7577,7 +7577,7 @@ After pushing a committed checkout, build the pinned rollback input and run the 
 ```sh
 packages/envoy/scripts/build-dispatch-build.sh --commit 6cece6d2631cdcae657df24b08c873a9acc6e08d --out "$TMPDIR/dispatch-retry-rollback"
 cd packages/envoy
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild,testhooks ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
 ```
 
 The runner needs that exact old Git object and the build script's release-floor tag, the pushed repair checkout and its Bun dependencies, Go, Bun, NATS, and an isolated test Postgres server with Dispatch's extensions.
@@ -8744,7 +8744,7 @@ Both failure fixtures need superuser test logins.
 Run these named checks from `packages/envoy`:
 
 ```sh
-go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
+go test -tags testhooks -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
 ```
 
 Three suites build only under a tag, and the commands above run none of them.
@@ -8839,7 +8839,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"
   log="$EVIDENCE_DIR/native.log"
-  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
+  go test -tags basebuild,testhooks -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
     grep -q "^--- PASS: ${name} " "$log" &&
     ! grep -q -- '--- SKIP' "$log"
 )
@@ -8887,7 +8887,7 @@ A missing database or runtime fails the test; it never skips.
 
 ```sh
 cd packages/envoy
-go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
+go test -tags basebuild,testhooks -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
 ```
 
 The test builds this checkout's Dispatch with `cmdtest.BuildStamped`, using its actual commit, and builds `./loadtest` with `cmdtest.BuildCommand`.

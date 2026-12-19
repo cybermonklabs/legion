@@ -19,7 +19,7 @@ The linked target is the runner for the three tests in `internal/dispatch/legion
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
 They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
 The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
-`forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
+`forced-order.sh` applies the server hooks and runs `go test -tags odatrace,testhooks -race -run '^TestForcedOrder'`.
 It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.

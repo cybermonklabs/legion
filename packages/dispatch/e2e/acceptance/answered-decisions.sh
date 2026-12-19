@@ -1530,7 +1530,7 @@ elif grep -q -- '--- SKIP' "$work/broker.out"; then
   broker_failure="it skipped: $(grep -- '--- SKIP' "$work/broker.out")"
 fi
 [[ -z "$broker_failure" ]] || {
-  printf 'the output of go test -run ^%s$ ./cmd/dispatch:\n' "$broker_test"
+  printf 'the output of go test -tags basebuild,testhooks -run ^%s$ ./cmd/dispatch:\n' "$broker_test"
   sed 's/^/  /' "$work/broker.out"
   fail broker "go test -tags basebuild,testhooks -run ^$broker_test\$ ./cmd/dispatch passes and skips nothing" "$broker_failure"
 }
