@@ -58,20 +58,24 @@ func TestAShortCleanupReportsUnknownIndexScans(t *testing.T) {
 			if !ok {
 				t.Fatalf("the pass recorded no cleanup start; the log:\n%s", h.logs.String())
 			}
-			// A reader at a fixed cadence of its own, since a wait whose polls space out could pass
-			// over the phase.
+			// The cleanup's phase, read at each poll of the waits' own fixed pace (testwait.Poll),
+			// which the phase outlasts: the truncation waits up to 5 s for the reader's lock.
 			var seen *int64
-			for len(h.upkeep.slot) > 0 {
+			var readErr error
+			testwait.Until(t, "the cleanup's end, its vacuum phase read at each poll", func() (struct{}, bool) {
 				var phase *string
 				var scans int64
-				if err := h.db.Pool.QueryRow(h.ctx, `select (select phase from pg_stat_progress_vacuum where pid = $1),
-					coalesce((select index_vacuum_count from pg_stat_progress_vacuum where pid = $1), 0)`, pid).Scan(&phase, &scans); err != nil {
-					t.Fatal(err)
+				if readErr = h.db.Pool.QueryRow(h.ctx, `select (select phase from pg_stat_progress_vacuum where pid = $1),
+					coalesce((select index_vacuum_count from pg_stat_progress_vacuum where pid = $1), 0)`, pid).Scan(&phase, &scans); readErr != nil {
+					return struct{}{}, true
 				}
 				if phase != nil && *phase == "truncating heap" {
 					seen = &scans
 				}
-				testwait.Pause(5 * time.Millisecond)
+				return struct{}{}, len(h.upkeep.slot) == 0
+			})
+			if readErr != nil {
+				t.Fatal(readErr)
 			}
 			if err := reader.Rollback(h.ctx); err != nil {
 				t.Fatal(err)

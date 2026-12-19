@@ -293,6 +293,38 @@ func (h *harness) keyFree() {
 	testwait.Until(h.t, "no backend holding UPKP", func() (struct{}, bool) { return struct{}{}, h.keyHolders() == 0 })
 }
 
+// databaseClockPast waits until the database's clock, the one a pass judges its deadline, window
+// and failing age on (Pass reads clock_timestamp()), stands more than d past since, a time the
+// record holds: what names the span the test lowered.
+func (h *harness) databaseClockPast(what string, since time.Time, d time.Duration) {
+	h.t.Helper()
+	testwait.Until(h.t, "the database's clock to pass "+what, func() (time.Time, bool) {
+		var now time.Time
+		err := h.db.Pool.QueryRow(h.ctx, `select clock_timestamp()`).Scan(&now)
+		return now, err == nil && now.Sub(since) > d
+	})
+}
+
+// cycleDueAt is when public.<table>'s cycle became due, as its record holds it.
+func (h *harness) cycleDueAt(table string) time.Time {
+	h.t.Helper()
+	var due time.Time
+	if err := h.db.Pool.QueryRow(h.ctx, `select cycle_due_at from index_upkeep_tables where table_name = $1`, "public."+table).Scan(&due); err != nil {
+		h.t.Fatal(err)
+	}
+	return due
+}
+
+// lastRebuildAt is when public.<table>'s cycle last recorded a rebuild, as its record holds it.
+func (h *harness) lastRebuildAt(table string) time.Time {
+	h.t.Helper()
+	var last time.Time
+	if err := h.db.Pool.QueryRow(h.ctx, `select last_rebuild_at from index_upkeep_tables where table_name = $1`, "public."+table).Scan(&last); err != nil {
+		h.t.Fatal(err)
+	}
+	return last
+}
+
 // gauged is a fixed gauge's file of 100 GiB, with used bytes used, growable bytes growable, current
 // cores cores and one sample age old at utilization on reserved cores.
 func gauged(used, growable int64, cores float64, age string, utilization, reserved float64) string {

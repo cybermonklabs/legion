@@ -36,6 +36,7 @@ var databaseURLNonReaders = []string{
 	"mounted-paths",
 	"operating-limits",
 	"openapi",
+	"database-gauge",
 }
 
 // commandName is a backquoted word of the DATABASE_URL description that names a command, as every
