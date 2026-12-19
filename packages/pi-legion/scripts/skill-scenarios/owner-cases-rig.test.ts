@@ -1243,7 +1243,7 @@ describe("owner_cases_session", () => {
         // replay's Dispatch with no token file, with the record's issues; it listened, and its record
         // of the owner's issue states that generation.
         expect(read("started")).toBe(
-          `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+          `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
         );
         expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
         expect(JSON.parse(read("owner-record"))).toMatchObject({
@@ -1324,7 +1324,7 @@ describe("owner_cases_session", () => {
         // The planning part ends at the plan writes of the case, as the label launches no
         // sub-owner.
         expect(read("part-check").split("\n")).toEqual([
-          "bun",
+          process.execPath,
           `${scenarios}/acts-made.ts`,
           path.join(replay, "run"),
           "infra6680",
@@ -1365,7 +1365,7 @@ describe("owner_cases_session", () => {
           stderr: "",
         });
         expect(read("part-check").split("\n")).toEqual([
-          "bun",
+          process.execPath,
           `${scenarios}/acts-made.ts`,
           path.join(replay, "run"),
           "infra6680",
@@ -1462,7 +1462,7 @@ describe("owner_cases_session", () => {
     const { result, R, run, replay, read } = session("h", guidance, {}, { question: true });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(read("started")).toBe(
-      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
+      `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl --generation 2\n`
     );
     expect(JSON.parse(read("texts/launch-request.json"))).toMatchObject({
       claim: { tree: "INFRA-4896", issue: "INFRA-5535", role: "architect" },
@@ -1575,7 +1575,7 @@ describe("owner_cases_session", () => {
       });
       expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
       expect(read("started")).toBe(
-        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
+        `daemon ${process.execPath} ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --agent-file ${R}/texts/agent\n`
       );
       expect(read("texts/agent")).toBe("sub-owner-of-build\n");
       const atItsParts = {
@@ -1789,7 +1789,7 @@ describe("owner_cases_session", () => {
     const result = bash(
       `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
       [scenarios, fresh("label"), checkout],
-      { PATH: `${bin}:${process.env.PATH ?? ""}` }
+      { bun_bin: path.join(bin, "bun") }
     );
     expect(result).toEqual({
       code: 1,

@@ -276,12 +276,10 @@
 #
 # What the rig pins, and what it takes from the caller: Oh My Pi is the release .omp-pin names, run
 # by its path (pinned_omp), and the Postgres, NATS and judge images are named by digest. Bun is the
-# caller's first `bun` on PATH, held to the release .bun-version pins before any command starts
-# anything, and asked there, once, for the binary it runs (`$bun_bin`, pinned_bun in
-# scripts/e2e/lib/rig.sh), which every stand-in this script writes into a run's bin directory starts
-# by its path. Every other tool is the caller's own, found on PATH, and nothing checks its version:
-# jq, jj, git, go (under the caller's GOTOOLCHAIN), python3 (scripts/e2e/lib/rig.sh's held-port.py),
-# docker, tmux, curl, and mise, which runs the pinned Oh My Pi.
+# release .bun-version pins, held there before any command starts anything (`$bun_bin`, below).
+# Every other tool is the caller's own, found on PATH, and nothing checks its version: jq, jj, git,
+# go (under the caller's GOTOOLCHAIN), python3 (scripts/e2e/lib/rig.sh's held-port.py), docker,
+# tmux, curl, and mise, which runs the pinned Oh My Pi.
 
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -738,14 +736,9 @@ timeout_hook=
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
 
-# The Bun the rig runs on, held to the release the repository pins, as
-# scripts/e2e/claude-backend-tmux.sh holds its own: a run on another release is no run of this
-# checkout, and a caller's version manager can name any release at all. The first `bun` on PATH is
-# asked once, here, for the binary it runs (pinned_bun). A command started as `$bun_bin` runs that
-# binary under any HOME, and every stand-in written into a run's bin directory starts it, since an
-# agent's pane runs those under the agent's own HOME: there a `bun` found by name can be a version
-# manager's shim, which finds its version through HOME and fails ("No version is set for shim:
-# bun"). A command started as `bun` runs the first `bun` on its own PATH, under its own HOME.
+# Every Bun the rig starts, in this file and in the files it sources, is `$bun_bin`, never `bun` by
+# name: the binary the first `bun` on PATH runs, held to the release the repository pins
+# (pinned_bun in scripts/e2e/lib/rig.sh).
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
@@ -1356,7 +1349,7 @@ command_service() {
   gh_fixtures
   mkdir -p "$commands" "$evidence/logs"
   : >"$evidence/logs/command.log"
-  start_process command bun "$here/gh-service.ts" "$R" "$commands"
+  start_process command "$bun_bin" "$here/gh-service.ts" "$R" "$commands"
   await_start command "$command_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" \
     "the command service to listen" grep -q '^listening on ' "$evidence/logs/command.log"
 }
@@ -3230,7 +3223,7 @@ owner_walk_case() {
 # kind separate-pod.ts gives, when it is unset or names none of them.
 separate_pod_case() {
   local cases value=${SKILL_SCENARIOS_SEPARATE_POD_KIND:-}
-  cases=$(bun "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
+  cases=$("$bun_bin" "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
   [ -n "$value" ] ||
     fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of $(paste -sd' ' <<<"$cases")"
   grep -qxF -- "$value" <<<"$cases" ||
@@ -3357,7 +3350,7 @@ owner_daemon() {
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@"
+  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
 }
@@ -3771,7 +3764,7 @@ forward_world_name() {
 # scored-runs-contracts.ts takes, and else prints the first issue, with its path, and fails.
 forward_holds() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
-  bun -e '
+  "$bun_bin" -e '
     const [contracts, name, file] = process.argv.slice(1);
     const schema = (await import(contracts))[name];
     let value;
@@ -3848,7 +3841,7 @@ forward_ready() {
 # forward_results HEAD checks that the passes recorded in the case stand at HEAD in the run's
 # Dispatch (seed.ts results-hold). An unpassed case check that was not seeded is allowed.
 forward_results() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
 # forward_script writes standin-script.json, which the model stand-in plays in its mode
@@ -4007,7 +4000,7 @@ seed_forward_tree() {
 # Borrow the Job checkout's objects so the fetch need not transfer their history again.
 fetch_case_repository() {
   local bundle=$1 dest=$2 source repo commit base common_dir
-  source=$(bun "$here/case-world.ts" source "$bundle") || return
+  source=$("$bun_bin" "$here/case-world.ts" source "$bundle") || return
   repo=$(jq -er '.repository | select(test("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' <<<"$source") || return
   commit=$(jq -er .commit <<<"$source") || return
   base=$(jq -er .baseCommit <<<"$source") || return
@@ -4039,21 +4032,21 @@ run_forward() {
   local -a delivery=()
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
-    bun "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
+    "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
       fail "the path check's case could not build"
   else
     [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || fail "a forward run needs a staged case bundle"
     mkdir -p "$R/tmp"
     fetch_case_repository "$SKILL_SCENARIOS_CASE_BUNDLE" "$case_repository" >"$evidence/logs/case-git.log" 2>&1 ||
       fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not fetch its recorded commit and base; see $evidence/logs/case-git.log"
-    why=$(bun "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" "$case_repository" 2>&1) ||
+    why=$("$bun_bin" "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" "$case_repository" 2>&1) ||
       fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not build: $why"
   fi
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "$4"
-  why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
+  why=$("$bun_bin" "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
   if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
@@ -4123,7 +4116,7 @@ build_label_texts() {
 # head's line, then whether the head's Job of WORLD may start.
 cmd_forward_cell() {
   [ $# = 4 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world> <cases>"
-  bun "$here/score.ts" forward-cell "$maps/runs" "$@"
+  "$bun_bin" "$here/score.ts" forward-cell "$maps/runs" "$@"
 }
 
 # Where a label manifest's patch and text files are named from (controls/patches/README.md).
@@ -4392,7 +4385,7 @@ scored_scenario() {
 # scored_scenarios prints the scored scenarios, one a line (scored-scenarios.ts SCORED), and fails
 # when scored-scenarios.ts cannot list them.
 scored_scenarios() {
-  bun "$here/scored-scenarios.ts" || fail "scored-scenarios.ts could not list the scored scenarios"
+  "$bun_bin" "$here/scored-scenarios.ts" || fail "scored-scenarios.ts could not list the scored scenarios"
 }
 
 # is_scored_scenario SCENARIO is true when SCENARIO is a scored scenario (scored_scenarios).
@@ -4406,7 +4399,7 @@ is_scored_scenario() {
 # and fails, naming what a scored run's name is, for a name of none.
 run_scenario() {
   local scenario
-  scenario=$(bun "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
+  scenario=$("$bun_bin" "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
   printf '%s\n' "$scenario"
 }
 
@@ -4447,7 +4440,7 @@ scored_count() {
 gateway_429_count() {
   local dirs=()
   mapfile -t dirs < <(run_rows "$1" "$2" "$3")
-  bun "$here/owner-cases-run.ts" gateway-429 --count "${dirs[@]}"
+  "$bun_bin" "$here/owner-cases-run.ts" gateway-429 --count "${dirs[@]}"
 }
 
 # score_scored_run NAME scores the scored scenario's run NAME (`score.ts runs --run`), which
@@ -4484,7 +4477,7 @@ scored_rig_error() {
 name_gateway_429() {
   local row=$maps/runs/$1/row.json limited
   [ "$(jq -r .outcome "$row")" = rig-error ] || return 0
-  limited=$(bun "$here/owner-cases-run.ts" gateway-429 "$maps/runs/$1") || limited=''
+  limited=$("$bun_bin" "$here/owner-cases-run.ts" gateway-429 "$maps/runs/$1") || limited=''
   [ -n "$limited" ] || return 0
   ! jq -e '.error | test("\\b429\\b")' "$row" >/dev/null || return 0
   jq -c --arg limited "$limited" '.error += "; a turn of the run ended on a gateway 429: \($limited)"' "$row" >"$row.new"
@@ -5223,7 +5216,7 @@ read_label_features() {
   local features
   features=$(
     [ -z "${5:-}" ] || exec 2>>"$5"
-    bun "$here/label-features.ts" "$1" "$work/features"
+    "$bun_bin" "$here/label-features.ts" "$1" "$work/features"
   ) || fail "$4"
   cp -- "$features" "$2"
   printf '%s %s\n' "$3" "$(<"$2")"
