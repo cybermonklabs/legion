@@ -364,7 +364,7 @@ test("fact 1: an element removed and inserted again, and one moved with moveBefo
     const from = facts.byId("from");
     const to = facts.byId("to");
     // Each move is made twice: on the tagged element itself, and on an untagged host holding a
-    // tagged body, as `moveThreadHost` (PaneDocument.tsx) moves a thread's host with its bodies.
+    // tagged body, as `moveThreadHost` (early-thread.tsx) moves a thread's host with its bodies.
     const hosted = (identifier: string, text: string): [HTMLElement, HTMLElement] => {
       const host = document.createElement("div");
       const body = facts.make("p", identifier, text);
