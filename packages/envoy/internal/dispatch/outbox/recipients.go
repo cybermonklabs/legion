@@ -14,13 +14,10 @@ import (
 
 // threadRecipient is one session a person's reply reaches by the reply's thread
 // (threadreach.RecipientsQuery): fromThread is whether the thread itself names it, a writer there or
-// an explicit follower, rather than a credit of its document alone (threadreach.HowDocument), and
-// followed whether its recorded follow of the thread names it (threadreach.HowExplicit), which a
-// copy to it is judged by its writer for (copyReach).
+// an explicit follower, rather than a credit of its document alone (threadreach.HowDocument).
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
-	followed   bool
 }
 
 // loadCommentRecipients reads, in one query for a whole batch (or for half of a refused one's ids,
@@ -92,9 +89,7 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 	// comparison below is all this read needs of it.
 	var how pgtype.DriverBytes
 	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{
-			sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument, followed: string(how) == threadreach.HowExplicit,
-		})
+		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)

@@ -208,6 +208,73 @@ func TestThePublishedCopiesOfAWritersEventGoToNoRouteTheWriterMayNotReach(t *tes
 	}
 }
 
+// A comment's copy to a session its thread or its document names - a session that wrote in the
+// thread, one the comment's document credits, the thread's first writer told of its resolution -
+// goes only where the comment's writer may reach that session, as a copy through a follow does:
+// a private project's agent that wrote in a public issue's thread, or wrote its document, is no
+// way for a writer who may not reach it. priv-held-session, the live holder of the reviewer of
+// PRIV-1, starts a thread on T-1 and writes T-1's document. Carol, a restricted member listed on
+// T-1's project alone, replies in the thread, comments on the document and resolves the thread:
+// none of the three reaches priv-held-session. Bob, PRIV's owner, does the same three, the
+// control: each reaches it.
+func TestACommentReachesNoThreadWriterOrDocumentAuthorItsWriterMayNotReach(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	seedPrivateProject(t, database, broker)
+	agent := model.Actor{Kind: "session", ID: privateHeldSession}
+	root := seedComment(t, database, "T-1", agent, "Which region goes first?", nil)
+	document := seedDocument(t, database, new("T-1"), "notes", agent, []model.Actor{agent})
+	judgment := reachJudgment(t, database, broker, privateAgentListener(t))
+	writes := func(writer string) map[string]int64 {
+		t.Helper()
+		by := model.Actor{Kind: "user", ID: writer}
+		reply := seedComment(t, database, "T-1", by, writer+"'s reply.", &root)
+		onDocument := seedComment(t, database, "T-1", by, writer+"'s comment.", nil)
+		return map[string]int64{
+			"reply in the thread": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: by,
+				Payload: map[string]any{"id": reply, "reply_to": root, "body": writer + "'s reply."},
+			}).ID,
+			"comment on the document": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: by,
+				Payload: map[string]any{"id": onDocument, "anchor": anchorOn(document), "body": writer + "'s comment."},
+			}).ID,
+			"resolution of the thread": appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.resolved", Notify: true, Actor: by,
+				Payload: map[string]any{"id": root},
+			}).ID,
+		}
+	}
+	carols, bobs := writes(restrictedWriter), writes("bob")
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+	}))
+	defer stop()
+	waitFor(t, "the six events' publication", func() bool {
+		for _, written := range []map[string]int64{carols, bobs} {
+			for _, id := range written {
+				if publishedAt(t, database, id) == nil {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	for what, id := range bobs {
+		if topics := topicsOfEvent(publisher, id); !toSession(topics, privateHeldSession) {
+			t.Errorf("bob's %s went to %v, want %s's subject among them", what, topics, privateHeldSession)
+		}
+	}
+	for what, id := range carols {
+		if topics := topicsOfEvent(publisher, id); toSession(topics, privateHeldSession) {
+			t.Errorf("carol's %s went to %v, want no copy to %s's subject", what, topics, privateHeldSession)
+		}
+	}
+}
+
 // A judgment of a writer's reach that fails holds the event back with its copy through the route
 // still owed, as a failed read does, and the copy goes once a later attempt's judgment answers: it
 // is never read as "not reached", which would drop the copy for good. T-1 is routed to the

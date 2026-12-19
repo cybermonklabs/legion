@@ -20,9 +20,10 @@ import (
 // that check (routeReached): a follow is taken only where a message of its writer would reach the
 // session (followReached), an unfollow of a session its writer may not reach answers as one of a
 // session that does not follow and changes nothing (followReach), and the outbox sends a copy
-// through an issue's route, an ask's follower or a thread's follow, and the event of a follow or an
-// unfollow to the session it names, only where a message of the event's writer would
-// (writerReaches, which it reads as outbox.Deps.WriterReaches), so a route or a follower row that
+// through an issue's route, an ask's follower, a session a comment's thread or document names (a
+// writer there, a follower, a credited author), and the event of a follow or an unfollow to the
+// session it names, only where a message of the event's writer would (writerReaches, which it
+// reads as outbox.Deps.WriterReaches), so a route or a follower row that
 // someone who may reach the session stored carries no text of a writer who may not. The lists of
 // followers name no session their reader reads nothing of, nor one the listener's roster could
 // not clear (hiddenSessionsOf), as the subscriber lists name none.

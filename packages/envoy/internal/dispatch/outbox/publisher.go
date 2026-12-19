@@ -1741,8 +1741,9 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // thread's resolution and reopening, whatever it wrote there or the thread's document credits it
 // for, except where a mention of the comment decides its copy, the same exemption the claim's
 // left-out credits take: a mention is a delivery of its own, which leaving a thread does not stop.
-// A session the thread reaches by its recorded follow (threadRecipient.followed) is left out of a
-// reply, its edit and its delete where the event's writer may not reach it (copyReach).
+// Every copy of a comment's event that this adds - to a writer in the thread, a credit of its
+// document, the thread's first writer of its resolution - goes only where the event's writer may
+// reach that session (copyReach), as a copy through a follow does.
 //
 // Kept whatever the claim: a comment on a project document, which names no issue; a comment on an
 // issue a person claims, which leaves routing.claimant empty; a comment on an unclaimed issue,
@@ -1851,24 +1852,13 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			}
 			// A session that left the thread is reached by a mention of it alone: it is kept
 			// only where a mention of this comment decides its copy, which the mention rule then
-			// leaves to the mention or publishes as its fallback (threadLeave). A session that
-			// follows the thread by its recorded follow is kept only where the writer may reach
-			// it (copyReach). A member of the
+			// leaves to the mention or publishes as its fallback (threadLeave). A member of the
 			// comment's thread keeps the copy whatever the issue's claim is; a session the
 			// thread's document credits alone is considerCredit's (loadCommentRecipients,
 			// threadRecipient).
 			for _, recipient := range recipients {
 				if !leave.keeps(recipient.sessionID) {
 					continue
-				}
-				if recipient.followed {
-					reached, err := d.reach.session(recipient.sessionID, "a follow of the thread of comment "+replyTo)
-					if err != nil {
-						return err
-					}
-					if !reached {
-						continue
-					}
 				}
 				if recipient.fromThread {
 					consider(recipient.sessionID)
@@ -1954,6 +1944,22 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		return nil
 	}
 
+	// A comment's copy goes to a session its thread or its document names only where the comment's
+	// writer may reach that session (copyReach): a private project's agent that wrote in a public
+	// thread, or wrote its document, is no way for a writer who may not reach it.
+	if strings.HasPrefix(event.Type, "comment.") {
+		reached := targets[:0]
+		for _, sessionID := range targets {
+			ok, err := d.reach.session(sessionID, "a session the thread or the document of comment "+payloadString(event.Payload, "id")+" names")
+			if err != nil {
+				return err
+			}
+			if ok {
+				reached = append(reached, sessionID)
+			}
+		}
+		targets = reached
+	}
 	d.addSessions(targets, "publish author route to")
 	return nil
 }

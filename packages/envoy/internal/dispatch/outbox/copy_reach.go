@@ -9,11 +9,14 @@ import (
 )
 
 // copyReach judges, for one event, whether the event's writer may reach a route the event would be
-// sent to because someone stored that route: the owner's route (addRoute), an ask's follower row
-// (addFollowerRoutes) and a thread's follow row (addAuthorRoutes), by the rule a message to the
-// route is held to (Deps.WriterReaches). Anyone who may reach a session may store such a route to
-// it, and a follower row may predate the follow routes' own check or outlive its writer's reach,
-// so the copy is judged by the writer of the text it carries, when it is sent. A route its writer
+// sent to because something stored names it: the owner's route (addRoute), an ask's follower row
+// (addFollowerRoutes), a session a comment's thread or document names - a writer there, a
+// follower, a credited author - and the session a follow or an unfollow names (addAuthorRoutes),
+// by the rule a message to the route is held to (Deps.WriterReaches). Anyone who may reach a
+// session may store such a route to it, a session may write in a thread of a project its later
+// writers may not reach, and a follower row may predate the follow routes' own check or outlive
+// its writer's reach, so the copy is judged by the writer of the text it carries, when it is sent.
+// A route its writer
 // may not reach is no error: its copy is left out of the event's destinations for good, with one
 // line naming the event, the route and the way it came, and the event publishes the rest. A
 // judgment that fails is the event's error, which ends its destinations there and backs it off as
