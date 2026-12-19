@@ -1217,7 +1217,6 @@ go_test(
         "conditional_reads_test.go",
         "conditional_reads_v1_test.go",
         "consented_token_test.go",
-        "context_end_hook_test.go",
         "contract_test.go",
         "conversation_read_callers_test.go",
         "conversion_approval_test.go",

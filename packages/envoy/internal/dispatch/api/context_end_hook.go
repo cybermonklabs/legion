@@ -2,12 +2,26 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 // contextEndLine is the line a server under Deps.TestHooksEnabled writes when a request's context
 // ends while its route's handler still runs (reportsContextEnd).
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
+
+// Each send the line names is in the group sendsGroup, under its idempotency key: sendLive while
+// its context is live, sendEnded once that context is cancelled, which is what a request's end
+// does to it, and the context's error itself for one that ended another way, such as a deadline
+// of its own, so that a reader does not take that end for the request's.
+const (
+	sendsGroup = "sends"
+	sendLive   = "live"
+	sendEnded  = "ended"
+)
 
 // routeOwnHandler is route's handler as routeLayers puts every layer around it: under
 // Deps.TestHooksEnabled, the handler that reports its context's end (reportsContextEnd), and on
@@ -21,19 +35,57 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 }
 
 // reportsContextEnd is handler, which writes contextEndLine, with the request's method, path and
-// remote address, once the context handler is given ends before handler returns. A process test
-// waits for that line to know that the server has had a client's cancellation: the server learns
-// of a closed connection on a goroutine of its own, and nothing else it does shows that moment
-// while the handler still runs. A send made on the handler's own context, rather than on
-// context.WithoutCancel of it, has its context ended by then: the context closes its own done
-// channel before it starts this function's goroutine.
+// remote address and the listener sends the handler has in flight, once the context handler is
+// given ends before handler returns. A process test waits for that line to know that the server
+// has had a client's cancellation: the server learns of a closed connection on a goroutine of its
+// own, and nothing else it does shows that moment while the handler still runs.
+//
+// The context is the one routeLayers hands the route's own handler, which is not always the
+// request's. A keyed write's layer serves its handler on context.WithoutCancel of the request's,
+// bounded by the keyed run's limit (keyedWrites), so for a keyed write the line comes when that
+// limit ends and never when its client goes. A read of several records serves each one through
+// routeLayers (reference_reads.go), so one cut there writes a line for each record still read.
+//
+// handler runs on a child of that context of this function's own, which carries a
+// dispatchenvoy.SendRecorder; the listener client of a test-hooked server lists in it every send
+// made on a context made from the child (dispatchenvoy.WithSendRecorder). When this function's
+// goroutine runs, the handler's context has ended, and that end cancels the context's children,
+// the child among them, in the same call as it starts the goroutine, in no fixed order. So the
+// goroutine cancels the child itself before it reads the recorder: a send made on a context the
+// standard library derived from the handler's is named ended, and a send whose settle runs on
+// that context fails at its settle; a send made on context.WithoutCancel of it is named live. A
+// send linked to the handler's context in any other way - a context.AfterFunc, or a detached
+// context something cancels later - can still read live, and a send made on a context not made
+// from the handler's, such as the mention sender's own, is not named at all.
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
+		recorder := new(dispatchenvoy.SendRecorder)
+		ctx, cancel := context.WithCancel(dispatchenvoy.RecordSendsIn(r.Context(), recorder))
 		stop := context.AfterFunc(r.Context(), func() {
-			s.log().Info(contextEndLine, "method", method, "path", path, "remote", remote)
+			cancel()
+			s.log().Info(contextEndLine, "method", method, "path", path, "remote", remote, sendsAttr(recorder.Sends()))
 		})
-		defer stop()
-		handler(w, r)
+		defer func() {
+			stop()
+			cancel()
+		}()
+		handler(w, r.WithContext(ctx))
 	}
+}
+
+// sendsAttr is the line's group of the sends listed, each under its key (sendsGroup).
+func sendsAttr(sends []dispatchenvoy.RecordedSend) slog.Attr {
+	attrs := make([]any, len(sends))
+	for i, send := range sends {
+		state := sendLive
+		switch {
+		case errors.Is(send.Err, context.Canceled):
+			state = sendEnded
+		case send.Err != nil:
+			state = send.Err.Error()
+		}
+		attrs[i] = slog.String(send.Key, state)
+	}
+	return slog.Group(sendsGroup, attrs...)
 }

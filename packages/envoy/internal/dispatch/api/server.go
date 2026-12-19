@@ -651,6 +651,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
+		if input.TestHooksEnabled {
+			options = append(options, envoy.WithSendRecorder())
+		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
