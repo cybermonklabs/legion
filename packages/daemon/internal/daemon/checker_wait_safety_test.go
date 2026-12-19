@@ -69,12 +69,12 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 					t.Fatalf("the waiting checker's release took a pod the %s's suspension holds", holder)
 				}
 			}
-			rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, Unpushed: true, ExitsAsReleasedInProduction: true})
+			rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, WorkspaceChanged: true, ExitsAsReleasedInProduction: true})
 			if standing != "verifying" {
 				// The holder lifts its hold by resuming the architect into the pod that is still
 				// there. The architect's read of the workspace every role of the pod shares finds
 				// the checker's unpushed work too.
-				rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true, Unpushed: true})
+				rig.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{TakeTurn: true, WorkspaceChanged: true})
 				checkerWaitHolderAsks(t, rig, architect, holder, "resume")
 				idleRigEventually(t, "the architect its holder resumed to run again", func() bool {
 					return idleRigWorking(rig.api.claim(rig.token(architect)).State)

@@ -106,7 +106,9 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. The claims a boot found stopped by a project release are the set supervision
+// read from the store at the boot (readReleaseStoppedClaims), before any machine exists and so
+// before the boot's start of any of them runs.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -121,6 +123,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.followHead = w.followHead
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.release, w.release = supervision.plan.release, supervision.plan.release
+	w.releaseStopped = supervision.releaseStopped
+	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules

@@ -73,7 +73,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		if held {
 			at, until := wait.UntilAt(err)
-			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !routineWait(err) {
+			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) {
 				r.t.Fatalf("row %d returned %v, want a routine wait for the marked start or launch", row.ID, err)
 			}
 		}
@@ -349,7 +349,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 
 			err = r.runner.execute(t.Context(), wake)
 			at, until := wait.UntilAt(err)
-			if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !until ||
+			if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !until ||
 				!at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
 				!strings.Contains(err.Error(), "waits for the marked merger start to finish its launch") {
 				t.Fatalf("the wake of the %s launch returned %v, want a routine wait for the marked launch", wantState, err)
