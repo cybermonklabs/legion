@@ -11,6 +11,7 @@ import (
 var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableProofs", Names: []string{
 	"Daemon.obligation_created", "Daemon.obligation_kept", "Daemon.outage_item_holds", "Daemon.deadline_met",
 	"Daemon.owner_told_at_check", "Daemon.effects_emitted", "Daemon.notice_discharge", "Daemon.deadline_met_int64",
+	"Daemon.alert_once",
 }}
 
 func TestLean_obligation_created(t *testing.T)  { proofs.Check(t, "Daemon.obligation_created") }
@@ -21,6 +22,7 @@ func TestLean_owner_told_at_check(t *testing.T) { proofs.Check(t, "Daemon.owner_
 func TestLean_effects_emitted(t *testing.T)     { proofs.Check(t, "Daemon.effects_emitted") }
 func TestLean_notice_discharge(t *testing.T)    { proofs.Check(t, "Daemon.notice_discharge") }
 func TestLean_deadline_met_int64(t *testing.T)  { proofs.Check(t, "Daemon.deadline_met_int64") }
+func TestLean_alert_once(t *testing.T)          { proofs.Check(t, "Daemon.alert_once") }
 
 var witnesses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableWitnesses", Names: []string{
 	"Daemon.Witness.everyPoint_reached", "Daemon.Witness.wakeAtWorkPoint_tells_no_one",
@@ -90,7 +92,7 @@ var (
 	_ = fault("TellBeforeWorkPoint", "tell_before_work_point_breaks_owner_told_at_check")
 	_ = fault("DropWorkPoint", "drop_work_point_breaks_effects_emitted")
 	_ = fault("DropOwnerNotice", "drop_owner_notice_breaks_effects_emitted")
-	_ = fault("DropControllerNotice", "drop_controller_notice_breaks_effects_emitted")
+	_ = fault("DropAlert", "drop_alert_breaks_effects_emitted")
 	_ = fault("DropOutageJoin", "drop_outage_join_breaks_effects_emitted")
 	_ = fault("IgnoreBadMoot", "ignore_bad_moot_breaks_obligation_kept")
 	_ = fault("NoticeDischarge", "close_breaks_notice_discharge")
@@ -181,8 +183,8 @@ func TestLean_drop_owner_notice_breaks_effects_emitted(t *testing.T) {
 	checkFault(t, "drop_owner_notice_breaks_effects_emitted")
 }
 
-func TestLean_drop_controller_notice_breaks_effects_emitted(t *testing.T) {
-	checkFault(t, "drop_controller_notice_breaks_effects_emitted")
+func TestLean_drop_alert_breaks_effects_emitted(t *testing.T) {
+	checkFault(t, "drop_alert_breaks_effects_emitted")
 }
 
 func TestLean_drop_outage_join_breaks_effects_emitted(t *testing.T) {

@@ -14,9 +14,12 @@
 -- lanes lists either and its decoder refuses both. So the way back deletes each queued core_outage
 -- row, and an outage issue it would have opened or closed on Dispatch stays as it stands, and each
 -- queued core_point row, the point of an obligation the dropped tables held. It knows no
--- core-obligation-owner notice and no core-obligation-controller controller notice either, which
--- tell the owner and the controller of an obligation left open, and it refuses both, so the way
--- back deletes each queued one.
+-- core-obligation-owner notice, no core-obligation-controller controller notice and no
+-- core-obligation-alert controller notice either, which tell the owner of an obligation left open,
+-- tell the controller of a step whose start was refused, and alert the people who run the
+-- deployment of an obligation still open at its alert point, and it refuses all three, so the way
+-- back deletes each queued one. The alert's message on the issue is a dispatch_message row, which
+-- the release before knows and posts, so it stays.
 --
 -- Way back, with every daemon sharing this database stopped:
 --
@@ -24,7 +27,7 @@
 -- delete from outbox where kind = 'core_outage';
 -- delete from outbox where kind = 'core_point';
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'core-obligation-owner';
--- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'core-obligation-controller';
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' in ('core-obligation-controller', 'core-obligation-alert');
 -- drop table if exists core_live_obligations;
 -- drop table if exists core_outage_origins;
 -- drop table if exists core_obligation_tables;

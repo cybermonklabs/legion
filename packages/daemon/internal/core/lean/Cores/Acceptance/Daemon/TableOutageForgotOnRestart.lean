@@ -68,15 +68,15 @@ theorem forget_rejected_by_kept : ¬ Kept forgetOnRestart := by
 /-- The outage point event comes on time, the entry joins item 1, then an event of the restart's
 word. -/
 def forgetRun : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartWord 3881500]
+  [openEvent 1000 (deliver task), pointEvent 2011000 task pointOutage, restartWord 2011500]
 
 def askedOutage : TableEffect :=
-  { id := 3, kind := "ask_point", ref := task, point := pointOutage, at_ := 3881000 }
+  { id := 3, kind := "ask_point", ref := task, point := pointOutage, at_ := 2011000 }
 
 theorem forget_breaks_deadline_met : ¬ DeadlineMet forgetOnRestart := by
   intro h
   obtain ⟨x, -, -, hall⟩ := h defaultLimits forgetRun 0 1 askedOutage
-    (pointEvent 3881000 task pointOutage) (by decide) rfl rfl (by decide) rfl rfl rfl rfl
+    (pointEvent 2011000 task pointOutage) (by decide) rfl rfl (by decide) rfl rfl rfl rfl
     (by decide) (by decide)
   have hafter : (find? askedOutage.ref (stateAt forgetOnRestart defaultLimits forgetRun 3).entries).map
       (·.outage) = some 0 := by decide

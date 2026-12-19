@@ -298,16 +298,24 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	case composed.OwnerNotice:
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
-	case composed.ControllerNotice:
-		reason := fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode)
+	case composed.IssueAlert:
+		// R7's alert point: the obligation still open there goes on its issue as a Dispatch message
+		// and to the deployment's alert route as one alert, both queued in this transaction, and
+		// no agent, the controller included, is told (record.ObligationAlert).
+		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
+			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
 		_, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
 		if err != nil {
-			return fmt.Errorf("read the controller point's start error: %w", err)
+			return fmt.Errorf("read the alert point's start error: %w", err)
 		}
 		if found {
-			reason += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
+			text += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
 		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: reason, Obligation: ref})
+		message, alert := record.ObligationAlert(text, *ref)
+		if err := c.Core.flow.Enqueue(ctx, tx, subject, message); err != nil {
+			return fmt.Errorf("write the alert point of %s %s episode %d on its issue: %w", ref.Kind, ref.Subject, ref.Episode, err)
+		}
+		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
 	case composed.OutageJoin:
 		issue, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
 		if err != nil {

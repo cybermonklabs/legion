@@ -146,13 +146,13 @@ func TestFixedSeedsReachEveryRoutedR9Input(t *testing.T) {
 // start obligation (the kind the workflow core opens for a busy agent, R7's "an issue is ready to
 // start"), each point's event exactly at its point, late past the deadline (a point that passed
 // while the runner was down, R8's recovery) and repeated after its act (a retry after a refused
-// commit), and a controller or outage point's event before its point.
+// commit), and an alert or outage point's event before its point.
 var r9TableInputs = []string{
 	"close of an open start entry", "moot of an open start entry",
-	"work point event at its point", "controller point event at its point", "outage point event at its point",
-	"work point event after the deadline", "controller point event after the deadline",
-	"controller point event before its point", "outage point event before its point",
-	"work point event repeated after its act", "controller point event repeated after its act",
+	"work point event at its point", "alert point event at its point", "outage point event at its point",
+	"work point event after the deadline", "alert point event after the deadline",
+	"alert point event before its point", "outage point event before its point",
+	"work point event repeated after its act", "alert point event repeated after its act",
 	"outage point event repeated after its act",
 }
 
@@ -180,12 +180,12 @@ func TestFixedSeedsReachEveryTableR9Input(t *testing.T) {
 						break
 					}
 					point := map[daemon.Point]core.Time{daemon.PointWork: entry.WorkPoint,
-						daemon.PointController: entry.ControllerPoint, daemon.PointOutage: entry.OutagePoint}
+						daemon.PointAlert: entry.AlertPoint, daemon.PointOutage: entry.OutagePoint}
 					when, named := point[e.Point]
 					if !named {
 						break
 					}
-					name := map[daemon.Point]string{daemon.PointWork: "work", daemon.PointController: "controller",
+					name := map[daemon.Point]string{daemon.PointWork: "work", daemon.PointAlert: "alert",
 						daemon.PointOutage: "outage"}[e.Point]
 					switch {
 					case e.At == when:
@@ -196,7 +196,7 @@ func TestFixedSeedsReachEveryTableR9Input(t *testing.T) {
 					if e.At > entry.Deadline {
 						seen[name+" point event after the deadline"] = true
 					}
-					if e.Point == daemon.PointWork && entry.WorkDue || e.Point == daemon.PointController && entry.ControllerTold ||
+					if e.Point == daemon.PointWork && entry.WorkDue || e.Point == daemon.PointAlert && entry.Alerted ||
 						e.Point == daemon.PointOutage && entry.Outage != 0 {
 						seen[name+" point event repeated after its act"] = true
 					}

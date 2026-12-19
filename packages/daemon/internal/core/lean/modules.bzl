@@ -8,8 +8,8 @@ this file is not what that writes. Do not edit it.
 
 # Each module of Cores, and the modules of Cores it imports.
 MODULES = {
-    "Cores.Acceptance.Daemon.ControllerUnfaulted": [
-        "Cores.Daemon.Faults.RouteDropController",
+    "Cores.Acceptance.Daemon.AlertUnfaulted": [
+        "Cores.Daemon.Faults.RouteDropAlert",
         "Cores.Daemon.WorkflowOnce",
     ],
     "Cores.Acceptance.Daemon.RouteEffectIds": [
@@ -243,7 +243,13 @@ MODULES = {
     "Cores.Daemon.Faults.AcceptInvalidOutcome": [
         "Cores.Daemon.TableWitnesses",
     ],
-    "Cores.Daemon.Faults.DropControllerNotice": [
+    "Cores.Daemon.Faults.AlertEarly": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.AlertTwice": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.DropAlert": [
         "Cores.Daemon.TableWitnesses",
     ],
     "Cores.Daemon.Faults.DropOnRestart": [
@@ -306,7 +312,7 @@ MODULES = {
     "Cores.Daemon.Faults.RouteCarryAny": [
         "Cores.Daemon.WorkflowProofs",
     ],
-    "Cores.Daemon.Faults.RouteDropController": [
+    "Cores.Daemon.Faults.RouteDropAlert": [
         "Cores.Daemon.WorkflowProofs",
     ],
     "Cores.Daemon.Faults.RouteForget": [
@@ -338,6 +344,10 @@ MODULES = {
     ],
     "Cores.Daemon.Faults.TellBeforeWorkPoint": [
         "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.TellControllerAtAlert": [
+        "Cores.Daemon.TableWitnesses",
+        "Cores.Daemon.WorkflowProofs",
     ],
     "Cores.Daemon.Faults.WorkflowCompare": [
         "Cores.Daemon.Workflow",
@@ -1389,7 +1399,7 @@ ENTRIES = {
         "archive": "Cores.Daemon.WorkflowLink",
         "fuzz_package": "packages/daemon/internal/core/daemon",
         "modules": [
-            "Cores.Acceptance.Daemon.ControllerUnfaulted",
+            "Cores.Acceptance.Daemon.AlertUnfaulted",
             "Cores.Acceptance.Daemon.RouteEffectIds",
             "Cores.Acceptance.Daemon.RouteReuseItem",
             "Cores.Acceptance.Daemon.RouteStateForgotten",
@@ -1399,7 +1409,9 @@ ENTRIES = {
             "Cores.Daemon.Faults.AcceptCloseNeverOpened",
             "Cores.Daemon.Faults.AcceptInvalidOpen",
             "Cores.Daemon.Faults.AcceptInvalidOutcome",
-            "Cores.Daemon.Faults.DropControllerNotice",
+            "Cores.Daemon.Faults.AlertEarly",
+            "Cores.Daemon.Faults.AlertTwice",
+            "Cores.Daemon.Faults.DropAlert",
             "Cores.Daemon.Faults.DropOnRestart",
             "Cores.Daemon.Faults.DropOutageJoin",
             "Cores.Daemon.Faults.DropOwnerNotice",
@@ -1420,7 +1432,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.PruneUnended",
             "Cores.Daemon.Faults.RepeatOpen",
             "Cores.Daemon.Faults.RouteCarryAny",
-            "Cores.Daemon.Faults.RouteDropController",
+            "Cores.Daemon.Faults.RouteDropAlert",
             "Cores.Daemon.Faults.RouteForget",
             "Cores.Daemon.Faults.RouteLater",
             "Cores.Daemon.Faults.RouteLaterInt64",
@@ -1431,6 +1443,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.RouteTellTwice",
             "Cores.Daemon.Faults.TellAtWorkPoint",
             "Cores.Daemon.Faults.TellBeforeWorkPoint",
+            "Cores.Daemon.Faults.TellControllerAtAlert",
             "Cores.Daemon.Faults.WorkflowDropsOpen",
             "Cores.Daemon.Faults.WorkflowMootPassed",
             "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
