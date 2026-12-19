@@ -392,8 +392,9 @@ async function pane(
   /** How many handoff records Dispatch refuses before it takes one. */
   let handoffRefusals = 0
   /** What Dispatch answers each handoff record with, to the request's path, through the real
-   *  client's write (`answerHandoffsWith`); undefined while it takes each record. */
-  let handoffAnswer: ((path: string) => Response) | undefined
+   *  client's write (`answerHandoffsWith`), taking the record where that answer is undefined;
+   *  undefined while it takes each record. */
+  let handoffAnswer: ((path: string) => Response | undefined) | undefined
   /** Each handoff record Dispatch took. */
   const handoffsRecorded: unknown[][] = []
   let pendingHandoffs = handoffPending
@@ -480,9 +481,14 @@ async function pane(
         return new DispatchClient(
           "http://dispatch.test",
           bearerCredential(fixtureSecret("dsp")),
-          keyedLayer(async (request: Request | string | URL) =>
-            answer(new URL(request instanceof Request ? request.url : request).pathname),
-          ) as typeof fetch,
+          keyedLayer(async (request: Request | string | URL) => {
+            const answered = answer(
+              new URL(request instanceof Request ? request.url : request).pathname,
+            )
+            if (answered !== undefined) return answered
+            handoffsRecorded.push([id, attempt])
+            return Response.json({ ...accepted(id), write_receipt: "pending", handoff: "recorded" })
+          }) as typeof fetch,
           { writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [] } },
         ).recordMessageDeliveryHandoff(id, attempt, input)
       }
@@ -633,7 +639,7 @@ async function pane(
     refuseHandoffs: (count: number) => {
       handoffRefusals = count
     },
-    answerHandoffsWith: (answer: ((path: string) => Response) | undefined) => {
+    answerHandoffsWith: (answer: ((path: string) => Response | undefined) | undefined) => {
       handoffAnswer = answer
     },
     handoffsRecorded,
@@ -4095,6 +4101,60 @@ test("a Send whose accept answered its handoff pending after HANDOFF_ROUTE_RECHE
       expect.objectContaining({ handoff: "required" }),
     ])
     expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+// A record Dispatch takes shows it serves the route, so it starts that clock again too: a Send
+// Dispatch answered with its handoff pending, whose record Dispatch's router answers 404 NO_ROUTE
+// after Dispatch took the record of the Send before it, as an older replica late in a rolling
+// deploy does, stays held until Dispatch records it, though HANDOFF_ROUTE_RECHECK_MS has passed
+// since the first 404 NO_ROUTE answer.
+test("a second Send whose accept answered its handoff pending stays held at its record's 404 NO_ROUTE until Dispatch records it, once Dispatch took the first's record after nearly HANDOFF_ROUTE_RECHECK_MS of 404 NO_ROUTE answers", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { handoffPending: true, clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  const askedOf = (message: string) =>
+    handoffCalls(session).filter(([, id]) => id === message).length
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 2,
+      reply: "_INBOX.other",
+    })
+    await until("both accepts", () => session.acceptOptions.length === 2)
+    await until(
+      "the first handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || askedOf(MESSAGE) > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    now += HANDOFF_ROUTE_RECHECK_MS - 1
+    session.answerHandoffsWith((path) =>
+      path.includes(`/messages/${MESSAGE}/`) ? undefined : noHandoffRoute(path),
+    )
+    await until("the first's record taken", () => session.handoffsRecorded.length > 0)
+    now += 1
+    await until(
+      "the second handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 1 || askedOf(OTHER_MESSAGE) > 1,
+    )
+    expect(handoffAcks(inbox)).toHaveLength(1)
+    expect(writtenLines(inbox)).toEqual([MESSAGE])
+    session.answerHandoffsWith(undefined)
+    for (const reply of ["_INBOX.send", "_INBOX.other"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toEqual([])
+    expect(writtenLines(inbox)).toEqual([MESSAGE, OTHER_MESSAGE])
+    expect(session.handoffsRecorded).toEqual([
+      [MESSAGE, 1],
+      [OTHER_MESSAGE, 1],
+    ])
   } finally {
     await session.close()
   }
