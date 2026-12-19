@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -372,6 +373,21 @@ func (d *meInboxDBTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 		if key, ok := ctx.Value(attrKey{}).(string); ok {
 			attrRecord(key, elapsed)
 		}
+	}
+}
+
+type attrAcquireStarted struct{}
+
+// TraceAcquireStart and TraceAcquireEnd time each pool acquire per arm (pgxpool.AcquireTracer),
+// which pgxpool calls on a ConnConfig.Tracer that implements it (scratch, not for merge).
+func (d *meInboxDBTime) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return context.WithValue(ctx, attrAcquireStarted{}, time.Now())
+}
+
+func (d *meInboxDBTime) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+	if started, ok := ctx.Value(attrAcquireStarted{}).(time.Time); ok {
+		arm, _ := pprof.Label(ctx, "reads")
+		attrRecord(arm+" | ACQUIRE", time.Since(started))
 	}
 }
 
