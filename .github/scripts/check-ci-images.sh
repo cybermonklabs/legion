@@ -118,8 +118,10 @@
 #      recipe_sha256 docstring, which is where this repository makes it. This rule is that same
 #      refusal made in the tree mode, which reads the files of this tree alone and runs on every
 #      change, so a row nothing builds is refused where it is written rather than in the one job
-#      that reads the package. Another image this repository builds is another BUILT_IMAGES entry
-#      and another image-publish.yaml job that calls the shared workflow with its Dockerfile.
+#      that reads the package. Another image this repository builds is another BUILT_IMAGES entry;
+#      any platform it lists that the shared workflow's row step does not accept yet, added there
+#      with a runner for it in the build job's `runs-on`; and another image-publish.yaml job that
+#      calls the shared workflow with its Dockerfile.
 #  11. a loader of //bazel/images that does not load its own row's image under that row's tag.
 #      MODULE.bazel's oci.pull calls are references in CI's reach, which rules 4 to 7 read as
 #      they read a FROM. bazel/images/defs.bzl makes the oci_load of each IMAGE_TAGS entry of
@@ -1070,7 +1072,9 @@ for row in readable:
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
             f"path is in it). This is that refusal in the tree mode, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
-            f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
+            f"in BUILT_IMAGES, add any platform it lists that the row step of {BUILT_WORKFLOW} "
+            f"does not accept yet, with a runner for that platform in its build job's `runs-on`, "
+            f"and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
         )
 
 

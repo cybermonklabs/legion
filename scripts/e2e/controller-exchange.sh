@@ -41,7 +41,7 @@ test_name=TestControllerOnlyExchangeLive
 base=${CONTROLLER_EXCHANGE_BASE:-9e78cb990a2efe948a5a6f99921e11fcb0d1f243}
 # The store's image: the pinned Postgres the repository's CI tests against, with pg_textsearch
 # preloaded, since Dispatch's migrations create that extension.
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:fac71bf86b3c40f67a548fc1c8afcb526df5c7413f476358ab1a003a66af2400
 source=$work/source
 begin() { check=$1; echo "== $check"; }
 note() { echo "   $*"; }

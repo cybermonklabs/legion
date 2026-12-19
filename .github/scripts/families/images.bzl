@@ -163,18 +163,23 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
-    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
-    # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # Job test-arm64: the CI image check. Its image-row cases run the row, decide and record steps of
+    # the build workflow, .github/workflows/ci-image-build.yaml, reading their expressions with
+    # workflow_expressions.py and the workflow with workflow_paths.py, and stage the captured reader
+    # of testdata/ci-image-row, whose empty answer the row step must refuse. Its last case runs the
+    # package mode over this repository's own image list, whose built rows it holds each to the
+    # recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory
+    # (.github/docker for the browser image, .github/pgvector-textsearch for the pgvector-textsearch
+    # image, .github/tar-build for the tar-build image) and the build workflow, and whose pins it
+    # reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
-        data = [
+        data = native.glob(["testdata/ci-image-row/**"]) + [
             "check-ci-images.sh",
             "test-lib.sh",
+            "workflow_expressions.py",
+            "workflow_paths.py",
         ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
     )

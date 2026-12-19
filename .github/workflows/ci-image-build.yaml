@@ -5,6 +5,9 @@ name: Build CI Image
 # Each caller calls this file once per image with its Dockerfile and its context, and a dispatch
 # of this file builds one image (the browser image by default).
 # .github/scripts/ci_images.py's BUILT_IMAGES lists the registered Dockerfiles and platforms.
+# Prepare stages that reader from github.sha at .ci-image-run-reader and runs its absolute path.
+# Its working directory stays at BUILT_SHA for the manifest, Dockerfile, context and workflow bytes.
+# The staged code is outside every image context.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -86,6 +89,15 @@ jobs:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/install-crane
+      - name: Stage the run revision's image reader
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-image-run-reader
+          sparse-checkout: .github/scripts/ci_images.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Read this image's row of .github/ci-images.yaml
         id: row
@@ -93,8 +105,87 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
         run: |
-          output=$(python3 .github/scripts/ci_images.py "$DOCKERFILE" "$CONTEXT")
-          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT"
+          output=$(python3 "$GITHUB_WORKSPACE/.ci-image-run-reader/.github/scripts/ci_images.py" "$DOCKERFILE" "$CONTEXT")
+          # Check the answer here too: a reader with no CLI can exit 0 without any output. -I keeps
+          # the built checkout, the working directory, off this check's import path. The check
+          # passes only when its verdict line is all it prints: a reader that ends the process
+          # while it is imported, or turns a refusal's exit status into 0, leaves no verdict.
+          ROW_OUTPUT="$output" python3 -I - > "$RUNNER_TEMP/image-row-check" <<'PY'
+          import importlib.util
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          required = ("registry", "digest", "label", "platforms", "image-key", "source")
+          values, invalid = {}, []
+          # The runner splits GITHUB_OUTPUT on "\n" alone, so this check reads the lines it reads:
+          # a "\r" or another line separator stays inside its line, and the key's or the value's
+          # check refuses it.
+          for line in os.environ["ROW_OUTPUT"].split("\n"):
+              key, separator, value = line.partition("=")
+              if not separator or key not in required or key in values:
+                  invalid.append(key or "<blank line>")
+              values[key] = value
+          missing = [key for key in required if key not in values]
+
+          # What the run revision registers for this Dockerfile, and its reference grammar, read from
+          # the staged reader's BUILT_IMAGES, split_reference and DIGEST rather than from its
+          # answer: every registered image is accepted, and an answer for another image is not.
+          dockerfile = os.environ["DOCKERFILE"]
+          digest = values.get("digest", "")
+          registered, registry_valid, digest_valid = None, False, digest == ""
+          try:
+              sys.dont_write_bytecode = True
+              spec = importlib.util.spec_from_file_location("run_reader", Path(
+                  os.environ["GITHUB_WORKSPACE"], ".ci-image-run-reader/.github/scripts/ci_images.py"
+              ))
+              reader = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(reader)
+              image = reader.BUILT_IMAGES[dockerfile]
+              # The registry is a repository with no tag or digest.
+              reference = reader.split_reference(values.get("registry", ""))
+              if reference is not None:
+                  _, _, tag, pinned = reference
+                  registry_valid = not tag and not pinned
+              digest_valid = digest == "" or reader.DIGEST.fullmatch(digest) is not None
+              registered = (image.label, list(image.platforms))
+          # A failure while the run revision's reader is imported or read is a refusal with its
+          # reason, never a traceback, and so is a sys.exit() inside it, which raises SystemExit.
+          except BaseException as error:
+              print(f"::error::The run revision's reader gives no registration or grammar for "
+                    f"{dockerfile}: {type(error).__name__}: {error}", file=sys.stderr)
+
+          checks = {
+              "registry": registry_valid,
+              "digest": digest_valid,
+              "label": registered is not None and values.get("label") == registered[0],
+              # The reader prints the platforms as json.dumps writes them, so they are compared as
+              # that text, which nothing the runner reads differently can match. The build job's
+              # runs-on names a native runner for these two platforms alone.
+              "platforms": registered is not None and bool(registered[1])
+              and values.get("platforms") == json.dumps(registered[1])
+              and all(platform in ("linux/amd64", "linux/arm64") for platform in registered[1]),
+              "image-key": registered is not None and values.get("image-key") == Path(dockerfile).stem,
+              "source": re.fullmatch(r"[0-9a-f]{64}", values.get("source", "")) is not None,
+          }
+          invalid.extend(key for key, valid in checks.items() if key in values and not valid)
+          problems = []
+          if missing:
+              problems.append("missing keys: " + ", ".join(missing))
+          if invalid:
+              problems.append("invalid keys: " + ", ".join(dict.fromkeys(invalid)))
+          if problems:
+              sys.exit("::error::Image row output has " + "; ".join(problems))
+          print("row-checked")
+          PY
+          if [ "$(cat "$RUNNER_TEMP/image-row-check")" != row-checked ]; then
+            echo "::error::The image row check ended without its verdict, so this answer is not written." >&2
+            exit 1
+          fi
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$output"
 
       # A digest alone could still name an old recipe. An unrecorded matching label alone
       # is not enough either: consumers pin the digest named in the row.
