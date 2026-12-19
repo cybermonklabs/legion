@@ -32,11 +32,8 @@ func GithubCIRepairSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
 }
 
-// dispatchCIEvents are the GitHub events whose CI copies Dispatch's durable dispatch-ci reads: the
-// kinds its CI record handles or parks for a handler (DispatchCIFilterSubjects). A copy of any other
-// event (status, merge_group, a pull request's queue actions) never reaches the durable, so the
-// change that adds a handler for one adds its event here.
-var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite}
+// dispatchCIEvents names the copy kinds Dispatch applies or parks until a handler is available.
+var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): notifications.github.*.*.ci.<event>.> for each

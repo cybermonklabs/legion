@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -19,23 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Dispatch's CI-lane intake (D6): the one writer of Dispatch's CI record. It reads the CI events
-// stream (topology.CIEventsStream) through its one durable, which the webhook listener creates, in
-// batches of up to ciFetchMax messages, each batch applied in one transaction with a savepoint a
-// message (cievents.ApplyBatch), its position written by greatest, then committed, then each
-// message acknowledged. Of every envoy-dispatch process, one reads the durable at a time: the one
-// holding its hold (intakeHoldName), taken and renewed on the lease pool as the delivery intakes'
-// holds are (heldDurable), with no consumer lease, since this intake never creates, deletes or
-// changes its durable. The holder replays the parked messages of the kinds this build handles at
+// Dispatch's CI intake is the one writer of its CI record. It reads the notification stream
+// through its own durable in batches of up to ciFetchMax messages. Each batch is committed before
+// its messages are acknowledged. One process holds the intake lease at a time; it creates a missing
+// durable but never deletes or updates an existing one.
+// The holder replays the parked messages of the kinds this build handles at
 // each bind and after each fetch that brought a message (cievents.Replayer), and checks the stream
 // for gaps at each bind and after each fetch, one that brings no message too; no timer runs either.
 
 // ciIntakeConnectionName is the name of the CI intake's own NATS connection.
 const ciIntakeConnectionName = "dispatch-ci-intake"
 
-// ciIntakeDurable is the CI intake's durable on topology.CIEventsStream, which the webhook
-// listener creates.
-const ciIntakeDurable = "dispatch-ci"
+// ciIntakeDurable is Dispatch's durable on the notification stream.
+const ciIntakeDurable = bus.DispatchCIDurable
 
 // ciDurableAbsent is the WARN of an intake whose durable the hub does not hold yet (D6): it waits
 // for it, once a minute saying so, and never exits for it.
@@ -43,9 +40,8 @@ const ciDurableAbsent = "dispatch ci intake: durable dispatch-ci is not on the h
 
 // ReserveCIIntakeLeases reserves the two connections of the lease pool the CI intake can be inside
 // at the same moment: its hold's statements on its own goroutine (duty.TryHold, Release) and the
-// hold's renewal goroutine. It takes no consumer lease: the intake never changes its durable, which
-// the webhook listener creates. The server reserves them whether or not NATS is configured, as it
-// reserves every caller (ReserveIntakeLeases).
+// hold's renewal goroutine. It takes no consumer lease: it never deletes or updates the durable.
+// The server reserves them whether or not NATS is configured, as it reserves every caller.
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 	return callers.ForAll(intakeHoldName(ciIntakeDurable), intakeHoldName(ciIntakeDurable)+" renewal")
 }
@@ -186,20 +182,7 @@ func (c *CIIntake) bind(ctx context.Context) *duty.Hold {
 
 // tryBind is one try of bind.
 func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
-	state, err := c.consumerInfo(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: read the durable", "durable", c.durable, "error", err)
-		}
-		return nil
-	}
-	if !state.Exists {
-		if now := time.Now(); now.Sub(c.absentLogged) >= c.tuning.absentLogEvery {
-			c.absentLogged = now
-			c.tuning.log.Warn(ciDurableAbsent, "durable", c.durable)
-		}
-		return nil
-	}
+	// Take the hold before creating the durable so only its holder chooses the start.
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
 	hold, err := duty.TryHold(bounded, c.leases, intakeHoldName(c.durable), c.holder, duty.HoldOptions{
@@ -212,6 +195,11 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
+	if err := c.ensureCIDurable(ctx); err != nil {
+		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+		c.releaseNow(hold)
+		return nil
+	}
 	c.gone.Store(false)
 	if err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
@@ -228,6 +216,50 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.replaying = true
 	return hold
+}
+
+// ensureCIDurable binds an existing consumer without changing it. A missing consumer resumes at
+// the recorded fetch position; only a stream epoch with no position starts with new messages.
+func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
+	state, err := c.consumerInfo(ctx)
+	if err != nil {
+		return err
+	}
+	want := bus.DispatchCIDurableConfig()
+	if state.Exists {
+		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
+			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
+		}
+		return nil
+	}
+	stream, err := c.nats.NotificationStreamInfo(ctx)
+	if err != nil {
+		return err
+	}
+	position, err := readCIPosition(ctx, c.pool, c.durable, false)
+	if err != nil {
+		return err
+	}
+	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
+		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
+		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
+	}
+	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
+		if !errors.Is(err, bus.ErrDurableExists) {
+			return err
+		}
+		state, err = c.consumerInfo(ctx)
+		if err != nil {
+			return fmt.Errorf("read durable after concurrent create: %w", err)
+		}
+		if !state.Exists {
+			return errors.New("durable disappeared after concurrent create")
+		}
+		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
+			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
+		}
+	}
+	return nil
 }
 
 // releaseNow releases hold within intakeHoldRenew.
@@ -370,7 +402,7 @@ func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) e
 			return err
 		}
 	}
-	_, err := c.nats.PublishCI(ctx, item)
+	_, err := c.nats.PublishAckWithin(ctx, item)
 	return err
 }
 
@@ -430,7 +462,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, msg := range messages {
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
-			Subject: msg.Subject, Header: msg.Header, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
+			Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
 			CanHold: c.canHold,
 			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
 				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimSettled(h, id, effect)) })
@@ -670,7 +702,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		if !consumer.Exists {
 			return ciStreamReading{}, errCIDurableGone
 		}
-		stream, err := c.nats.CIStreamInfo(bounded)
+		stream, err := c.nats.NotificationStreamInfo(bounded)
 		if err != nil {
 			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
 		}

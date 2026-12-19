@@ -30,7 +30,7 @@ type Publisher struct {
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it
-// mints o's repository's installation token, reads the CI events stream's last sequence and epoch
+// mints o's repository's installation token, reads the notification stream's last sequence and epoch
 // as the read's boundary, and reads o with Readers[o.Kind]. It publishes nothing, and keeps each
 // answer as GitHub gave it: Publish removes a check run's output.text when it publishes it. A
 // token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
@@ -47,7 +47,7 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
-	stream, err := p.Bus.CIStreamInfo(ctx)
+	stream, err := p.Bus.NotificationStreamInfo(ctx)
 	if err != nil {
 		return Read{}, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
@@ -113,7 +113,7 @@ func mintStatus(err error) (int, bool) {
 // that were stored.
 func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
 	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
-	return p.Publish(ctx, contracts.GithubCISubject(owner, repo, contracts.GithubCIRepair), r, f)
+	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
 }
 
 // Repair reads o (Read) and publishes its answers (PublishRead), for a caller that needs nothing
@@ -168,7 +168,7 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	ack, err := p.Bus.PublishCI(ctx, item)
+	ack, err := p.Bus.PublishAckWithin(ctx, item)
 	if !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err
 	}
@@ -178,5 +178,5 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	in.TooLarge, in.Body = true, nil
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	return p.Bus.PublishCI(ctx, item)
+	return p.Bus.PublishAckWithin(ctx, item)
 }

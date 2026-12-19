@@ -9,6 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
+	want := []string{
+		"notifications.github.*.*.ci.workflow_job.>",
+		"notifications.github.*.*.ci.workflow_run.>",
+		"notifications.github.*.*.ci.check_run.>",
+		"notifications.github.*.*.ci.check_suite.>",
+		"notifications.github.*.*.ci.status.>",
+		"notifications.github.*.*.ci.repair",
+	}
+	got := contracts.DispatchCIFilterSubjects()
+	if len(got) != len(want) {
+		t.Fatalf("filters = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("filters = %v, want %v", got, want)
+		}
+	}
+}
+
 // checkRunAnswer is GitHub's answer to GET /repos/{o}/{r}/check-runs/{id} as the repair publisher
 // hands it on: output.text already removed (lanerepair.Publisher.Read).
 const checkRunAnswer = `{"id":1000001,"name":"merge-window","head_sha":"ec26c3e57ca3a959ca5aad62de7213c562f8c821","status":"completed","conclusion":"success","started_at":"2026-12-19T03:20:00Z","completed_at":"2026-12-19T03:21:00Z","output":{"title":"ok","summary":"all passed"},"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":1000005}}`
