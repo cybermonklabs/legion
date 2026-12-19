@@ -30,7 +30,6 @@ import {
   stampedEntries,
 } from "../../packages/contracts/scripts/contracts-stamp";
 import { caseProblems } from "./cases";
-import { copyListProblems } from "./copies";
 import { drift, inventory } from "./drift";
 import {
   type GeneratorInputs,
@@ -45,7 +44,6 @@ import { formatProblems, type Problem } from "./problems";
 import { checkRegister, NO_ENTRY } from "./register-check";
 import { replayProblems } from "./replay";
 import { reportProblems } from "./report";
-import { type CopyScan, copyScan } from "./scan";
 import { sourcePathProblems } from "./sources";
 import {
   collectSteps,
@@ -312,12 +310,11 @@ export function writeContracts(rootArg: string): string {
  * register unless a test names the fixture register. The register is checked before any step
  * runs, so a step that fails is named beside every register problem rather than hiding them; then
  * the steps run into a scratch directory, whose emitted documents the source paths are checked
- * against (sourcePathProblems), the report reads (reportProblems) and the copy scan matches
- * (copyScan, whose result `scan` is handed), and whose outputs are compared with the tree's. The
- * overlay is off only to show what it changes. */
+ * against (sourcePathProblems) and the report reads (reportProblems), and whose outputs are
+ * compared with the tree's. The overlay is off only to show what it changes. */
 export async function checkContracts(
   rootArg: string,
-  options: { overlay?: boolean; register?: RegisterDirs; scan?: (scan: CopyScan) => void } = {}
+  options: { overlay?: boolean; register?: RegisterDirs } = {}
 ): Promise<Problem[]> {
   const root = realpathSync(rootArg);
   const dirs = options.register ?? PRODUCTION_REGISTER;
@@ -340,18 +337,12 @@ export async function checkContracts(
       const message = error instanceof Error ? error.message : String(error);
       return [...registered, { kind: "step", message }];
     }
-    const scanned = copyScan(root, out, entries);
-    const listed = copyListProblems(root, entries, dirs, scanned.scan);
-    scanned.scan.listLines = listed.lines;
-    options.scan?.(scanned.scan);
     return [
       ...registered,
       ...sourcePathProblems(root, out, entries),
       ...reportProblems(root, out, entries),
       ...inventory(root, out, ordered, entries),
       ...drift(root, out, entries),
-      ...scanned.problems,
-      ...listed.problems,
     ];
   } finally {
     rmSync(out, { force: true, recursive: true });

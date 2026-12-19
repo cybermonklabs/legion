@@ -422,7 +422,6 @@ filegroup(
         "//packages/envoy:contracts_fixture_go_srcs",
         "//packages/envoy/contracttest:all_files",
         "//packages/envoy/internal/dispatch/openapifiles/sameoutput:comparison_inputs",
-        "//tools/contractscan:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -1531,7 +1530,6 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
-        "//tools/contractscan:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

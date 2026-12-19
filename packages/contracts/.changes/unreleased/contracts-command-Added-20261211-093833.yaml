@@ -6,76 +6,27 @@ body: |-
   the int64 bound on the fixture contract: the generated check takes `[]`, takes `null` only where
   the schema allows it, and the report fails an int64 member with no maximum at or below
   9007199254740991.
-  The copy inventory keeps seven structural matches for the shared-case fixture-input wrapper,
-  whose body is a Thing payload rather than a Dispatch message, comment or wording string.
   The fixture-text storage helper of the comparison test
   `packages/pi-legion/src/sameoutput/clean-detail.test.ts` moved unchanged from
-  `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`, so each
-  declaration under that `sameoutput` directory is an old copy its `rows.json` names or the
-  comparison test.
+  `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`.
   The comparison test `packages/contracts/scripts/sameoutput/openapi-files.test.ts` of the
   retained OpenAPI assembler reads the fixed boundary cases and 1,000 more documents generated
   from seed 6472, the inputs the Go comparison writes.
-  The copy inventory locates `headRefsRow` in `text/mentions/runes_test.go` and lists
-  `ForwardMergeAnswer` as a `ForwardMergesResponse` copy. It lists `LensInvoked`, `LensFinding`
-  and `ReasoningAuthor` copies for both Dispatch API versions, and v2 lens and reasoning-endpoint
-  copies. Matches of `ForwardRead` and `ForwardMergeAnswer` on other schemas remain incidental.
-  The copy inventory lists the targeted-answer test's partial `SessionAnswer` expectations as copies
-  for both Dispatch API versions and keeps incidental matches on ECS container projections and the
-  hook's local refresh results.
   Search tool descriptions explain OR alternatives and distinguish keyword rules from meaning matches at a past time.
   No-hit guidance distinguishes plain any-word queries from required-term and phrase queries.
   The instruction not to repeat a search after a server failure is unchanged.
-  The copy inventory follows moved and current declarations and distinguishes unrelated formats.
-  The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
-  through chained object methods. Caller matches retain the builder's own members and optional
-  literal members; opaque arguments and unknown spreads still fail by declaration.
-  Builders and shape-return helpers share one boundary for binding caller arguments: one direct
-  return, optionally preceded by proven read-only const aliases or literal construction using
-  pinned zod constructors. Assignments, mutations and unknown initializer calls cross that
-  boundary. Their own-member builder callers remain visible as unresolved, and their supplied
-  schema literals keep their separate checks.
-  Pure conditional and logical value operands retain parameter provenance, without borrowing
-  it from a conditional's condition or an opaque call's arguments. Value alternatives do not
-  become a falsely finite union of caller members.
-  Calls that bind parameters and unmodeled bodies within those frames isolate their inputs and
-  memo entries and increment evaluation depth.
   The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
   removes the routes and emitted document.
   The Dispatch tool register names `dispatch_tool_dispatch_followers_generated.go` as an output of `gen-go-dispatch-tools`.
-  The copy inventory preserves each Dispatch tool's identity after locator shifts, lists broker
-  pod-session registration bodies as broker-api copies, and keeps the distinct refused-publish proof
-  fields, synthetic seam-trade bodies and shim prompt-result status as incidental matches.
-  The copy inventory keeps the independent claims-heap measurement format in
-  `phase-work-revision-shapes.json`, whose case labels accompany page and live-row targets
-  and source provenance.
-  Listed declarations remain locatable when their shape no longer matches a current schema;
-  absent or ambiguous declarations, stale locators and unlisted matches still fail.
   `scripts/e2e/issue-create-clients.sh` runs the root `bun run contracts` in its private control
   copy before the controls, after the `signin-scopes` patch and after that patch is reversed, where
   it ran `gen-api.ts` and the removed `gen:go` script.
-  The copy inventory lists the hand-written Dispatch and broker readers of the issue-create
-  clients proof and of the daemon's deployment-role and message-key tests under their own
-  contracts, lists the pull-request attribution event payload and the `/auth/whoami` reader on
-  their incidental pairs, and keeps incidental matches on private proxy, outbox, input-reply and
-  NATS acknowledgement formats.
-  The tool register owns the merge-bot shadow Go output. The copy inventory follows each
-  existing tool callback through inserted tools and the shared Kubernetes test-account
-  decoder through its move, without changing the scan or history rules.
+  The tool register owns the merge-bot shadow Go output.
   The archived-build receipt checks cover both registered contract generation and older
-  release manifests. The status-write decoder keeps its own copy obligations after the
-  body decoder splits from it. Bazel contract procedures and writer-cache guidance live
+  release manifests. Bazel contract procedures and writer-cache guidance live
   with their canonical contract and cache documentation.
-  The copy inventory records partial message-input, issue-event and reference-target readers
-  under their own contracts and distinguishes NATS consumer-list and CI evidence fields from
-  incidental Dispatch and block-schema matches.
-  GitHub's commit-comparison status reader keeps its identity when a merge-base reader adds
-  another declaration with the same symbol.
   The tool register includes the reopen-comment, accept-suggestion, reject-suggestion and
   artifact-rename Go outputs in both its generation command and output inventory.
-  Existing tool argument-literal rows keep their tool identities after those four insertions,
-  without changing their classifications, deleting children or history rules.
-  The copy inventory records artifact-rename request and answer copies and distinguishes helper, consumer-sample, event-projection and webhook-corpus overlaps per schema.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

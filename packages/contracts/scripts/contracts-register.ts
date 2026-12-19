@@ -7,7 +7,8 @@
 // The schema here holds a file's shape: an unknown or misspelled key, a value of the wrong type
 // (an empty value is YAML's null), a `compatibility` that is no known method, or a row of a list
 // it cannot type fails the load, naming the file and each such field with the row that holds it.
-// A field the register requires (owner, release, ...) may be left out here, and
+// The register holds no copy inventory, so `copies`, `kept_names` and `kept_matches` are such
+// unknown keys. A field the register requires (owner, release, ...) may be left out here, and
 // `bun run contracts:check` names each one left out.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -145,10 +146,6 @@ const CaseTableSchema = z.strictObject({
     .min(1, "a case table names each test file that reads it"),
 });
 
-/** Where the copy scan finds a declaration: its file, its name (`Type.Method` for a Go method)
- * and, where the file declares that name more than once, the trimmed text of its first line. */
-const declaration = { path: text, symbol: text, at: text.optional() };
-
 const EntrySchema = z
   .strictObject({
     id: z.string().optional(),
@@ -159,9 +156,6 @@ const EntrySchema = z
     source: z
       .strictObject({ symbol: z.string().optional(), paths: z.array(z.string()).optional() })
       .optional(),
-    /** The name of the root of the entry's JSON Schema documents where the root carries no
-     * `title`: the copy scan reads it as one of the entry's schema names. */
-    root_name: text.optional(),
     steps: z.array(StepSchema).default([]),
     writers: z.array(PlaceSchema).optional(),
     readers: z.array(PlaceSchema).optional(),
@@ -192,44 +186,6 @@ const EntrySchema = z
       )
       .default({}),
     cases: z.array(CaseTableSchema).default([]),
-    /** The hand copies of the entry's schemas, each with the child that deletes it. */
-    copies: z.array(z.strictObject({ ...declaration, schema: text, child: text })).default([]),
-    /** The declarations that bear a schema's name and hold another concept. */
-    kept_names: z.array(z.strictObject({ ...declaration, reason: text })).default([]),
-    /** The declarations the structural rule matches that hold another contract, among them a
-     * former released reader frozen with the provenance of the bytes it holds. */
-    kept_matches: z
-      .array(
-        z.strictObject({
-          ...declaration,
-          schema: text,
-          reason: text,
-          frozen_reader: z
-            .strictObject({
-              release: text,
-              provenance: z.union(
-                [
-                  z.strictObject({
-                    commit: z
-                      .string()
-                      .regex(/^[0-9a-f]{40}$/, "a provenance commit is 40 hex digits"),
-                  }),
-                  z.strictObject({
-                    sha256: z
-                      .string()
-                      .regex(/^[0-9a-f]{64}$/, "a provenance sha256 is 64 hex digits"),
-                  }),
-                ],
-                {
-                  error:
-                    "a frozen reader names the provenance of the bytes it holds: {commit: <40 hex digits>} or {sha256: <64 hex digits>}",
-                }
-              ),
-            })
-            .optional(),
-        })
-      )
-      .default([]),
     notes: z.string().optional(),
   })
   .superRefine((entry, context) => {
@@ -255,31 +211,23 @@ export type Place = z.infer<typeof PlaceSchema>;
 /** One register file, with `file` its repository-relative path. */
 export type Entry = z.infer<typeof EntrySchema> & { file: string };
 
-/** The fields that locate an entry's schema documents, also read from an older register. */
-export type SchemaEntry = Pick<Entry, "file" | "id" | "source" | "root_name"> & {
-  steps: { outputs: { path: string; kind?: string | undefined }[] }[];
-};
+/** The fields the case and replay rules read from the base register. */
+export interface BaseEntry {
+  file: string;
+  id: string;
+  compatibility?: string;
+  cases: { path: string }[];
+}
 
-/** The lists whose rows a refusal names by what each row names. */
-const ROW_LISTS: Record<string, true> = {
-  cases: true,
-  copies: true,
-  kept_names: true,
-  kept_matches: true,
-};
-
-/** The row of `document` that the field at `path` lies in, by what the row names: a case table
- * by its path, any other row by its `path#symbol`; none for a field of no such row. */
+/** The case table of `document` that the field at `path` lies in, by its path, the one list whose
+ * rows a refusal names; none for a field of no such row. */
 function rowName(document: unknown, path: readonly PropertyKey[]): string | undefined {
   const [list, index] = path;
-  if (typeof list !== "string" || ROW_LISTS[list] !== true || typeof index !== "number") return;
+  if (list !== "cases" || typeof index !== "number") return;
   const rows = document !== null && typeof document === "object" ? Reflect.get(document, list) : [];
   const row: unknown = Array.isArray(rows) ? rows[index] : undefined;
-  const named = (key: string) => {
-    const value = row !== null && typeof row === "object" ? Reflect.get(row, key) : undefined;
-    return typeof value === "string" && value.trim() !== "" ? value : `(no ${key})`;
-  };
-  return list === "cases" ? named("path") : `${named("path")}#${named("symbol")}`;
+  const value = row !== null && typeof row === "object" ? Reflect.get(row, "path") : undefined;
+  return typeof value === "string" && value.trim() !== "" ? value : "(no path)";
 }
 
 /** A line per issue, as z.prettifyError writes one, with the row it lies in where it lies in a
@@ -372,63 +320,23 @@ export function parseRegisterFile(file: string, text: string): Entry {
   return { ...parsed.data, file };
 }
 
-/** The fields the case, replay and copy rules read from the base register.
- * Key presence is kept before the current reader can default an absent list to []. */
-export interface BaseEntry extends SchemaEntry {
-  id: string;
-  compatibility?: string;
-  cases: { path: string }[];
-  hasCopies: boolean;
-  copies: { path: string; symbol: string; at?: string | undefined; schema: string }[];
-}
-
-/** Reads only the base fields the history rules use; unknown keys belong to the base's reader.
- * A malformed copies list cannot be treated as an empty inventory. */
+/** Reads only the base fields the case and replay rules use; unknown keys belong to the base's
+ * reader. */
 export function parseBaseRegisterFile(file: string, contents: string): BaseEntry {
   const document = yamlDocument(file, contents);
   const field = (holder: unknown, key: string): unknown =>
     holder !== null && typeof holder === "object" ? Reflect.get(holder, key) : undefined;
-  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const id = field(document, "id");
-  const has = (key: string) =>
-    document !== null && typeof document === "object" && Object.hasOwn(document, key);
-  const copies = z
-    .array(z.object({ ...declaration, schema: text }))
-    .safeParse(has("copies") ? field(document, "copies") : []);
-  if (!copies.success)
-    throw new Error(
-      `${file}: its base copies list is unreadable: ${issueLines(document, copies.error.issues)}`
-    );
-  const source = field(document, "source");
-  const symbol = field(source, "symbol");
-  const rootName = field(document, "root_name");
   const compatibility = field(document, "compatibility");
+  const cases = field(document, "cases");
   return {
     file,
     id: typeof id === "string" ? id : basename(file, ".yaml"),
     ...(typeof compatibility === "string" ? { compatibility } : {}),
-    cases: list(field(document, "cases")).flatMap((row) => {
+    cases: (Array.isArray(cases) ? cases : []).flatMap((row: unknown) => {
       const path = field(row, "path");
       return typeof path === "string" ? [{ path }] : [];
     }),
-    hasCopies: has("copies"),
-    copies: copies.data,
-    ...(typeof rootName === "string" ? { root_name: rootName } : {}),
-    source: {
-      ...(typeof symbol === "string" ? { symbol } : {}),
-      paths: list(field(source, "paths")).filter(
-        (path): path is string => typeof path === "string"
-      ),
-    },
-    steps: list(field(document, "steps")).map((step) => ({
-      outputs: list(field(step, "outputs")).flatMap((output) => {
-        const path = field(output, "path");
-        const kind = field(output, "kind");
-        return typeof path === "string"
-          ? [{ path, ...(typeof kind === "string" ? { kind } : {}) }]
-          : [];
-      }),
-    })),
   };
 }
 

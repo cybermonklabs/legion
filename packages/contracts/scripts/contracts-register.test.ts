@@ -64,42 +64,20 @@ function refusal(text: string): string {
   }
 }
 
-const COMMIT = "0123456789abcdef0123456789abcdef01234567";
-const SHA256 = "0123456789abcdef".repeat(4);
-
-// The fields the copy scan, the reader checks and the case tables read are one typed shape,
-// parsed once: a row the reader cannot type is refused at load, naming the register file and the
-// row, and never reaches a check.
-describe("the register fields of the checkers, the case tables and the copy scan", () => {
+// The fields the reader checks and the case tables read are one typed shape, parsed once: a row
+// the reader cannot type is refused at load, naming the register file and the row, and never
+// reaches a check.
+describe("the register fields of the checkers and the case tables", () => {
   test("loads each field typed", () => {
     const root = registerTree({
       [`${REGISTER_DIR}/fixture-fields.yaml`]: `id: fixture-fields
-root_name: ThingDocument
 checks: {answers: [Thing], requests: [NewThing]}
 report_off: {closed-objects: "the fixture's closed answer"}
 cases:
   - {path: gomod/sign/testdata/cases/sign-rule.json, readers: [gomod/sign/sign_test.go, packages/x/sign.test.ts]}
-copies:
-  - {path: a.ts, symbol: Thing, schema: Thing, child: events}
-  - {path: b.go, symbol: Thing, at: "type Thing struct {", schema: Thing, child: events}
-kept_names:
-  - {path: c.ts, symbol: Message, reason: "another concept"}
-kept_matches:
-  - {path: d.go, symbol: ReleasedName, schema: SearchOwner, reason: "another contract"}
-  - path: e.go
-    symbol: Frozen
-    schema: Thing
-    reason: "a former release's reader"
-    frozen_reader: {release: legion-v1.0.0, provenance: {commit: ${COMMIT}}}
-  - path: f.ts
-    symbol: Frozen
-    schema: Thing
-    reason: "a former release's reader"
-    frozen_reader: {release: legion-v1.0.0, provenance: {sha256: "${SHA256}"}}
 `,
     });
     const [entry] = loadRegister(root);
-    expect(entry?.root_name).toBe("ThingDocument");
     expect(entry?.checks).toEqual({ answers: ["Thing"], requests: ["NewThing"] });
     expect(entry?.report_off).toEqual({ "closed-objects": "the fixture's closed answer" });
     expect(entry?.cases).toEqual([
@@ -108,30 +86,27 @@ kept_matches:
         readers: ["gomod/sign/sign_test.go", "packages/x/sign.test.ts"],
       },
     ]);
-    expect(entry?.copies.map((row) => row.at)).toEqual([undefined, "type Thing struct {"]);
-    expect(entry?.kept_names).toEqual([
-      { path: "c.ts", symbol: "Message", reason: "another concept" },
-    ]);
-    expect(entry?.kept_matches.map((row) => row.frozen_reader?.provenance)).toEqual([
-      undefined,
-      { commit: COMMIT },
-      { sha256: SHA256 },
-    ]);
   });
 
-  test("an entry that names none of them holds empty lists and no part off", () => {
+  test("an entry that names none of them holds no case table and no part off", () => {
     const [entry] = loadRegister(
       registerTree({ [`${REGISTER_DIR}/fixture-fields.yaml`]: "id: fixture-fields\n" })
     );
     expect(entry?.checks).toBeUndefined();
     expect(entry?.report_off).toEqual({});
-    expect([entry?.cases, entry?.copies, entry?.kept_names, entry?.kept_matches]).toEqual([
-      [],
-      [],
-      [],
-      [],
-    ]);
+    expect(entry?.cases).toEqual([]);
   });
+
+  // The register holds no copy inventory: a file that writes one of its keys is refused, naming
+  // the file and the key, as a file that writes any key the register does not know is.
+  test.each(["copies", "kept_names", "kept_matches"])(
+    "refuses %s, naming the file and the key",
+    (key) => {
+      const message = refusal(`id: fixture-fields\n${key}: []\n`);
+      expect(message).toContain(`${REGISTER_DIR}/fixture-fields.yaml is not a register entry`);
+      expect(message).toContain(`Unrecognized key: "${key}"`);
+    }
+  );
 
   // A values output is JSON data a step emits, typed by the schema of the entry's document it
   // names; a generator's `with` names the other packages its script runs.
@@ -159,56 +134,6 @@ steps:
   });
 
   const refused: [string, string, string[]][] = [
-    [
-      "a frozen_reader without provenance",
-      "kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0}}\n",
-      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "provenance"],
-    ],
-    [
-      "a frozen_reader whose commit is no 40-hex commit",
-      "kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {commit: abc123}}}\n",
-      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "40 hex"],
-    ],
-    [
-      "a frozen_reader whose sha256 is no 64-hex digest",
-      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {sha256: "${SHA256.slice(1)}"}}}\n`,
-      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen", "64 hex"],
-    ],
-    [
-      "a frozen_reader whose provenance names both a commit and a digest",
-      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {release: legion-v1.0.0, provenance: {commit: ${COMMIT}, sha256: "${SHA256}"}}}\n`,
-      ["kept_matches[0].frozen_reader.provenance", "row d.go#Frozen"],
-    ],
-    [
-      "a frozen_reader without its release",
-      `kept_matches:\n  - {path: d.go, symbol: Frozen, schema: Thing, reason: r, frozen_reader: {provenance: {commit: ${COMMIT}}}}\n`,
-      ["kept_matches[0].frozen_reader.release", "row d.go#Frozen"],
-    ],
-    [
-      "a copies row without child",
-      "copies:\n  - {path: a.ts, symbol: Thing, schema: Thing}\n",
-      ["copies[0].child", "row a.ts#Thing"],
-    ],
-    [
-      "a copies row without path",
-      "copies:\n  - {path: a.ts, symbol: Thing, schema: Thing, child: events}\n  - {symbol: Other, schema: Thing, child: events}\n",
-      ["copies[1].path", "row (no path)#Other"],
-    ],
-    [
-      "a copies row without symbol",
-      "copies:\n  - {path: a.ts, schema: Thing, child: events}\n",
-      ["copies[0].symbol", "row a.ts#(no symbol)"],
-    ],
-    [
-      "a copies row whose child is empty",
-      'copies:\n  - {path: a.ts, symbol: Thing, schema: Thing, child: " "}\n',
-      ["copies[0].child", "row a.ts#Thing"],
-    ],
-    [
-      "a kept_names row without reason",
-      "kept_names:\n  - {path: c.ts, symbol: Message}\n",
-      ["kept_names[0].reason", "row c.ts#Message"],
-    ],
     [
       "an empty report_off reason",
       'report_off: {closed-sets: ""}\n',
@@ -264,7 +189,6 @@ steps:
       `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, with: ajv-formats, pin: package.json}, run: x, inputs: {}, outputs: [{path: doc.json}]}\n`,
       ["steps[0].generator.with"],
     ],
-    ["an empty root_name", 'root_name: " "\n', ["root_name", "an empty value"]],
   ];
   for (const [name, fields, named] of refused) {
     test(`refuses ${name}, naming the entry and the row`, () => {

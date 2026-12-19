@@ -82,7 +82,7 @@ function dependencyVersion(manifest: unknown, name: string): string | undefined 
 
 /** The exact version of npm package `name` that `manifest`, the package.json at `pin`, pins, or
  * what is wrong with its pin. */
-export function exactPin(
+function exactPin(
   manifest: unknown,
   pin: string,
   name: string

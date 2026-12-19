@@ -17,7 +17,6 @@ import { loadRegister } from "../packages/contracts/scripts/contracts-register";
 import { formatProblems } from "./contracts/problems";
 import { describeEntry } from "./contracts/register-check";
 import { checkContracts, writeContracts } from "./contracts/run";
-import { type CopyScan, copyScanLines } from "./contracts/scan";
 
 const DEFAULT_ROOT = resolve(import.meta.dir, "..");
 
@@ -35,14 +34,8 @@ async function main(argv: string[]): Promise<number> {
       console.log(`contracts: wrote every output the register names, and ${relative(root, stamp)}`);
       return 0;
     }
-    let scan: CopyScan | undefined;
-    const problems = await checkContracts(root, {
-      scan: (found) => {
-        scan = found;
-      },
-    });
+    const problems = await checkContracts(root);
     console.log(loadRegister(root).map(describeEntry).join("\n"));
-    if (scan !== undefined) console.log(copyScanLines(scan).join("\n"));
     if (problems.length > 0) {
       console.error(formatProblems(problems));
       console.error(

@@ -19,7 +19,6 @@ import {
   isFile,
   isGlob,
   REPORT_PARTS,
-  type SchemaEntry,
 } from "../../packages/contracts/scripts/contracts-register";
 import type { Problem } from "./problems";
 
@@ -40,7 +39,7 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 /** `key` as one token of a JSON pointer. */
-export function token(key: string): string {
+function token(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
@@ -133,7 +132,7 @@ const METHODS: Record<string, true> = {
 const COMPONENT = /^#\/components\/schemas\/([^/]+)$/;
 
 /** The schema at the local `pointer` of `document`, or undefined. */
-export function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
+function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
   const value = pointerValue(document, pointer);
   return isObject(value) ? value : undefined;
 }
@@ -194,7 +193,7 @@ function answerSchemas(document: JsonObject): [string, JsonObject][] {
 }
 
 /** Whether `document` is an OpenAPI document or a JSON Schema, the two kinds the report reads. */
-export function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
+function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
   if (!isObject(document)) return undefined;
   if (typeof document.openapi === "string") return "openapi";
   if (typeof document.$schema === "string") return "json-schema";
@@ -223,8 +222,8 @@ export function reportOf(document: unknown): Finding[] {
 
 /** Where each document of `entry` is, by its repository path: each JSON output of its steps but a
  * values output, as the run wrote it under `out`, and each JSON file a source path names by
- * itself, as the tree at `root` holds it. The report and the copy scan read their schemas. */
-export function documentPlaces(root: string, out: string, entry: SchemaEntry): Map<string, string> {
+ * itself, as the tree at `root` holds it. The report reads their schemas. */
+function documentPlaces(root: string, out: string, entry: Entry): Map<string, string> {
   const places = new Map<string, string>();
   for (const step of entry.steps) {
     for (const output of step.outputs) {
