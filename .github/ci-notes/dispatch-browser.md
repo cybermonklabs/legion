@@ -1249,9 +1249,10 @@ The deadline counts the attempt alone, so it fires before the step's bound where
 
 The nightly `layout` job never ran at that head, since the nightly runs main's tip, so its ceiling stands on measured steps of the alone and shard jobs, which run the same commands in the same container.
 440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
+9 s for `Set up Go for the contracts command`, which `Build contracts for dispatch e2e` needs since `build:dispatch` runs `bun run contracts` first ([why](#why-every-job-that-runs-the-suite-builds-contracts-first)): the visual job's measured maximum of its setup-go step ([its table](#the-visual-review-its-docker-run-and-its-budgets)).
 2 s for `Build contracts for dispatch e2e`, the shard job's maximum (the same job of run 44495468251).
 360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
-900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes, 38 s above the sum.
+900 + 440 + 9 + 2 + 360 = 1,711 s, 28 min 31 s, rounded up to a ceiling of 29 minutes, 29 s above the sum.
 
 ## Multiprocess rows
 
