@@ -168,7 +168,11 @@ bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     before = GENERATE_CONTRACTS,
-    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-results.live.test.ts",
+    ],
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -341,13 +345,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

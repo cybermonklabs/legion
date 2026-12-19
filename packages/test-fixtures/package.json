@@ -10,6 +10,11 @@
       "bun": "./src/*.ts"
     },
     "./*.test": null,
+    "./memory-root": {
+      "types": "./src/memory-root.ts",
+      "bun": "./src/memory-root.ts",
+      "default": "./src/memory-root.ts"
+    },
     "./remove-trees": null,
     "./socket-root": {
       "types": "./src/socket-root.ts",
