@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A person's Send that a release before write receipts accepted, and whose words fill a row that release recorded as the Send's by those words alone, now gets the cannot-tell reply after the upgrade instead of being taken as delivered with nothing posted. Such a release linked a row to the Send it waited for by the row's words, so the row can be another input that said the same, as when the Send's words were typed while it waited and the pane stopped before the Send itself was written: the Send never ran, and the person read it delivered.
-  The plugin now takes a Send as delivered from its turn file only where a row is tied to the Send by identity: the row id the Legion bridge wrote the Send's line under or handed it over again under, or a row Claude Code's mod answered the write with, recovered or stamped as the Send in a terminal session, which the turn file marks (exact on the row). Any other row of the Send's words leaves it to the words check, which posts the cannot-tell reply. A release before this one ignores the mark and drops it, so after a rollback and an upgrade back such a terminal row reads as one that cannot be told.
-time: 2026-12-19T15:51:02Z
-custom:
-  Issue: pr7226

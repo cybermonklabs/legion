@@ -718,27 +718,37 @@ const SAME_WORDS_ROW = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 // alone (`observe` in 7.3.0, 8.3.3 and `main`), and its bridge writes the Send's line under an id
 // of Claude Code's own. An input of S2's words came while S2 waited for its row, that release
 // recorded the input's row as S2's, and the pane died before the bridge wrote S2's own line: the
-// turn file holds that row as S2's, and nothing but the words ties it to S2. After the relaunch
-// whether Claude Code has S2 cannot be told, so S2 goes neither as the turn nor as a card, nothing
-// records it written or taken, and its attempt, which nothing answered, gets the cannot-tell reply
-// once. Control: a check that counts any row the file holds as S2's takes S2 as it stands, so the
-// person reads it delivered though it never ran.
-test("a Send whose words fill a row an earlier release linked to it by those words, in a pane that died before the Send's line was written, gets the cannot-tell reply after the relaunch and runs in no form", async () => {
-  const fake = dispatchFake({ acceptance: "legacy" })
-  const pane = await restartedPane(fake, [{ text: STORED, at: CREATED_MS + 1_000 }], {
-    turnFile: {
-      handled: [`${S2}#1`],
-      commands: [],
-      rows: [{ row: SAME_WORDS_ROW, message_id: S2 }],
-    },
-  })
-  try {
-    expect(pane.messageOf(SAME_WORDS_ROW)).toBe(S2)
-    await expectCannotTell(pane, fake, true)
-  } finally {
-    await pane.close()
-  }
-})
+// turn file holds that row as S2's, and nothing but the words ties it to S2. Or the row it linked
+// was S2's own, and the transcript lost it in a hard stop before Claude Code made it durable, so
+// the transcript holds no row of S2's words now. Either way, after the relaunch whether Claude
+// Code has S2 cannot be told, so S2 goes neither as the turn nor as a card, nothing records it
+// written or taken, and its attempt, which nothing answered, gets the cannot-tell reply once.
+// Controls: a check that counts any row the file holds as S2's takes S2 as it stands, so the
+// person reads it delivered though it may never have run; a check that leaves a row linked by
+// words to the transcript's words hands S2 over as the person's turn where the row is lost, so S2
+// may run twice.
+test.each([
+  ["the transcript holds that row", [{ text: STORED, at: CREATED_MS + 1_000 }]],
+  ["the transcript lost that row", []],
+] as const)(
+  "a Send an earlier release linked a row to by its words alone gets the cannot-tell reply after the relaunch and runs in no form, where %s",
+  async (_name, transcript) => {
+    const fake = dispatchFake({ acceptance: "legacy" })
+    const pane = await restartedPane(fake, transcript, {
+      turnFile: {
+        handled: [`${S2}#1`],
+        commands: [],
+        rows: [{ row: SAME_WORDS_ROW, message_id: S2 }],
+      },
+    })
+    try {
+      expect(pane.messageOf(SAME_WORDS_ROW)).toBe(S2)
+      await expectCannotTell(pane, fake, true)
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 /** The row id the bridge handed S2's line over again under, after Claude Code dropped the line at a
  *  Stop's cancel (`row_uuids`). */

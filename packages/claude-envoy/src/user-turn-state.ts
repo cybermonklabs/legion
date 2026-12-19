@@ -24,9 +24,10 @@
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps. Only a row tied to
-//     its message by identity shows that the message reached Claude Code (`messageDelivered`):
+//     its message by identity shows that the message reached Claude Code (`deliveredRowLink`):
 //     its own id, where the Legion bridge wrote it, or else its writer's word, which the file
-//     keeps as the row's mark (`exact`). A row linked by its words alone shows no delivery.
+//     keeps as the row's mark (`exact`). A row linked by its words alone may be another input
+//     that said the same, so whether the message reached Claude Code cannot be told.
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //     A restored plain reservation also counts as written where Claude Code's transcript, or a
@@ -202,7 +203,7 @@ interface Withdrawal {
  * only a row recorded in `rows` keeps its tag.
  * A row of `rows` marked `exact` is one its writer tied to the message by identity where the row's
  * own id cannot show that; a reader of an earlier release drops the mark, so after a rollback and
- * an upgrade back such a row shows no delivery (`messageDelivered`).
+ * an upgrade back such a row reads as linked by its words alone (`deliveredRowLink`).
  * `handled_before_receipts` names the attempts a release before write receipts recorded handled,
  * and those this plugin found accepted by such a release (`recordBeforeReceipts`).
  * The plugin writes it wherever it writes a handled attempt, empty or not: a file with handled
@@ -583,15 +584,16 @@ export interface UserTurnState {
    *  (`RowLink`). A second record of the same pair adds nothing, unless it ties a row first linked
    *  by words to the message by identity. */
   delivered(row: string, messageId: string, link: RowLink): Promise<void>
-  /** Whether a row recorded as delivered (`delivered`) is the message `messageId` by identity, so
-   *  the message reached Claude Code, as the person's turn or as its card: a row of the message's
-   *  family, which the Legion bridge writes a line of the message under (`inboxLineUUID` in
-   *  `./legion-inbox`), the row the bridge handed an attempt's line of the message over again
-   *  under (`saveRowUuid`), or a row its writer tied to the message by identity (`exact`). A row
-   *  linked by its words alone, as a release before write receipts linked each of its rows, may be
-   *  another input that said the same, and shows nothing. The bounded history
-   *  (`DELIVERED_ROWS_MAX`) keeps the newest rows alone. */
-  messageDelivered(messageId: string): boolean
+  /** How the rows recorded as delivered (`delivered`) tie to the message `messageId`: "identity"
+   *  where one is the message by identity, so the message reached Claude Code, as the person's
+   *  turn or as its card: a row of the message's family, which the Legion bridge writes a line of
+   *  the message under (`inboxLineUUID` in `./legion-inbox`), the row the bridge handed an
+   *  attempt's line of the message over again under (`saveRowUuid`), or a row its writer tied to
+   *  the message by identity (`exact`); "words" where each is linked by its words alone, as a
+   *  release before write receipts linked each of its rows, so it may be another input that said
+   *  the same and whether the message reached Claude Code cannot be told; undefined where none is
+   *  recorded. The bounded history (`DELIVERED_ROWS_MAX`) keeps the newest rows alone. */
+  deliveredRowLink(messageId: string): RowLink | undefined
   /** Resolves once every write queued so far has landed. It returns the same promise until a new
    *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
    *  (`routerWrites`, `./user-turn-router`). */
@@ -1617,12 +1619,14 @@ export function userTurnState(
         rowUuidAttempts.get(row) ?? restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
       return key === undefined ? undefined : parseAttemptKey(key)?.messageId
     },
-    messageDelivered(messageId) {
+    deliveredRowLink(messageId) {
+      let link: RowLink | undefined
       for (const [row, recorded] of rows) {
         if (recorded.messageId !== messageId) continue
-        if (recorded.exact || rowNamesMessage(row, messageId)) return true
+        if (recorded.exact || rowNamesMessage(row, messageId)) return "identity"
+        link = "words"
       }
-      return false
+      return link
     },
     unansweredCommands: () =>
       [...commands].filter(

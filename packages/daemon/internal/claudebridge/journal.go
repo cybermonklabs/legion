@@ -236,10 +236,11 @@ const (
 	JournalSyncFailed JournalKind = "sync_failed"
 	// JournalUnsynced is an attempt whose client is owed a transcript_unread line: ID, UUID and
 	// Reason, why. It is a take that owes its client a settled line whose row no sync covered,
-	// either because no sync can cover it any more or because none did within unreadBound of the
-	// take; or a marked person's Send that stayed undecided past its pass bound (recordUntold),
-	// which is no take. The line goes out only on a receipts connection that reads it
-	// (publishReceipts). A take's settled line stays owed, and goes out once a sync covers the
+	// because no sync can cover it any more, because none did within unreadBound of the take, or
+	// because a restart kept the take while the restored transcript lacks its row
+	// (recordRowless); or a marked person's Send that stayed undecided past its pass bound
+	// (recordUntold), which is no take. The line goes out only on a receipts connection that reads
+	// it (publishReceipts). A take's settled line stays owed, and goes out once a sync covers the
 	// row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
 	// JournalWordsMatched is a card or a person's Send the first-start rule refused because a row

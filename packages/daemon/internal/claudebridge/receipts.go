@@ -38,9 +38,12 @@ import (
 // A take that owes one and whose row no sync covered gets a transcript_unread line,
 // {"kind":"transcript_unread","id":"<delivery id>","uuid":"<attempt uuid>","error":"<why>"}, with
 // which its client posts the not-yet-known reply: where no sync can cover the row any more, in
-// place of the settled line, which never goes out; and where none covered it within unreadBound
-// of the take, ahead of the settled line, which goes out once one does (recordUnsynced). A client
-// whose opening line does not list transcript_unread is sent no such line.
+// place of the settled line, which never goes out; where none covered it within unreadBound of
+// the take, ahead of the settled line, which goes out once one does (recordUnsynced); and at
+// once where a restart keeps a take whose row the restored transcript lacks, which no sync of
+// that start can cover, while its settled line stays owed to a later start whose repair writes
+// the row (recordRowless). A client whose opening line does not list transcript_unread is sent no
+// such line.
 //
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later

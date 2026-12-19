@@ -1005,7 +1005,7 @@ const rowFamily = (id: unknown) =>
     : undefined;
 
 // recordedRow says how a claude-envoy turn file (`turns/<session>.json`) ties a row it recorded
-// delivered to the Send `id`, as the plugin's `messageDelivered` reads it
+// delivered to the Send `id`, as the plugin's `deliveredRowLink` reads it
 // (packages/claude-envoy/src/user-turn-state.ts): "identity" for a row id of the Send's family, the
 // row id the bridge handed a line of the Send over again under (`row_uuids`), or a row its writer
 // marked `exact`; "words" for any other row of the Send, which an earlier release linked by its
@@ -1397,7 +1397,7 @@ async function readTable(args: string[]) {
           .map((record) => String(record.kind))
       );
       const unread = deliveries.some((delivery) => delivery.reply_reason === "transcript_unread");
-      // The head plugin's take of a Send its turn file records delivered (`messageDelivered`):
+      // The head plugin's take of a Send its turn file records delivered (`deliveredRowLink`):
       // only a release with write receipts asks Dispatch to recover an acceptance, which the head
       // plugin does for a frame of a Send an earlier release accepted; the take posts nothing, and
       // the turn file holds a row of the Send, which says whether identity or words alone tie it.
@@ -1430,6 +1430,9 @@ async function readTable(args: string[]) {
         decidedBy = "the bridge's take on a row of the transcript (take record, no handover)";
       else if (kinds.has("handover"))
         decidedBy = "the head bridge, which handed it over (handover record)";
+      else if (unread && tie === "words")
+        decidedBy =
+          "the plugin's cannot-tell answer on a row its turn file links by words alone (transcript_unread, no bridge record)";
       else if (unread) decidedBy = "the plugin's words check (transcript_unread, no bridge record)";
       else if (deliveredRowTake)
         decidedBy = `the head plugin's take on a row its turn file records delivered (a /recover, the row tied by ${tie === "identity" ? "identity" : "words alone"}, no reply, no bridge record)`;

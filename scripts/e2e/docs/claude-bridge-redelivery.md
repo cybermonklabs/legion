@@ -93,7 +93,8 @@ The bound path's control is a `legion` built from a head whose queue waits behin
 There case 2 fails: on the bound path the first line gets no `transcript_unread` line and the second is never written.
 
 Case 3's journal clause's control is a `legion` built from a head whose bridge answers a delivery taken without recording its take (for example, one whose `answerTaken`, in `packages/daemon/internal/claudebridge/evidence.go`, answers every delivery at once).
-There case 3 fails: each delivery is answered taken, but the bridge's journal holds no take of it.
+There case 3 fails in a run whose journal never rewrites itself: each delivery is answered taken, but the bridge's journal holds no take of it.
+After a rewrite the clause reads the take from the bridge's log line instead, which such a bridge may still print, so a run that reaches a rewrite can pass under this control.
 
 Case 3's time tie's control is a `legion` built from a head whose bridge answers a delivery taken at its hand-over and records that take on its row (for example, one whose `handTo`, in `packages/daemon/internal/claudebridge/bridge.go`, takes each frame on its row as soon as it writes it).
 There case 3 fails: each delivery is answered taken, with one take on its row, before the `timestamp` of its row in the transcript.

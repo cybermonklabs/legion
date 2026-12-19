@@ -178,7 +178,8 @@ const SAME_WORDS_ROW = "e3a7d1b5-9c2f-4b60-8d4e-6f0a2c8e1b95"
 // the message under, an attempt's own or the message's tag, and the row id it handed an
 // attempt's line over again under (`row_uuids`). Each shows its message delivered. A row a release
 // before write receipts linked to its Send by the row's words, under Claude Code's own id, ties
-// it to nothing, and shows no delivery, though it still names the message the live view draws.
+// it to nothing, and shows only that whether the message was delivered cannot be told, though it
+// still names the message the live view draws; a message with no row shows nothing.
 test("a restored row shows its message delivered where its id ties it to the message, and not where only words linked it", async () => {
   const file = userTurnStateFile(commandState(), "restored-delivered-rows")
   await mkdir(dirname(file), { recursive: true })
@@ -201,9 +202,10 @@ test("a restored row shows its message delivered where its id ties it to the mes
   )
   const state = userTurnState(file, await readUserTurnState(file))
   expect(
-    [DELIVERED.attempt, DELIVERED.tag, DELIVERED.rehanded].map((id) => state.messageDelivered(id)),
-  ).toEqual([true, true, true])
-  expect(state.messageDelivered(DELIVERED.words)).toBe(false)
+    [DELIVERED.attempt, DELIVERED.tag, DELIVERED.rehanded].map((id) => state.deliveredRowLink(id)),
+  ).toEqual(["identity", "identity", "identity"])
+  expect(state.deliveredRowLink(DELIVERED.words)).toBe("words")
+  expect(state.deliveredRowLink("a-message-with-no-row")).toBeUndefined()
   expect(state.messageOf(SAME_WORDS_ROW)).toBe(DELIVERED.words)
 })
 
@@ -219,7 +221,7 @@ test("a row its writer tied to its message by identity is marked in the file and
   await state.delivered("mod-row", DELIVERED.tag, "words")
   await state.delivered(SAME_WORDS_ROW, DELIVERED.words, "words")
   await state.delivered("later-row", DELIVERED.rehanded, "words")
-  expect(state.messageDelivered(DELIVERED.rehanded)).toBe(false)
+  expect(state.deliveredRowLink(DELIVERED.rehanded)).toBe("words")
   await state.delivered("later-row", DELIVERED.rehanded, "identity")
   await state.delivered(attemptRow, DELIVERED.attempt, "identity")
   expect((await readUserTurnState(file)).rows).toEqual([
@@ -231,10 +233,10 @@ test("a row its writer tied to its message by identity is marked in the file and
   const restarted = userTurnState(file, await readUserTurnState(file))
   expect(
     [DELIVERED.tag, DELIVERED.rehanded, DELIVERED.attempt].map((id) =>
-      restarted.messageDelivered(id),
+      restarted.deliveredRowLink(id),
     ),
-  ).toEqual([true, true, true])
-  expect(restarted.messageDelivered(DELIVERED.words)).toBe(false)
+  ).toEqual(["identity", "identity", "identity"])
+  expect(restarted.deliveredRowLink(DELIVERED.words)).toBe("words")
 })
 
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {

@@ -1652,17 +1652,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`rowShowsPictures`). A row dated before then, beyond the clocks' allowance, is an earlier
    *  message that said the same. A transcript that cannot be read tells nothing yet (`unread`), and
    *  a message of neither words nor a picture's link nothing ever (`unmatchable`). A row this
-   *  session recorded delivered as the message by identity (`messageDelivered`) is the message's
+   *  session recorded delivered as the message by identity (`deliveredRowLink`) is the message's
    *  own, so the Send reached Claude Code (`delivered`), whatever the words: a frame that comes
    *  back after its turn ran neither runs it again nor posts the cannot-tell reply. A row an
-   *  earlier release linked to the message by its words alone is no such row: it may be another
-   *  input that said the same, so the words decide. */
+   *  earlier release linked to the message by its words alone is no such row, since it may be
+   *  another input that said the same, and it shows that such a row reached Claude Code, which
+   *  the transcript may no longer hold: whether the Send reached Claude Code cannot be told
+   *  (`row`), whatever the transcript holds now. */
   const sendWords = async (
     body: string,
     createdAt: number,
     messageId: string,
   ): Promise<HandledSendWords> => {
-    if (state.messageDelivered(messageId)) return "delivered"
+    const link = state.deliveredRowLink(messageId)
+    if (link === "identity") return "delivered"
+    if (link === "words") return "row"
     if (options.nativeSends === undefined) return "unmatchable"
     const words = comparableLines(body)
     const pictures = words.length === 0 ? pictureAddresses(body) : []
@@ -1932,7 +1936,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await post(delivery, { error: error.message })
           return "refused"
         }
-        if (row !== undefined) record(row, turn.messageId, "identity")
+        // The mod named the Send's row, so the Send waits for no row of its words any more.
+        if (row !== undefined) {
+          forgetRow(started.expected)
+          record(row, turn.messageId, "identity")
+        }
         // A recovered composer prompt is a native row too, recorded by its own uuid.
         if (row !== undefined || recovered) await written?.()
       } else {
@@ -3220,10 +3228,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // words is not that Send's, and the same words do not make it the same message: it can be
       // another attempt's, or another message's, which the session tags by its own record
       // (`UserTurnState.messageOf`). The words decide only where the mod wrote the row, which
-      // carries no such id.
+      // carries no such id, and only for a row not recorded as a message already, as the row the
+      // mod answered a Send's write with is: another awaited Send of the same words is not that
+      // row's.
+      const recorded = state.messageOf(event.uuid) !== undefined
       const index = awaited.findIndex((row) =>
         row.uuid === undefined
-          ? comparableLines(row.body).join("\n") === said()
+          ? !recorded && comparableLines(row.body).join("\n") === said()
           : row.uuid === line,
       )
       if (index >= 0) takeAwaited(index, event.uuid)

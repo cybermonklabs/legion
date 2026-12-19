@@ -991,7 +991,7 @@ async function startedPart(ctx: RowContext, facts: Rec): Promise<void> {
     const { held } = await crashBeforeBound(session, view, frame, facts);
     check(
       held,
-      "the crash comes before the Stop's bound, once its intent for the started F is durable, with no take of F and no answer of the bridge",
+      "the crash comes before the Stop's bound, once the Stop's record for F's attempt is durable, with no take of F and no answer of the bridge",
       facts
     );
     claude = undefined;

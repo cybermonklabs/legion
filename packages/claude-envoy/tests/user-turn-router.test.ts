@@ -1104,9 +1104,10 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
 // A terminal session's rows are under Claude Code's own ids, which tie a row to no message. The row
 // the mod answered the Send's write with, and the row the mod stamped as the Send's message, are
 // tied to it by identity, which the turn file marks, so they show the Send delivered
-// (`UserTurnState.messageDelivered`), also after a restart. A row the session matched by the Send's
+// (`UserTurnState.deliveredRowLink`), also after a restart. A row the session matched by the Send's
 // words alone, where the mod took the Send as a prompt and answered no row, still tags the live
-// view, and shows no delivery: another input can say the same words.
+// view, and shows no delivery, only that whether it was delivered cannot be told: another input can
+// say the same words.
 test("a terminal session's row of a Send shows it delivered, after a restart too, where the mod named the row, and not where the words alone matched it", async () => {
   const restarted = async (session: Harness): Promise<UserTurnState> =>
     userTurnState(session.stateFile, await readUserTurnState(session.stateFile))
@@ -1117,8 +1118,8 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
   try {
     expect(await answered.router.route(frame(personSends("look at this")))).toBe(true)
     await answered.router.idle()
-    expect(answered.state.messageDelivered(MESSAGE)).toBe(true)
-    expect((await restarted(answered)).messageDelivered(MESSAGE)).toBe(true)
+    expect(answered.state.deliveredRowLink(MESSAGE)).toBe("identity")
+    expect((await restarted(answered)).deliveredRowLink(MESSAGE)).toBe("identity")
     expect((await readUserTurnState(answered.stateFile)).rows).toEqual([
       { row: "row-answered", message_id: MESSAGE, exact: true },
     ])
@@ -1137,8 +1138,8 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
       message: { type: "user", isMeta: true, content: [{ type: "text", text: "a card" }] },
     })
     await stamped.router.idle()
-    expect(stamped.state.messageDelivered(MESSAGE)).toBe(true)
-    expect((await restarted(stamped)).messageDelivered(MESSAGE)).toBe(true)
+    expect(stamped.state.deliveredRowLink(MESSAGE)).toBe("identity")
+    expect((await restarted(stamped)).deliveredRowLink(MESSAGE)).toBe("identity")
   } finally {
     await stamped.close()
   }
@@ -1157,13 +1158,61 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
     })
     await prompted.router.idle()
     expect(prompted.state.messageOf("row-prompt")).toBe(MESSAGE)
-    expect(prompted.state.messageDelivered(MESSAGE)).toBe(false)
-    expect((await restarted(prompted)).messageDelivered(MESSAGE)).toBe(false)
+    expect(prompted.state.deliveredRowLink(MESSAGE)).toBe("words")
+    expect((await restarted(prompted)).deliveredRowLink(MESSAGE)).toBe("words")
     expect((await readUserTurnState(prompted.stateFile)).rows).toEqual([
       { row: "row-prompt", message_id: MESSAGE },
     ])
   } finally {
     await prompted.close()
+  }
+})
+
+// Two Sends of the same words in a terminal session: the mod answers the first one's write with
+// its row, and takes the second as a prompt, which answers no row. The first Send waits for no
+// row of its words once the mod has named its row, and that row, recorded by identity, is no
+// other Send's: its append, which comes after the answer, links it to neither Send by its words,
+// and the second Send's own row is the second Send's. Controls: a first Send still awaited after
+// the answer takes the second Send's row by its words; a recorded row the words can match again
+// is relinked by its words to the second Send, which unmarks it.
+test("in a terminal session, a row the mod answered a Send's write with stays that Send's, marked, and another Send of the same words takes only its own row", async () => {
+  const second = "44444444-4444-4444-8444-444444444444"
+  let writes = 0
+  const session = await harness({
+    link: fakeMod({
+      "session.message": () =>
+        ++writes === 1 ? { as: "row", uuid: "row-first" } : { as: "prompt" },
+    }).link,
+    accept: (id) => ({ message_id: id, body: "ship it", delivery: "steer" }),
+  })
+  const append = (uuid: string): void =>
+    session.observe({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "sdk" },
+      message: { type: "user", content: [{ type: "text", text: "ship it" }] },
+    })
+  try {
+    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
+    expect(
+      await session.router.route(
+        frame(personSends("ship it", { messageId: second, eventId: "evt-second" })),
+      ),
+    ).toBe(true)
+    append("row-first")
+    append("row-second")
+    await session.router.idle()
+    expect(session.state.messageOf("row-first")).toBe(MESSAGE)
+    expect(session.state.messageOf("row-second")).toBe(second)
+    expect(session.state.deliveredRowLink(MESSAGE)).toBe("identity")
+    expect(session.state.deliveredRowLink(second)).toBe("words")
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+      { row: "row-first", message_id: MESSAGE, exact: true },
+      { row: "row-second", message_id: second },
+    ])
+  } finally {
+    await session.close()
   }
 })
 
