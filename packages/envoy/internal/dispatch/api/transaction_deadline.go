@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// serverTransactionBound is how long one transaction of Dispatch's server may stay open
-// (dispatch://LINUX-2406/spec#b-r-short-transactions).
+// serverTransactionBound is how long one transaction of Dispatch's server may stay open.
 const serverTransactionBound = 5 * time.Second
 
 // errTransactionPastBound is the cause a boundedTransaction context ends with at its bound, so

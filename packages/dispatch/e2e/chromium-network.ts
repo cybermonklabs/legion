@@ -4,7 +4,7 @@
  *  reads, fails every request that waits for a connection with `net::ERR_NETWORK_CHANGED`. A
  *  machine that runs containers changes its network all the time: on an agent's box, a page that
  *  kept ten requests queued on one origin met that error 34 to 64 times in 8 s, with no change of
- *  its own (INFRA-9179). A row's page then fails for a reason that is not the row's: a navigation
+ *  its own. A row's page then fails for a reason that is not the row's: a navigation
  *  fails (`page.goto`), or a chunk does and the page reloads itself (web/index.html) in the middle
  *  of a read of the row's. The suite talks to 127.0.0.1 alone, so no change of the host's network
  *  is anything to it.

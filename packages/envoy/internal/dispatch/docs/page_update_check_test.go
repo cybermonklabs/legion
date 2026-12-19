@@ -1234,8 +1234,8 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
 	answered := len(parkedPage.statuses)
 	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
-	// INFRA-9179 R1, R2 (LINUX-3245): a frame whose part waits unjudged is answered 0, so the page
-	// keeps its row until the part lands; #8370 answered it 1.
+	// A frame whose part waits unjudged is answered 0, so the page keeps its row until the part
+	// lands.
 	parkedPage.readUntil("the parked value's answer", func() bool { return len(parkedPage.statuses) == answered+1 })
 	if parkedPage.statuses[answered] != 0 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
 		t.Fatal("the value set on a check the room lacks was not answered 0 and parked")

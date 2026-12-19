@@ -46,9 +46,9 @@ var (
 	// ErrServiceUnavailable reports a room that could not load or persist durably.
 	ErrServiceUnavailable = errors.New("document service unavailable")
 	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) to a
-	// document whose count of deletes is above 0 (the spec's unsafe write): the page's code cannot
-	// see a delete, so its text can predate one. Nothing is written, and the page keeps what it
-	// sent. The page reads EarlierPageRefusedMessage.
+	// document whose count of deletes is above 0: the page's code cannot see a delete, so its text
+	// can predate one. Nothing is written, and the page keeps what it sent. The page reads
+	// EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
 	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the

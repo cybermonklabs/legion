@@ -199,8 +199,7 @@ var statusFrameShapes = []statusFrameShape{
 		},
 	},
 	{
-		// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the parked part waits unjudged, so the
-		// edit is answered 0 and the page keeps its row; a build before INFRA-9179 answered 1.
+		// The parked part waits unjudged, so the edit is answered 0 and the page keeps its row.
 		name:   "edit-parks",
 		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 0, since that part waits unjudged, with no refusal message and no close.",
 		expect: []string{frameAcknowledged, frameNotStored},

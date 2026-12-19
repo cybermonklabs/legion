@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-9179 R1, R2 (the decision is recorded on LINUX-3245): a page's frame whose apply leaves
+// A page's frame whose apply leaves
 // part of it past the document's store - a guarded insert whose predecessor the room lacks, or a
 // deletion of a struct the room lacks, parked in the ordinary pending queue - is answered 0
 // (Server.AnswerParkedNotApplied), so the page keeps its row: a landing can still refuse the

@@ -748,7 +748,7 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
-`e2e/acceptance/release-smoke.sh` is the smoke of one released Dispatch image, for the check `c-release`: it runs the server image a `legion-envoy` tag published on the stack of `e2e/acceptance/with-harness.sh`, reads the digest that stack served, and runs named Playwright rows against it.
+`e2e/acceptance/release-smoke.sh` is the smoke of one released Dispatch image: it runs the server image a `legion-envoy` tag published on the stack of `e2e/acceptance/with-harness.sh`, reads the digest that stack served, and runs named Playwright rows against it.
 From a checkout that holds the rows, normally the tag's own commit:
 
 ```bash

@@ -162,15 +162,13 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	database, room, service, server := rig.database, rig.room, rig.service, rig.server
 	sender, predecessorPage := rig.sender, rig.predecessorPage
 	rig.release()
-	// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): U's append waited behind the
-	// lock while P's landing refused U's client, so the append cut U to nothing and stored
-	// nothing. #8370 answered U's frame 1, and the page deletes a row on a 1, so it deleted a row
-	// Postgres never holds. U's frame now gets no 1: the appender closes U's sender with the
-	// refused-update close, which drops the SyncStatus the hold held for it, and the page keeps
-	// U's row as unsent. ClosePeer sends no refusal message, so the page parks the row one
-	// reconnect later, when the room refuses its resend at once with the message (below): no
-	// typing is lost. Nothing is stored and nothing reaches another page either way, so
-	// LINUX-3245's goal holds.
+	// U's append waited behind the lock while P's landing refused U's client, so the append cut U
+	// to nothing and stored nothing. The page deletes a row on a 1, so U's frame gets no 1: the
+	// appender closes U's sender with the refused-update close, which drops the SyncStatus the
+	// hold held for it, and the page keeps U's row as unsent. ClosePeer sends no refusal message,
+	// so the page parks the row one reconnect later, when the room refuses its resend at once with
+	// the message (below): no typing is lost. Nothing is stored and nothing reaches another page
+	// either way.
 	sender.readToTheEnd("U's sender after its cut append")
 	requireRefusedUpdateClose(t, sender, 1)
 	predecessorPage.readUntil("P's answer after its append may continue", func() bool { return len(predecessorPage.statuses) == 2 })
@@ -237,12 +235,12 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	}
 }
 
-// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): the frame's guarded part holds U
-// and another client's valid V, both waiting for P. P's landing refuses U while the frame's
-// append waits, so the append cuts U and stores V. The frame still gets no 1: the page deletes a
-// row on a 1 to a frame that carried it, and that row holds U, which Postgres never holds. The
-// appender closes the sender with the refused-update close, and the page's next connection's
-// resend of the frame is refused at once with the message, since it carries U's refused suffix.
+// The frame's guarded part holds U and another client's valid V, both waiting for P. P's landing
+// refuses U while the frame's append waits, so the append cuts U and stores V. The frame still
+// gets no 1: the page deletes a row on a 1 to a frame that carried it, and that row holds U, which
+// Postgres never holds. The appender closes the sender with the refused-update close, and the
+// page's next connection's resend of the frame is refused at once with the message, since it
+// carries U's refused suffix.
 func TestAnInflightGuardedAppendThatARefusalCutsInPartGetsNoOne(t *testing.T) {
 	t.Parallel()
 	f := makeGuardedHistory(t, true)
@@ -285,12 +283,11 @@ func TestAnInflightGuardedAppendThatARefusalCutsInPartGetsNoOne(t *testing.T) {
 	requireGuardedClient(t, stored, 74, 0, true)
 }
 
-// INFRA-9179 R1, R2 (LINUX-3245's parking kept): U's frame is answered 0 while U waits for P
-// unjudged, so the page keeps U's row; #8370 answered it 1, and the page deleted the row of a part
-// a landing could still refuse. Once P lands U on a room the page is still connected to, the room
-// asks the page for its state again, and that SyncStep2's 1 is the receipt that deletes the row,
-// with no reconnect. A restart's load lands U in a room the page is not connected to, so that row
-// has no resync to read.
+// U's frame is answered 0 while U waits for P unjudged, so the page keeps U's row: a 1 would
+// delete the row of a part a landing could still refuse. Once P lands U on a room the page is
+// still connected to, the room asks the page for its state again, and that SyncStep2's 1 is the
+// receipt that deletes the row, with no reconnect. A restart's load lands U in a room the page is
+// not connected to, so that row has no resync to read.
 func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"page", "catch-up", "restart load"} {
@@ -344,10 +341,10 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	}
 }
 
-// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the mixed frame's valid part integrates at once,
-// and the frame is answered 0 while U waits for P unjudged, so the page keeps the frame's row; #8370
-// answered it 1. P's landing refuses U, and a sender still connected gets the refusal: the room asks
-// it for its state, which carries U again, and refuses that at once with the refusal message.
+// The mixed frame's valid part integrates at once, and the frame is answered 0 while U waits for
+// P unjudged, so the page keeps the frame's row. P's landing refuses U, and a sender still
+// connected gets the refusal: the room asks it for its state, which carries U again, and refuses
+// that at once with the refusal message.
 func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-between-park-and-P"} {
@@ -452,13 +449,11 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): a page's later update of a client
-// whose suffix the document refused waits for a refused struct and can never integrate. #8370
-// parked it and answered its frame 1, and the page deletes a row on a 1, so it deleted a row
-// Postgres never holds. The room now refuses it at once, with the refusal message and the
-// refused-update close, as a resent refused part is refused, and the page keeps the row as work
-// it cannot send. Nothing is stored and nothing reaches another page either way, so LINUX-3245's
-// goal holds.
+// A page's later update of a client whose suffix the document refused waits for a refused struct
+// and can never integrate, and the page deletes a row on a 1. The room refuses it at once, with
+// the refusal message and the refused-update close, as a resent refused part is refused, and the
+// page keeps the row as work it cannot send. Nothing is stored and nothing reaches another page
+// either way.
 func TestTheRefusedClientsLaterUpdateIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, true)

@@ -232,9 +232,8 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 
 // A page's collected deleted paragraph parks with its missing parent, then inserts nothing when
 // the predecessor lets it land. A stored-history load must make the same decision as the live room.
-// INFRA-9179 R1, R2 (LINUX-3245's parking kept): the guarded frame is answered 0 while it waits
-// unjudged, where #8370 answered 1; the predecessor's frame is answered 1, and the landing has the
-// room ask the page for its state again, which is answered 1.
+// The guarded frame is answered 0 while it waits unjudged; the predecessor's frame is answered 1,
+// and the landing has the room ask the page for its state again, which is answered 1.
 func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -778,7 +777,7 @@ func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
 	}
 }
 
-// INFRA-9179 R1, R3 (LINUX-3245): two processes judge one guarded part, and the one whose insert of
+// Two processes judge one guarded part, and the one whose insert of
 // the refusal loses still learns the refusal the winner committed (RefuseGuarded's refused, which
 // refuseGuardedLater adds to the room's instance won or not). Its room then refuses a later frame
 // of the refused client at once, with the refusal message, rather than take it as guarded, cut it

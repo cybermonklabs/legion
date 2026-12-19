@@ -245,9 +245,9 @@ func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) 
 // refuseRefusedSuffixes refuses at once a page's update that carries a struct of a suffix the
 // document refused (roomInstance.refused), with the refusal message and the refused-update close,
 // as a resent refused part is refused (refusePageUpdate). Such a struct waits for a refused one
-// and can never integrate: guarded, it would be cut from its append, and its frame must get no 1
-// (spec R1, R3), since the page deletes a row on a 1 and keeps a refused one as work it cannot
-// send. An update ygo cannot decode is left to the apply, which refuses it.
+// and can never integrate: guarded, it would be cut from its append, and its frame must get no 1,
+// since the page deletes a row on a 1 and keeps a refused one as work it cannot send. An update
+// ygo cannot decode is left to the apply, which refuses it.
 func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
 	instance := s.instanceOf(info.Doc)
 	if instance == nil {
