@@ -84,16 +84,38 @@ func searchIndexStatements() []string {
 }
 
 // templateDigest is the digest that names Open's template in production: the SHA-256, in hex, of
-// the embedded migrations' digest (store.MigrationsDigest), a zero byte and templateForm. It covers
-// the migration files and the steps templateForm names, not the runner's Go code:
+// the embedded migrations' digest (store.MigrationsDigest), a zero byte, templateForm, a zero byte
+// and recordedTexts. It covers the migration files, the steps templateForm names and the text the
+// runner records as applied of each file, not the rest of the runner's Go code:
 // store.MigrationsDigest says what that costs on a server that outlives a run.
 func templateDigest() (string, error) {
 	migrations, err := store.MigrationsDigest()
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm))
+	recorded, err := recordedTexts()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm + "\x00" + recorded))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// recordedTexts is, for each embedded migration in version order, a line of its version and the
+// checksum the runner records as the text it applied (store.EmbeddedMigrations, AppliedChecksum).
+// The runner records an earlier text for a file edited after it shipped, which the files alone do
+// not say, so a change of which text it records moves the template's name, and a server never
+// hands a binary a template whose rows record other texts.
+func recordedTexts() (string, error) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return "", err
+	}
+	var lines strings.Builder
+	for _, m := range set {
+		fmt.Fprintf(&lines, "%d %s\n", m.Version, m.AppliedChecksum())
+	}
+	return lines.String(), nil
 }
 
 // loginKey is the first 12 hex of the SHA-256 of login: the part of a template's name, and of its

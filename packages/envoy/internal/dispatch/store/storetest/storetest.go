@@ -9,18 +9,19 @@
 // Postgres work a test would otherwise do, so a package's wall time would scale with its test
 // count times the speed of the Postgres it runs against; a clone costs one create database.
 // Open's template is the server's (serverTemplate): its name, dispatch_shared_v1_<16 hex>_<12 hex>
-// (templateName), holds the digest of the embedded migration files and of the steps storetest
-// adds to them (templateDigest), and the login's key (loginKey). The first test process to look
-// for a template no process has made makes it, with this tree's runner, under the build lock, an
-// exclusive advisory lock in the server's postgres database; every other finds it. Each process
-// keeps the hold, a shared advisory lock, on the template it resolved for as long as it runs
-// (templateConn), and resolves it again where it lost the hold and a sweep dropped the template
-// (createFrom). A test process drops a server template in two places only. A process that made one
-// then sweeps: it drops each other template of its scheme and login that no running process holds,
-// so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
-// under the build lock, a database of its template's name that a cut-off drop left invalid, which
-// no process can clone, before it builds the template again (buildUnderLock). docs/testing.md, "A
-// database a Go test creates", says how to drop one by hand. Every other template is the test
+// (templateName), holds the digest of the embedded migration files, of the text the runner records
+// as applied of each and of the steps storetest adds to them (templateDigest), and the login's key
+// (loginKey). The first test process to look for a template no process has made makes it, with
+// this tree's runner, under the build lock, an exclusive advisory lock in the server's postgres
+// database; every other finds it. Each process keeps the hold, a shared advisory lock, on the
+// template it resolved for as long as it runs (templateConn), and resolves it again where it lost
+// the hold and a sweep dropped the template (createFrom). A test process drops a server template
+// in two places only. A process that made one then sweeps: it drops each other template of its
+// scheme and login that no running process holds, so a server that outlives runs keeps the
+// templates in use plus the newest. And a maker drops, under the build lock, a database of its
+// template's name that a cut-off drop left invalid, which no process can clone, before it builds
+// the template again (buildUnderLock). docs/testing.md, "A database a Go test creates", says how to
+// drop one by hand. Every other template is the test
 // binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
 // each filled template (Filled), a copy of Open's, or of another filled template's (Filled.From),
 // into which a Fill writes rows once, for tests that each need the same rows; OpenFilled clones it.
@@ -134,16 +135,19 @@ func Open(t testing.TB) *store.Store {
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
-// embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), and
-// then builds the search indexes (store.Store.BuildSearchIndexes), as a boot does after its
-// migrations on a table this small: a build of Open's template. So every clone of it, and every
-// Filled and Built copy, holds them, and a search of the present reads them as on a booted server;
-// templateForm names their statements. The templates of a database history (migrateWith's other
-// callers) hold none, as a boot of that history left them, and the later Migrate a test runs over
-// one builds none either. It closes its pool before it returns, so the build is left with no
+// embedded set as a boot does (store.Store.Migrate), so each row records the text the runner
+// records in production (pgmigrate.Migration.AppliedChecksum), runs each of templateSteps on it, in
+// order (migrateThen), and then builds the search indexes (store.Store.BuildSearchIndexes), as a
+// boot does after its migrations on a table this small: a build of Open's template. So every clone
+// of it, and every Filled and Built copy, holds them, and a search of the present reads them as on
+// a booted server; templateForm names their statements. The templates of a database history
+// (migrateWith) hold none, as a boot of that history left them, and the later Migrate a test runs
+// over one builds none either. It closes its pool before it returns, so the build is left with no
 // connection.
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.Migrate(ctx)
+	}); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -156,13 +160,20 @@ func migrateWithThisTree(databaseURL string) error {
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order: a build of Open's template, over the embedded set
-// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
-// templates, over the sets of their database histories. It closes its pool before it returns, so
-// the database is left with no connection.
+// templateSteps on it, in order (migrateThen): OpenAtSendRequestKeyColumn's template and the
+// question revision templates, over the sets of their database histories.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+// migrateThen runs migrate on a store opened on the database databaseURL names, then each of
+// templateSteps, in order. It closes its pool before it returns, so the database is left with no
+// connection.
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {

@@ -26,8 +26,9 @@ import (
 // length, a zero byte and its bytes, in path order) and wants the same digest: an embed that left
 // a file out, or a digest that skipped one, fails here. It then wants the name Open's template
 // takes for a login to be the scheme's prefix, the first 16 hex of the SHA-256 of that digest, a
-// zero byte and templateForm, "_", and the first 12 hex of the SHA-256 of the login. It needs no
-// database.
+// zero byte, templateForm, a zero byte and each embedded migration's version and the checksum the
+// runner records as applied, a line each (store.EmbeddedMigrations), "_", and the first 12 hex of
+// the SHA-256 of the login. It needs no database.
 func TestTheTemplateNameNamesTheMigrationFilesOnDisk(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "migrations")
@@ -63,12 +64,20 @@ func TestTheTemplateNameNamesTheMigrationFilesOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded strings.Builder
+	for _, m := range set {
+		fmt.Fprintf(&recorded, "%d %s\n", m.Version, m.AppliedChecksum())
+	}
 	const login = "a login's name, which may hold any character"
-	form := sha256.Sum256([]byte(onDisk + "\x00" + templateForm))
+	form := sha256.Sum256([]byte(onDisk + "\x00" + templateForm + "\x00" + recorded.String()))
 	key := sha256.Sum256([]byte(login))
 	want := "dispatch_shared_v1_" + hex.EncodeToString(form[:])[:16] + "_" + hex.EncodeToString(key[:])[:12]
 	if got := openSet.scheme.templateName(digest, login); got != want {
-		t.Fatalf("Open's template for the login %q is named %s; want %s, from the files on disk, templateForm and the login", login, got, want)
+		t.Fatalf("Open's template for the login %q is named %s; want %s, from the files on disk, templateForm, the recorded texts and the login", login, got, want)
 	}
 }
 
