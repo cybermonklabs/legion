@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -190,7 +191,7 @@ func newCounterRig(t *testing.T) *counterRig {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
 	rig := &counterRig{handler: handler, database: database}
 	rig.aliceRoot = rig.send(t, "alice", "Where is the dashboard?")
@@ -306,6 +307,26 @@ func counterMessageRows() []counterRow {
 			write: func(t *testing.T, rig *counterRig) { rig.reply(t, rig.aliceRoot.ID, "And one more thing.") },
 		},
 		{
+			// The climb from the reply to its root passes 65 of alice's own replies, each under
+			// the one before.
+			name:  "a session's reply under a chain of 65 of the person's own replies to her direct message",
+			moves: movedPairs("alice", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				at := rig.now(t)
+				parent := rig.aliceRoot.ID
+				for range 65 {
+					id := uuid.NewString()
+					if _, err := rig.database.Pool.Exec(context.Background(), frozenInsertMessage, id, nil,
+						[]byte(`{"kind":"user","id":"alice"}`), "And another thing.", "session:"+counterSession, parent, nil, nil, nil, at); err != nil {
+						t.Fatalf("insert alice's reply under %s: %v", parent, err)
+					}
+					parent = id
+				}
+				rig.extra = model.Message{ID: parent}
+			},
+			write: func(t *testing.T, rig *counterRig) { insertReplyAs(t, rig.database.Pool, rig.extra, rig.now(t)) },
+		},
+		{
 			name:  "a broadcast's copy (api/broadcasts.go), and the session's reply to it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
@@ -360,6 +381,19 @@ func counterMessageRows() []counterRow {
 			moves: movedPairs("alice", counterSession, "bob", counterSession),
 			write: func(t *testing.T, rig *counterRig) {
 				update(t, rig, `update messages set in_reply_to = $2::uuid where id = $1::uuid`, rig.aliceReply.ID, rig.bobRoot.ID)
+			},
+		},
+		{
+			// s1's second reply is under its first, so the update makes the two a cycle that no
+			// root reaches: the walk down from alice's message counts neither, and the climb up
+			// from the first reply's new parent never ends at a root.
+			name:  "an update of a reply's in_reply_to, to a reply under it",
+			moves: movedPairs("alice", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: insertReplyAs(t, rig.database.Pool, rig.aliceReply, rig.now(t))}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				update(t, rig, `update messages set in_reply_to = $2::uuid where id = $1::uuid`, rig.aliceReply.ID, rig.extra.ID)
 			},
 		},
 		{
@@ -456,6 +490,24 @@ func counterMarkRows() []counterRow {
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
 				rig.putState(t, "alice", map[string]any{"read_replies": []string{rig.aliceReply.ID}})
+			},
+		},
+		{
+			// A successor's reply keeps its parent's target, so s2's reply under alice's message
+			// to s1 counts for alice and s1; the route's author check admits its read by id only
+			// under s2, so the row it writes names s2.
+			name:  "a reply read by id under the session that wrote it, in a thread to another session (PUT /api/v1/me/agents/s2/state's read_replies)",
+			moves: alice,
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: uuid.NewString()}
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenInsertMessage, rig.extra.ID, nil, sessionActorJSON("s2"),
+					"A successor answers.", "session:"+counterSession, rig.aliceRoot.ID, nil, nil, nil, rig.now(t)); err != nil {
+					t.Fatalf("insert s2's reply under alice's message to s1: %v", err)
+				}
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				wantStatus(t, "alice's state of s2", dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/s2/state",
+					map[string]any{"read_replies": []string{rig.extra.ID}}, "alice"), http.StatusOK)
 			},
 		},
 		{

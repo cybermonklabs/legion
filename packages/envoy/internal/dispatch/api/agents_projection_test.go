@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -312,7 +313,7 @@ func beginRowTx(t *testing.T, database *store.Store) pgx.Tx {
 	if err != nil {
 		t.Fatalf("begin a transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return tx
 }
 
@@ -350,7 +351,7 @@ func raceBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string,
 		defer close(returned)
 		done <- call(ctx, conn.Conn())
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		_ = holder.Rollback(ctx)
 		testwait.Receive(t, what+" to return before its connection goes back", returned)
 		conn.Release()
@@ -1087,7 +1088,7 @@ func newRosterListener(t *testing.T) *rosterListener {
 		}
 		(*listener.answer.Load())(w)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
 }

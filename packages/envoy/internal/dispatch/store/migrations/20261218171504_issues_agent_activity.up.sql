@@ -7,26 +7,32 @@
 -- before it, beside the withdrawals a close makes; its update of closed_at alone, which leaves the
 -- asks open on a closed issue, moves the counts all the same.
 --
--- The trigger fires only where closed_at turns from null to a time or back, not where a close
--- stamps it again, and counts again each session with an open ask on the issue as its commit sees
--- them (agent_activity_refresh): an ask the same transaction withdrew is its own trigger's. A
--- constraint trigger deferred to the commit, as 20261218171502's are. An ask that becomes open on
--- the issue in a transaction beside the close is 20261218171503's to count, which waits for the
--- close's row lock on the issue first.
+-- The two triggers fire only where closed_at turns from null to a time or back, not where a close
+-- stamps it again. The immediate one owes a count to each session with an open ask on the issue
+-- as its statement sees them (agent_activity_owe), and the deferred one settles them at the
+-- commit, as 20261218171502's do: an ask the same transaction opens or withdraws is its own
+-- trigger's. An ask that becomes open on the issue in a transaction beside the close is still
+-- counted, since 20261218171503's trigger takes the issue's row for share from the ask's statement
+-- to its commit: where the close's update comes second, it waits for that ask to commit, and its
+-- trigger, a statement after the wait, sees it; where the ask comes second, it waits for the close
+-- to commit, and its own count is made with the close committed.
 --
--- A function and a trigger alone, in a migration of their own, as 20261218171502's are: create
+-- A function and two triggers alone, in a migration of their own, as 20261218171502's are: create
 -- trigger takes SHARE ROW EXCLUSIVE on issues and reads none of its rows.
-create function agent_activity_issue_closed() returns trigger language plpgsql as $$
+create function agent_activity_issue_closed_owed() returns trigger language plpgsql as $$
 begin
-  perform agent_activity_refresh(array(
-    select a.author->>'id'
-      from asks a
-     where a.issue_key = new.key and a.state = 'open' and a.author->>'kind' = 'session'));
+  perform agent_activity_owe(a.author->>'id', true, null)
+     from asks a
+    where a.issue_key = new.key and a.state = 'open' and a.author->>'kind' = 'session';
   return null;
 end;
 $$;
 
-create constraint trigger agent_activity_issue_closed after update of closed_at on issues
+create trigger agent_activity_issue_closed_owed after update of closed_at on issues
+  for each row when ((old.closed_at is null) <> (new.closed_at is null))
+  execute function agent_activity_issue_closed_owed();
+
+create constraint trigger agent_activity_issue_closed_settled after update of closed_at on issues
   deferrable initially deferred
   for each row when ((old.closed_at is null) <> (new.closed_at is null))
-  execute function agent_activity_issue_closed();
+  execute function kept_values_settle();

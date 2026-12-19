@@ -7,11 +7,13 @@
 -- newest event on each request: at 22,890 sessions the newest-event read alone took 91,560 shared
 -- buffers and 124 ms a call, and a page of 200 sessions read them for the whole roster first.
 --
--- The table is kept by constraint triggers on events, asks and issues.closed_at (20261218171502,
--- 20261218171503 and 20261218171504), each deferred to its transaction's commit as
--- 20261117100015's is, and by the boot's fill (store.FillAgentProjection) for the sessions that
--- wrote before them. Every writer of a row goes through agent_activity_refresh, below, or, for a
--- new event, the one update 20261218171502 says is safe without a count.
+-- The table is kept by triggers on events, asks and issues.closed_at (20261218171502,
+-- 20261218171503 and 20261218171504), and by the boot's fill (store.FillAgentProjection) for the
+-- sessions that wrote before them. Each write those triggers watch fires two: an immediate one,
+-- which records what its row owes in the transaction's owed set (agent_activity_owe), and a
+-- constraint trigger deferred to the commit, as 20261117100015's is, which settles that set
+-- (kept_values_settle). Every writer of a row goes through agent_activity_refresh, below, or, for
+-- a session owed new events alone, the one update kept_values_settle says is safe without a count.
 --
 -- A session keeps its row across leaving and rejoining the roster: the counts are the session's,
 -- whatever the listener lists.
@@ -66,10 +68,10 @@ create function agent_last_activity(of_session text) returns timestamptz languag
 $$;
 
 -- agent_activity_refresh counts each named session again and writes its row: the one way a row's
--- counts are written but a new event's (20261218171502's update). It takes the session's
--- row before it counts, an existing one `for update` and a missing one by inserting it, and then
--- counts in a statement of its own, whose snapshot is taken once the row is its own. So a second
--- writer of the same session waits at that row until the first commits, and counts with the
+-- counts are written but a new event's (kept_values_settle's update, below). It takes the
+-- session's row before it counts, an existing one `for update` and a missing one by inserting it,
+-- and then counts in a statement of its own, whose snapshot is taken once the row is its own. So a
+-- second writer of the same session waits at that row until the first commits, and counts with the
 -- first one's change committed: two writers of one session never both count from before the
 -- other's change, and whichever commits last writes a count that holds both. The loop is how the
 -- row is taken whatever another writer is doing with it: `for update` waits for a writer that
@@ -80,7 +82,8 @@ $$;
 -- A session with no open ask and no event has its row deleted, so the table holds only the
 -- sessions with something to show, which a missing row reads as the same zero, and the end-to-end
 -- reset, which deletes events and asks, leaves no row behind. The ids are taken in sorted order,
--- distinct and without null, so two writers of the same sessions take their rows in one order.
+-- distinct and without null, the order kept_values_settle takes its sessions in, so two writers of
+-- the same sessions take their rows in one order.
 create function agent_activity_refresh(sessions text[]) returns void language plpgsql as $$
 declare
   counted text;
@@ -154,5 +157,120 @@ begin
   perform agent_activity_refresh(batch);
   update agent_activity_fill set session_id = batch[cardinality(batch)];
   return cardinality(batch);
+end;
+$$;
+
+-- kept_values_owed_ready readies the owed sets of the two kept values, agent_activity's and
+-- 20261218171506's user_agent_unread's: what the transaction's writes owe each, written by the
+-- immediate triggers and settled at the commit by kept_values_settle. Each set is a temporary
+-- table, the connection's own, made on its first write and emptied at each commit
+-- (`on commit delete rows`), whose primary key merges a key owed twice, so a statement that writes
+-- a thousand rows of one session owes it one count. It marks the transaction as owing in the
+-- setting dispatch.kept_values_owed, local to the transaction (set_config's is_local), which a
+-- rollback to a savepoint takes back with the rows the savepoint undid. A settle that finds it
+-- unset returns at once: a read of the set would instead pass over every row an earlier settle
+-- deleted, which stay in the table until the commit, once for each row the transaction wrote.
+create function kept_values_owed_ready() returns void language plpgsql as $$
+begin
+  if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
+    return;
+  end if;
+  if pg_catalog.to_regclass('pg_temp.agent_activity_owed') is null then
+    create temporary table agent_activity_owed (
+      session_id text primary key,
+      counted boolean not null,
+      active timestamptz
+    ) on commit delete rows;
+  end if;
+  if pg_catalog.to_regclass('pg_temp.user_agent_unread_owed') is null then
+    create temporary table user_agent_unread_owed (
+      login text not null,
+      session_id text not null,
+      primary key (login, session_id)
+    ) on commit delete rows;
+  end if;
+  perform pg_catalog.set_config('dispatch.kept_values_owed', 'on', true);
+end;
+$$;
+
+-- agent_activity_owe records in the transaction's owed set that of_session's row is owed a count
+-- (agent_activity_refresh) where recount is true, or, for a new event, a newest activity no
+-- earlier than at. A count covers any date owed beside it, and of two dates the later stays. A
+-- null session owes nothing.
+create function agent_activity_owe(of_session text, recount boolean, at timestamptz) returns void language plpgsql as $$
+begin
+  if of_session is null then
+    return;
+  end if;
+  perform kept_values_owed_ready();
+  insert into pg_temp.agent_activity_owed as owed (session_id, counted, active)
+    values (of_session, recount, at)
+    on conflict (session_id) do update
+      set counted = excluded.counted, active = greatest(owed.active, excluded.active)
+      where not owed.counted and (excluded.counted or excluded.active > owed.active);
+end;
+$$;
+
+-- kept_values_settle is the function of every deferred trigger of the two kept values
+-- (20261218171502 to 20261218171504 and 20261218171507 to 20261218171510). The first to fire in a
+-- transaction takes every key both owed sets hold and settles them: agent_activity's sessions in
+-- sorted order, then user_agent_unread's (login, session_id) pairs in sorted order, the orders of
+-- agent_activity_refresh and user_agent_unread_refresh. Each row it writes stays locked to the
+-- commit, so two transactions take the kept rows they share in one order, whatever order their
+-- writes came in, and cannot deadlock on them; and taken at the commit, those rows are locked
+-- after every lock the transaction's statements took. Every later trigger of the transaction finds
+-- nothing owed and returns.
+--
+-- Where a transaction sets its constraints immediate, each deferred trigger fires at the end of
+-- its statement right after its row's immediate one, since Postgres fires a row's triggers in name
+-- order and each immediate trigger's name sorts before its deferred one's: the settle then settles
+-- what that row owes, and a later write owes again and is settled in turn.
+--
+-- A session owed new events alone takes no count: its newest activity moves to the later of its
+-- row's and the latest owed, so where it has a row the settle sets the row to that time in one
+-- statement where that is later (or the row has none), which an update applies to the row's latest
+-- version once a writer holding it has committed: no change is lost and none is counted. Where it
+-- finds the row already as late, it writes no new version of the row: it takes the row
+-- `for update`, the lock a written row would hold to the commit, and looks again once it holds it,
+-- since a writer that held the row may have moved it earlier. A session with no row is counted
+-- whole, since the row it lacks may be one the fill owes.
+--
+-- user_agent_unread_refresh is 20261218171506's: until 20261218171507 creates the first trigger
+-- that owes a pair, that set stays empty and the settle never calls it.
+create function kept_values_settle() returns trigger language plpgsql as $$
+declare
+  owed record;
+begin
+  if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') <> 'on' then
+    return null;
+  end if;
+  perform pg_catalog.set_config('dispatch.kept_values_owed', '', true);
+  for owed in
+    with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted, active)
+    select session_id, counted, active from taken order by session_id
+  loop
+    if owed.counted then
+      perform agent_activity_refresh(array[owed.session_id]);
+      continue;
+    end if;
+    update agent_activity set last_activity = owed.active
+     where session_id = owed.session_id and (last_activity is null or last_activity < owed.active);
+    if not found then
+      perform 1 from agent_activity where session_id = owed.session_id for update;
+      if found then
+        update agent_activity set last_activity = owed.active
+         where session_id = owed.session_id and (last_activity is null or last_activity < owed.active);
+      else
+        perform agent_activity_refresh(array[owed.session_id]);
+      end if;
+    end if;
+  end loop;
+  for owed in
+    with taken as (delete from pg_temp.user_agent_unread_owed returning login, session_id)
+    select login, session_id from taken order by login, session_id
+  loop
+    perform user_agent_unread_refresh(array[owed.login], array[owed.session_id]);
+  end loop;
+  return null;
 end;
 $$;

@@ -8,27 +8,30 @@
 -- release before it while a release rolls, and the bare statements of the end-to-end seed and of
 -- tests. Triggers rather than writes in those paths for 20261218171502's reason.
 --
--- A count moves only where an ask is or was an open ask of a session, so each row trigger fires
--- only then, and counts the old and the new author again (agent_activity_refresh). Each is a
--- constraint trigger deferred to the commit, as 20261218171502's are, for the same reason.
--- A write that leaves the state, the author and the issue as they were (the asked-of write, a
--- rewording, the graph backfill's marking) fires none.
+-- A count moves only where an ask is or was an open ask of a session, so each row's two triggers
+-- fire only then, as 20261218171502's do: the immediate one owes the old and the new author a
+-- count (agent_activity_owe), and the deferred one settles it at the commit. A write that leaves
+-- the state, the author and the issue as they were (the asked-of write, a rewording, the graph
+-- backfill's marking) fires neither.
 --
--- An open ask on an issue counts only while the issue is open, and 20261218171504's trigger
--- counts its issue's askers again when it closes or reopens, from the asks its commit sees. An
--- ask that becomes open on that issue in a transaction committing beside the close would be seen
--- by neither count: the issue's trigger reads the asks before that ask commits, and the ask's
--- reads the issue before the close commits. So the ask's trigger first takes its issue's row for
--- share, which a close's update of closed_at holds until it commits: whichever commits second
--- counts with the other committed. Every route that writes an ask appends its event on the issue
--- and so holds the issue's row already; the lock is what holds a bare statement to the same.
+-- An open ask on an issue counts only while the issue is open, and 20261218171504's trigger owes
+-- its issue's askers a count when it closes or reopens, from the asks its statement sees. An ask
+-- that becomes open on that issue in a transaction beside the close would be seen by neither
+-- count: the issue's trigger reads the asks before that ask commits, and the ask's count reads the
+-- issue before the close commits. So the ask's immediate trigger first takes its issue's row for
+-- share, which it holds from its statement to the commit, and which a close's update of closed_at
+-- waits for and then holds until it commits: whichever of the two takes the row second waits for
+-- the other to commit, so an ask that waits is counted with the close committed, and a close that
+-- waits reads the asks, in its trigger after the wait, with the ask committed. Every route that
+-- writes an ask appends its event on the issue and so holds the issue's row already; the lock is
+-- what holds a bare statement to the same.
 --
 -- A truncate fires no row trigger: its statement trigger counts again every session whose row
 -- holds an open ask, from what is left.
 --
 -- Functions and triggers alone, in a migration of their own, as 20261218171502's are: create
 -- trigger takes SHARE ROW EXCLUSIVE on asks and reads none of its rows.
-create function agent_activity_asks() returns trigger language plpgsql as $$
+create function agent_activity_asks_owed() returns trigger language plpgsql as $$
 begin
   if tg_op <> 'DELETE' then
     if new.state = 'open' and new.issue_key is not null then
@@ -36,13 +39,12 @@ begin
     end if;
   end if;
   if tg_op = 'INSERT' then
-    perform agent_activity_refresh(array[new.author->>'id']);
+    perform agent_activity_owe(new.author->>'id', true, null);
   elsif tg_op = 'DELETE' then
-    perform agent_activity_refresh(array[old.author->>'id']);
+    perform agent_activity_owe(old.author->>'id', true, null);
   else
-    perform agent_activity_refresh(array[
-      case when old.author->>'kind' = 'session' then old.author->>'id' end,
-      case when new.author->>'kind' = 'session' then new.author->>'id' end]);
+    perform agent_activity_owe(case when old.author->>'kind' = 'session' then old.author->>'id' end, true, null);
+    perform agent_activity_owe(case when new.author->>'kind' = 'session' then new.author->>'id' end, true, null);
   end if;
   return null;
 end;
@@ -55,22 +57,36 @@ begin
 end;
 $$;
 
-create constraint trigger agent_activity_ask_opened after insert on asks
+create trigger agent_activity_ask_opened_owed after insert on asks
+  for each row when (new.author->>'kind' = 'session' and new.state = 'open')
+  execute function agent_activity_asks_owed();
+
+create constraint trigger agent_activity_ask_opened_settled after insert on asks
   deferrable initially deferred
   for each row when (new.author->>'kind' = 'session' and new.state = 'open')
-  execute function agent_activity_asks();
+  execute function kept_values_settle();
 
-create constraint trigger agent_activity_ask_changed after update of state, author, issue_key on asks
+create trigger agent_activity_ask_changed_owed after update of state, author, issue_key on asks
+  for each row when (((old.author->>'kind' = 'session' and old.state = 'open')
+                      or (new.author->>'kind' = 'session' and new.state = 'open'))
+                     and (old.state, old.author, old.issue_key) is distinct from (new.state, new.author, new.issue_key))
+  execute function agent_activity_asks_owed();
+
+create constraint trigger agent_activity_ask_changed_settled after update of state, author, issue_key on asks
   deferrable initially deferred
   for each row when (((old.author->>'kind' = 'session' and old.state = 'open')
                       or (new.author->>'kind' = 'session' and new.state = 'open'))
                      and (old.state, old.author, old.issue_key) is distinct from (new.state, new.author, new.issue_key))
-  execute function agent_activity_asks();
+  execute function kept_values_settle();
 
-create constraint trigger agent_activity_ask_deleted after delete on asks
+create trigger agent_activity_ask_deleted_owed after delete on asks
+  for each row when (old.author->>'kind' = 'session' and old.state = 'open')
+  execute function agent_activity_asks_owed();
+
+create constraint trigger agent_activity_ask_deleted_settled after delete on asks
   deferrable initially deferred
   for each row when (old.author->>'kind' = 'session' and old.state = 'open')
-  execute function agent_activity_asks();
+  execute function kept_values_settle();
 
 create trigger agent_activity_asks_truncated after truncate on asks
   for each statement execute function agent_activity_asks_truncated();

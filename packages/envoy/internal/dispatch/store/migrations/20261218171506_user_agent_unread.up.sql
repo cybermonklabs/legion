@@ -6,11 +6,13 @@
 -- GET /api/v1/me/agents/state and GET /api/v2/me/marks read it by primary key where they used to
 -- walk every direct thread and every reply under it on each request.
 --
--- The table is kept by deferred constraint triggers on messages, user_agent_read,
--- user_agent_state and user_agent_reply_read (20261218171507 through 20261218171510), each in a
--- migration of its own, and by the boot's fill (store.FillUserAgentUnread) for what was stored
--- before them. Every writer counts through user_agent_unread_refresh under the pair's row lock,
--- so concurrent writers of one pair never lose a change.
+-- The table is kept by triggers on messages, user_agent_read, user_agent_state and
+-- user_agent_reply_read (20261218171507 through 20261218171510), each in a migration of its own,
+-- and by the boot's fill (store.FillUserAgentUnread) for what was stored before them. Each write
+-- those triggers watch fires two, as 20261218171501's do: an immediate one owes the pairs its row
+-- can move a count (user_agent_unread_owe), and a constraint trigger deferred to the commit
+-- settles them (kept_values_settle). Every writer counts through user_agent_unread_refresh under
+-- the pair's row lock, so concurrent writers of one pair never lose a change.
 create table user_agent_unread (
   login text not null,
   session_id text not null,
@@ -84,9 +86,13 @@ create function user_agent_unread_count(of_login text, of_session text) returns 
      )
 $$;
 
--- user_agent_unread_root_pair walks in_reply_to up from start_id (at most 64 steps, as
--- user_agent_thread_dismissed_clear does) and answers the (canonical login, session_id) pair when
--- the root is a person's direct message to a session, or no row otherwise.
+-- user_agent_unread_root_pair climbs in_reply_to from start_id to its root, however deep, and
+-- answers the (canonical login, session_id) pair when the root is a person's direct message to a
+-- session, or no row otherwise. A climb that runs into a cycle of in_reply_to reaches no root and
+-- answers no row, as the walk down from the roots (user_agent_unread_count) never reaches such a
+-- reply either. It finds the cycle without remembering every id it passed: it keeps one id, and
+-- moves it up to where the climb stands each time the steps since the last move reach a power of
+-- two (Brent's cycle detection), so it takes fewer than three steps for each message it reaches.
 create function user_agent_unread_root_pair(start_id uuid)
 returns table(login text, session_id text) language plpgsql stable as $$
 declare
@@ -95,9 +101,11 @@ declare
   v_issue text;
   v_target text;
   v_author jsonb;
-  v_depth integer := 0;
+  v_mark uuid;
+  v_steps integer := 0;
+  v_reach integer := 1;
 begin
-  while v_id is not null and v_depth <= 64 loop
+  while v_id is not null loop
     select in_reply_to, issue_key, target, author
       into v_parent, v_issue, v_target, v_author
       from public.messages
@@ -113,8 +121,16 @@ begin
       end if;
       return;
     end if;
+    if v_parent = v_mark then
+      return;
+    end if;
     v_id := v_parent;
-    v_depth := v_depth + 1;
+    v_steps := v_steps + 1;
+    if v_steps = v_reach then
+      v_mark := v_id;
+      v_steps := 0;
+      v_reach := v_reach * 2;
+    end if;
   end loop;
   return;
 end;
@@ -140,7 +156,8 @@ $$;
 -- (20261218171501): take an existing row `for update`, or insert a row of 1 and take it, then
 -- count in a statement of its own whose snapshot sees every committed writer that held the row
 -- before this one. Pairs are taken distinct, without nulls, and in sorted (login, session_id)
--- order, so two writers touching the same pairs take their locks in one order.
+-- order, the order kept_values_settle takes its pairs in, so two writers touching the same pairs
+-- take their locks in one order.
 create function user_agent_unread_refresh(logins text[], sessions text[]) returns void language plpgsql as $$
 declare
   pair record;
@@ -171,20 +188,19 @@ begin
 end;
 $$;
 
--- user_agent_unread_recounted answers whether this transaction has already recounted the pair
--- since the statement that wrote the row a trigger fired for, whose xmin and cmin are new_xmin
--- and new_cmin: a recount's update stamps the pair's row with this transaction's xmin and the
--- command that made it, so a row stamped by a later command than the one that wrote the trigger's
--- row has counted that row. When one statement writes many rows of one pair, the first deferred
--- trigger recounts with every row of that statement visible and the others skip. A pair whose
--- count reached zero has no row to carry the stamp, and is counted again by each trigger that
--- follows.
-create function user_agent_unread_recounted(of_login text, of_session text, new_xmin xid, new_cmin cid)
-returns boolean language sql as $$
-  select exists (
-    select 1 from public.user_agent_unread
-     where login = $1 and session_id = $2 and xmin = $3 and cmin::text::bigint > $4::text::bigint
-  )
+-- user_agent_unread_owe records in the transaction's owed set (kept_values_owed_ready,
+-- 20261218171501) that the pair (of_login, of_session) is owed a count, which kept_values_settle
+-- makes at the commit through user_agent_unread_refresh, once however many rows owed it. A pair
+-- with a null part owes nothing.
+create function user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql as $$
+begin
+  if of_login is null or of_session is null then
+    return;
+  end if;
+  perform public.kept_values_owed_ready();
+  insert into pg_temp.user_agent_unread_owed (login, session_id) values (of_login, of_session)
+    on conflict (login, session_id) do nothing;
+end;
 $$;
 
 -- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
