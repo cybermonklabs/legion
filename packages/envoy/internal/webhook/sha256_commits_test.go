@@ -16,7 +16,7 @@ func TestAPushThatDeletedItsBranchNamesNoHeadInEitherForm(t *testing.T) {
 		strings.Repeat("0", 64):  "",
 		strings.Repeat("c7", 32): strings.Repeat("c7", 32),
 	} {
-		if head, _ := githubDeliveryContext("push", map[string]any{"after": after}); head != want {
+		if head, _ := githubDeliveryContext("push", &githubIdentity{After: githubIdentityValue(after)}); head != want {
 			t.Errorf("a push with after %q names the head %q, want %q", after, head, want)
 		}
 	}
