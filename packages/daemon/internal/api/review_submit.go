@@ -395,9 +395,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	path := fmt.Sprintf("/pulls/%d/reviews", submitted.Number)
 	var recovered githubReview
 	for _, review := range listed {
-		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || review.ID == 0 ||
-			!strings.EqualFold(review.User.Login, author) || review.CommitID != submitted.Head ||
-			!strings.EqualFold(review.State, githubReviewStates[submitted.Event]) || review.Body != req.Body {
+		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, req, author) {
 			continue
 		}
 		var other *record.SubmittedReview
@@ -454,11 +452,18 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		}
 		return githubReview{}, err
 	}
-	if review.ID == 0 || !strings.EqualFold(review.User.Login, author) || review.CommitID != submitted.Head ||
-		!strings.EqualFold(review.State, githubReviewStates[submitted.Event]) || review.Body != req.Body {
+	if !matches(review, submitted, req, author) {
 		return githubReview{}, fmt.Errorf("GitHub answered the review of %s#%d with a missing id or different author, head, event or body", submitted.Repo, submitted.Number)
 	}
 	return review, nil
+}
+
+// matches says whether review is the one submitted asks for: it has an id, author wrote it at
+// submitted's head, in the state of submitted's event, with req's body. postReview recovers a lost
+// create and checks GitHub's answer to a create by this one test.
+func matches(review githubReview, submitted *record.SubmittedReview, req ReviewSubmitRequest, author string) bool {
+	return review.ID != 0 && strings.EqualFold(review.User.Login, author) && review.CommitID == submitted.Head &&
+		strings.EqualFold(review.State, githubReviewStates[submitted.Event]) && review.Body == req.Body
 }
 
 // sameReviewComments compares findings without depending on GitHub's list order. An omitted side
