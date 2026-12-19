@@ -334,7 +334,23 @@ func editIndexRead(t *testing.T, database *store.Store, artifactID string) editI
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
 		t.Fatalf("read the ref key of %s: %v", artifactID, err)
 	}
-	names := &editIndexNames{artifactID: artifactID, refKey: refKey, times: map[time.Time]int{}}
+	names := &editIndexNames{artifactID: artifactID, refKey: refKey, times: map[time.Time]int{}, asks: map[string]string{}}
+	// The ask settlement opens for a question block has an id of its own in each copy, so a row
+	// names it by its block.
+	asks, err := database.Pool.Query(ctx, `select id::text, block_id from asks where block_artifact_id = $1 and block_id is not null`, artifactID)
+	if err != nil {
+		t.Fatalf("read the block asks of %s: %v", artifactID, err)
+	}
+	for asks.Next() {
+		var id, block string
+		if err := asks.Scan(&id, &block); err != nil {
+			t.Fatalf("read the block asks of %s: %v", artifactID, err)
+		}
+		names.asks[id] = "<ask of " + block + ">"
+	}
+	if err := asks.Err(); err != nil {
+		t.Fatalf("read the block asks of %s: %v", artifactID, err)
+	}
 	snapshot := editIndexSnapshot{}
 	snapshot.Refs = editIndexRows1(t, database, names, `
 		select to_kind, to_id, coalesce(excerpt_block_id, ''), coalesce(excerpt_text, ''),
@@ -367,10 +383,12 @@ func editIndexRead(t *testing.T, database *store.Store, artifactID string) editI
 }
 
 // editIndexNames writes a document's own identity out of a row: its uuid and its ref key become
-// `<document>`, and each time its rank among the document's own distinct times.
+// `<document>`, each block ask's id `<ask of BLOCK>`, and each time its rank among the document's
+// own distinct times.
 type editIndexNames struct {
 	artifactID string
 	refKey     string
+	asks       map[string]string
 	times      map[time.Time]int
 }
 
@@ -386,6 +404,9 @@ func (n *editIndexNames) value(value any) string {
 		return fmt.Sprintf("time#%d", rank)
 	case string:
 		out := strings.ReplaceAll(typed, n.artifactID, "<document>")
+		for id, name := range n.asks {
+			out = strings.ReplaceAll(out, id, name)
+		}
 		return strings.ReplaceAll(out, n.refKey, "<document>")
 	default:
 		return fmt.Sprintf("%v", typed)
@@ -503,19 +524,23 @@ func editIndexRows() []editIndexRow {
 		{
 			// R10775 M3 (dispatch://INFRA-7430/comment/1522889c-4185-47b2-8926-59fb1e2b792b):
 			// version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything,
-			// CORE-120 is created between the versions, and the edit adds the ask q-rollout and
-			// changes nothing else. Both mentions resolve only at the new version, and neither
-			// the paragraph's text nor a link the index holds says so, so the derived pass reads
-			// the paragraph again because it writes a reference at all.
+			// CORE-120 is created between the versions, and the edit makes q-rollout an ask and
+			// changes nothing else. The ask exists once settlement opens it, so each copy is settled
+			// after its edit (a whole insert of the ask would mint its children ids of its own in
+			// each copy, which the comparison cannot pair, so the ask is retyped from a callout,
+			// as the rows above do). Both mentions resolve only then, and neither the paragraph's
+			// text nor a link the index holds says so: the derived pass reads the paragraph again
+			// because it writes a reference at all.
 			name:     "an untouched paragraph whose mentions resolve only at the new version",
-			markdown: "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n",
+			markdown: "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n\n:::callout{#q-rollout kind=\"note\" title=\"\"}\nWhich rollout?\n:::\n",
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
 				editIndexCreateIssue(t, f, "CORE-120")
 			},
 			ops: func(*testing.T, *editIndexFixture, string) []model.EditOp {
-				return []model.EditOp{{Op: "insert", After: "end", Markdown: ":::ask{#q-rollout}\nWhich rollout?\n\n- Now\n- Later\n:::"}}
+				return []model.EditOp{{Op: "retype", Block: "q-rollout", Type: "ask"}}
 			},
 			after: func(t *testing.T, f *editIndexFixture, artifactID string) {
+				settleNow(f.service, artifactID)
 				editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "ask", "issue CORE-120")
 			},
 		},
