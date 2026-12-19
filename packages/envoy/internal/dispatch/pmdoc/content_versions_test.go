@@ -514,6 +514,50 @@ func TestAListOnlyBodyKeepsItsExactTree(t *testing.T) {
 	}
 }
 
+// A paragraph-only block of a widened type renders the bytes a manifest with no entry renders, so a
+// process of this build and one of the build before it write one tree alike under one renderer
+// version: an empty paragraph the editor splits off ahead of the block's words (Enter at their
+// start) is written as nothing, as the type's own paragraph+ writes it, and the rendering of a
+// requirement is pinned as the build before this one writes it.
+func TestAParagraphOnlyBlockOpeningWithAnEmptyParagraphRendersAsWithNoEntry(t *testing.T) {
+	// Not parallel: it installs a manifest of its own.
+	blocks := map[string]string{
+		"requirement": ":::requirement{#r}\nThe words.\n:::\n",
+		"check":       ":::check{#c}\nThe words.\n:::\n",
+		"plan_task":   ":::plan_task{#t}\nThe words.\n:::\n",
+		"reading":     "::::decision{#d}\nThe decision.\n\n:::reading{#rd}\nThe words.\n:::\n::::\n",
+	}
+	trees := make(map[string]*Node, len(blocks))
+	shipped := make(map[string]string, len(blocks))
+	for _, typ := range widenedTypes {
+		doc := mustParse(t, blocks[typ])
+		Walk(doc, func(node *Node) bool {
+			if node.Type == typ {
+				node.Children = append([]*Node{{Type: "paragraph"}}, node.Children...)
+			}
+			return true
+		})
+		rendered, err := Render(doc)
+		if err != nil {
+			t.Fatalf("render the %s: %v", typ, err)
+		}
+		trees[typ], shipped[typ] = doc, rendered
+	}
+	if want := ":::requirement{#r}\nThe words.\n:::\n"; shipped["requirement"] != want {
+		t.Errorf("the requirement renders %q, want %q", shipped["requirement"], want)
+	}
+	manifestWithEntries(t, map[string]string{})
+	for _, typ := range widenedTypes {
+		before, err := Render(trees[typ])
+		if err != nil {
+			t.Fatalf("render the %s with no entry: %v", typ, err)
+		}
+		if shipped[typ] != before {
+			t.Errorf("the %s renders %q, and %q with no entry", typ, shipped[typ], before)
+		}
+	}
+}
+
 // The browser editor's engine reads each corpus file to the tree Go reads: gen.ts's headless
 // engine, built with the shipped manifest, keeps each widened block typed with every block of its
 // body, puts no empty paragraph ahead of a list-only body, and names each block as Go does. Each

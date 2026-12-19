@@ -1367,6 +1367,22 @@ func opensWithAParagraph(name string) bool {
 	return typ.Content == BlockContentParagraphsOptionalBulletList
 }
 
+// writesNoOpeningParagraph reports whether the renderer leaves out typed block n's opening empty
+// paragraph: where its schema fills one in again (opensWithAParagraph), and where n's children keep
+// its type's own `paragraph+`, which a build whose manifest declares no wider rule fills in, so a
+// paragraph-only block is written as that build writes it whatever rule the manifest widens.
+func writesNoOpeningParagraph(n *Node) bool {
+	if opensWithAParagraph(n.Type) {
+		return true
+	}
+	typ, ok := typedBlock(n.Type)
+	if !ok || typ.Content != BlockContentParagraphs {
+		return false
+	}
+	children, _ := splitAdmitted(n.Type, n.Children)
+	return contentBreak(typ.Content, children) == ""
+}
+
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	browserSpread, browser := list.Attribute(browserSpreadAttr)
 	spread := Some(!list.IsTight)
