@@ -319,10 +319,11 @@ func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstr
 	return s.Stream.GetMsg(ctx, seq, opts...)
 }
 
-// publishStored publishes data on subject and is the time the stream stored it at.
+// publishStored publishes data on subject as Envoy's bus publishes it (testnats.LaneMessage) and is
+// the time the stream stored it at.
 func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, subject string, data []byte) time.Time {
 	t.Helper()
-	ack, err := js.Publish(context.Background(), subject, data)
+	ack, err := js.PublishMsg(context.Background(), testnats.LaneMessage(subject, data))
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}

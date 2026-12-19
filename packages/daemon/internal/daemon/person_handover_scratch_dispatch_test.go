@@ -1675,7 +1675,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	ack, err := js.Publish(testwait.Context(t), subject, envelope)
+	ack, err := js.PublishMsg(testwait.Context(t), testnats.LaneMessage(subject, envelope))
 	if err != nil {
 		t.Fatalf("publish the forged copy: %v", err)
 	}

@@ -183,8 +183,8 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		t.Fatalf("seed root: %v", err)
 	}
 	repo := "acme/widgets"
-	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+pinned+".issue.updated",
-		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))
+	ack, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue."+pinned+".issue.updated",
+		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo))))
 	if err != nil {
 		t.Fatalf("publish the pinned event: %v", err)
 	}

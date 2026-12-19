@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "container.go",
         "inprocess.go",
+        "lane.go",
         "leakcheck.go",
         "nats.go",
         "serverlock.go",
@@ -17,6 +18,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/laneaccept",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",

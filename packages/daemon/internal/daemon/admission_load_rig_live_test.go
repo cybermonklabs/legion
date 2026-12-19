@@ -1491,7 +1491,7 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 	}
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
-	ack, err := r.js.Publish(ctx, subject, envelope)
+	ack, err := r.js.PublishMsg(ctx, testnats.LaneMessage(subject, envelope))
 	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}

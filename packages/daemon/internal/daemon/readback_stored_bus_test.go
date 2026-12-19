@@ -121,8 +121,8 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		r.store(b)
 		r.store(a)
 		// Only event_id names B: the dedupe_key and the source_event_id are A's, and the payload is
-		// A's whole event, its id among it. No Nats-Msg-Id, so the stream keeps A's own envelope
-		// later.
+		// A's whole event, its id among it. The rig publishes it as a republish of its own
+		// (publishEnvelope), so the stream keeps A's own envelope later.
 		subject := dispatchSubject(copied, a.Type)
 		envelope := dispatchEnvelope(subject, a.ID, a.raw())
 		envelope["event_id"] = fmt.Sprintf("dispatch-%d", b.ID)

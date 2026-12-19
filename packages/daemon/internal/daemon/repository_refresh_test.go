@@ -782,8 +782,8 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	}
 	client.mu.Unlock()
 	repo := "zeta/tools"
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-501.issue.updated",
-		client.events.shelve(t, retainedIssueEnvelope(t, failing.Key, 501, 1, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue.LEGION-501.issue.updated",
+		client.events.shelve(t, retainedIssueEnvelope(t, failing.Key, 501, 1, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.reconcile(ctx); err != nil {
@@ -1225,8 +1225,8 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	const first, second, unrelated = "LEGION-1400", "LEGION-1401", "LEGION-1499"
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue."+unrelated+".issue.updated",
-		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue."+unrelated+".issue.updated",
+		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo)))); err != nil {
 		t.Fatal(err)
 	}
 	// The root's own event, applied while GitHub fails zeta/tools, leaves zeta/tools unread.
@@ -2056,8 +2056,8 @@ func (h *heldRecovery) behind(t *testing.T, key string) {
 	t.Helper()
 	h.seq++
 	h.client.show(issue(key, "acme/widgets", "todo", false, heldTree, 1))
-	if _, err := h.js.Publish(context.Background(), "notifications.dispatch.issue."+key+".issue.updated",
-		h.client.events.shelve(t, childEnvelope(t, key, heldTree, "acme/widgets", 2000+h.seq, 1))); err != nil {
+	if _, err := h.js.PublishMsg(context.Background(), testnats.LaneMessage("notifications.dispatch.issue."+key+".issue.updated",
+		h.client.events.shelve(t, childEnvelope(t, key, heldTree, "acme/widgets", 2000+h.seq, 1)))); err != nil {
 		t.Fatal(err)
 	}
 }

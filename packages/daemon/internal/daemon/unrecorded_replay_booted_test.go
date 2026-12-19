@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -559,7 +560,7 @@ func (b *replayBoot) publish(subject, source, eventID, payload string) uint64 {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bootedReplayWait)
 	defer cancel()
-	ack, err := b.js.Publish(ctx, subject, data, jetstream.WithMsgID(eventID))
+	ack, err := b.js.PublishMsg(ctx, testnats.LaneMessage(subject, data))
 	if err != nil {
 		b.t.Fatalf("publish %s: %v", subject, err)
 	}

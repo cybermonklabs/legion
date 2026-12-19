@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -515,7 +516,7 @@ func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue
 		if err != nil {
 			t.Fatal(err)
 		}
-		ack, err := js.Publish(t.Context(), subject, envelope)
+		ack, err := js.PublishMsg(t.Context(), testnats.LaneMessage(subject, envelope))
 		if err != nil {
 			t.Fatal(err)
 		}

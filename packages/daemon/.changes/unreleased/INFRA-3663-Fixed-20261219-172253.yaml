@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  The daemon's intake takes a message on Dispatch's lane (`notifications.dispatch.*`, its issue
+  events and project updates) or on GitHub's lane (`notifications.github.*`) only as that lane's
+  publisher publishes it: an envelope stored under its own topic, with none of a direct get's
+  headers, under the `Nats-Msg-Id` the publisher puts on it or that id's republish
+  (`<id>.republish.<sequence>`). A user that may make a JetStream API request could have the
+  notification stream store a copy of its choosing there, by naming a lane subject as the reply
+  of a direct get, and the intake applied it. Every other message is now acknowledged with
+  nothing applied or given up, and logged at WARN (`intake: a message on Dispatch's or GitHub's
+  lane is no publish of that lane's publisher; it was acknowledged and not applied`) with its
+  `reader` (`daemon_issue` or `daemon_repository`), its `reason` (`direct_get_header`,
+  `not_an_envelope`, `subject` or `msg_id`) and the running count of the two. A message on these
+  lanes that is no envelope at all is refused the same way, and is no longer given up as
+  undecodable. A failed run of a watched workflow now alerts once for each delivery: a copy of
+  the delivery the stream stores again sends no second alert, by a `processed_events` mark
+  (`watched-run-alert:<project>:<event>`) written once the alert route took the alert. The id
+  the rule checks is the one the listener's bus already puts on each envelope it publishes, so
+  the daemon and the listener may be released in either order; a rollback needs no step, and
+  leaves the marks, which an earlier release does not read.
+time: 2026-12-19T17:22:53Z
+custom:
+  Issue: INFRA-3663

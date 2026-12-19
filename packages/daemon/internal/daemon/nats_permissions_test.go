@@ -288,7 +288,7 @@ func publishDaemonGrantFixture(t *testing.T, js jetstream.JetStream, path string
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
-	if _, err := js.Publish(t.Context(), envelope.Topic, data); err != nil {
+	if _, err := js.PublishMsg(t.Context(), testnats.LaneMessage(envelope.Topic, data)); err != nil {
 		t.Fatalf("publish %s: %v", path, err)
 	}
 }
@@ -306,7 +306,7 @@ func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, s
 	if err != nil {
 		t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := js.Publish(t.Context(), subject, data); err != nil {
+	if _, err := js.PublishMsg(t.Context(), testnats.LaneMessage(subject, data)); err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}
 }

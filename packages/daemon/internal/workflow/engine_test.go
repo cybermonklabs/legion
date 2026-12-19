@@ -946,7 +946,7 @@ func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string)
 	if err != nil {
 		t.Fatalf("read captured event %s: %v", path, err)
 	}
-	if _, err := js.Publish(t.Context(), subject, captured); err != nil {
+	if _, err := js.PublishMsg(t.Context(), testnats.LaneMessage(subject, captured)); err != nil {
 		t.Fatalf("publish captured event %s: %v", path, err)
 	}
 }

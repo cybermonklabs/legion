@@ -282,7 +282,7 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := js.Publish(ctx, subject, envelope); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneMessage(subject, envelope)); err != nil {
 		return fmt.Errorf("publish %s: %w", subject, err)
 	}
 	return nil

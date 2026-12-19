@@ -222,11 +222,11 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 			if err != nil {
 				t.Fatal(err)
 			}
-			sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
+			sent, err := js.PublishMsg(requestContext(t), testnats.LaneMessage(subject, drainJSON(map[string]any{
 				"event_id": event.mark(), "source": "dispatch", "source_event_id": fmt.Sprint(event.id), "topic": subject,
 				"dedupe_key": event.mark(), "issued_at": int64(1_796_115_600_000), "payload_summary": outdatedIssue + " " + event.typ,
 				"payload": string(raw), "trace_id": event.mark(),
-			}))
+			})))
 			if err != nil {
 				t.Fatalf("publish %s: %v", subject, err)
 			}

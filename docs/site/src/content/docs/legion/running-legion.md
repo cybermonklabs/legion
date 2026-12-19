@@ -973,6 +973,8 @@ What each part is for:
   A run fails when it ends `failure`, `timed_out`,
   `startup_failure` or `cancelled`, and each failed run is one alert keyed
   `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
+  Each delivery of a failed run alerts once: a copy of the delivery that the event stream stores
+  again, later in the 72 hours it keeps messages, sends no second alert.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails

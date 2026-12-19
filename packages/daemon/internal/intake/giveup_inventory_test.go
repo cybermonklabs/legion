@@ -119,7 +119,10 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
 			"intake.PullRequestChecks"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
-		{dispatch, issue + "issue.updated", []byte(`{`), ""},
+		// A message that does not decode, on the one lane where the lane's rule lets one reach the
+		// decoder: on Dispatch's and GitHub's lanes it is no publish of their publishers, refused
+		// before any decode (consumerRun.laneRefused).
+		{wake, legionWakeSubject, []byte(`{`), ""},
 	}
 
 	logs := &lockedBuffer{}

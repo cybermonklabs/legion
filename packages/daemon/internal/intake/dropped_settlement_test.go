@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -129,11 +130,12 @@ func readFromPayload(payload map[string]any) settlementRead {
 	return read
 }
 
-// deliveredMessage is one JetStream delivery of data on subject, its first, to a handling its row
-// expects to acknowledge it: it counts its acknowledgements in acks, takes every progress report
-// and answers its metadata and its headers (one Nats-Msg-Id, which a fact kept for an unrecorded
-// pull request keeps with its message), and every other call fails the row by the call's name
-// (unexpectedMessage), so a handling that naks or terminates it fails the test saying which.
+// deliveredMessage is one JetStream delivery of data on subject as Envoy's bus publishes it
+// (testnats.LaneMessage), its first, to a handling its row expects to acknowledge it: it counts
+// its acknowledgements in acks, takes every progress report and answers its metadata and its
+// headers (the publisher's Nats-Msg-Id, which a fact kept for an unrecorded pull request keeps with
+// its message), and every other call fails the row by the call's name (unexpectedMessage), so a
+// handling that naks or terminates it fails the test saying which.
 type deliveredMessage struct {
 	unexpectedMessage
 	subject string
@@ -150,13 +152,14 @@ func settlementDelivery(t *testing.T, id string, payload map[string]any, acks *a
 	return deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: statusesSubject, data: settlementEnvelope(t, id, payload), acks: acks}
 }
 
-func (m deliveredMessage) Subject() string { return m.subject }
-func (m deliveredMessage) Data() []byte    { return m.data }
-func (m deliveredMessage) Ack() error      { m.acks.Add(1); return nil }
-func (deliveredMessage) InProgress() error { return nil }
-func (deliveredMessage) Headers() nats.Header {
-	return nats.Header{"Nats-Msg-Id": {"delivered"}}
-}
+func (m deliveredMessage) Subject() string      { return m.subject }
+func (m deliveredMessage) Data() []byte         { return m.lane().Data }
+func (m deliveredMessage) Ack() error           { m.acks.Add(1); return nil }
+func (deliveredMessage) InProgress() error      { return nil }
+func (m deliveredMessage) Headers() nats.Header { return m.lane().Header }
+
+// lane is the message as the bus publishes it.
+func (m deliveredMessage) lane() *nats.Msg { return testnats.LaneMessage(m.subject, m.data) }
 
 func (deliveredMessage) Metadata() (*jetstream.MsgMetadata, error) {
 	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 7, Consumer: 7}, NumDelivered: 1}, nil
@@ -300,9 +303,10 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 		Scan(&subject, &headers, &payload); err != nil {
 		t.Fatalf("read the kept settlement's message: %v", err)
 	}
-	if string(subject) != statusesSubject || string(payload) != string(message.data) || !strings.Contains(string(headers), "Nats-Msg-Id: delivered") {
-		t.Fatalf("the kept settlement holds the message %q, headers %q, payload %d bytes, want %q, its Nats-Msg-Id and the %d bytes delivered",
-			subject, headers, len(payload), statusesSubject, len(message.data))
+	if id := message.Headers().Get(nats.MsgIdHdr); string(subject) != statusesSubject || string(payload) != string(message.Data()) || id == "" ||
+		!strings.Contains(string(headers), "Nats-Msg-Id: "+id) {
+		t.Fatalf("the kept settlement holds the message %q, headers %q, payload %d bytes, want %q, its Nats-Msg-Id %q and the %d bytes delivered",
+			subject, headers, len(payload), statusesSubject, id, len(message.Data()))
 	}
 	next := settlementDelivery(t, "checks-unrecorded-next", settlement(4), &acks)
 	if !consumeDropped(ctx, next, spec, pool, names, dropped) {

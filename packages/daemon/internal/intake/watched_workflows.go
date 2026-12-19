@@ -10,9 +10,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 // WorkflowRunFailed is the kind of the alert a failed run of a watched workflow is
@@ -213,6 +219,53 @@ func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (al
 		return alertline.Alert{}, false
 	}
 	return run.alert(spec.Project, ""), true
+}
+
+// watchedRunAlertID is the processed_events id of the alert of a failed watched run that the
+// delivery whose fact id is factID (envoyEnvelope.factID) carried: GitHub's delivery, under the
+// daemon's own project, since the daemons of one database share the table and each sends its own
+// project's alert.
+func watchedRunAlertID(project, factID string) string {
+	return "watched-run-alert:" + project + ":" + factID
+}
+
+// alertWatchedRun sends the alert of failed, the failed watched run decoded carried
+// (watchedRunAlert), once for each delivery of GitHub's. A copy of the delivery the stream stores
+// again, by a pull with its reply on the run's own subject or by GitHub's redelivery past the
+// stream's duplicate window, comes after the alert sink's claim of the key for its day may have
+// ended, so the alert is marked sent in processed_events, as a fact is, once the route took it, and
+// a delivery processed_events holds sent is sent again by nothing, not even the read of a newer
+// run. A failed read of that mark, and a failed delivery, are answered for the message to be
+// delivered again; a route with no topic (alertline.ErrNoTopic) marks nothing, since the alert
+// reached no one. A mark that fails after the route took the alert is logged at WARN: the alert
+// reached its person, and only a copy stored again would send it again.
+func (r consumerRun) alertWatchedRun(ctx context.Context, decoded decodedMessage, failed WatchedRun) error {
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
+	id := watchedRunAlertID(r.spec.Project, decoded.EventID)
+	sent, err := Applied(ctx, r.pool, decoded.Source, []string{id})
+	if err != nil {
+		return fmt.Errorf("read whether the alert of the failed watched run was sent: %w", err)
+	}
+	if sent[id] {
+		r.spec.Logger.Info("intake: the alert of a failed watched run was sent for this delivery already; this copy of the delivery sends none",
+			"repo", failed.Workflow.Repository.String(), "workflow", failed.Workflow.File, "run_id", failed.RunID, "event_id", decoded.EventID)
+		return nil
+	}
+	alert, alerts := watchedRunAlert(ctx, r.spec, failed)
+	if !alerts {
+		return nil
+	}
+	if err := r.spec.Alerts.Deliver(ctx, alert); err != nil {
+		return err
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().MarkProcessed(ctx, tx, storetext.Text(decoded.Source), storetext.Text(id))
+		return err
+	}); err != nil {
+		r.spec.Logger.Warn("intake: the alert of a failed watched run was sent and not marked sent; a copy of the delivery the stream stores again would send it again",
+			"key", alert.Key, "event_id", decoded.EventID, "error", err)
+	}
+	return nil
 }
 
 // cutRunes is text cut to at most limit runes.

@@ -69,7 +69,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
 		"body": "looks good\x00 ship it",
 	})
-	sent, err := js.Publish(requestContext(t), review.subject, review.data)
+	sent, err := js.PublishMsg(requestContext(t), testnats.LaneMessage(review.subject, review.data))
 	if err != nil {
 		t.Fatalf("publish %s: %v", review.subject, err)
 	}
@@ -110,11 +110,11 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 		},
 	})
 	feed.Store(nulIssue, 4012, event)
-	sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
+	sent, err := js.PublishMsg(requestContext(t), testnats.LaneMessage(subject, drainJSON(map[string]any{
 		"event_id": "dispatch-4012", "source": "dispatch", "source_event_id": "4012", "topic": subject,
 		"dedupe_key": "dispatch-4012", "issued_at": int64(1_795_510_800_000), "payload_summary": nulIssue + " issue updated",
 		"payload": string(event), "trace_id": "dispatch-4012",
-	}))
+	})))
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}

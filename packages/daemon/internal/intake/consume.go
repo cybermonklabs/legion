@@ -982,6 +982,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
+	lane := &laneRefusals{}
 	applied := newAppliedEvents()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
@@ -990,7 +991,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, refused: refused, applied: applied}
+			lane: lane, remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1178,9 +1179,11 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //
 // The order the work is done in is the point:
 //
-//  1. Decode. A message that does not decode is recorded as given up and terminated at once
-//     (consumerRun.undecodable), before anything else starts, so it pays for neither a goroutine
-//     nor a ticker.
+//  1. The lane's rule, then decode. A message on Dispatch's or GitHub's lane that is no publish of
+//     the lane's publisher is acknowledged, logged and counted with nothing applied
+//     (consumerRun.laneRefused). A message that does not decode is recorded as given up and
+//     terminated at once (consumerRun.undecodable), before anything else starts, so it pays for
+//     neither a goroutine nor a ticker.
 //  2. No fact. Acknowledged at once, and its open failure, where it may have one, deleted after.
 //  3. A redelivery, before its handling: noted in the record, which says whether the handler runs
 //     at all (consumerRun.noteRedelivery). This is what bounds a message whose handling never
@@ -1218,11 +1221,14 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // length of the hang.
 //
 // run.names counts the issue events this consumer read named in the old form, and the ones named
-// in neither form, which do not decode (issueNames). run.refused is the event ids of the checks
-// settlements the decoder refused whose drop it logged, and run.applied the facts it applied or
-// found applied (appliedEvents).
+// in neither form, which do not decode (issueNames). run.lane counts the messages the lane's rule
+// refused. run.refused is the event ids of the checks settlements the decoder refused whose drop
+// it logged, and run.applied the facts it applied or found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
+	if refused, handled := run.laneRefused(ctx, message, metadata); refused {
+		return handled
+	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
@@ -1230,19 +1236,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
 	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
 	// takes below, since a run decodes to no fact, with the message kept in progress while the
-	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
-	// and delivered again, and given up, with the controller told as for any message, once the
-	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
-	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
-	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
+	// delivery and its read run, once for each delivery of GitHub's (consumerRun.alertWatchedRun);
+	// a delivery that fails is a failed delivery of the message, naked and delivered again, and
+	// given up, with the controller told as for any message, once the bound is reached
+	// (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no such failure: no
+	// redelivery reaches a person while the daemon runs with no topic, and a give-up would tell the
+	// controller of the run, so the run is acknowledged below, the route's alert line and its line
+	// at ERROR saying it reached no one.
 	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
-			err = spec.Alerts.Deliver(work, alert)
-		}
+		err := run.alertWatchedRun(work, decoded, failed)
 		stop()
 		cancel()
 		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {

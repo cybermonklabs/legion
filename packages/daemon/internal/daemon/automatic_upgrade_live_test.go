@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -671,7 +672,7 @@ func (r *upgradeRun) publishAsk(s *upgradeStep) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := workflowJetStream(r.t, r.natsURL).Publish(ctx, subject, envelope); err != nil {
+	if _, err := workflowJetStream(r.t, r.natsURL).PublishMsg(ctx, testnats.LaneMessage(subject, envelope)); err != nil {
 		s.fail("publish %s: %v", subject, err)
 	}
 	s.note("published Dispatch's %s: a person's question %s on %s, on the person's turn", subject, r.ask, r.issue)

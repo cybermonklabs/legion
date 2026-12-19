@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -412,7 +414,13 @@ func foreignCueSubject(event busEvent) string {
 	return "notifications.dispatch.issue." + claim.ProjectOfKey(event.Key) + "." + event.Key + "." + event.Type
 }
 
-// publishEnvelope puts envelope on subject, with no message id, and answers its stream sequence.
+// busRigPublishes numbers the bus rig's publishes, each a republish of its own
+// (testnats.LaneRepublish).
+var busRigPublishes atomic.Uint64
+
+// publishEnvelope puts envelope on subject, as a message the lane's rule takes as Dispatch's that
+// the stream stores however often one envelope is published (testnats.LaneRepublish), and answers
+// its stream sequence.
 func (r *busRig) publishEnvelope(subject string, envelope map[string]any) uint64 {
 	r.t.Helper()
 	raw, err := json.Marshal(envelope)
@@ -421,7 +429,7 @@ func (r *busRig) publishEnvelope(subject string, envelope map[string]any) uint64
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ack, err := r.js.Publish(ctx, subject, raw)
+	ack, err := r.js.PublishMsg(ctx, testnats.LaneRepublish(subject, raw, busRigPublishes.Add(1)))
 	if err != nil {
 		r.t.Fatalf("publish on %s: %v", subject, err)
 	}

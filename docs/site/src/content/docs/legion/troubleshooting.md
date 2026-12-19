@@ -2781,6 +2781,36 @@ the issue's branch, and applies a head, a review or an approval-carrying push Gi
 event that waits for a phase no handoff is coming for waits for the consumer to catch up. An event
 the daemon gave up waits for a replay ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
+## A message the intake refused as no publish of its lane's publisher
+
+Only Dispatch publishes on `notifications.dispatch.*`, and only the Envoy webhook listener on
+`notifications.github.*`. Any user that may make a JetStream API request can still have the
+notification stream store a copy there: it names a lane subject as the reply of a direct get of
+a key it wrote. So the daemon takes a message on these lanes only as the lane's publisher
+publishes it: an envelope stored under its own topic, with none of a direct get's headers, under
+the `Nats-Msg-Id` the publisher puts on that envelope, or that id's republish
+(`<id>.republish.<sequence>`). It acknowledges every other message without applying it, gives
+nothing up and tells the controller nothing, and writes one WARN line, `intake: a message on
+Dispatch's or GitHub's lane is no publish of that lane's publisher; it was acknowledged and not
+applied`, with:
+
+- **`reader`**: `daemon_issue` for the Dispatch consumer, `daemon_repository` for the GitHub
+  consumer.
+- **`reason`**: `direct_get_header` (the message carries a header of a direct get's answer),
+  `not_an_envelope`, `subject` (an envelope of another topic) or `msg_id` (no id, or another
+  one).
+- **`refused_count`**: how many messages of that reader and reason the consumer refused since the
+  daemon started.
+- **`msg_id`**, **`subject`**, **`stream_seq`** and **`delivery_seq`**, and for
+  `direct_get_header` **`direct_get_stream`** and **`direct_get_subject`**: the stream and the key
+  the direct get answered from, which name the key its requester wrote.
+
+A refusal is no fault of the daemon's and needs nothing from it. A line with `direct_get_header`,
+or with `msg_id` and an empty `msg_id`, is a copy a user had the stream store: the key
+`direct_get_subject` names, or the user's own subjects, find the user. A genuine message the
+stream stores again, through a pull with its reply on its own subject, is not refused, and the
+daemon applies its fact once, by its mark in `processed_events`.
+
 ## A message the intake gave up
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener

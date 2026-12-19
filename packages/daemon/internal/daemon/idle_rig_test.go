@@ -1196,7 +1196,7 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
+	if _, err := r.js.PublishMsg(context.Background(), testnats.LaneMessage(subject, data)); err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
 }

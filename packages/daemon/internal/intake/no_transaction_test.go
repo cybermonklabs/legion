@@ -204,17 +204,10 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	}
 }
 
-// publishAt publishes data on subject and returns its stream sequence. The publish waits as
-// publish's does, until the row's hang guards end (testwait.Remaining).
+// publishAt publishes data on subject as publish does and returns its stream sequence.
 func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	ack, err := js.Publish(ctx, subject, data)
-	if err != nil {
-		t.Fatalf("publish %s: %v", subject, err)
-	}
-	return ack.Sequence
+	return publish(t, js, subject, data).Sequence
 }
 
 // waitAcknowledged waits until consumer has acknowledged every message up to the stream sequence

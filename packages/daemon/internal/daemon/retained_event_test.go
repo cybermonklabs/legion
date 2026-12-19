@@ -157,8 +157,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				repo := "acme/widgets"
 				resolved = &repo
 			}
-			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+			ack, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue.LEGION-300.issue.updated",
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved))))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,8 +240,8 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-301.issue.updated",
-		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil))); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue.LEGION-301.issue.updated",
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil)))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -322,8 +322,8 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		t.Fatal(err)
 	}
 	resolved := "acme/widgets"
-	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-310.issue.updated",
-		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved))); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneMessage("notifications.dispatch.issue.LEGION-310.issue.updated",
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved)))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)

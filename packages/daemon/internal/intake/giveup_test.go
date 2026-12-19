@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
 func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
@@ -70,9 +71,11 @@ type fakeDelivery struct {
 var _ jetstream.Msg = (*fakeDelivery)(nil)
 
 // newDelivery is the first delivery by consumer, to the row t runs, of the message stored at
-// stored as stream sequence seq.
+// stored as stream sequence seq: data as Envoy's bus publishes it on subject
+// (testnats.LaneMessage), its headers with it.
 func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
-	return &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: data, metadata: jetstream.MsgMetadata{
+	message := testnats.LaneMessage(subject, data)
+	return &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: message.Data, headers: message.Header, metadata: jetstream.MsgMetadata{
 		Sequence: jetstream.SequencePair{Stream: seq, Consumer: seq}, NumDelivered: 1, Consumer: consumer,
 		Stream: notificationStream, Timestamp: stored,
 	}}

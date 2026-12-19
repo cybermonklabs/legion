@@ -168,7 +168,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	started := time.Now()
 	var last uint64
 	for _, event := range backlog {
-		ack, err := js.Publish(requests, event.subject, event.data)
+		ack, err := js.PublishMsg(requests, testnats.LaneMessage(event.subject, event.data))
 		if err != nil {
 			t.Fatalf("publish %s: %v", event.subject, err)
 		}

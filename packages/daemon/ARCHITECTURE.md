@@ -24,6 +24,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
+- The intake takes a message on Dispatch's lane or GitHub's lane only as the lane's publisher publishes it (`laneaccept.Notification`, in `intake`'s `consumerRun.laneRefused`): an envelope on its own topic, with no direct get's header, under the publisher's `Nats-Msg-Id` or its republish.
+  Any user that may make a JetStream API request can have the notification stream store a copy there, as the answer of a direct get whose reply it names; such a copy is logged, counted by reader and reason, and acknowledged, with nothing applied or given up.
+  A genuine message the stream stores again passes, and its fact applies once by its `processed_events` mark; a failed watched run's alert is sent once for each delivery by a mark of its own there.
+
 - Facts apply one at a time under one lock, not one per tree: admission's promotion writes another tree's records, so per-tree locks would need cross-tree ordering and could deadlock.
 
 - `internal/issuelock` is taken before the fact lock and never while it is held: an acceptance holds its issue's lock while its fact waits for the fact lock.

@@ -220,20 +220,27 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 // A give-up record holds the whole message: its project, consumer, subject, stream sequence,
 // stored time, header block and payload bytes, its event id, the delivery count, the first
 // failure and the last error. A NUL and a byte that is no UTF-8, in the payload and in a header
-// value, are kept as they came.
+// value, are kept as they came. The message that does not decode is a listener's wake report: on
+// Dispatch's lane such a message is no publish of Dispatch's, refused before any decode
+// (consumerRun.laneRefused), and never given up.
 func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	t.Parallel()
+	const issueSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	genuine := testnats.LaneMessage(issueSubject, capturedIssueUpdatedEnvelope(t))
 	for _, row := range []struct {
-		name    string
-		data    []byte
-		header  nats.Header
-		headers string
+		name     string
+		subject  string
+		consumer func(project string) string
+		data     []byte
+		header   nats.Header
+		headers  string
 		// decodes is a message the handler fails, given up at its second delivery.
 		decodes bool
 	}{
-		{name: "a decoded failing message with a header", data: capturedIssueUpdatedEnvelope(t), decodes: true,
-			header: nats.Header{"Trace": {"one", "two"}}, headers: "NATS/1.0\r\nTrace: one\r\nTrace: two\r\n\r\n"},
-		{name: "an undecodable message holding a NUL and an invalid byte", data: []byte("{\"a\x00b\xff"),
+		{name: "a decoded failing message with a header", subject: issueSubject, consumer: dispatchConsumerName, data: genuine.Data, decodes: true,
+			header:  nats.Header{nats.MsgIdHdr: genuine.Header.Values(nats.MsgIdHdr), "Trace": {"one", "two"}},
+			headers: "NATS/1.0\r\nNats-Msg-Id: " + genuine.Header.Get(nats.MsgIdHdr) + "\r\nTrace: one\r\nTrace: two\r\n\r\n"},
+		{name: "an undecodable message holding a NUL and an invalid byte", subject: legionWakeSubject, consumer: WakeConsumerName, data: []byte("{\"a\x00b\xff"),
 			header: nats.Header{"Trace": {"a\x00b\xffc"}}, headers: "NATS/1.0\r\nTrace: a\x00b\xffc\r\n\r\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -244,7 +251,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 				return Result{}, errAlwaysFails
 			}))
 			defer stop()
-			const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+			subject := row.subject
 			sent, err := js.PublishMsg(context.Background(), &nats.Msg{Subject: subject, Data: row.data, Header: row.header})
 			if err != nil {
 				t.Fatalf("publish: %v", err)
@@ -253,7 +260,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the stored message: %v", err)
 			}
-			dispatch := dispatchConsumerName(spec.Project)
+			dispatch := row.consumer(spec.Project)
 			given := waitGivenUp(t, pool, dispatch, sent.Sequence)
 			if given.Project != "CAPTURE" || given.Consumer != dispatch || given.Subject != subject || given.StreamSeq != sent.Sequence ||
 				!given.StoredAt.Equal(stored.Time.Truncate(time.Microsecond)) {
