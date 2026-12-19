@@ -1057,16 +1057,10 @@ func (p *Pool) TryExec(ctx context.Context, statement string, args ...any) (pgco
 // TryQueryRow is TryExec of a statement that answers one row, which scan reads; no row is
 // pgx.ErrNoRows.
 func (p *Pool) TryQueryRow(ctx context.Context, scan func(pgx.Row) error, statement string, args ...any) error {
-	conn, err := p.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	tx, err := BeginTry(ctx, conn, "", aloneTryBound)
-	if err != nil {
-		return err
-	}
-	return EndTry(ctx, tx, true, scan(conn.QueryRow(ctx, statement, args...)))
+	batch := &pgx.Batch{}
+	batch.Queue(aloneTryBound)
+	batch.Queue(statement, args...).QueryRow(scan)
+	return p.SendBatch(ctx, batch).Close()
 }
 
 // BeginTry begins a try's transaction on conn, outside any transaction of its caller's, in one
