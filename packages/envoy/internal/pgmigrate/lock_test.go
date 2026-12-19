@@ -1765,25 +1765,16 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	if made := timers.madeOf(tick); made < 3 {
+	if made := timers.madeOf(tick); made != 3 {
 		t.Errorf("the lock watches of the 3 attempts armed %d timers of the first lock's interval (%v), want one each: a watch arms its first tick as its attempt starts, whatever the database's speed", made, tick)
 	}
-	if timedOut.Wait == nil {
-		if returned[2] > 0 {
-			t.Errorf("a reading of attempt 3's lock watch returned the runner's wait, and the error names none: %v", err)
-		} else {
-			t.Logf("no reading of attempt 3's lock watch returned the runner's wait before Postgres ended its first lock (the first lock's %v, on the wall clock); the error names no lock, as LockTimeoutError documents", FirstLockTimeout)
-		}
-		if want := "the lock watch did not see which lock"; !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q names no lock and lacks %q", err, want)
-		}
-		if timedOut.WatchErr != nil {
-			t.Errorf("the error names no lock, with watch error %v: a watch on connections opened before the run drops a reading its own end cut short and records no error", timedOut.WatchErr)
-		}
+	if returned[2] == 0 {
+		requireNoWaitRead(t, timedOut, fmt.Sprintf("Postgres ended attempt 3's first lock (the first lock's %v, on the wall clock)", FirstLockTimeout))
 		return
 	}
-	if returned[2] == 0 {
-		t.Errorf("the error names %+v, which no reading of attempt 3's lock watch returned: the trace of the watch's connections missed a reading", timedOut.Wait)
+	if timedOut.Wait == nil {
+		t.Errorf("a reading of attempt 3's lock watch returned the runner's wait, and the error names none: %v", err)
+		return
 	}
 	wants := []string{"ShareUpdateExclusiveLock on held "}
 	if dequeuedReading(timedOut.Wait, returned[2]) {
@@ -1797,6 +1788,25 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
+}
+
+// requireNoWaitRead asserts the LockTimeoutError of a watch on connections opened before the run,
+// where no reading returned the runner's wait before the run's bound ended, which a loaded database
+// can outlast: the error names no wait and no holder diagnosis, carries no watch error (a reading
+// the watch's stop cancels is dropped with no error), and its text says the watch did not see which
+// lock, as LockTimeoutError documents. where names the span, for the log.
+func requireNoWaitRead(t *testing.T, timedOut *LockTimeoutError, where string) {
+	t.Helper()
+	if timedOut.Wait != nil || timedOut.Diagnoses != nil {
+		t.Errorf("the error's wait is %+v and its diagnoses %q, which no reading returned", timedOut.Wait, timedOut.Diagnoses)
+	}
+	if timedOut.WatchErr != nil {
+		t.Errorf("the error names no wait, with watch error %v: a reading the watch's stop cancels is dropped with no error", timedOut.WatchErr)
+	}
+	if want := "the lock watch did not see which lock"; !strings.Contains(timedOut.Error(), want) {
+		t.Errorf("error %q names no wait and lacks %q", timedOut, want)
+	}
+	t.Logf("no reading returned the wait before %s", where)
 }
 
 // dequeuedReading reports whether wait is the one a single returning reading (returned) took as

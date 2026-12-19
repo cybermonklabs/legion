@@ -852,16 +852,7 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 				t.Errorf("the error's Timeout is %v, NonTransactional %v and FirstLock %v, want %v, true and false", timedOut.Timeout, timedOut.NonTransactional, timedOut.FirstLock, locking.IndexBuildTimeout)
 			}
 			if readings.returned.Load() == 0 {
-				// No reading returned the wait before the build gave up at its 5 s on the wall
-				// clock, which a loaded database can outlast: the error then names no wait, as
-				// LockTimeoutError documents, and its watch's error may only be one of time.
-				if timedOut.Wait != nil {
-					t.Errorf("the error's wait is %+v, which no reading of the watch's connections returned", timedOut.Wait)
-				}
-				if timedOut.WatchErr != nil {
-					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build drops a reading its own end cut short and records no error", timedOut.WatchErr)
-				}
-				t.Logf("no reading of the watch's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
+				requireNoWaitRead(t, timedOut, fmt.Sprintf("the build gave up at its %v on the wall clock", locking.IndexBuildTimeout))
 			} else if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
 				if timedOut.Wait.LockType != "virtualxid" {
 					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
@@ -949,19 +940,19 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 				if !row.gives {
 					return nil, nil, errNoConnection
 				}
-				conn, _, err := given(ctx)
+				watched, _, err := given(ctx)
 				if err != nil {
 					return nil, nil, err
 				}
 				mu.Lock()
 				gave++
 				mu.Unlock()
-				return conn, func() {
+				return watched, func() {
 					mu.Lock()
 					defer mu.Unlock()
 					released++
-					if !conn.IsClosed() {
-						releasedOpen = append(releasedOpen, conn.PgConn().PID())
+					if !watched.IsClosed() {
+						releasedOpen = append(releasedOpen, watched.PgConn().PID())
 					}
 				}, nil
 			}}
@@ -995,19 +986,10 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 				t.Errorf("WatchConn gave %d connections, %d were released and %v released while open; want each released once it was closed", gave, released, releasedOpen)
 			}
 			if readings.returned.Load() == 0 {
-				// No reading on WatchConn's connections returned the wait before the build gave up
-				// at its 2 s on the wall clock: the watch asked WatchConn and read on what it gave,
-				// and named nothing, as LockTimeoutError documents.
 				if gave < 1 {
 					t.Errorf("WatchConn gave no connection: the watch did not ask it for the connection it reads on")
 				}
-				if timedOut.Wait != nil || timedOut.Diagnoses != nil {
-					t.Errorf("the error's wait is %+v and its diagnoses %q, which no reading on WatchConn's connections returned", timedOut.Wait, timedOut.Diagnoses)
-				}
-				if timedOut.WatchErr != nil {
-					t.Errorf("the error names no wait, with watch error %v: a watch on connections opened before the build drops a reading its own end cut short and records no error", timedOut.WatchErr)
-				}
-				t.Logf("no reading on WatchConn's connections returned the wait before the build gave up at its %v on the wall clock (watch error %v)", locking.IndexBuildTimeout, timedOut.WatchErr)
+				requireNoWaitRead(t, timedOut, fmt.Sprintf("the build gave up at its %v on the wall clock", locking.IndexBuildTimeout))
 				return
 			}
 			if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
