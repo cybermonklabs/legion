@@ -34,6 +34,7 @@ Read it before you decide, qualify, record or carry a check result, and before a
    Where the counting runs of a name are of one workflow file, the suite of the name's latest run decides; runs of one suite that concluded alike decide.
    Other disagreeing runs read `ambiguous`: read the runs its detail names, and ask for the `workflows` entry in a pull request of that repository.
    A pull request that renames a CI job maps the old name to the new ones under `checks` there, and each must pass; the newest import of the default branch sets its version.
+   An entry names only check runs that each prove the old name, never the roll-up `ci-ok` and never a packed leg such as `test-x86_64 (3)`.
 
 3. **Record what the run observed.**
    Run checks from one fixed-path clone for your role under `$TMPDIR`, checking out each head there, unless the check needs the workspace itself.
