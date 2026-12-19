@@ -897,7 +897,9 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 		return evidence, nil, err
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, pull.repository(), path); err != nil {
-		if at := r.stopAt(err, pull.scope); at != nil {
+		// The read is raw, so its refusal carries no scope: the stop names the window's where
+		// GitHub's primary refusal named one, the scope the client recorded it under.
+		if at := r.stopAt(err, githubapp.LimitScope(pull.scope, status, header, body)); at != nil {
 			return evidence, at, nil
 		}
 		return evidence, nil, err

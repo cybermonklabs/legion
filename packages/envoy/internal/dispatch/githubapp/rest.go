@@ -335,6 +335,28 @@ func (c *Client) windowHolds(scope, route string) func(limitScope string) bool {
 	}
 }
 
+// LimitScope is the scope of the limit a refusal of a call under scope holds, as recordRESTLimit
+// records it: the window's (WindowScope) where it is a primary refusal of an installation's call
+// that names its window (primaryWindow), and scope for every other limit. A caller that
+// classifies a raw read's answer itself (Client.Read, CheckRepositoryResponse), whose
+// *RateLimitError carries no scope, names the limit it met by it.
+func LimitScope(scope string, status int, header http.Header, body []byte) string {
+	limitScope, _, _, _ := limitScopeOf(scope, status, header, body)
+	return limitScope
+}
+
+// limitScopeOf is LimitScope with the window it names: its resource, its reset, and whether the
+// refusal names one.
+func limitScopeOf(scope string, status int, header http.Header, body []byte) (limitScope, resource string, reset time.Time, window bool) {
+	if _, installation := installationOfScope(scope); installation {
+		resource, reset, window = primaryWindow(status, header, body)
+	}
+	if !window {
+		return scope, "", time.Time{}, false
+	}
+	return WindowScope(scope, resource, reset), resource, reset, true
+}
+
 // recordRESTLimit records the limit GitHub answered a call on route under scope with, in the
 // shared ledger. A primary refusal of an installation's call that names its window
 // (primaryWindow) is recorded under that window's scope (WindowScope), which limited then names,
@@ -345,13 +367,8 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope, route string, heade
 	if c.limits == nil || scope == "" {
 		return
 	}
-	limitScope := scope
-	resource, reset, window := "", time.Time{}, false
-	if _, installation := installationOfScope(scope); installation {
-		resource, reset, window = primaryWindow(limited.Status, header, []byte(limited.Body))
-	}
+	limitScope, resource, reset, window := limitScopeOf(scope, limited.Status, header, []byte(limited.Body))
 	if window {
-		limitScope = WindowScope(scope, resource, reset)
 		limited.Scope = limitScope
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.

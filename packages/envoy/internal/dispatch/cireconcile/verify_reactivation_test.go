@@ -719,17 +719,12 @@ func TestAClearThatFailsWithAWriteErrorKeepsTheUnrecordedWait(t *testing.T) {
 	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
 }
 
-// A window's hold on a stopped head's pull request read holds the head until the window's limit
-// ends. The pass that takes a stopped head up reads it whole, then reads its pull request
-// (reactivateHead). Where GitHub charges the whole read to one window and the pull request read to
-// another, Y, whose refusal holds it, a pass inside Y's hold would read the head whole again, its
-// check runs and suites sent on the other window and thrown away at the held pull request read,
-// and end at the same head again. The first pass's stop comes from the read's own classification
-// (CheckRepositoryResponse), whose wait is read against time.Now while the stand-in's clock is
-// fake, so it holds the head for a moment only; the second pass meets the ledger's hold (Held),
-// whose wait is the window's; the third pass is inside that hold, and reads no check runs.
-func TestAWindowHoldOnAStoppedHeadsPullRequestReadStopsThePassesReadsUntilItEnds(t *testing.T) {
-	t.Parallel()
+// stoppedHeadOnTwoWindows is a stopped head whose take-up reads it whole on window X and then reads
+// its pull request on window Y, which resets 15 minutes on and refuses that read once, its limit
+// spent (reactivateHead). The Reconciler's client counts on a rate Counter of its own, as every
+// Dispatch process's does. It answers the harness and Y's reset.
+func stoppedHeadOnTwoWindows(t *testing.T) (*harness, time.Time) {
+	t.Helper()
 	h, _, _, _, _ := stoppedProofHarness(t, false)
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
@@ -741,6 +736,21 @@ func TestAWindowHoldOnAStoppedHeadsPullRequestReadStopsThePassesReadsUntilItEnds
 	h.github.answerOnWindow(namedPullPath, 15*time.Minute)
 	h.github.rateLimitNext(namedPullPath)
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(githubrate.NewCounterWithClock(h.github.clock.Now)))
+	return h, h.github.clock.Now().Add(15 * time.Minute)
+}
+
+// A window's hold on a stopped head's pull request read holds the head until the window's limit
+// ends. The pass that takes a stopped head up reads it whole, then reads its pull request
+// (reactivateHead). Where GitHub charges the whole read to one window and the pull request read to
+// another, Y, whose refusal holds it, a pass inside Y's hold would read the head whole again, its
+// check runs and suites sent on the other window and thrown away at the held pull request read,
+// and end at the same head again. The first pass's stop comes from the read's own classification
+// (CheckRepositoryResponse), whose wait is read against time.Now while the stand-in's clock is
+// fake, so it holds the head for a moment only; the second pass meets the ledger's hold (Held),
+// whose wait is the window's; the third pass is inside that hold, and reads no check runs.
+func TestAWindowHoldOnAStoppedHeadsPullRequestReadStopsThePassesReadsUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h, _ := stoppedHeadOnTwoWindows(t)
 	before := h.github.count()
 	runs := func() int { return len(h.github.sincePath(before, checkRunsPath)) }
 	pulls := func() int { return len(h.github.sincePath(before, namedPullPath)) }
@@ -757,5 +767,23 @@ func TestAWindowHoldOnAStoppedHeadsPullRequestReadStopsThePassesReadsUntilItEnds
 	}
 	if runs3 != runs2 {
 		t.Fatalf("a pass inside Y's hold read the stopped head's check runs again (%d after pass 2, %d after pass 3): it read the head whole and threw the read away at the held pull request read", runs2, runs3)
+	}
+}
+
+// The pass line names the scope of the limit that ended the pass: where GitHub's refusal of the
+// pull request read names its window, the window's scope, which is what the shared ledger holds,
+// not the installation's. The pull request read is raw (Client.Read), and its refusal is built
+// from GitHub's answer (CheckRepositoryResponse), which carries no scope of its own.
+func TestAStoppedHeadsRefusedPullRequestReadNamesTheWindowsScope(t *testing.T) {
+	t.Parallel()
+	h, reset := stoppedHeadOnTwoWindows(t)
+
+	h.pass()
+
+	line := h.passLine()
+	want := githubapp.WindowScope(githubapp.InstallationScope(h.github.installationID()), githubrate.Core, reset)
+	if line["rate_limited"] != true || line["rate_limit_scope"] != want {
+		t.Fatalf("the pass line names rate_limited %v and scope %v, want true and %s, the window Y's refusal named: %v",
+			line["rate_limited"], line["rate_limit_scope"], want, line)
 	}
 }
