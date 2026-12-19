@@ -350,6 +350,10 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
+	// Only the decisions receipt tells A from B: B's version-counts fill has nothing to fill after A's.
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
+		t.Fatal(err)
+	}
 
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "decisions-build-b-waiter"
@@ -383,7 +387,8 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 			insert into asks (issue_key, author, question) values ('REL-1', '{"kind":"user","id":"operator@example.com"}', 'Still owed?');
 			return new;
 		end $$;
-		create trigger leave_old_ask after insert on release_pass_receipts for each row execute function leave_old_ask();`)
+		create trigger leave_old_ask after insert on release_pass_receipts for each row
+			when (new.pass = 'decisions-phase-1') execute function leave_old_ask();`)
 	// Publication commits before prune tries to take the held registry lock. Check the receipt
 	// and readiness while prune waits, then wait for migrate to exit after releasing the lock.
 	step := startForReleaseBuild(t, b, env, "migrate")

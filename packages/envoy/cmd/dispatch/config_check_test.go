@@ -91,7 +91,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 	requireConfigCheck(t, map[string]string{
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
-		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count",
+		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch",
 	}, 0, "OK")
 }
 
@@ -139,7 +139,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
-	"DISPATCH_MERGE_BOT_CI":                      {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_RETRY_RECORD":            {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
@@ -167,6 +167,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SIGNING_KEY":                       {"duplicate duplicate", nil},
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
+	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
@@ -274,7 +275,7 @@ func groupWithout(group map[string]string, name string) map[string]string {
 
 // These rows do not refuse a value in their boot reader. Some are flags whose
 // reader only tests equality; others are paths the caller reads at use time, or
-// a secret or a list of subjects taken as written. The browser RUM rows turn RUM
+// a secret taken as written. The browser RUM rows turn RUM
 // off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS
 // has no reader.
 var configCheckFreeText = strings.Fields(`
@@ -283,7 +284,7 @@ DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_S
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
-DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_PROJECT_REPOSITORY_READERS
+DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS
 `)
 
@@ -713,7 +714,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES"} {
+	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
 				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
@@ -724,6 +725,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
 				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -735,7 +737,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 }
 
 // While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
-// caps, the approval pair and the merge bot's modes and group sizes by the rules that need no
+// caps, the approval pair and the merge bot's modes, group sizes and stacks by the rules that need no
 // repository list: an entry's shape, its cap, mode or size, a repository that is no GitHub
 // owner/name and a repository named twice, wherever the entry stands in the list, and a pair with
 // one half set or an App id that is no number. A print mode with no size names only the list,
@@ -753,6 +755,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 		modes = "DISPATCH_MERGE_BOT_MODES"
 		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
+		stack = "DISPATCH_MERGE_BOT_STACKS"
 	)
 	for _, row := range []struct {
 		name string
@@ -771,6 +774,8 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
+		{"a merge bot stack named twice", map[string]string{stack: "acme/widgets,ACME/Widgets"}, []string{stack, repos}},
+		{"a merge bot stack that is no owner/name", map[string]string{stack: "widgets"}, []string{stack, repos}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{
@@ -794,7 +799,9 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 // A reader of two settings names each one it refuses by that setting's own name: the meaning
 // vector fill's duty and WAL rate (meaningVectorsFillPacing), and the GitHub account link's web
 // origin and callback (readGitHubLink). The second of each pair is named when it alone is wrong,
-// and beside the first when both are. Config check and migrate each print those names alone and
+// and beside the first when both are. Beside a refused DISPATCH_OIDC_ISSUER, a service-account
+// reader with no subject is named too, and one that names an issuer is not judged, since a fix of
+// the issuers could make it right. Config check and migrate each print those names alone and
 // connect to nothing.
 func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 	t.Parallel()
@@ -805,6 +812,9 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		walRate  = "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND"
 		origin   = "DISPATCH_GITHUB_WEB_ORIGIN"
 		callback = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+		issuer   = "DISPATCH_OIDC_ISSUER"
+		audience = "DISPATCH_OIDC_AUDIENCE"
+		readers  = "DISPATCH_PROJECT_REPOSITORY_READERS"
 	)
 	for _, row := range []struct {
 		name string
@@ -815,6 +825,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a duty and a WAL rate", map[string]string{duty: configCheckCases[duty].value, walRate: configCheckCases[walRate].value}, []string{duty, walRate}},
 		{"a callback beside a valid origin", map[string]string{origin: "https://github.example", callback: configCheckCases[callback].value}, []string{callback}},
 		{"an origin and a callback", map[string]string{origin: configCheckCases[origin].value, callback: configCheckCases[callback].value}, []string{callback, origin}},
+		{"a reader with no subject beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "=cipher"}, []string{issuer, readers}},
+		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}

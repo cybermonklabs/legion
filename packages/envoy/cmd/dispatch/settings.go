@@ -122,6 +122,7 @@ var removedSettings = []removedSetting{
 // independently.
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
 }
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
@@ -347,6 +348,26 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 func mergeBotGroupSizesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return nil
+}
+
+// mergeBotStacks is DISPATCH_MERGE_BOT_STACKS as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseStacks): unset, no
+// repository's stack route is proven, and a refused entry refuses the start, naming the setting.
+func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
+	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return stacks, nil
+}
+
+// mergeBotStacksWithoutRepos checks the stack entries without membership while the repository
+// list is refused, as mergeBotModesWithoutRepos does for modes.
+func mergeBotStacksWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
 	}
 	return nil
 }

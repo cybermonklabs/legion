@@ -47,6 +47,7 @@ type releasePassEnv struct {
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
+	versionCountsReleasePass
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
@@ -94,6 +95,29 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 			}
 			return err
+		},
+	},
+	// artifact_version_counts (migration 20261203071000) holds each artifact's version count, kept
+	// by 20261203071001's database triggers from the deploy on, so processes of the release before
+	// keep it while this runs, and this stores a row for each artifact that has none, in committed
+	// batches: one whose versions were all written before the triggers, or one with no version
+	// written since its creation, an artifact made after the triggers that has no version yet among
+	// them. An artifact with no row is counted by each reader with count(*), so the fill moves no
+	// answer, but it is finished before this build serves and its failure fails the release, which
+	// leaves the release before serving. No read of the tables can say the fill is done, since an
+	// artifact made after the fill with no version yet has no row, so the pass records its end for
+	// this release build (release_pass_receipts), which readiness reads.
+	versionCountsReleasePass: {
+		Name: readiness.PassVersionCountsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillVersionCounts(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
 		},
 	},
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a

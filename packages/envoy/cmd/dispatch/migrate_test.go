@@ -160,7 +160,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	peer := releaseNetworkRecorder(t, &calls, false)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
-	migrateRefuseWrite(t, db, "server_processes", "insert")
+	migrateRefuseWrite(t, db, "server_processes", "insert", "")
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Errorf("server_processes holds %d rows, want zero", n)
@@ -224,21 +224,27 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 }
 
 // These are the durable conditions readiness reads, with a write each pass must make to restore it.
-var undoneReleasePass = map[string]struct{ change, table, verb, missing string }{
-	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "pass document-search-fill"},
-	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "pass session-titles-fill"},
-	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "pass issue-sessions-fill"},
-	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts`, "release_pass_receipts", "insert", "pass decisions-phase-1"},
-	readiness.PassParentStatusFix:    {`delete from parent_status_fix`, "parent_status_fix", "insert", "pass parent-status-fix"},
-	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "pass project-owners"},
-	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "assets"},
+// Two passes record receipts in one table, so each refuses only its own row (when).
+var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
+	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
+	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
+	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
+	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
+	readiness.PassParentStatusFix:    {`delete from parent_status_fix`, "parent_status_fix", "insert", "", "pass parent-status-fix"},
+	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
+	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
 
-func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb string) {
+// migrateRefuseWrite makes every verb on table fail, or only those whose row meets when.
+func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
 	t.Helper()
+	if when != "" {
+		when = "when (" + when + ") "
+	}
 	migrateSQL(t, db, `create or replace function refuse_migrate_write() returns trigger language plpgsql as $$
 		begin raise exception 'test refused the write'; end $$;`+
-		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row execute function refuse_migrate_write()`, verb, table))
+		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row %sexecute function refuse_migrate_write()`, verb, table, when))
 }
 
 func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
@@ -254,7 +260,7 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			env := migrateEnv(t, db.Pool.Config().ConnString())
 			releaseResult(t, env, 0, "", "migrate")
 			migrateSQL(t, db, row.change)
-			migrateRefuseWrite(t, db, row.table, row.verb)
+			migrateRefuseWrite(t, db, row.table, row.verb, row.when)
 			text := releaseResult(t, env, 1, pass.Name, "migrate")
 			if !strings.Contains(text, "test refused the write") {
 				t.Fatalf("the pass failed before the staged trigger: %s", text)
@@ -268,7 +274,7 @@ func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
 	// Not parallel: this process test uses the shared database connection budget.
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	migrateRefuseWrite(t, db, "dashboard_builds", "insert")
+	migrateRefuseWrite(t, db, "dashboard_builds", "insert", "")
 	releaseResult(t, env, 1, "dashboard-assets", "migrate")
 	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
 }
@@ -332,7 +338,7 @@ func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedOldReleaseAssets(t, db)
-	migrateRefuseWrite(t, db, "dashboard_builds", "delete")
+	migrateRefuseWrite(t, db, "dashboard_builds", "delete", "")
 	releaseResult(t, env, 1, "prune dashboard builds", "migrate")
 	requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
@@ -408,13 +414,14 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts`:                true,
-				`select count(*) = 1 from parent_status_fix`:                    true,
-				`select count(*) = 2 from document_search`:                      seeded,
-				`select count(*) = 2 from session_titles`:                       seeded,
-				`select count(*) = 2 from issue_sessions`:                       seeded,
-				`select not exists(select 1 from issue_sessions_fill)`:          true,
-				`select not exists(select 1 from projects where owner is null)`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:   true,
+				`select count(*) = 1 from parent_status_fix`:                                        true,
+				`select count(*) = 2 from document_search`:                                          seeded,
+				`select count(*) = 2 from session_titles`:                                           seeded,
+				`select count(*) = 2 from issue_sessions`:                                           seeded,
+				`select not exists(select 1 from issue_sessions_fill)`:                              true,
+				`select not exists(select 1 from projects where owner is null)`:                     true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)

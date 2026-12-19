@@ -169,7 +169,7 @@ func (startup *startupState) openDatabase() {
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
-		// Fill the three reader tables and finish decisions phase 1 before serving. Each pass
+		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
 		// commits its batches separately, so a process killed here leaves progress for the next.
 		for _, pass := range [...]struct {
 			index   int
@@ -177,6 +177,7 @@ func (startup *startupState) openDatabase() {
 		}{
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {

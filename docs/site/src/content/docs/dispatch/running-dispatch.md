@@ -471,9 +471,10 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-sessions-fill` (while its
-  progress row remains or its table is missing, with or without a dashboard build),
-  `pass decisions-phase-1` (while this build's receipt is missing), `pass parent-status-fix`
+  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
+  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
+  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
+  build's receipt is missing), `pass parent-status-fix`
   (with `DISPATCH_PARENT_STATUS_RULE=on`, until the fix's record exists) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -1121,9 +1122,10 @@ files and configuration that its servers will use:
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again, applies pending migrations, then runs the release passes in this order: the
-   `document_search` fill, the `session_titles` fill, the `issue_sessions` fill, the decisions
-   step's first phase, the parent status fix (with `DISPATCH_PARENT_STATUS_RULE=on`), the project
-   owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
+   `document_search` fill, the `session_titles` fill, the `artifact_version_counts` fill, the
+   `issue_sessions` fill, the decisions step's first phase, the parent status fix (with
+   `DISPATCH_PARENT_STATUS_RULE=on`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
@@ -1151,6 +1153,11 @@ What the release passes leave, and how each one fails:
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
   outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
+- The `artifact_version_counts` fill stores the version count of each document that has none, in
+  batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
+  the fill changes no answer. No table can say when the fill is done, because a document made
+  later with no version also has no stored count, so the pass records a receipt in
+  `release_pass_receipts` for this build, as the decisions step's first phase does.
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.

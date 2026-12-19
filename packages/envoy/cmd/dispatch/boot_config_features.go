@@ -58,14 +58,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_CI"); value {
-	case "", "staging":
-		boot.MergeBotCI = "staging"
-	case "dispatch":
-		boot.MergeBotCI = value
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_CI", errors.New("DISPATCH_MERGE_BOT_CI must be staging, dispatch or unset"))
+	if mergeWindowReposValid {
+		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotStacksWithoutRepos(env)
 	}
+	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
 	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
 	case "", "off":
 		boot.MergeBotRetryRecord = "off"
@@ -156,25 +154,34 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		boot.EnvoyURL = value
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
-	// the environment and returns errors and nothing else.
-	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
-		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
+	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
+	// verifier is built here, since this function reads the environment and returns errors and
+	// nothing else.
+	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	issuerRequired := false
 	if err != nil {
-		switch {
-		case strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER")) == "":
+		if strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER")) == "" {
 			problems.add("DISPATCH_OIDC_ISSUER", "required", err)
-		case strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE")) == "":
+			issuerRequired = true
+		} else {
+			// The issuers are still judged beside the missing audience.
 			problems.add("DISPATCH_OIDC_AUDIENCE", "required", err)
-			problems.invalid("DISPATCH_OIDC_ISSUER", oidc.IssuerRefusal("DISPATCH_OIDC_ISSUER", strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))))
-		default:
-			problems.invalid("DISPATCH_OIDC_ISSUER", err)
+			issuers = strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
 		}
 	}
-	if readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")); len(readers) > 0 {
-		boot.ProjectRepositoryReaders = readers
+	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
+	problems.invalid("DISPATCH_OIDC_ISSUER", err)
+	boot.OIDCAudience = audience
+	// The readers' issuer names are judged against the issuers, so a refused or missing issuer
+	// setting withholds that judgment, and only an entry with no subject is named beside it.
+	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
+	if err == nil && !issuerRequired {
+		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
+	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {
