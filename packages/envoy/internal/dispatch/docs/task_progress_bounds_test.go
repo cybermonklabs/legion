@@ -625,10 +625,11 @@ func (l *serverLog) named() string {
 var serverEndLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC) \[(\d+)\] FATAL:  terminating connection due to (?:transaction|idle-in-transaction) timeout$`)
 
 // endSessions sets serverEnded on each sampled transaction whose session the server ended since
-// the row began: the line of its backend that falls between the sampler's last look that found the
-// transaction open and its first look that did not. A pooled backend runs several transactions,
-// and only the one open at the line is the one the server ended. The line's time has whole
-// milliseconds, so it may read up to a millisecond before that last look.
+// the row began. A pooled backend runs several transactions, and a session the server ends runs
+// none after its line, so the line belongs to the backend's last transaction that began at or
+// before it. The backend writes the line before it leaves pg_stat_activity, so the line may come
+// before the sampler's last look that found the transaction open, and comes no later than its
+// first look that did not.
 func (l *serverLog) endSessions(t *testing.T, sampled []*workerTransaction) {
 	t.Helper()
 	file, err := os.Open(l.path)
@@ -660,13 +661,17 @@ func (l *serverLog) endSessions(t *testing.T, sampled []*workerTransaction) {
 	if err := lines.Err(); err != nil {
 		t.Fatalf("read the server's log: %v", err)
 	}
-	for _, transaction := range sampled {
-		for _, at := range ends[transaction.pid] {
-			if at.Before(transaction.lastSeen.Truncate(time.Millisecond)) || (!transaction.ended.IsZero() && at.After(transaction.ended)) {
-				continue
+	for pid, times := range ends {
+		for _, at := range times {
+			var ended *workerTransaction
+			for _, transaction := range sampled {
+				if transaction.pid == pid && !transaction.xactStart.After(at) && (ended == nil || transaction.xactStart.After(ended.xactStart)) {
+					ended = transaction
+				}
 			}
-			transaction.serverEnded = at
-			break
+			if ended != nil && (ended.ended.IsZero() || !at.After(ended.ended)) {
+				ended.serverEnded = at
+			}
 		}
 	}
 }
