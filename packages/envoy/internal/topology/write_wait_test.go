@@ -168,8 +168,9 @@ func TestApplyReturnsARefusedCreate(t *testing.T) {
 	changes, err := h.apply(t, []topology.Store{row})
 	var refusal *reconcile.APIError
 	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "overlap") ||
+		strings.Contains(err.Error(), "may have been applied") ||
 		!strings.Contains(err.Error(), row.Name()) || len(changes) != 0 || counted.held.Load() != 1 {
-		t.Fatalf("Apply returned changes %v, error %v, and %d creates; want the hub's overlap refusal naming %s and one create", changes, err, counted.held.Load(), row.Name())
+		t.Fatalf("Apply returned changes %v, error %v, and %d creates; want the hub's overlap refusal naming %s, no ambiguous-write warning and one create", changes, err, counted.held.Load(), row.Name())
 	}
 }
 

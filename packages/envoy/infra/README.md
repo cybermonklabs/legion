@@ -5343,8 +5343,9 @@ It prints each refusal on its own line and exits 1.
 Each create or update waits at most 10 seconds for the hub's answer.
 If the write has no usable answer because of a deadline, cancellation or connection failure,
 `apply` exits 1 and names the request. The hub may already have applied it; inspect the hub before
-running `apply` again. The same warning can appear when a connection closes just before the send,
-because the client cannot distinguish that case from a connection lost after the send.
+running `apply` again. The same warning can appear if the connection closes just before the send,
+or cancellation happens between the command's context check and the client's own check: the client
+cannot distinguish either case from an interruption after the send.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
