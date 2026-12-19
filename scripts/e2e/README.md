@@ -413,6 +413,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
 
+## [lib/kind-broker.sh](docs/lib/kind-broker.md)
+
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
 ## [lib/repository-head.sh](docs/lib/repository-head.md)
